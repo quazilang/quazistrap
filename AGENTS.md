@@ -311,7 +311,7 @@ Primitives: `i8/i16/i32/i64`, `u8/u16/u32/u64`, `isize`, `usize`, `f16/f32/f64`,
 - Checked `parse[T]()` supports signed, unsigned, pointer-sized, and floating
   primitives and returns `Result[T, ParseError]`. Search uses exact UTF-8 bytes
   and `find` returns a byte offset.
-- `str` / `&str` — interchangeable. Immutable, valid UTF-8, fat pointer internally.
+- `str` / `&str` — interchangeable. Immutable, valid UTF-8, `{ptr, len}` (two slots, [D-030](docs/decisions/fat-str.md)); `bytes_len()` is O(1); no NUL-terminator guarantee (embedded NUL is text; use `CString` for C). `&str!` is a pointer to a `str` variable. Multi-slot values occupy contiguous register blocks (`Chunk.reserved_blocks`, QZI 19); see [internals/fat-str.md](docs/internals/fat-str.md).
 - `String` — owned heap string (`ptr+len+cap`). Local variables auto-clean via `String.free`.
 - `Rune = u32` — Unicode codepoint.
 - Quoted strings decode `\0`, `\a`, `\b`, `\e`, `\f`, `\n`, `\r`, `\t`, `\v`, punctuation escapes, `\xNN` ASCII escapes, one-to-three-digit octal escapes, C-style `\uNNNN`/`\UNNNNNNNN` and Rust-style `\u{H...}` Unicode scalar escapes, and escaped-newline continuations. Invalid escapes are lexer errors. Raw backtick strings decode nothing, may span lines, and must be terminated.

@@ -4,7 +4,10 @@ Audience: compiler developers.
 
 Status: stage 1 landed for concrete plain structs (fixed-array fields,
 2026-11-27); stage 2 landed (variadics with element stride; inline enum payloads;
-multi-slot fn-value calls and raw-pointer moves); stages 3-7 open. Decision: [D-030](../decisions/fat-str.md)
+multi-slot fn-value calls and raw-pointer moves); stages 3-6 landed
+2026-11-28 (`str` is `{ptr, len}`; QZI 19, QZC 43; transitional NUL
+invariant below); stage 7 (zero-copy slicing, removing NUL-dependent
+consumers) open. Decision: [D-030](../decisions/fat-str.md)
 (`str` is `{ptr, len}`, no terminating NUL).
 
 ## Measured starting point (2026-11-27)
@@ -99,3 +102,22 @@ Stage 3 steps (each green in both modes before the flip, `str_slots()`):
    (`{ptr, strlen}`); std `process_spawn` passes a `char**` it builds.
 5. Flip `runtime_layout` (`Str` -> `Slice`), fix remaining tests, QZI/QZC
    version bump, full verification (release compiler, Wine, NetBSD).
+
+## References to multi-slot values (landed with the flip)
+
+A `str` occupies a register block (slot `k` at frame offset `-8k` from slot
+0) when it is a local, and ascending words (`+8k`) when it is a struct field,
+a collection element or raw memory. A safe reference to it (`&str!`, and
+generally `&T`/`&T!` with a multi-slot `T`) therefore uses the fixed-array
+convention of `fixed_array_reference_layout`: an aligned address is a
+descending register block, a set low bit marks ascending heap words.
+Producers: `mem_lea_block` of a local (untagged), `&holder.field!` and a
+field method receiver's place (tagged), contiguous element references
+(tagged). Consumers: `load_reference_value`, `emit_autoderef_load` and the
+`LvalueAddr::ReferenceBlock` store of `*r = v`. A shared `&str` is the view
+itself, never an address (the `@contiguous_element_borrow` lowering returns
+the element's words for `Array[str]`).
+
+Remaining NUL-dependent consumers for stage 7 (zero-copy slices) are listed
+in the stage 3 plan above; `str.len()` already counts to the stored length
+(intrinsic 34 with two arguments).

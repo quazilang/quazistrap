@@ -303,6 +303,7 @@ fn compact_regs(chunk: &mut Chunk) {
         .copied()
         .max()
         .map_or(0, |register| register.saturating_add(1));
+    chunk.include_reserved_blocks();
 }
 
 pub fn linear_scan_alloc(chunk: &mut Chunk) {
@@ -381,6 +382,7 @@ pub fn linear_scan_alloc(chunk: &mut Chunk) {
     }
 
     chunk.reg_count = max_slot + 1;
+    chunk.include_reserved_blocks();
 }
 
 /// Gives the most used registers the lowest free slot numbers. A native

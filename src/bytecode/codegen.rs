@@ -3390,6 +3390,12 @@ enum LvalueAddr {
         signed: bool,
         float32: bool,
     },
+    /// `*r` of a safe reference to a multi-slot value (`&str!`): slots
+    /// follow the reference's stride tag (`fixed_array_reference_layout`).
+    ReferenceBlock {
+        reference: u8,
+        slots: usize,
+    },
     ForeignGlobal {
         ptr: u8,
         width: MemWidth,
@@ -3942,6 +3948,17 @@ impl<'a> FnCompiler<'a> {
         }
         // Analysis marks physical VM-slot loads. Shared &str views need no
         // load, while exclusive &str! references address the view's slot.
+        // The span's type is the loaded value's: a multi-slot value (a fat
+        // `str` behind `&str!`) loads all its words, following the
+        // reference's stride tag (`fixed_array_reference_layout`).
+        let slots = self
+            .type_of_span((span.start, span.end))
+            .map(|ty| self.resolve_type(&ty))
+            .and_then(|ty| crate::runtime_layout::runtime_value_layout(&ty).slot_count())
+            .unwrap_or(1);
+        if slots > 1 {
+            return self.emit_reference_block_load(ptr_reg, slots);
+        }
         let dst = self.alloc_reg();
         self.chunk.emit(mem_load(ptr_reg, dst, 0));
         dst
@@ -4227,8 +4244,7 @@ impl<'a> FnCompiler<'a> {
             .and_then(|ty| self.owned_string_data_offset(ty))
         {
             let value = self.aggregate_handle(value, self.type_of_expr(expr));
-            let data = self.alloc_reg();
-            self.chunk.emit(field_load(data, value, offset));
+            let data = self.emit_inline_load(value, offset, self.str_slots());
             data
         } else {
             value
@@ -4466,6 +4482,56 @@ impl<'a> FnCompiler<'a> {
             }
         }
         0
+    }
+
+    /// Field byte offsets of struct `name` instantiated with `type_args`. A
+    /// generic struct's fields take their substituted slot counts (a `str`
+    /// field is two words); concrete structs use the declaration's table.
+    fn struct_offsets_for(&self, name: &str, type_args: &[Type]) -> Vec<(String, usize)> {
+        if let Some(offsets) = self.instance_field_offsets(name, type_args) {
+            return offsets.0;
+        }
+        self.struct_field_offsets.get(name).cloned().unwrap_or_default()
+    }
+
+    /// Byte size of struct `name` instantiated with `type_args`.
+    fn struct_size_for(&self, name: &str, type_args: &[Type]) -> Option<usize> {
+        if let Some((_, size)) = self.instance_field_offsets(name, type_args) {
+            return Some(size);
+        }
+        self.struct_sizes.get(name).copied()
+    }
+
+    fn instance_field_offsets(&self, name: &str, type_args: &[Type]) -> Option<(Vec<(String, usize)>, usize)> {
+        if type_args.is_empty() || self.repr_c_structs.contains(name) {
+            return None;
+        }
+        let params = self.struct_generic_params.get(name)?;
+        if params.len() != type_args.len()
+            || type_args.iter().any(|argument| self.mentions_unresolved_param(&argument.node))
+        {
+            return None;
+        }
+        let substitution: HashMap<String, TypeKind> = params
+            .iter()
+            .cloned()
+            .zip(type_args.iter().map(|argument| argument.node.clone()))
+            .collect();
+        let mut offset = 0usize;
+        let mut offsets = Vec::new();
+        for (field, field_ty) in self.struct_defs.get(name)? {
+            let resolved = self.resolve_type(&crate::semantic::typecheck::substitute_type_kind(
+                field_ty,
+                &substitution,
+            ));
+            offsets.push((field.clone(), offset));
+            offset += crate::runtime_layout::runtime_value_layout(&resolved)
+                .slot_count()
+                .unwrap_or(1)
+                .max(1)
+                * 8;
+        }
+        Some((offsets, offset))
     }
 
     fn ffi_field_access_by_name(
@@ -4711,11 +4777,12 @@ impl<'a> FnCompiler<'a> {
     fn field_offset(&mut self, object: &Expr, field_name: &str) -> u16 {
         let key = (object.span.start, object.span.end);
         if let Some(TypeKind::Named {
-            name: struct_name, ..
+            name: struct_name,
+            type_args,
         }) = self.aggregate_type_of_span(key)
-            && let Some(offsets) = self.struct_field_offsets.get(&struct_name)
         {
-            for (fname, offset) in offsets {
+            let offsets = self.struct_offsets_for(&struct_name, &type_args);
+            for (fname, offset) in &offsets {
                 if fname == field_name {
                     return u16::try_from(*offset).unwrap_or_else(|_| {
                         self.codegen_error.get_or_insert_with(|| {
@@ -4753,6 +4820,13 @@ impl<'a> FnCompiler<'a> {
                 expr: ptr_expr,
             } => {
                 let ptr = self.compile_value(ptr_expr);
+                let reference_slots = self.reference_pointee_slots(self.type_of_expr(ptr_expr).as_ref());
+                if reference_slots > 1 {
+                    return LvalueAddr::ReferenceBlock {
+                        reference: ptr,
+                        slots: reference_slots,
+                    };
+                }
                 let slots = self.raw_pointee_slots(self.type_of_expr(ptr_expr).as_ref());
                 if slots > 1 {
                     return LvalueAddr::FieldBlock {
@@ -4938,6 +5012,9 @@ impl<'a> FnCompiler<'a> {
     fn load_lvalue(&mut self, addr: &LvalueAddr) -> u8 {
         match addr {
             LvalueAddr::Ident { name, .. } => self.reg_of(name),
+            LvalueAddr::ReferenceBlock { reference, slots } => {
+                self.emit_reference_block_load(*reference, *slots)
+            }
             LvalueAddr::FieldBlock { obj, offset, slots } => {
                 let dst = self.reserve_reg_block(*slots);
                 for slot in 0..*slots {
@@ -5168,6 +5245,15 @@ impl<'a> FnCompiler<'a> {
     /// Store `src` into an lvalue address.
     fn store_lvalue(&mut self, addr: &LvalueAddr, src: u8) {
         match addr {
+            LvalueAddr::ReferenceBlock { reference, slots } => {
+                let (address, stride) = self.fixed_array_reference_layout(*reference);
+                for slot in 0..*slots {
+                    self.chunk.emit(mem_store(address, src + slot as u8, 0));
+                    if slot + 1 < *slots {
+                        self.chunk.emit(rrr(Opcode::Add, address, address, stride));
+                    }
+                }
+            }
             LvalueAddr::FieldBlock { obj, offset, slots } => {
                 for slot in 0..*slots {
                     self.chunk
@@ -5296,8 +5382,9 @@ impl<'a> FnCompiler<'a> {
                 .checked_add(slots)
                 .is_none_or(|end| end > usize::from(self.next_reg))
         {
+            let function = self.chunk.name.clone();
             self.codegen_error.get_or_insert_with(|| {
-                "value copy exceeds its allocated QZI register block".to_string()
+                format!("value copy exceeds its allocated QZI register block (in `{function}`)")
             });
             return;
         }
@@ -5319,8 +5406,9 @@ impl<'a> FnCompiler<'a> {
             .checked_add(slots)
             .is_none_or(|end| end > usize::from(self.next_reg))
         {
+            let function = self.chunk.name.clone();
             self.codegen_error.get_or_insert_with(|| {
-                "value snapshot exceeds its allocated QZI register block".to_string()
+                format!("value snapshot exceeds its allocated QZI register block (in `{function}`)")
             });
             return source;
         }
@@ -5620,14 +5708,21 @@ impl<'a> FnCompiler<'a> {
             {
                 let handle = self.compile_aggregate_object(base);
                 let offset = self.field_offset(base, name);
-                let value = self.alloc_reg();
-                self.chunk.emit(field_load(value, handle, offset));
-                let address = if offset == 0 {
+                // A multi-slot field (a fat `str`) loads every word; its
+                // place is a tagged ascending reference
+                // (`fixed_array_reference_layout`).
+                let slots = self.value_slot_count(object).max(1);
+                let value = self.emit_inline_load(handle, offset, slots);
+                let address = if offset == 0 && slots == 1 {
                     handle
                 } else {
                     let offset = self.emit_u64_constant(offset as u64);
                     let address = self.alloc_reg();
                     self.chunk.emit(rrr(Opcode::Add, address, handle, offset));
+                    if slots > 1 {
+                        let tag = self.emit_u64_constant(1);
+                        self.chunk.emit(rrr(Opcode::Or, address, address, tag));
+                    }
                     address
                 };
                 return (value, Some(address));
@@ -5641,8 +5736,38 @@ impl<'a> FnCompiler<'a> {
         self.prepare_method_receiver_at(value, self.type_of_expr(object), target, place)
     }
 
-    /// Fixed-array references address slot zero. An aligned pointer has
-    /// descending stack slots. A set low bit marks ascending heap slots.
+    /// Slot count of the value a safe reference type (`&T`, `&T!`) points
+    /// at when it must be loaded or stored through the reference: 1 for
+    /// one-slot values and for shared `&str`, which is the view itself.
+    fn reference_pointee_slots(&self, reference_ty: Option<&TypeKind>) -> usize {
+        let inner = match reference_ty.map(|ty| self.resolve_type(ty)) {
+            Some(TypeKind::MutRef { inner }) => inner,
+            Some(TypeKind::Ref { inner }) if !is_string_view_type(&self.resolve_type(&inner.node)) => inner,
+            _ => return 1,
+        };
+        crate::runtime_layout::runtime_value_layout(&self.resolve_type(&inner.node))
+            .slot_count()
+            .unwrap_or(1)
+            .max(1)
+    }
+
+    /// Load the `slots` words of the multi-slot value `reference` addresses.
+    fn emit_reference_block_load(&mut self, reference: u8, slots: usize) -> u8 {
+        let (address, stride) = self.fixed_array_reference_layout(reference);
+        let value = self.reserve_reg_block(slots);
+        for index in 0..slots {
+            self.chunk.emit(mem_load(address, value + index as u8, 0));
+            if index + 1 < slots {
+                self.chunk.emit(rrr(Opcode::Add, address, address, stride));
+            }
+        }
+        value
+    }
+
+    /// References to multi-slot values (fixed arrays, fat `str`) address
+    /// slot zero. An aligned pointer has descending stack slots (a register
+    /// block). A set low bit marks ascending heap slots (struct fields,
+    /// collection elements).
     fn fixed_array_reference_layout(&mut self, reference: u8) -> (u8, u8) {
         let one = self.emit_u64_constant(1);
         let tag = self.alloc_reg();
@@ -5703,17 +5828,10 @@ impl<'a> FnCompiler<'a> {
             .slot_count()
             .unwrap_or(1);
         let slots = self.qzi_u8(slots, "referenced receiver slot count") as usize;
-        let value = self.reserve_reg_block(slots);
-        if slots > 1 && matches!(referred, TypeKind::Array { .. }) {
-            let (address, stride) = self.fixed_array_reference_layout(reference);
-            for index in 0..slots {
-                self.chunk.emit(mem_load(address, value + index as u8, 0));
-                if index + 1 < slots {
-                    self.chunk.emit(rrr(Opcode::Add, address, address, stride));
-                }
-            }
-            return value;
+        if slots > 1 {
+            return self.emit_reference_block_load(reference, slots);
         }
+        let value = self.reserve_reg_block(slots);
         for index in 0..slots {
             self.chunk.emit(mem_load(
                 reference,
@@ -6028,10 +6146,9 @@ impl<'a> FnCompiler<'a> {
             })
             .collect();
         let offsets = self
-            .struct_field_offsets
-            .get(&name)?
-            .iter()
-            .filter_map(|(field, offset)| Some((field.clone(), u16::try_from(*offset).ok()?)))
+            .struct_offsets_for(&name, &type_args)
+            .into_iter()
+            .filter_map(|(field, offset)| Some((field, u16::try_from(offset).ok()?)))
             .collect();
         Some((types, offsets))
     }
@@ -6454,10 +6571,11 @@ impl<'a> FnCompiler<'a> {
             visiting.remove(name);
             return None;
         };
-        let Some(offsets) = self.struct_field_offsets.get(name) else {
+        let offsets = self.struct_offsets_for(name, type_args);
+        if offsets.is_empty() && !fields.is_empty() {
             visiting.remove(name);
             return None;
-        };
+        }
 
         let mut drops = Vec::new();
         for (field_name, field_ty) in fields.iter().rev() {
@@ -7120,7 +7238,19 @@ impl<'a> FnCompiler<'a> {
             [address, pointer, index_reg, length],
             element_slots,
         ));
-        if element_slots > 1 && matches!(element_ty, TypeKind::Array { .. }) {
+        if is_string_view_type(&element_ty) {
+            // A shared `&str` is the view itself (D-030): return the
+            // element's words, not their address.
+            let slots = element_slots as usize;
+            let view = self.emit_inline_load(address, 0, slots);
+            self.emit_block_copy(self.result_base_reg(), view, slots);
+            let mut ret = rrr(Opcode::Ret, 0, 0, 0);
+            ret.flags = element_slots;
+            self.chunk.emit(ret);
+            return;
+        }
+        if element_slots > 1 {
+            // Multi-slot elements lie in ascending heap words.
             let tag = self.emit_u64_constant(1);
             self.chunk.emit(rrr(Opcode::Or, address, address, tag));
         }
@@ -7578,8 +7708,7 @@ impl<'a> FnCompiler<'a> {
         self.chunk.emit(rrr(Opcode::Mov, temp.slot, owner, 0));
         temp.produced = true;
         temp.value_reg = Some(owner);
-        let data = self.alloc_reg();
-        self.chunk.emit(field_load(data, owner, offset));
+        let data = self.emit_inline_load(owner, offset, self.str_slots());
         data
     }
 
@@ -7935,7 +8064,8 @@ impl<'a> FnCompiler<'a> {
         self.drop_local(local_name)?;
         let key = (object.span.start, object.span.end);
         let Some(TypeKind::Named {
-            name: struct_name, ..
+            name: struct_name,
+            type_args,
         }) = self.aggregate_type_of_span(key)
         else {
             self.codegen_error.get_or_insert_with(|| {
@@ -7944,9 +8074,9 @@ impl<'a> FnCompiler<'a> {
             return None;
         };
         let Some(offset) = self
-            .struct_field_offsets
-            .get(&struct_name)
-            .and_then(|offsets| offsets.iter().find(|(field, _)| field == name))
+            .struct_offsets_for(&struct_name, &type_args)
+            .iter()
+            .find(|(field, _)| field == name)
             .and_then(|(_, offset)| u16::try_from(*offset).ok())
         else {
             self.codegen_error.get_or_insert_with(|| {
@@ -9907,8 +10037,7 @@ impl<'a> FnCompiler<'a> {
             .as_ref()
             .and_then(|ty| self.owned_string_data_offset(ty))
         {
-            let data = self.alloc_reg();
-            self.chunk.emit(field_load(data, reg, offset));
+            let data = self.emit_inline_load(reg, offset, self.str_slots());
             return data;
         }
         if let Some(text) = self.display_through_to_string(reg, source_reg, &source_ty_kept, &value_ty) {
@@ -10038,8 +10167,7 @@ impl<'a> FnCompiler<'a> {
         {
             owners.push((owner, action));
         }
-        let data = self.alloc_reg();
-        self.chunk.emit(field_load(data, owner, offset));
+        let data = self.emit_inline_load(owner, offset, self.str_slots());
         Some(data)
     }
 
@@ -10324,25 +10452,44 @@ impl<'a> FnCompiler<'a> {
             .cloned()
             .zip(type_args.iter().map(|argument| argument.node.clone()))
             .collect();
+        // A generic struct's layout follows its instantiation, and a field may
+        // span several words (a fat `str`, D-030; an inline fixed array).
+        let offsets = self.struct_offsets_for(&name, &type_args);
         let size = self
-            .struct_sizes
-            .get(name.as_str())
-            .copied()
+            .struct_size_for(&name, &type_args)
             .unwrap_or(fields.len() * 8);
         let size = u16::try_from(size).unwrap_or(0);
+        let repr_c = self.repr_c_structs.contains(&name);
         let copy = self.alloc_reg();
         self.chunk.emit(ri16(Opcode::New, copy, size));
         for (field, field_ty) in fields {
-            let offset = self.field_offset_by_name(&name, &field);
-            let value = self.alloc_reg();
-            self.chunk.emit(field_load(value, src, offset));
+            let offset = offsets
+                .iter()
+                .find(|(candidate, _)| *candidate == field)
+                .and_then(|(_, offset)| u16::try_from(*offset).ok())
+                .unwrap_or_else(|| self.field_offset_by_name(&name, &field));
             let field_ty = crate::semantic::typecheck::substitute_type_kind(&field_ty, &substitution);
-            let value = if self.is_copy_struct(&field_ty) {
-                self.emit_struct_copy(value, &field_ty)
+            if self.is_copy_struct(&field_ty) {
+                let value = self.alloc_reg();
+                self.chunk.emit(field_load(value, src, offset));
+                let value = self.emit_struct_copy(value, &field_ty);
+                self.chunk.emit(field_store(value, copy, offset));
+                continue;
+            }
+            let slots = if repr_c {
+                1
             } else {
-                value
+                crate::runtime_layout::runtime_value_layout(&self.resolve_type(&field_ty))
+                    .slot_count()
+                    .unwrap_or(1)
+                    .max(1)
             };
-            self.chunk.emit(field_store(value, copy, offset));
+            for slot in 0..slots {
+                let word = offset + 8 * slot as u16;
+                let value = self.alloc_reg();
+                self.chunk.emit(field_load(value, src, word));
+                self.chunk.emit(field_store(value, copy, word));
+            }
         }
         copy
     }
@@ -10464,22 +10611,28 @@ impl<'a> FnCompiler<'a> {
                 match op {
                     UnaryOpKind::Ref | UnaryOpKind::RefMut
                         if matches!(&inner.node, ExprKind::Field { .. })
-                            && !self
-                                .type_of_expr(inner)
-                                .as_ref()
-                                .is_some_and(is_string_view_type) =>
+                            && (matches!(op, UnaryOpKind::RefMut)
+                                || !self
+                                    .type_of_expr(inner)
+                                    .as_ref()
+                                    .is_some_and(is_string_view_type)) =>
                     {
                         // `&place.field`: the address of the field's slot in
                         // its struct's storage.
                         let ExprKind::Field { object, name } = &inner.node else {
                             unreachable!("matched a field place");
                         };
+                        let slots = self.value_slot_count(inner);
+                        let repr_c = matches!(
+                            self.aggregate_type_of_span((object.span.start, object.span.end)),
+                            Some(TypeKind::Named { name: struct_name, .. }) if self.repr_c_structs.contains(&struct_name)
+                        );
                         if self.bit_field_layout(object, name).is_some()
                             || self.ffi_field_access(object, name).0 != MemWidth::Qword
-                            || self.value_slot_count(inner) != 1
+                            || (slots != 1 && repr_c)
                         {
                             self.codegen_error.get_or_insert_with(|| {
-                                format!("cannot take the address of field `{name}`: only one-slot fields of ordinary structs are addressable")
+                                format!("cannot take the address of field `{name}`: only whole-word fields of ordinary structs are addressable")
                             });
                             return 0;
                         }
@@ -10489,15 +10642,24 @@ impl<'a> FnCompiler<'a> {
                         self.chunk.emit(ri16(Opcode::MovI, distance, offset));
                         let address = self.alloc_reg();
                         self.chunk.emit(rrr(Opcode::Add, address, object_reg, distance));
+                        if slots > 1 {
+                            // A multi-slot field (a fat `str`, an inline fixed
+                            // array) lies in ascending words: tag the reference
+                            // (`fixed_array_reference_layout`).
+                            let tag = self.emit_u64_constant(1);
+                            self.chunk.emit(rrr(Opcode::Or, address, address, tag));
+                        }
                         address
                     }
                     UnaryOpKind::Ref | UnaryOpKind::RefMut => {
                         let src = self.compile_expr(inner);
+                        // A shared `&str` is the view itself (D-030 `{ptr, len}`).
+                        let inner_ty = self.type_of_expr(inner).or_else(|| match &inner.node {
+                            ExprKind::Ident(name) => self.local_types.get(name).cloned(),
+                            _ => None,
+                        });
                         if matches!(op, UnaryOpKind::Ref)
-                            && self
-                                .type_of_expr(inner)
-                                .as_ref()
-                                .is_some_and(is_string_view_type)
+                            && inner_ty.as_ref().is_some_and(is_string_view_type)
                         {
                             return src;
                         }
@@ -10509,7 +10671,10 @@ impl<'a> FnCompiler<'a> {
                     }
                     UnaryOpKind::Deref => {
                         let ptr = self.compile_expr(inner);
-                        let pointer_ty = self.type_of_expr(inner);
+                        let pointer_ty = self.type_of_expr(inner).or_else(|| match &inner.node {
+                            ExprKind::Ident(name) => self.local_types.get(name).cloned(),
+                            _ => None,
+                        });
                         if matches!(
                             pointer_ty,
                             Some(TypeKind::Ref { .. } | TypeKind::MutRef { .. })
@@ -10653,6 +10818,14 @@ impl<'a> FnCompiler<'a> {
                         let mut instr = ri16(Opcode::Intrinsic, dst, 14);
                         instr.flags = 2; // 2 arguments
                         self.chunk.emit(instr);
+                        if self.str_slots() > 1 {
+                            // A fat `str` result: the fresh NUL-terminated
+                            // buffer and its length.
+                            let block = self.reserve_reg_block(2);
+                            self.chunk.emit(rrr(Opcode::Mov, block, dst, 0));
+                            self.chunk.emit(rrr(Opcode::StrLen, block + 1, dst, 0));
+                            return block;
+                        }
                     }
                     BinOpKind::Add => {
                         self.chunk.emit(arith(Opcode::Add, dst, r1, r2));
@@ -10831,10 +11004,14 @@ impl<'a> FnCompiler<'a> {
                 } else {
                     fields.iter().map(|(fn_, _)| fn_.clone()).collect()
                 };
+                // A generic struct's layout follows its instantiation.
+                let instance_args = match self.type_of_expr(expr).map(|ty| self.resolve_type(&ty)) {
+                    Some(TypeKind::Named { type_args, .. }) => type_args,
+                    _ => Vec::new(),
+                };
+                let instance_offsets = self.struct_offsets_for(name, &instance_args);
                 let struct_size = self
-                    .struct_sizes
-                    .get(name)
-                    .copied()
+                    .struct_size_for(name, &instance_args)
                     .unwrap_or_else(|| field_order.len() * 8);
                 let struct_size = u16::try_from(struct_size).unwrap_or_else(|_| {
                     self.codegen_error.get_or_insert_with(|| {
@@ -10866,8 +11043,12 @@ impl<'a> FnCompiler<'a> {
                 // Compile and store each field in declaration order using computed offsets
                 for (field_name, val, slots) in initialized {
                     self.transfer_expression_temporary(val);
+                    let instance_offset = instance_offsets
+                        .iter()
+                        .find(|(field, _)| *field == field_name)
+                        .and_then(|(_, offset)| u16::try_from(*offset).ok());
                     if slots > 1 && !self.repr_c_structs.contains(name) {
-                        let off = self.field_offset_by_name(name, &field_name);
+                        let off = instance_offset.unwrap_or_else(|| self.field_offset_by_name(name, &field_name));
                         for slot in 0..slots {
                             self.chunk.emit(field_store(val + slot as u8, dst, off + 8 * slot as u16));
                         }
@@ -10877,7 +11058,8 @@ impl<'a> FnCompiler<'a> {
                         if let Some(layout) = self.bit_field_layout_by_name(name, &field_name) {
                             self.emit_bit_field_store(dst, val, layout);
                         } else {
-                            let off = self.field_offset_by_name(name, &field_name);
+                            let off = instance_offset
+                                .unwrap_or_else(|| self.field_offset_by_name(name, &field_name));
                             let (width, _, float32) =
                                 self.ffi_field_access_by_name(name, &field_name);
                             self.chunk
@@ -11766,18 +11948,37 @@ impl<'a> FnCompiler<'a> {
                     // Load concrete data ptr from fat_ptr[0].
                     let data_ptr = self.alloc_reg();
                     self.chunk.emit(rrr(Opcode::FieldLoad, data_ptr, obj, 0));
-                    let dst = self.alloc_reg();
+                    let mut dst = self.alloc_reg();
                     let receiver = self.dynamic_receiver(obj, data_ptr, &trait_name, method);
                     let consumes_value = receiver == data_ptr;
-                    let mut all_args = vec![receiver];
+                    let mut all_args = vec![(receiver, 1usize)];
                     for a in args {
                         self.mark_consumed_expr(a);
-                        all_args.push(self.compile_value(a));
+                        let slots = self.known_value_slot_count(a).unwrap_or(1).max(1);
+                        all_args.push((self.compile_value(a), slots));
                     }
-                    for &r in &all_args {
-                        self.chunk.emit(rrr(Opcode::CallArg, r, 0, 0));
+                    // A multi-slot result (a fat `str`) comes back through the
+                    // hidden result pointer, passed first like a direct call.
+                    let result_slots = self.known_value_slot_count(expr).unwrap_or(1);
+                    let result_block = (result_slots > 1).then(|| {
+                        let base = self.reserve_reg_block(result_slots);
+                        let pointer = self.alloc_reg();
+                        self.chunk
+                            .emit(mem_lea_block(base, pointer, 0, result_slots as u8));
+                        self.chunk.emit(rrr(Opcode::CallArg, pointer, 0, 0));
+                        base
+                    });
+                    for &(r, slots) in &all_args {
+                        for slot in 0..slots {
+                            self.chunk.emit(rrr(Opcode::CallArg, r + slot as u8, 0, 0));
+                        }
                     }
-                    self.chunk.emit(rrr(Opcode::CallReg, dst, fn_ptr, 0));
+                    let mut call = rrr(Opcode::CallReg, dst, fn_ptr, 0);
+                    if let Some(base) = result_block {
+                        call.flags = result_slots as u8;
+                        dst = base;
+                    }
+                    self.chunk.emit(call);
                     if consumes_value {
                         // A by-value receiver took the concrete value: the
                         // trait object must not destroy it again.
@@ -11797,11 +11998,12 @@ impl<'a> FnCompiler<'a> {
                 if let Some(pm) = resolve_primitive_method(method, args, resolved_receiver.as_ref())
                 {
                     let obj = self.load_reference_value(obj, self.type_of_expr(object));
-                    let slots = if matches!(resolved_receiver, Some(TypeKind::Slice { .. })) {
-                        2
-                    } else {
-                        1
-                    };
+                    // Slices and fat `str` views (D-030) are two slots.
+                    let slots = resolved_receiver
+                        .as_ref()
+                        .and_then(|ty| crate::runtime_layout::runtime_value_layout(ty).slot_count())
+                        .unwrap_or(1)
+                        .max(1);
                     let obj = self.snapshot_slots(obj, slots);
                     match pm {
                         PrimitiveMethod::Len => {
@@ -11818,10 +12020,14 @@ impl<'a> FnCompiler<'a> {
                                 return dst;
                             }
                             // str / &str: count UTF-8 scalar values, not bytes.
-                            let dst = self.alloc_reg();
-                            self.chunk.emit(rrr(Opcode::Mov, dst, obj, 0));
+                            // A fat `str` passes its length too (D-030).
+                            let slots = self.str_slots();
+                            let dst = self.reserve_reg_block(slots);
+                            for slot in 0..slots {
+                                self.chunk.emit(rrr(Opcode::Mov, dst + slot as u8, obj + slot as u8, 0));
+                            }
                             let mut instruction = ri16(Opcode::Intrinsic, dst, 34);
-                            instruction.flags = 1;
+                            instruction.flags = slots as u8;
                             self.chunk.emit(instruction);
                             return dst;
                         }
@@ -12220,9 +12426,10 @@ impl<'a> FnCompiler<'a> {
                     self.mark_consumed_value(scrutinee, evaluated);
                 }
                 let scr = if self.match_scrutinee_needs_load(scrutinee) {
-                    let loaded = self.alloc_reg();
-                    self.chunk.emit(mem_load(evaluated, loaded, 0));
-                    loaded
+                    // The referenced value, all its slots (`&str!` points at
+                    // a two-word str).
+                    let scrutinee_ty = self.type_of_expr(scrutinee);
+                    self.load_reference_value(evaluated, scrutinee_ty)
                 } else {
                     evaluated
                 };

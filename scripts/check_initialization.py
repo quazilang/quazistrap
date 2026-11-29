@@ -79,7 +79,8 @@ VALID = {
     "float_constant": ("fn float_constant()i32 {ret match -0.0{0.0=>10,};}", "float_constant()==10"),
     "float_nan": ("fn divide(a:f64,b:f64)f64 {ret a/b;}fn float_nan(value:f64)i32 {ret match value{0.0=>1,_=>2,};}", "float_nan(divide(0.0,0.0))==2"),
     "void_match": ("fn ignore()void {}fn void_match(value:i32)i32 {match value{1=>ignore(),};ret 7;}", "void_match(1)==7 && void_match(2)==7"),
-    "nul_prefix": (r'fn nul_prefix()i32 {var value:i32;match "a\0b" {"a"=>value=7,_=>0,};ret value;}', "nul_prefix()==7"),
+    # D-030: `str` carries its length, so an embedded NUL is part of the text.
+    "embedded_nul": (r'fn embedded_nul()i32 {var value:i32;match "a\0b" {"a"=>value=1,"a\0b"=>value=7,_=>value=0,};ret value;}', "embedded_nul()==7"),
     "named_call": ("fn select(first:i32,second:i32)i32{ret second;}fn named_call()i32{var value:i32;ret select(second=value+1,first=(value=7));}", "named_call()==8"),
     "named_method": ("struct Reader{} impl Reader{fn select(self:&Reader,first:i32,second:i32)i32{ret second;}}fn named_method()i32{var reader=Reader{};var value:i32;ret reader.select(second=value+1,first=(value=7));}", "named_method()==8"),
     "named_static": ("struct StaticReader{} impl StaticReader{fn select(first:i32,second:i32)i32{ret second;}}fn named_static()i32{var value:i32;ret StaticReader.select(second=value+1,first=(value=7));}", "named_static()==8"),

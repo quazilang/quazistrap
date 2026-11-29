@@ -46,12 +46,15 @@ contracts: all ranges must be valid, and only `memmove` permits overlap.
 
 ## Text and UTF-8
 
-`strlen(text)` returns the UTF-8 byte length of a null-terminated `str`.
+`strlen(text)` returns the UTF-8 byte length of `text` (its stored length,
+D-030; it no longer scans for a NUL byte).
 `str_byte_at(text, index)` is an `unsafe fn` without a bounds check: `index <
 text.bytes_len()` is required, and a larger index reads outside the string.
 `unsafe str_as_ptr(text)` borrows immutable storage and must not be freed or
-written through. `unsafe str_from_ptr(ptr)` creates a borrowed view only after
-the caller proves valid, null-terminated UTF-8 and lifetime.
+written through; the bytes are not guaranteed to be NUL-terminated (D-030),
+so pass a `std.ffi.CString` to C functions that need one. `unsafe
+str_from_ptr(ptr)` creates a borrowed view of a NUL-terminated C string,
+measuring it once; the caller proves valid UTF-8 and lifetime.
 
 `unsafe is_valid_utf8(ptr, len)` validates a readable byte range, rejecting
 overlong encodings, surrogates, and incomplete sequences. `unsafe

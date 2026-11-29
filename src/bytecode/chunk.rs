@@ -501,6 +501,16 @@ pub struct Chunk {
 }
 
 impl Chunk {
+    /// Grow `reg_count` over every reserved multi-slot block: a block whose
+    /// tail registers are never named still owns them, so the frame (and a
+    /// QZI consumer validating the block) must include them.
+    pub fn include_reserved_blocks(&mut self) {
+        for &(base, count) in &self.reserved_blocks {
+            let end = (u16::from(base) + u16::from(count)).min(u16::from(u8::MAX)) as u8;
+            self.reg_count = self.reg_count.max(end);
+        }
+    }
+
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -611,9 +621,21 @@ impl Chunk {
         if self.native_unmangled {
             flags |= 16;
         }
+        if !self.reserved_blocks.is_empty() {
+            flags |= 32;
+        }
         buf.push(flags);
         if let Some(export) = &self.export {
             export.encode(&mut buf);
+        }
+        if !self.reserved_blocks.is_empty() {
+            // Multi-slot value blocks: register allocation of a consumer
+            // that re-optimizes this body must keep them contiguous.
+            buf.extend_from_slice(&(self.reserved_blocks.len() as u16).to_le_bytes());
+            for &(base, count) in &self.reserved_blocks {
+                buf.push(base);
+                buf.push(count);
+            }
         }
         buf.extend_from_slice(&(self.constants.len() as u16).to_le_bytes());
         for c in &self.constants {
@@ -725,6 +747,7 @@ fn deserialize_qzi_legacy(buf: &[u8], allow_vtable_layouts: bool) -> Result<Vec<
             .map_err(|_| "invalid UTF-8 in chunk name".to_string())?;
         pos += name_len;
 
+        let mut has_blocks = false;
         let (param_count, reg_count, intrinsic, variadic, c_variadic, has_export, native_unmangled) =
             if version >= 2 {
                 // v2 writes only param_count + reg_count; the chunk flags byte
@@ -741,6 +764,7 @@ fn deserialize_qzi_legacy(buf: &[u8], allow_vtable_layouts: bool) -> Result<Vec<
                 let rc = buf[pos + 2];
                 let flags = if version >= 3 { buf[pos + 3] } else { 0 };
                 pos += header_len;
+                has_blocks = (flags & 32) != 0;
                 (
                     pc,
                     rc,
@@ -758,6 +782,30 @@ fn deserialize_qzi_legacy(buf: &[u8], allow_vtable_layouts: bool) -> Result<Vec<
             Some(ForeignSymbol::decode(buf, &mut pos)?)
         } else {
             None
+        };
+        let reserved_blocks = if has_blocks {
+            if pos + 2 > buf.len() {
+                return Err("truncated chunk register blocks".to_string());
+            }
+            let count = u16::from_le_bytes([buf[pos], buf[pos + 1]]) as usize;
+            pos += 2;
+            if pos + count * 2 > buf.len() {
+                return Err("truncated chunk register blocks".to_string());
+            }
+            let blocks = (0..count)
+                .map(|index| (buf[pos + index * 2], buf[pos + index * 2 + 1]))
+                .collect::<Vec<_>>();
+            pos += count * 2;
+            // A block holds one multi-slot value inside the body's registers.
+            if blocks
+                .iter()
+                .any(|&(base, slots)| slots < 2 || usize::from(base) + usize::from(slots) > usize::from(reg_count))
+            {
+                return Err(format!("chunk `{name}` has a register block outside its registers"));
+            }
+            blocks
+        } else {
+            Vec::new()
         };
 
         if buf.len() < pos + 2 {
@@ -920,7 +968,7 @@ fn deserialize_qzi_legacy(buf: &[u8], allow_vtable_layouts: bool) -> Result<Vec<
             code,
             constant_pool_overflowed: false,
             pending_calls: Vec::new(),
-            reserved_blocks: Vec::new(),
+            reserved_blocks,
         });
     }
 
@@ -1683,12 +1731,12 @@ pub fn serialize_qzi(chunks: &[Chunk]) -> Result<Vec<u8>, String> {
 }
 
 /// Retired format 15: one complete program per operating system in a
-/// container. A project now compiles to one QZI (format 18); such
+/// container. A project now compiles to one QZI (format 19); such
 /// files are rejected with a request to rebuild.
 const QZI_RETIRED_PER_OS_VERSION: u8 = 15;
 
-/// Retired format 17: the same layout as 18, but its trait objects were
-/// 16-byte (value, vtable) blocks without the destroy word that format 18
+/// Retired format 17: the same layout, but its trait objects were 16-byte
+/// (value, vtable) blocks without the destroy word that format 18 and later
 /// code reads. Rejected with a rebuild request.
 const QZI_TWO_WORD_DYN_VERSION: u8 = 17;
 
@@ -1696,21 +1744,26 @@ const QZI_TWO_WORD_DYN_VERSION: u8 = 17;
 /// unverified ownership envelope (schema 1). Rejected with a rebuild request.
 const QZI_UNCERTIFIED_VERSION: u8 = 16;
 
-/// QZI (format 18): ONE program or library. Every
+/// QZI (format 19): ONE program or library. Every
 /// function body appears once with the set of target operating systems it
 /// applies to: platform-independent functions apply to all of them, and the
 /// `@cfg(target_os)` alternatives of a function are separate bodies with
 /// disjoint target sets. Calls are resolved by name when a target is
 /// selected, so shared code links to that target's implementation.
 ///
-/// Layout: magic, 18, u8 target count and u8-length target names; a u32-length
+/// Layout: magic, 19, u8 target count and u8-length target names; a u32-length
 /// module in the format 14 sectioned layout holding every distinct function
 /// body (metadata, interface, call relocations, ownership certificate in
 /// schema 2, bytecode);
 /// a u32 count and one target-mask byte per function body; a u8 count of
 /// interface overrides, each a target mask and a u32-length interface; then a
 /// SHA-256 of all preceding bytes.
-pub const QZI_VERSION: u8 = 18;
+pub const QZI_VERSION: u8 = 19;
+
+/// Retired format 18: the same layout as 19, from compilers whose `str` was
+/// one machine word (before D-030's `{ptr, len}`). Rejected with a rebuild
+/// request.
+const QZI_ONE_WORD_STR_VERSION: u8 = 18;
 
 /// Decoded QZI: target names, the module of all function bodies,
 /// each body's target mask, and interface overrides.
@@ -2004,6 +2057,13 @@ fn selected_qzi_target() -> String {
 pub fn deserialize_qzi_module(bytes: &[u8]) -> Result<QziModule, String> {
     if bytes.len() > 4 && &bytes[..4] == QZI_MAGIC.as_slice() && bytes[4] == QZI_VERSION {
         return project_qzi_for_target(decode_qzi(bytes)?, &selected_qzi_target());
+    }
+    if bytes.len() > 4 && &bytes[..4] == QZI_MAGIC.as_slice() && bytes[4] == QZI_ONE_WORD_STR_VERSION
+    {
+        return Err(
+            "QZI format 18 passes `str` as one word (before D-030's {ptr, len}); rebuild it from source with this compiler"
+                .to_string(),
+        );
     }
     if bytes.len() > 4 && &bytes[..4] == QZI_MAGIC.as_slice() && bytes[4] == QZI_TWO_WORD_DYN_VERSION
     {

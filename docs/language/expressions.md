@@ -405,7 +405,8 @@ A match snapshots its scrutinee once before evaluating patterns and guards.
 Boolean literals test truthiness: true matches any nonzero integer or Boolean
 operand, false matches zero. Integer literals retain exact equality. Float
 patterns use IEEE equality: signed zeros compare equal and NaN does not match
-a numeric literal. String patterns use the runtime first-NUL view boundary.
+a numeric literal. String patterns compare length and bytes (D-030): an
+embedded NUL is part of the text.
 These rules do not establish canonical Boolean storage or change equality and
 bitwise operations. See [the migration guide](../migrations/source-initialization.md).
 

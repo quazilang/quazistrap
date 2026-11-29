@@ -30,6 +30,15 @@ Only exported Quazi functions coerce to raw C callback values. Calling any raw
 callback is unsafe. C variadic imports end with bare `...`; Quazi typed
 variadics use `...name: Type` and are not C varargs.
 
+A Quazi `str` is `{ptr, len}` ([D-030](decisions/fat-str.md)), not a C
+`char*`. At the C boundary one word crosses: an `@api` import with a `str`
+parameter passes the text's pointer, and a `str` result is measured once with
+`strlen`; an `@export` function with a `str` parameter measures the incoming
+`char*`, and a `str` result returns its pointer. Today every `str` the
+implementation creates still ends with a NUL byte, but the language does not
+promise this (zero-copy slices will not), so prefer `CString` for text that a
+C function reads as a NUL-terminated string.
+
 `std.ffi.CStr` borrows a foreign NUL-terminated pointer. `CString` owns an
 allocated NUL-terminated buffer and validates embedded NUL. Raw ownership,
 lifetime, alignment, callback validity, and mutable global synchronization stay

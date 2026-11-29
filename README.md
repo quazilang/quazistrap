@@ -275,7 +275,10 @@ An unterminated raw string is a compile error.
 ### String types
 
 - `str` is an immutable borrowed UTF-8 view. String literals have this type.
-  It does not own or free its bytes.
+  It does not own or free its bytes. A `str` is a pointer and a byte length
+  ([D-030](docs/decisions/fat-str.md)): `bytes_len()` is O(1), an embedded
+  `\0` is ordinary text, and no terminating NUL is guaranteed (use
+  `std.ffi.CString` for C).
 - `&str` currently has the same representation and accepted operations as
   `str`; it makes borrowing explicit for readers and future lifetime checking.
 - `String` owns a UTF-8 allocation and stores data, byte length, and capacity.

@@ -104,6 +104,16 @@ pub fn runtime_layout_info(ty: &TypeKind) -> LayoutInfo {
     }
 }
 
+/// `str` or a chain of shared references to it: all share the `{ptr, len}`
+/// view representation (D-030).
+fn is_shared_str_view(ty: &TypeKind) -> bool {
+    match ty {
+        TypeKind::Str => true,
+        TypeKind::Ref { inner } => is_shared_str_view(&inner.node),
+        _ => false,
+    }
+}
+
 /// Return the internal runtime layout for a fully resolved source type.
 pub fn runtime_value_layout(ty: &TypeKind) -> RuntimeValueLayout {
     match ty {
@@ -111,6 +121,10 @@ pub fn runtime_value_layout(ty: &TypeKind) -> RuntimeValueLayout {
         TypeKind::Error | TypeKind::Any => RuntimeValueLayout::Unrepresentable,
         TypeKind::FlexibleArray { .. } => RuntimeValueLayout::Unsized,
         TypeKind::Slice { .. } => RuntimeValueLayout::Slice,
+        // D-030: `str` is `{ptr, len}` like a byte slice; a shared `&str`
+        // keeps the same view representation (`&str!` stays a pointer).
+        TypeKind::Str => RuntimeValueLayout::Slice,
+        TypeKind::Ref { inner } if is_shared_str_view(&inner.node) => RuntimeValueLayout::Slice,
         TypeKind::Array { elem_ty, len } => {
             let Some(element_slots) = runtime_value_layout(&elem_ty.node).slot_count() else {
                 return RuntimeValueLayout::Unrepresentable;
@@ -137,7 +151,6 @@ pub fn runtime_value_layout(ty: &TypeKind) -> RuntimeValueLayout {
         | TypeKind::Float32
         | TypeKind::Float64
         | TypeKind::Bool
-        | TypeKind::Str
         | TypeKind::Bytes
         | TypeKind::Named { .. }
         | TypeKind::Ref { .. }

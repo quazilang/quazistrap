@@ -2,8 +2,9 @@
 
 Audience: compiler developers.
 
-`qz build -i` (project or explicit source files) writes one format-18 QZI
-(format 18 added the destroy word of trait objects; see
+`qz build -i` (project or explicit source files) writes one format-19 QZI
+(format 19 carries `str` as `{ptr, len}` and each body's multi-slot register
+blocks, D-030; format 18 added the destroy word of trait objects, see
 [dynamic vtable layouts](dynamic-vtable-layout.md))
 for Linux, Windows and NetBSD from a single compilation. There is no
 per-target frontend run, no staging artifact and no merge of compiled

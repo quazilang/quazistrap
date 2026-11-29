@@ -38,7 +38,19 @@ fn comparison()bool{var a=String.from("alpha");var b=String.from("beta");if !(a<
 fn generic_comparison()bool{var a:Text=String.from("alpha");var b=String.from("beta");ret less[Text](a,b);}
 fn formatted()bool{var owner=String.from("value");var result=fmt.format("[{}]",owner);ret result.as_str()=="[value]";}
 fn parsed()bool{var owner=String.from("42");ret parse_ref(&owner)==42;}
-fn main()i32{if !comparison(){ret 1;}if !generic_comparison(){ret 2;}if !formatted(){ret 3;}if !parsed(){ret 4;}ret 0;}
+fn view_len(p:str)usize{const n=p.as_str();ret n.bytes_len();}
+fn ref_view_len(p:&str)usize{ret p.as_str().bytes_len()+p.len();}
+fn views()bool{const p:str="abc";var owner=String.from("hello");ret p.as_str().bytes_len()==3&&view_len(p)==3&&ref_view_len(owner.as_str())==10;}
+@derive(Copy) struct CopyView{text:str,n:i64,}
+@derive(Copy) struct CopyPair[T]{value:T,n:i64,}
+struct Holder{text:str,n:i64,}
+fn copy_len(v:CopyView)usize{ret v.text.bytes_len()+v.text.len();}
+fn set_view(r:&str!,v:str)void{*r=v;}
+fn fat_copies()bool{var v=CopyView{text:"abc",n:3};var w=v;w.n=4;var p=CopyPair{value:"world",n:5};var q=p;q.n=6;ret copy_len(v)==6&&w.text.bytes_len()==3&&v.n==3&&q.value.len()==5&&q.n==6&&p.n==5;}
+fn fat_writes()bool{var s:str="ab";set_view(&s!,"xyz12");var h=Holder{text:"q",n:1};set_view(&h.text!,"hello");ret s.bytes_len()==5&&s=="xyz12"&&h.text=="hello"&&h.text.bytes_len()==5&&h.n==1;}
+fn element_views()bool{var a:Array[str]=Array.new();a.push("hello");a.push("hi");const r=a.get_ref(1);ret r.bytes_len()==2&&r=="hi"&&a.get_ref(0)=="hello";}
+fn embedded_nul()bool{const x:str="he\0llo";ret x.bytes_len()==6&&x.len()==6;}
+fn main()i32{if !comparison(){ret 1;}if !generic_comparison(){ret 2;}if !formatted(){ret 3;}if !parsed(){ret 4;}if !views(){ret 5;}if !fat_copies(){ret 6;}if !fat_writes(){ret 7;}if !embedded_nul(){ret 8;}if !element_views(){ret 9;}ret 0;}
 '''
 
 

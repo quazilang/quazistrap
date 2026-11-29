@@ -80,12 +80,12 @@ impl Analyzer {
         };
         self.fn_value_layouts.insert(key, record);
 
-        // Multi-slot register-block parameters and results are now supported
-        // by the internal ABI. Variadic elements remain gated because the
-        // call-site expansion still assumes one slot per vararg.
+        // Multi-slot parameters, results and variadic elements (packed with
+        // their slot stride) use the register-block ABI; only values without
+        // a fixed slot count cannot be passed.
         if let Some(element) = variadic_element {
             let physical_ty = self.resolve_type_aliases(element);
-            if !crate::runtime_layout::runtime_value_layout(&physical_ty).fits_single_slot() {
+            if crate::runtime_layout::runtime_value_layout(&physical_ty).slot_count().is_none() {
                 self.push_error(
                     span,
                     "S14",
@@ -604,8 +604,9 @@ impl Analyzer {
                     if !self.repr_c_structs.contains(name) && !generic_params.is_empty() {
                         let resolved = self.resolve_type_aliases(&field_ty.node);
                         if !matches!(resolved, TypeKind::Error)
-                            && !crate::runtime_layout::runtime_value_layout(&resolved)
-                                .fits_single_slot()
+                            && crate::runtime_layout::runtime_value_layout(&resolved)
+                                .slot_count()
+                                .is_none()
                         {
                             self.push_error(
                                 field_ty.span,
@@ -6059,10 +6060,11 @@ impl Analyzer {
                                     let resolved_expected =
                                         self.resolve_type_aliases(&concrete_expected);
                                     if !matches!(resolved_expected, TypeKind::Error)
-                                        && !crate::runtime_layout::runtime_value_layout(
+                                        && crate::runtime_layout::runtime_value_layout(
                                             &resolved_expected,
                                         )
-                                        .fits_single_slot()
+                                        .slot_count()
+                                        .is_none()
                                     {
                                         self.push_error(
                                             fval.span,

@@ -14,7 +14,7 @@ use crate::parser::ast::{Attribute, ItemKind, Program, TypeKind};
 const QZC_MAGIC: &[u8; 4] = b"\0QZC";
 // Rebuild units whose generic-type vtables were named without their type
 // arguments (one table per instantiation since QZC 42).
-const QZC_VERSION: u8 = 42;
+const QZC_VERSION: u8 = 43;
 
 #[derive(Debug, Clone)]
 pub struct QzcHit {

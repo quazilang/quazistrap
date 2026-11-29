@@ -9938,7 +9938,7 @@ fn main() void {
     }
 
     #[test]
-    fn multi_slot_generic_specializations_are_accepted_except_variadic() {
+    fn multi_slot_generic_specializations_are_accepted() {
         let direct = analyze(
             r#"
 fn identity[T](value: T) T { ret value; }
@@ -9965,20 +9965,8 @@ fn main() void {
 }
 "#,
         );
-        assert!(
-            variadic
-                .errors
-                .iter()
-                .filter(|error| {
-                    error.code == "S14"
-                        && error.message.contains("collect")
-                        && error.message.contains("one-slot internal ABI")
-                })
-                .count()
-                >= 1,
-            "multi-slot variadic elements must still be rejected: {:?}",
-            variadic.errors
-        );
+        // Variadic elements are packed with their slot stride (D-030).
+        assert!(variadic.errors.is_empty(), "{:?}", variadic.errors);
     }
 
     #[test]
@@ -10010,13 +9998,9 @@ fn main() void { var w = Wrap { value: [1, 2] }; ret; }
             Some(&vec![("head".to_string(), 0), ("data".to_string(), 8), ("tail".to_string(), 32)])
         );
         assert_eq!(report.struct_sizes.get("Inline"), Some(&40));
-        assert!(
-            report.errors.iter().any(|error| {
-                error.code == "S14" && error.message.contains("one-slot aggregate representation")
-            }),
-            "{:?}",
-            report.errors
-        );
+        // Generic instantiations with multi-slot fields are laid out per
+        // instantiation too.
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
     }
 
     #[test]
@@ -10122,25 +10106,21 @@ fn main() void {
     }
 
     #[test]
-    fn generic_struct_instantiation_cannot_smuggle_multi_slot_fields() {
+    fn generic_struct_instantiations_store_multi_slot_fields_inline() {
+        // Generic structs lay out each instantiation's fields by their
+        // substituted slot counts (D-030), so a fixed array or a fat `str`
+        // field is accepted.
         let report = analyze(
             r#"
 struct Pocket[T] { value: T, }
 
 fn main() void {
     var p = Pocket { value: [1, 2, 3] };
+    var q = Pocket { value: "text" };
 }
 "#,
         );
-        assert!(
-            report.errors.iter().any(|error| {
-                error.code == "S14"
-                    && error.message.contains("value")
-                    && error.message.contains("one-slot aggregate representation")
-            }),
-            "generic struct instantiation with multi-slot field reached codegen: {:?}",
-            report.errors
-        );
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
     }
 
     #[test]

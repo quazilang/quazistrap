@@ -3582,15 +3582,28 @@ impl<'a> FnEncoder<'a> {
                     }
                     34 => {
                         // Count UTF-8 scalar values. Input contract guarantees valid UTF-8.
+                        // With two arguments the text is a fat `str` (pointer,
+                        // byte length; D-030) and an embedded NUL is counted;
+                        // with one it ends at its NUL byte.
                         let mut scan = asm.create_label();
                         let mut continuation = asm.create_label();
                         let mut finished = asm.create_label();
                         emit!(asm.mov(r8, slot(dst)));
+                        if arg_count > 1 {
+                            emit!(asm.mov(r9, slot(dst + 1)));
+                            emit!(asm.add(r9, r8));
+                        }
                         emit!(asm.xor(ecx, ecx));
                         emit!(asm.set_label(&mut scan));
+                        if arg_count > 1 {
+                            emit!(asm.cmp(r8, r9));
+                            emit!(asm.jae(finished));
+                        }
                         emit!(asm.movzx(eax, byte_ptr(r8)));
-                        emit!(asm.test(eax, eax));
-                        emit!(asm.je(finished));
+                        if arg_count <= 1 {
+                            emit!(asm.test(eax, eax));
+                            emit!(asm.je(finished));
+                        }
                         emit!(asm.mov(edx, eax));
                         emit!(asm.and(edx, 0xC0i32));
                         emit!(asm.cmp(edx, 0x80i32));

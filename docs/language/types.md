@@ -45,6 +45,14 @@ count from the end. `text[start:end:step]` follows Python's clamped,
 end-exclusive slice rules. `len()` counts scalars; `bytes_len()` reports
 encoded UTF-8 byte length.
 
+A `str` is a view: a pointer and a byte length (two machine words,
+[D-030](../decisions/fat-str.md)). `bytes_len()` reads the stored length, so
+it costs nothing. A `str` is not guaranteed to end with a NUL byte: an
+embedded `\0` is ordinary text (`"a\0b"` has three bytes and differs from
+`"a"`). To hand text to C, use `std.ffi.CString` (or a `@api` parameter of
+type `str`, see [FFI](../FFI.md)). A shared `&str` has the same
+representation as `str`; an exclusive `&str!` points at a `str` variable.
+
 ### `String`
 
 Owned growable UTF-8 text with pointer, byte length, and capacity.
