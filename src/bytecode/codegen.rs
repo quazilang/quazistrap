@@ -4384,10 +4384,19 @@ impl<'a> FnCompiler<'a> {
         }
         let resolved = self.resolve_type(&type_args[0].node);
         if self.has_unresolved_layout_param(&resolved) {
+            let function = self.chunk.name.clone();
             self.codegen_error.get_or_insert_with(|| {
+                if let TypeKind::Named { name, .. } = &resolved
+                    && self.type_subst.get(name).is_some_and(|bound| binds_same_named(name, bound))
+                {
+                    // Known limitation: generic parameters are identified by
+                    // name, so a type named like the parameter is ambiguous.
+                    return format!(
+                        "type `{name}` has the same name as a generic parameter of `{function}`; rename the type"
+                    );
+                }
                 format!(
-                    "layout intrinsic `{intrinsic}` requires a concrete type argument, got `{resolved}` (in `{}`)",
-                    self.chunk.name
+                    "layout intrinsic `{intrinsic}` requires a concrete type argument, got `{resolved}` (in `{function}`)"
                 )
             });
             return Some(0);
@@ -11997,6 +12006,12 @@ impl<'a> FnCompiler<'a> {
                 let resolved_receiver = self.receiver_value_type(object);
                 if let Some(pm) = resolve_primitive_method(method, args, resolved_receiver.as_ref())
                 {
+                    // A fixed array's length is part of its type.
+                    if matches!(pm, PrimitiveMethod::Len)
+                        && let Some(TypeKind::Array { len, .. }) = resolved_receiver.as_ref()
+                    {
+                        return self.emit_length_constant(*len);
+                    }
                     let obj = self.load_reference_value(obj, self.type_of_expr(object));
                     // Slices and fat `str` views (D-030) are two slots.
                     let slots = resolved_receiver
@@ -18235,4 +18250,11 @@ fn structural_bit_paths(fields: &[StructuralFieldDrop]) -> Vec<Vec<u16>> {
     let mut out = Vec::new();
     walk(fields, &[], &mut out);
     out
+}
+
+/// A generic parameter bound to a user type with the same name (`T` bound to
+/// `struct T`): after substitution the name denotes that type, not the
+/// parameter.
+fn binds_same_named(name: &str, bound: &TypeKind) -> bool {
+    matches!(bound, TypeKind::Named { name: bound_name, type_args } if bound_name == name && type_args.is_empty())
 }

@@ -1281,6 +1281,26 @@ fn build_with_progress(
         fail_build();
     }
 
+    // A hosted executable starts at `main`: report its absence here rather
+    // than as an unresolved symbol from the linker.
+    let library = qzi_metadata
+        .as_ref()
+        .is_some_and(|metadata| metadata.kind == bytecode::QziModuleKind::Library);
+    if matches!(emit, EmitType::Binary)
+        && !library
+        && target.os != backend::target::Os::None
+        && !target_program
+            .items
+            .iter()
+            .any(|item| matches!(&item.node, parser::ast::ItemKind::Fn { name, body: Some(_), .. } if name == "main"))
+    {
+        prog.fail("error");
+        eprintln!(
+            "\x1b[31;1merror:\x1b[0m the program has no `main` function: an executable starts at `fn main() i32` (or `fn main(args: Array[str]) i32`); build a library with `[lib]` in quazi.toml or `-c` for an object"
+        );
+        fail_build();
+    }
+
     prog.begin("bytecode");
     let mut cg = bytecode::Codegen::new(&sema);
     cg.set_native_mangling(package_settings.mangling);
@@ -1526,7 +1546,26 @@ fn build_with_progress(
     }
 }
 
+/// Stack of the thread that runs the compiler: deeply nested source (long
+/// operator chains, generated code) recurses through every pass.
+const COMPILER_STACK_BYTES: usize = 256 * 1024 * 1024;
+
 fn main() {
+    let compiler = std::thread::Builder::new()
+        .name("qz".to_string())
+        .stack_size(COMPILER_STACK_BYTES)
+        .spawn(compiler_main)
+        .unwrap_or_else(|error| {
+            eprintln!("error: cannot start the compiler thread: {error}");
+            std::process::exit(1);
+        });
+    if compiler.join().is_err() {
+        // The panic message was already printed by the panic hook.
+        std::process::exit(101);
+    }
+}
+
+fn compiler_main() {
     #[cfg(windows)]
     {
         unsafe extern "system" {

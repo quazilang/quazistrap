@@ -21,9 +21,18 @@ pub enum CancellableParseError {
     Cancelled,
 }
 
+/// Deepest expression tree the parser accepts: nesting (parentheses,
+/// prefix operators, arguments) plus operator chains (`a + b + ...`).
+/// Deeper trees would exhaust the compiler's stack in later passes.
+pub const MAX_EXPRESSION_DEPTH: usize = 4000;
+
 pub struct Parser {
     tokens: Vec<Token>,
     pos: usize,
+    /// Nesting of `parse_expr` calls in the current expression.
+    expr_depth: usize,
+    /// Binary operators folded since the outermost `parse_expr` began.
+    expr_folds: usize,
     source: Option<String>,
     source_files: Vec<crate::semantic::types::SourceFile>,
     /// Expression statements closed by `}` without `;`, with the error to report
@@ -45,6 +54,8 @@ impl Parser {
             source: None,
             source_files: Vec::new(),
             unterminated_tails: Vec::new(),
+            expr_depth: 0,
+            expr_folds: 0,
             in_condition: false,
             pending_bounds: Vec::new(),
         }
@@ -57,6 +68,8 @@ impl Parser {
             source: Some(source.to_string()),
             source_files: Vec::new(),
             unterminated_tails: Vec::new(),
+            expr_depth: 0,
+            expr_folds: 0,
             in_condition: false,
             pending_bounds: Vec::new(),
         }
@@ -73,6 +86,8 @@ impl Parser {
             source: Some(source.to_string()),
             source_files,
             unterminated_tails: Vec::new(),
+            expr_depth: 0,
+            expr_folds: 0,
             in_condition: false,
             pending_bounds: Vec::new(),
         }
@@ -906,7 +921,36 @@ impl Parser {
     // primary
 
     pub fn parse_expr(&mut self) -> Result<Expr, String> {
-        self.parse_assignment()
+        if self.expr_depth == 0 {
+            self.expr_folds = 0;
+        }
+        self.expr_depth += 1;
+        let result = match self.check_expression_depth() {
+            Ok(()) => self.parse_assignment(),
+            Err(error) => Err(error),
+        };
+        self.expr_depth -= 1;
+        result
+    }
+
+    /// E06 when the expression tree would get deeper than
+    /// [`MAX_EXPRESSION_DEPTH`].
+    fn check_expression_depth(&self) -> Result<(), String> {
+        if self.expr_depth + self.expr_folds > MAX_EXPRESSION_DEPTH {
+            return Err(self.err_here_with_code(
+                "E06",
+                format!(
+                    "expression nested too deeply (more than {MAX_EXPRESSION_DEPTH} levels of parentheses, operands and operators); split it with local variables"
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Count one folded binary operator (the tree gets one level deeper).
+    fn fold_binary(&mut self) -> Result<(), String> {
+        self.expr_folds += 1;
+        self.check_expression_depth()
     }
 
     fn parse_assignment(&mut self) -> Result<Expr, String> {
@@ -998,6 +1042,7 @@ impl Parser {
         while self.match_or_or() {
             let right = self.parse_logical_and()?;
             let span = Span::merge(expr.span, right.span);
+            self.fold_binary()?;
             expr = Spanned::new(
                 ExprKind::Binary {
                     left: Box::new(expr),
@@ -1017,6 +1062,7 @@ impl Parser {
         while self.match_and_and() {
             let right = self.parse_equality()?;
             let span = Span::merge(expr.span, right.span);
+            self.fold_binary()?;
             expr = Spanned::new(
                 ExprKind::Binary {
                     left: Box::new(expr),
@@ -1048,6 +1094,7 @@ impl Parser {
 
             let right = self.parse_comparison()?;
             let span = Span::merge(expr.span, right.span);
+            self.fold_binary()?;
             expr = Spanned::new(
                 ExprKind::Binary {
                     left: Box::new(expr),
@@ -1089,6 +1136,7 @@ impl Parser {
 
             let right = self.parse_bitwise_or()?;
             let span = Span::merge(expr.span, right.span);
+            self.fold_binary()?;
             expr = Spanned::new(
                 ExprKind::Binary {
                     left: Box::new(expr),
@@ -1115,6 +1163,7 @@ impl Parser {
             }
             let right = self.parse_bitwise_xor()?;
             let span = Span::merge(expr.span, right.span);
+            self.fold_binary()?;
             expr = Spanned::new(
                 ExprKind::Binary {
                     left: Box::new(expr),
@@ -1135,6 +1184,7 @@ impl Parser {
             self.advance();
             let right = self.parse_bitwise_and()?;
             let span = Span::merge(expr.span, right.span);
+            self.fold_binary()?;
             expr = Spanned::new(
                 ExprKind::Binary {
                     left: Box::new(expr),
@@ -1161,6 +1211,7 @@ impl Parser {
             }
             let right = self.parse_shift()?;
             let span = Span::merge(expr.span, right.span);
+            self.fold_binary()?;
             expr = Spanned::new(
                 ExprKind::Binary {
                     left: Box::new(expr),
@@ -1194,6 +1245,7 @@ impl Parser {
 
             let right = self.parse_factor()?;
             let span = Span::merge(expr.span, right.span);
+            self.fold_binary()?;
             expr = Spanned::new(
                 ExprKind::Binary {
                     left: Box::new(expr),
@@ -1227,6 +1279,7 @@ impl Parser {
 
             let right = self.parse_term()?;
             let span = Span::merge(expr.span, right.span);
+            self.fold_binary()?;
             expr = Spanned::new(
                 ExprKind::Binary {
                     left: Box::new(expr),
@@ -1264,6 +1317,7 @@ impl Parser {
 
             let right = self.parse_power()?;
             let span = Span::merge(expr.span, right.span);
+            self.fold_binary()?;
             expr = Spanned::new(
                 ExprKind::Binary {
                     left: Box::new(expr),

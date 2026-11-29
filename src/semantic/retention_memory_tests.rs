@@ -355,8 +355,12 @@ fn directly_addressed_view_slots_keep_their_owner_dependency() {
             r#"
 @intrinsic("quazi.memcpy") unsafe fn slot_copy(destination: *u8, source: *str, length: usize) *u8;
 unsafe fn wrapper(view: str) str {
+    // A local `str` has no memory address (a raw pointer to it is S06):
+    // the view is stored in memory first, then copied word by word.
+    var holder = allocate(16);
+    *(holder as *str!) = view;
     var destination = new_storage();
-    slot_copy(length = 8, source = &view, destination = destination);
+    slot_copy(length = 16, source = holder as *str, destination = destination);
     ret *(destination as *str);
 }
 "#

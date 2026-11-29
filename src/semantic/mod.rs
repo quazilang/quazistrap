@@ -9653,6 +9653,35 @@ fn main() void {
         }
     }
 
+    /// Format specs the runtime does not implement are errors, not
+    /// silently ignored.
+    #[test]
+    fn unsupported_format_specs_are_rejected() {
+        let prelude = "pub fn println(template: str, ...args: str) void {} ";
+        let ok = analyze(&format!(
+            "{prelude}fn main() i32 {{ const n: i32 = 255; const f: f64 = 2.5; println(\"{{}} {{n:x}} {{f:.2}} {{:#b}}\", n, n); ret 0; }}"
+        ));
+        assert!(
+            !ok.errors.iter().any(|error| error.message.contains("format spec")),
+            "{:?}",
+            ok.errors
+        );
+        for (spec, ty) in [(">5", "i32"), ("e", "f64"), (".12", "f64"), ("x", "f64")] {
+            let source = format!(
+                "{prelude}fn main() i32 {{ const v: {ty} = 1 as {ty}; println(\"{{v:{spec}}}\"); ret 0; }}"
+            );
+            let report = analyze(&source);
+            assert!(
+                report
+                    .errors
+                    .iter()
+                    .any(|error| error.message.contains(&format!("unsupported format spec `{{:{spec}}}`"))),
+                "{source}: {:?}",
+                report.errors
+            );
+        }
+    }
+
     /// D-032: module constants evaluate calls of effect-free source
     /// functions; a value that cannot be known is an error naming why.
     #[test]

@@ -5542,6 +5542,7 @@ impl Analyzer {
                                         for argument in &expanded.args {
                                             self.type_check_expr(argument, reachable);
                                         }
+                                        self.check_format_specs(&expanded);
                                     }
                                 }
                                 if sym.unsafe_fn && self.unsafe_depth == 0 {
@@ -7315,6 +7316,49 @@ impl Analyzer {
 
     /// Mark `args[0]` as a format template when `callee` is a format function
     /// (`@format`/`str_variadic`): its braces follow the format-call rules.
+    /// Format specs the runtime implements: `x`, `X`, `o`, `b` (optionally
+    /// with `#`) for integers and `.N` (N from 0 to 9) for floats. Anything
+    /// else would be silently ignored, so it is an error.
+    fn check_format_specs(&mut self, expanded: &crate::parser::format::ExpandedFormatArgs) {
+        for (argument, spec) in expanded.args.iter().zip(&expanded.specs) {
+            if spec.is_empty() {
+                continue;
+            }
+            let ty = self
+                .annotated_exprs
+                .iter()
+                .rev()
+                .find(|annotation| annotation.span == argument.span)
+                .and_then(|annotation| annotation.ty.clone())
+                .map(|ty| match self.resolve_type_aliases(&ty) {
+                    // Formatting reads through references.
+                    TypeKind::Ref { inner } | TypeKind::MutRef { inner } => self.resolve_type_aliases(&inner.node),
+                    other => other,
+                });
+            let supported = match &ty {
+                Some(ty) if Self::is_integer(ty) => {
+                    matches!(spec.as_str(), "x" | "#x" | "X" | "#X" | "o" | "#o" | "b" | "#b")
+                }
+                Some(TypeKind::Float32 | TypeKind::Float64) => {
+                    spec.len() == 2 && spec.starts_with('.') && spec.as_bytes()[1].is_ascii_digit()
+                }
+                // Unknown types were reported by the argument check.
+                None => true,
+                Some(_) => false,
+            };
+            if !supported {
+                let ty = ty.map_or_else(|| "?".to_string(), |ty| ty.to_string());
+                self.push_error(
+                    argument.span,
+                    "S01",
+                    format!(
+                        "unsupported format spec `{{:{spec}}}` for `{ty}`: integers accept `x`, `X`, `o`, `b` (optionally with `#`), floats accept `.N` with N from 0 to 9"
+                    ),
+                );
+            }
+        }
+    }
+
     fn note_format_template(&mut self, callee: Option<&str>, args: &[Expr]) {
         let Some(first) = args.first() else { return };
         let ExprKind::Literal(Literal::String(text)) = &first.node else {
@@ -7369,6 +7413,7 @@ impl Analyzer {
                     for argument in &expanded.args {
                         self.type_check_expr(argument, reachable);
                     }
+                    self.check_format_specs(&expanded);
                 }
                 let string = self
                     .resolve_symbol("fmt.format")
@@ -7604,6 +7649,7 @@ impl Analyzer {
                         self.type_check_expr(arg, true);
                     }
                 }
+                self.check_format_specs(&expanded);
             }
         }
         if sym.unsafe_fn && self.unsafe_depth == 0 {
@@ -9463,6 +9509,24 @@ impl Analyzer {
         ) = (&expected_resolved, &actual_resolved)
         {
             let borrowed_exclusively = matches!(actual_resolved, TypeKind::MutRef { .. });
+            // A multi-slot local (`[T; N]`, `str`) lives in a register block
+            // whose words are not laid out like memory: a raw pointer to it
+            // would read the wrong words.
+            let pointee = self.resolve_type_aliases(&actual_inner.node);
+            if address_of_ident(expr).is_some()
+                && crate::runtime_layout::runtime_value_layout(&pointee)
+                    .slot_count()
+                    .is_some_and(|slots| slots > 1)
+            {
+                self.push_error(
+                    expr.span,
+                    "S06",
+                    format!(
+                        "a raw pointer cannot point at a local `{pointee}`: multi-slot locals are not laid out in memory; allocate the value (for example with `core.malloc`) or pass a reference"
+                    ),
+                );
+                return true;
+            }
             return address_of_ident(expr).is_some()
                 && (!*exclusive || borrowed_exclusively)
                 && self.types_have_same_runtime_shape(&expected_inner.node, &actual_inner.node);

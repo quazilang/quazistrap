@@ -28,11 +28,12 @@ fn main() i32 {
     m[i][j] = 80;
     m[0][0] = 10;
     m[i][0] += 3;
+    println("{} {}", m.len(), m[0].len());
     println("{} {} {} {}", m[2][1], m[0][0], m[2][0], sum(m));
     0
 }
 '''
-NESTED_OUT = "8 8 6\n80 10 10 129\n"
+NESTED_OUT = "8 8 6\n3 3\n80 10 10 129\n"
 OWNED = r'''import std.io.println;
 struct R { id: i32 }
 impl R { fn free(self: R) void { println("drop {self.id}"); } }
@@ -125,9 +126,13 @@ def main():
         path = project(root, "iterate", ITERATE, False)
         output = run([qz, "check"], path, expected=1)
         assert "cannot iterate over a fixed array of `P` by value" in output, output
+        # A local array lives in a register block, not laid out in memory.
+        path = project(root, "raw", "fn main() i32 { var z: [i32; 4] = [1, 2, 3, 4]; const q: *[i32; 4] = &z; ret 0; }\n", False)
+        output = run([qz, "check"], path, expected=1)
+        assert "a raw pointer cannot point at a local `[i32; 4]`" in output, output
     checked = ", valgrind clean" if args.valgrind else ""
     print("PASS fixed arrays: nested layout and indexing, owned literal elements, "
-          f"destruction, owning by-value iteration rejected, inline array fields, multi-slot variadics and loops, enum payloads, fn-value calls, raw derefs; native and QZI{checked}")
+          f"destruction, owning by-value iteration rejected, inline array fields, multi-slot variadics and loops, enum payloads, fn-value calls, raw derefs, `len()`, raw pointers to local arrays rejected; native and QZI{checked}")
 
 
 if __name__ == "__main__":

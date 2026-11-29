@@ -21,6 +21,7 @@ assign → logical-or → logical-and → equality → comparison → term → f
 | E03 | Bad item position |
 | E04 | EOF in block |
 | E05 | Expected type |
+| E06 | Expression nested too deeply |
 
 ## Language Constructs
 

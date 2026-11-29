@@ -238,3 +238,4 @@ tests or examples establishing behavior.
 - [2026-11-28: `str` is `{ptr, len}`](2026-11-28-fat-str.md)
 - [2026-11-29: Compile-time evaluation of `const`](2026-11-29-const-evaluation.md)
 - [2026-11-29: `qz fmt` formats Quazi source](2026-11-29-formatter.md)
+- [2026-11-29: Crash-hunt fixes](2026-11-29-crash-hunt-fixes.md)

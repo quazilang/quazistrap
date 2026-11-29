@@ -104,6 +104,12 @@ In a call of a `...args: Display` function (`println`, `format`, ...) the
 first literal is the template: `{}` and `{:spec}` there consume the explicit
 arguments in order ([D-024](../decisions/display-variadics.md)).
 
+A spec (`{value:spec}` or `{:spec}`) is one of `x`, `X`, `o`, `b` (hex,
+upper-case hex, octal, binary; `#` before it adds the `0x`/`0o`/`0b`
+prefix) for integers, or `.N` with `N` from 0 to 9 (fixed notation with `N`
+fractional digits) for floats. Any other spec, such as width or alignment
+(`{:>5}`), is error S01.
+
 Raw backtick strings preserve contents exactly, with no escape decoding and no
 interpolation (braces are literal). They may span multiple lines and must be
 terminated:

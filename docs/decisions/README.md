@@ -243,3 +243,7 @@ Decided 2026-11-27: [the temporary-loan rule uses complete effect summaries for 
 ## D-032: implicit compile-time evaluation of `const`
 
 Decided 2026-11-28: [no `comptime`; `const` is evaluated at compile time when possible, an error only where the context requires a constant](implicit-const-evaluation.md).
+
+## D-033: constants in fixed-array lengths
+
+Decided 2026-11-29: [`[T; N]` accepts any constant expression, including constants computed by calls (В39Б)](array-length-constants.md).

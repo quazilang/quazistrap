@@ -275,10 +275,31 @@ pub fn store(
     Ok(())
 }
 
+/// The running compiler build: its executable's size and modification time,
+/// so a rebuilt compiler of the same version does not reuse results computed
+/// by another build.
+fn executable_fingerprint() -> &'static str {
+    static FINGERPRINT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    FINGERPRINT.get_or_init(|| {
+        std::env::current_exe()
+            .and_then(fs::metadata)
+            .map(|metadata| {
+                let modified = metadata
+                    .modified()
+                    .ok()
+                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |duration| duration.as_nanos());
+                format!("{}-{modified}", metadata.len())
+            })
+            .unwrap_or_default()
+    })
+}
+
 fn compiler_identity() -> String {
     format!(
-        "{}:{}:{}:{}:{}",
+        "{}:{}:{}:{}:{}:{}",
         env!("CARGO_PKG_VERSION"),
+        executable_fingerprint(),
         std::env::consts::ARCH,
         std::env::consts::OS,
         if cfg!(debug_assertions) {

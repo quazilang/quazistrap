@@ -362,7 +362,7 @@ pub(crate) fn resolve_primitive_method(
         "len"
             if args.is_empty()
                 && receiver_ty.is_some_and(|ty| {
-                    matches!(ty, TypeKind::Bytes | TypeKind::Slice { .. })
+                    matches!(ty, TypeKind::Bytes | TypeKind::Slice { .. } | TypeKind::Array { .. })
                         || is_string_view_type(ty)
                 }) =>
         {
