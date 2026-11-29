@@ -15,7 +15,7 @@ use object::SymbolScope;
 use object::write::Object;
 
 use crate::backend::target;
-use crate::backend::{Backend, BackendError, ObjectFormat, ObjectOutput, TargetSpec};
+use crate::backend::{Backend, BackendError, ObjectOutput, TargetSpec};
 use crate::bytecode::Chunk;
 use crate::semantic::SemanticReport;
 
@@ -43,7 +43,6 @@ pub struct PeBackend;
 fn emit_native_object(
     chunks: &[Chunk],
     target: &TargetSpec,
-    output_format: ObjectFormat,
     entry_name: &[u8],
     report: Option<&SemanticReport>,
     main_takes_args: bool,
@@ -384,10 +383,7 @@ fn emit_native_object(
     }
 
     let bytes = obj.write().map_err(|e| BackendError(e.to_string()))?;
-    Ok(ObjectOutput {
-        bytes,
-        format: output_format,
-    })
+    Ok(ObjectOutput { bytes })
 }
 
 impl Backend for ElfBackend {
@@ -401,7 +397,6 @@ impl Backend for ElfBackend {
         emit_native_object(
             chunks,
             target,
-            ObjectFormat::Elf,
             b"_start",
             report,
             main_takes_args,
@@ -420,7 +415,6 @@ impl Backend for PeBackend {
         emit_native_object(
             chunks,
             target,
-            ObjectFormat::PeCoff,
             b"mainCRTStartup",
             report,
             main_takes_args,
@@ -650,7 +644,7 @@ mod tests {
             let output = match target.os {
                 Os::Linux => ElfBackend.compile(&[returning_main()], &target, None, false),
                 Os::Windows => PeBackend.compile(&[returning_main()], &target, None, false),
-                Os::MacOs | Os::NetBsd | Os::None => unreachable!("test only covers supported native backends"),
+                Os::NetBsd | Os::None => unreachable!("test only covers supported native backends"),
             }
             .expect("executable object should compile");
             let object = object::File::parse(output.bytes.as_slice()).expect("valid object");
@@ -671,7 +665,7 @@ mod tests {
             let output = match target.os {
                 Os::Linux => ElfBackend.compile(&[returning_main()], &target, None, false),
                 Os::Windows => PeBackend.compile(&[returning_main()], &target, None, false),
-                Os::MacOs | Os::NetBsd | Os::None => unreachable!("test only covers supported native backends"),
+                Os::NetBsd | Os::None => unreachable!("test only covers supported native backends"),
             }
             .expect("shared-library object should compile");
             let object = object::File::parse(output.bytes.as_slice()).expect("valid object");

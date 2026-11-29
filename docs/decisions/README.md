@@ -49,7 +49,7 @@ that compiled only because of permissive typing.
 
 ## D-005: supported platforms
 
-Define tiered support for x86-64 Linux, x86-64 Windows, macOS, and other targets,
+Define tiered support for x86-64 Linux, x86-64 Windows, x86-64 NetBSD and other targets,
 including which standard-library modules and tests each tier guarantees.
 
 ## D-006: panic model

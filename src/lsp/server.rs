@@ -37,6 +37,7 @@ enum CancellableTaskError {
     Failed,
 }
 
+#[cfg(test)]
 fn workspace_symbols_for_open_documents(
     documents: &HashMap<Url, DocumentState>,
     query: &str,
@@ -359,7 +360,7 @@ impl VoidLanguageServer {
                 None => {
                     docs.insert(
                         uri.clone(),
-                        DocumentState::new(uri.clone(), text.clone(), version),
+                        DocumentState::new(text.clone(), version),
                     );
                     true
                 }
@@ -860,7 +861,7 @@ mod tests {
             }]),
             ..Default::default()
         }));
-        let mut document = DocumentState::new(uri.clone(), old_source.to_string(), 1);
+        let mut document = DocumentState::new(old_source.to_string(), 1);
         document.report = Some(analyze_source(old_source).expect("analyze old source"));
         document.update_if_newer(new_source.to_string(), 2);
         let documents = RwLock::new(HashMap::from([(uri.clone(), document)]));
@@ -906,7 +907,7 @@ mod tests {
             }]),
             ..Default::default()
         }));
-        let mut document = DocumentState::new(uri.clone(), source.to_string(), 4);
+        let mut document = DocumentState::new(source.to_string(), 4);
         document.report = Some(analyze_source(source).expect("analyze saved source"));
         let documents = RwLock::new(HashMap::from([(uri.clone(), document)]));
 
@@ -978,7 +979,7 @@ mod tests {
         };
         let mut documents = HashMap::from([(
             uri.clone(),
-            DocumentState::new(uri, "fn main() void { ret 1; }\n".to_string(), 2),
+            DocumentState::new("fn main() void { ret 1; }\n".to_string(), 2),
         )]);
         let overlays = HashMap::from([(
             path.canonicalize().expect("canonical overlay"),
@@ -1004,12 +1005,12 @@ mod tests {
         let first_uri = Url::parse("file:///workspace/first.qz").expect("first URI");
         let first_source =
             "fn alpha() i32 { ret 1; }\nfn add() i32 { const added = 2; ret added; }";
-        let mut first = DocumentState::new(first_uri.clone(), first_source.to_string(), 1);
+        let mut first = DocumentState::new(first_source.to_string(), 1);
         first.report = Some(analyze_source(first_source).expect("analyze first source"));
 
         let second_uri = Url::parse("file:///workspace/second.qz").expect("second URI");
         let second_source = "fn Address() i32 { ret 3; }";
-        let mut second = DocumentState::new(second_uri.clone(), second_source.to_string(), 1);
+        let mut second = DocumentState::new(second_source.to_string(), 1);
         second.report = Some(analyze_source(second_source).expect("analyze second source"));
 
         let mut documents = HashMap::new();
@@ -1039,7 +1040,7 @@ mod tests {
         let uri = Url::from_file_path(&path).expect("URI");
         let disk_source = "fn disk_value() i32 { ret 1; }";
         let open_source = "fn buffer_value() i32 { ret 2; }";
-        let mut open = DocumentState::new(uri.clone(), open_source.to_string(), 1);
+        let mut open = DocumentState::new(open_source.to_string(), 1);
         open.report = Some(analyze_source(open_source).expect("analyze open source"));
         let mut documents = HashMap::new();
         documents.insert(uri.clone(), open);
@@ -1084,7 +1085,7 @@ mod tests {
         fs::write(&outside_path, outside_source).expect("write outside source");
         let outside_uri = Url::from_file_path(outside_path).expect("outside URI");
         let mut outside_document =
-            DocumentState::new(outside_uri.clone(), outside_source.into(), 1);
+            DocumentState::new(outside_source.into(), 1);
         outside_document.report =
             Some(analyze_source(outside_source).expect("analyze outside source"));
         let mut documents = HashMap::new();

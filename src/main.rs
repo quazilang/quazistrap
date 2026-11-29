@@ -397,13 +397,8 @@ fn check_project_entry(ctx: &ProjectContext, entry: PathBuf, target: &TargetSpec
         .iter()
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
-    let (target_os, target_abi) = match target.os {
-        backend::target::Os::Windows => ("windows", "win64"),
-        backend::target::Os::Linux => ("linux", "sysv"),
-        backend::target::Os::NetBsd => ("netbsd", "sysv"),
-        backend::target::Os::None => ("none", "sysv"),
-        backend::target::Os::MacOs => ("macos", "sysv"),
-    };
+    let cfg = cfg_target_for_spec(target);
+    let (target_os, target_abi) = (cfg.os, cfg.abi);
     let program = semantic::strip_cfg_for(&result.program, target_os, "x86_64", target_abi);
     let report = analyze_program_with_dependencies(
         &result.merged_source,
@@ -439,7 +434,6 @@ fn target_os_name(target: &TargetSpec) -> &'static str {
         backend::target::Os::Linux => "linux",
         backend::target::Os::NetBsd => "netbsd",
         backend::target::Os::None => "none",
-        backend::target::Os::MacOs => "macos",
     }
 }
 
@@ -462,7 +456,6 @@ fn shared_library_name(name: &str, target: &TargetSpec) -> String {
         backend::target::Os::None => format!("lib{name}.so"),
         backend::target::Os::Windows => format!("{name}.dll"),
         backend::target::Os::Linux | backend::target::Os::NetBsd => format!("lib{name}.so"),
-        backend::target::Os::MacOs => format!("lib{name}.dylib"),
     }
 }
 
@@ -511,32 +504,14 @@ fn load_with_optional_project_for_target(
     )
 }
 
+/// The `@cfg` keys (`target_os`, `target_arch`, `target_abi`) of a target.
 fn cfg_target_for_spec(target: &TargetSpec) -> loader::CfgTarget<'static> {
-    match target.os {
-        backend::target::Os::None => loader::CfgTarget {
-            os: "none",
-            arch: "x86_64",
-            abi: "sysv",
-        },
-        backend::target::Os::Windows => loader::CfgTarget {
-            os: "windows",
-            arch: "x86_64",
-            abi: "win64",
-        },
-        backend::target::Os::NetBsd => loader::CfgTarget {
-            os: "netbsd",
-            arch: "x86_64",
-            abi: "sysv",
-        },
-        backend::target::Os::Linux => loader::CfgTarget {
-            os: "linux",
-            arch: "x86_64",
-            abi: "sysv",
-        },
-        backend::target::Os::MacOs => loader::CfgTarget {
-            os: "macos",
-            arch: "x86_64",
-            abi: "sysv",
+    loader::CfgTarget {
+        os: target_os_name(target),
+        arch: "x86_64",
+        abi: match target.os {
+            backend::target::Os::Windows => "win64",
+            _ => "sysv",
         },
     }
 }
@@ -759,7 +734,7 @@ fn scaffold_library_name(name: &str) -> String {
     result
 }
 
-const PROJECT_GITIGNORE: &str = "# Quazi build output\n/build/\n\n# Compiled artifacts\n*.qzi\n*.o\n*.obj\n*.a\n*.so\n*.dll\n*.dylib\n*.exe\n*.pdb\n";
+const PROJECT_GITIGNORE: &str = "# Quazi build output\n/build/\n\n# Compiled artifacts\n*.qzi\n*.o\n*.obj\n*.a\n*.so\n*.dll\n*.exe\n*.pdb\n";
 
 fn scaffold_project(root: &Path, pkg_name: &str, lib: bool) {
     let src_dir = root.join("src");
@@ -1187,13 +1162,8 @@ fn build_with_progress(
         eprintln!("{}", parse_err);
         fail_build();
     }
-    let (target_os, target_abi) = match target.os {
-        backend::target::Os::Windows => ("windows", "win64"),
-        backend::target::Os::Linux => ("linux", "sysv"),
-        backend::target::Os::NetBsd => ("netbsd", "sysv"),
-        backend::target::Os::None => ("none", "sysv"),
-        backend::target::Os::MacOs => ("macos", "sysv"),
-    };
+    let cfg = cfg_target_for_spec(target);
+    let (target_os, target_abi) = (cfg.os, cfg.abi);
     let target_program = semantic::strip_cfg_for(&result.program, target_os, "x86_64", target_abi);
     let source_hashes = result.source_hashes.clone();
     let mut context_inputs = extra_cache_inputs.to_vec();

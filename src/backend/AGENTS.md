@@ -13,7 +13,7 @@ src/backend/
 
 ## Calling Conventions
 
-- **SysV** (Linux/macOS): independent integer and SSE register banks, stack
+- **SysV** (Linux/NetBSD): independent integer and SSE register banks, stack
   overflow arguments, up-to-two-eightbyte aggregate classification, and hidden
   sret pointers for memory-class returns.
 - **Win64**: four positional GP/XMM slots, 32-byte shadow space, stack overflow
@@ -62,7 +62,7 @@ The experimental linker omits `.note.gnu.property` and `.eh_frame` metadata,
 then rejects unsupported allocated sections, relocations,
 native flags, duplicate strong symbols, and unresolved external symbols with
 actionable errors. Non-loaded metadata/debug sections are omitted. Its current
-targets are x86-64 Linux and Windows; Mach-O, `.lib` archives, shared objects, TLS, COMDAT,
+targets are x86-64 Linux, Windows and NetBSD; `.lib` archives, shared objects, TLS, COMDAT,
 and linker scripts remain follow-up work. See `docs/LINKER.md` for the complete
 input, output, runtime, selection, and limitation contracts.
 
@@ -70,7 +70,6 @@ input, output, runtime, selection, and limitation contracts.
 |----|--------|-----|--------|
 | Linux x86-64 | ELF64 | SysV | Full |
 | Windows x86-64 | PE/COFF | Win64 | Built-in PE32+ for supported COFF; external linker for native libraries |
-| macOS x86-64 | ~~Mach-O~~ ELF | SysV | Broken — `select_backend()` maps macOS to `ElfBackend`, `emit_start: false`, no Mach-O relocations |
 
 Windows argument-taking entry points parse the Unicode command line with
 `GetCommandLineW`/`CommandLineToArgvW`, convert each argument to UTF-8, and place

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 quazilang
 // SPDX-License-Identifier: 0BSD
 
-use tower_lsp::lsp_types::{TextDocumentContentChangeEvent, Url};
+use tower_lsp::lsp_types::TextDocumentContentChangeEvent;
 
 use crate::cancel::CancellationToken;
 use crate::semantic::SemanticReport;
@@ -10,7 +10,6 @@ use crate::semantic::SemanticReport;
 use super::span::position_to_byte_offset;
 
 pub struct DocumentState {
-    pub uri: Url,
     pub source: String,
     pub report: Option<SemanticReport>,
     pub version: i32,
@@ -18,9 +17,8 @@ pub struct DocumentState {
 }
 
 impl DocumentState {
-    pub fn new(uri: Url, source: String, version: i32) -> Self {
+    pub fn new(source: String, version: i32) -> Self {
         Self {
-            uri,
             source,
             report: None,
             version,
@@ -114,12 +112,11 @@ fn apply_change(source: &str, change: &TextDocumentContentChangeEvent) -> Option
 mod tests {
     use super::DocumentState;
     use crate::lexer::Lexer;
-    use tower_lsp::lsp_types::{Position, Range, TextDocumentContentChangeEvent, Url};
+    use tower_lsp::lsp_types::{Position, Range, TextDocumentContentChangeEvent};
 
     #[test]
     fn rejects_an_out_of_order_full_document_update() {
-        let uri = Url::parse("file:///workspace/main.qz").expect("test URI");
-        let mut document = DocumentState::new(uri, "const value = 2;".to_string(), 2);
+        let mut document = DocumentState::new("const value = 2;".to_string(), 2);
 
         assert!(!document.update_if_newer("const value = 1;".to_string(), 1));
         assert!(document.is_generation("const value = 2;", 2));
@@ -131,8 +128,7 @@ mod tests {
 
     #[test]
     fn replacing_a_generation_cancels_its_analysis() {
-        let uri = Url::parse("file:///workspace/main.qz").expect("test URI");
-        let mut document = DocumentState::new(uri, "const value = 1;".to_string(), 1);
+        let mut document = DocumentState::new("const value = 1;".to_string(), 1);
         let previous = document.analysis_cancellation();
 
         document.update("const value = 2;".to_string(), 2);
@@ -143,8 +139,7 @@ mod tests {
 
     #[test]
     fn replacing_a_generation_interrupts_its_inflight_lexer() {
-        let uri = Url::parse("file:///workspace/main.qz").expect("test URI");
-        let mut document = DocumentState::new(uri, "alpha beta gamma".to_string(), 1);
+        let mut document = DocumentState::new("alpha beta gamma".to_string(), 1);
         let cancellation = document.analysis_cancellation();
         let (paused_tx, paused_rx) = std::sync::mpsc::channel();
         let (resume_tx, resume_rx) = std::sync::mpsc::channel();
@@ -177,8 +172,7 @@ mod tests {
 
     #[test]
     fn applies_ordered_incremental_edits_using_utf16_positions() {
-        let uri = Url::parse("file:///workspace/main.qz").expect("test URI");
-        let mut document = DocumentState::new(uri, "const icon = \"🚀\";\n".to_string(), 1);
+        let mut document = DocumentState::new("const icon = \"🚀\";\n".to_string(), 1);
         let changes = vec![
             TextDocumentContentChangeEvent {
                 range: Some(Range::new(Position::new(0, 14), Position::new(0, 16))),
@@ -201,8 +195,7 @@ mod tests {
 
     #[test]
     fn rejects_invalid_incremental_edits_without_advancing_generation() {
-        let uri = Url::parse("file:///workspace/main.qz").expect("test URI");
-        let mut document = DocumentState::new(uri, "const icon = \"🚀\";".to_string(), 4);
+        let mut document = DocumentState::new("const icon = \"🚀\";".to_string(), 4);
         let invalid = TextDocumentContentChangeEvent {
             range: Some(Range::new(Position::new(0, 14), Position::new(0, 15))),
             range_length: Some(1),
@@ -215,8 +208,7 @@ mod tests {
 
     #[test]
     fn accepts_full_document_replacement_in_incremental_mode() {
-        let uri = Url::parse("file:///workspace/main.qz").expect("test URI");
-        let mut document = DocumentState::new(uri, "const old = 1;".to_string(), 1);
+        let mut document = DocumentState::new("const old = 1;".to_string(), 1);
         let replacement = TextDocumentContentChangeEvent {
             range: None,
             range_length: None,
@@ -232,8 +224,7 @@ mod tests {
 
     #[test]
     fn rejects_a_mismatched_utf16_range_length() {
-        let uri = Url::parse("file:///workspace/main.qz").expect("test URI");
-        let mut document = DocumentState::new(uri, "const value = 1;".to_string(), 1);
+        let mut document = DocumentState::new("const value = 1;".to_string(), 1);
         let invalid = TextDocumentContentChangeEvent {
             range: Some(Range::new(Position::new(0, 14), Position::new(0, 15))),
             range_length: Some(2),

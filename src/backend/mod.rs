@@ -15,17 +15,9 @@ pub use target::TargetSpec;
 use crate::bytecode::Chunk;
 use crate::semantic::SemanticReport;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ObjectFormat {
-    Elf,
-    PeCoff,
-    MachO,
-}
-
 #[derive(Debug)]
 pub struct ObjectOutput {
     pub bytes: Vec<u8>,
-    pub format: ObjectFormat,
 }
 
 #[derive(Debug)]

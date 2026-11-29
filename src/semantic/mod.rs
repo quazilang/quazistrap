@@ -3111,15 +3111,6 @@ impl Analyzer {
             .or_else(|| self.module_name_for_path(&file.path))
     }
 
-    /// Return true if the source file containing `span` is a namespaced module.
-    pub(super) fn is_namespaced_span(&self, span: Span) -> bool {
-        self.source_files
-            .iter()
-            .find(|f| f.contains(span))
-            .map(|f| self.namespaced_paths.contains(&f.path))
-            .unwrap_or(false)
-    }
-
     pub fn set_library_symbols(&mut self, symbols: Vec<(String, Symbol)>) {
         self.library_symbols = symbols;
     }

@@ -53,7 +53,6 @@ release-readiness probability. New requirements change the denominator.
 | Threshold-based auto-inline | 1/1 | 100.0% | 0.0% |
 | Cross-basic-block const folding | 1/1 | 100.0% | 0.0% |
 | Strength reduction | 0/1 | 0.0% | 100.0% |
-| macOS Mach-O backend | 0/3 | 0.0% | 100.0% |
 | Ownership / RAII bytecode | 9/16 | 56.2% | 43.8% |
 | Atomic opcodes | 0/2 | 0.0% | 100.0% |
 | Format string literals | 0/1 | 0.0% | 100.0% |
@@ -216,14 +215,6 @@ Evidence: [src/bytecode/constprop.rs](../../src/bytecode/constprop.rs).
 Evidence: [src/bytecode/constprop.rs](../../src/bytecode/constprop.rs).
 
 - [ ] Replace expensive operations with equivalent cheaper instructions.
-
-### macOS Mach-O backend
-
-Evidence: [src/backend/AGENTS.md](../../src/backend/AGENTS.md).
-
-- [ ] Mach-O output.
-- [ ] macOS executable startup.
-- [ ] Mach-O relocations.
 
 ### Ownership / RAII bytecode
 

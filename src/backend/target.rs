@@ -13,7 +13,6 @@ pub enum Os {
     None,
     Windows,
     NetBsd,
-    MacOs,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,7 +91,6 @@ impl TargetSpec {
             Os::None => "x86_64-none",
             Os::Windows => "x86_64-windows",
             Os::NetBsd => "x86_64-netbsd",
-            Os::MacOs => "x86_64-macos",
         }
     }
 
@@ -110,16 +108,6 @@ impl TargetSpec {
         #[cfg(target_os = "netbsd")]
         return Self::x86_64_netbsd();
 
-        #[cfg(target_os = "macos")]
-        return Self {
-            arch: Arch::X86_64,
-            os: Os::MacOs,
-            abi: Abi::SysV,
-            emit_start: false,
-            no_crash: false,
-            libc: false,
-        };
-
         #[cfg(target_os = "windows")]
         return Self {
             arch: Arch::X86_64,
@@ -130,7 +118,8 @@ impl TargetSpec {
             libc: false,
         };
 
-        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "netbsd", target_os = "windows")))]
+        // Other hosts (no Quazi target of their own) build Linux programs.
+        #[cfg(not(any(target_os = "linux", target_os = "netbsd", target_os = "windows")))]
         return Self {
             arch: Arch::X86_64,
             os: Os::Linux,
@@ -143,7 +132,7 @@ impl TargetSpec {
 
     pub fn binary_format(&self) -> object::BinaryFormat {
         match self.os {
-            Os::Linux | Os::None | Os::NetBsd | Os::MacOs => object::BinaryFormat::Elf,
+            Os::Linux | Os::None | Os::NetBsd => object::BinaryFormat::Elf,
             Os::Windows => object::BinaryFormat::Coff,
         }
     }

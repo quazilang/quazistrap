@@ -69,7 +69,7 @@ On 2026-11-09 `qz run --jit` executes Linux programs from memory
 ([change record](../changes/2026-11-09-run-jit.md)), completing the experimental
 JIT item (1/1); no other credit changed.
 
-On 2026-11-08 the maintainer removed the macOS Mach-O backend (0/3) from the
+On 2026-11-08 the maintainer removed one unstarted backend item (0/3) from the
 plan. The rubric now has 32 items and 75 requirements; no other credit changed.
 Earlier dated entries below keep their historical 73.2% figures.
 

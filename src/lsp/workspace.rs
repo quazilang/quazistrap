@@ -80,6 +80,7 @@ impl WorkspaceIndex {
         self.documents = documents;
     }
 
+    #[cfg(test)]
     /// Update one indexed file after a successful save. Non-local documents
     /// and files outside the negotiated roots never enter the disk index.
     pub fn update_from_source(&mut self, uri: &Url, source: &str) {

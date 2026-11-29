@@ -359,7 +359,7 @@ impl Printer {
             let indent = innermost.map_or(0, |open| open.indent);
             return (indent, indent);
         }
-        let mut indent = innermost.map_or(0, |open| open.indent + 1);
+        let indent = innermost.map_or(0, |open| open.indent + 1);
         // A statement continued on the next line (inside a block, not in a
         // bracket group): it starts with an operator, `.` or `?`, or the
         // previous line ended with a binary operator.

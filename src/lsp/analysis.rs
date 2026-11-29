@@ -165,6 +165,7 @@ pub fn analyze_recovered_source_cancellable(
         .and_then(Result::ok)
 }
 
+#[cfg(test)]
 pub fn analyze_loaded_document(
     path: &Path,
     overlays: &HashMap<PathBuf, String>,

@@ -497,9 +497,9 @@ mod tests {
             assert_eq!(module.chunks[callee].code[0].ri16().1, value, "{os}");
         }
         assert!(
-            project_qzi_for_target(decode_qzi(&bytes).unwrap(), "macos")
+            project_qzi_for_target(decode_qzi(&bytes).unwrap(), "plan9")
                 .unwrap_err()
-                .contains("no `macos` target")
+                .contains("no `plan9` target")
         );
     }
 

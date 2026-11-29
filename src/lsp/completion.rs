@@ -14,6 +14,7 @@ use crate::semantic::{SemanticReport, SymbolKind};
 
 use super::span::{position_to_byte_offset, position_to_char_offset};
 
+#[cfg(test)]
 pub fn complete_at(source: &str, pos: Position) -> Option<CompletionResponse> {
     complete_with_report(source, pos, None)
 }

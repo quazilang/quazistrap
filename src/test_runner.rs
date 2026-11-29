@@ -324,13 +324,8 @@ fn run_project_with(start: &Path, options: &TestOptions) -> Result<bool, String>
     set_module_names(&mut loaded.source_files, &test_module_names);
 
     context.config.link = context.link_for_target(target.triple());
-    let (target_os, target_abi) = match target.os {
-        crate::backend::target::Os::Windows => ("windows", "win64"),
-        crate::backend::target::Os::Linux => ("linux", "sysv"),
-        crate::backend::target::Os::NetBsd => ("netbsd", "sysv"),
-        crate::backend::target::Os::None => ("none", "sysv"),
-        crate::backend::target::Os::MacOs => ("macos", "sysv"),
-    };
+    let cfg = crate::cfg_target_for_spec(&target);
+    let (target_os, target_abi) = (cfg.os, cfg.abi);
     let program = crate::semantic::strip_cfg_for(&loaded.program, target_os, "x86_64", target_abi);
     let namespaced_paths = loaded
         .namespaced_paths

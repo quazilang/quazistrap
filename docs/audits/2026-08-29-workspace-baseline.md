@@ -419,8 +419,7 @@ Recommended order:
   shell/process design, TLS verification, and unbounded network/file operations
   are security-relevant and require hostile-input tests.
 - Supported targets are not yet stated as a compatibility contract. Current
-  evidence centers on x86-64 Linux and Windows; macOS enum/backend paths exist
-  but are incomplete.
+  evidence centers on x86-64 Linux and Windows.
 - No language stability/versioning policy, deprecation window, MSRV/editor
   support matrix, release checklist, or compatibility guarantee is canonical.
 - Production-ready status is therefore contradicted by current evidence.

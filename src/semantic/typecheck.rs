@@ -8475,52 +8475,6 @@ impl Analyzer {
         });
     }
 
-    /// Annotate an expression and mark it for codegen auto-dereference.
-    /// The stored type is the dereferenced value type so codegen knows what to load.
-    pub(super) fn annotate_expr_auto_deref(
-        &mut self,
-        expr: &Expr,
-        eval: &ExprEval,
-        reachable: bool,
-        resolved_fn: Option<String>,
-    ) {
-        let ty = eval.ty.clone();
-        let resolved_binding = resolved_fn
-            .as_deref()
-            .and_then(|name| self.resolved_binding_for_name(name))
-            .or_else(|| match &expr.node {
-                ExprKind::Ident(name) => self.resolved_binding_for_name(name),
-                _ => None,
-            });
-        let foldable = self
-            .can_elide_expression(expr)
-            .then(|| eval.const_value.clone())
-            .flatten();
-        self.annotated_exprs.push(ExprAnnotation {
-            span: expr.span,
-            binding_span: binding_occurrence_span(expr, resolved_binding.as_ref()),
-            ty,
-            const_value: foldable.clone(),
-            reachable,
-            resolved_fn,
-            resolved_global: None,
-            resolved_binding,
-            auto_deref: false,
-            c_abi_function: false,
-            dyn_coercion: None,
-            inferred_type_args: Vec::new(),
-        });
-
-        self.mark_auto_deref(expr);
-
-        if let Some(value) = &foldable {
-            self.constant_evaluations.push(ConstantEvaluation {
-                span: expr.span,
-                value: value.clone(),
-            });
-        }
-    }
-
     /// Known arithmetic reference operands load independently of a symbolic peer.
     fn mark_arithmetic_operand_autoderef(&mut self, expr: &Expr, ty: Option<&TypeKind>) {
         if let Some(ty) = ty {
@@ -11501,10 +11455,6 @@ fn assignment_ident(expr: &Expr) -> Option<&str> {
         ExprKind::Group(inner) => assignment_ident(inner),
         _ => None,
     }
-}
-
-fn expr_mutates_ident(expr: &Expr, target: &str) -> bool {
-    expr_mutates_ident_with(expr, target, &|_| true)
 }
 
 /// Whether `expr` may mutate `target`; a method call on `target` mutates it

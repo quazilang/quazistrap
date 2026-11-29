@@ -99,7 +99,6 @@ pub struct TargetViews {
     pub source_files: Vec<SourceFile>,
     pub library_char_ranges: Vec<Range<usize>>,
     pub layout: SpanLayout,
-    pub full_mask: u8,
 }
 
 #[derive(Debug, Clone)]
@@ -141,6 +140,7 @@ impl SpanLayout {
         Self { segments, replicas }
     }
 
+    #[cfg(test)]
     pub fn replicas(&self) -> usize {
         self.replicas
     }
@@ -1021,7 +1021,6 @@ pub fn build_target_views(
         source_files,
         library_char_ranges,
         layout,
-        full_mask: full,
     })
 }
 

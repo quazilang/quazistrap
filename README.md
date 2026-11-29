@@ -45,8 +45,7 @@ Functions may end with a tail value and `if` with `else` is an expression
 the existing `ret`/`match` forms and pass native, source-removed QZI and COFF runs.
 QZC34 rebuilds older source caches; QZI14 remains Unverified. Numeric coercion/normalization, effects,
 recursive destruction and artifact certification remain open. Ownership stays
-9/16; LSP stays 16/20. On 2026-11-08 the maintainer removed the macOS Mach-O
-backend from the plan, leaving a 32-item, 75-requirement rubric.
+9/16; LSP stays 16/20. The plan rubric has 32 items and 75 requirements.
 Statuses and percentages are refreshed before committing.
 A read-only method receiver no longer keeps a temporary argument borrow alive
 after the call statement. A live reference result still keeps its source
@@ -397,7 +396,7 @@ The compiler embeds only the pure-assembly Linux runtime routines referenced
 by the program. This currently covers allocation, memory/string primitives,
 and numeric formatting; allocation calls `mmap`/`munmap` directly.
 
-The linkers target x86-64 ELF and PE/COFF. Mach-O, archives, shared objects,
+The linkers target x86-64 ELF and PE/COFF. Archives, shared objects,
 TLS, linker scripts, and general-purpose native compatibility remain external
 linker territory. See [docs/LINKER.md](docs/LINKER.md).
 

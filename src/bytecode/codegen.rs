@@ -9692,14 +9692,9 @@ impl<'a> FnCompiler<'a> {
         Some((pointer, count))
     }
 
-    /// Copy `values` into consecutive frame slots and return the (pointer,
-    /// count) pair a variadic parameter receives.
-    fn pack_variadic_block(&mut self, values: &[u8]) -> (u8, u8) {
-        self.pack_variadic_block_with(values, 1)
-    }
-
-    /// Like `pack_variadic_block` for elements of `slots` registers each
-    /// (the callee indexes the block with that stride).
+    /// Copy `values` (elements of `slots` registers each) into consecutive
+    /// frame slots and return the (pointer, count) pair a variadic parameter
+    /// receives; the callee indexes the block with that stride.
     fn pack_variadic_block_with(&mut self, values: &[u8], slots: usize) -> (u8, u8) {
         if values.is_empty() {
             let pointer = self.alloc_reg();
@@ -9872,56 +9867,6 @@ impl<'a> FnCompiler<'a> {
                 self.coerce_with_spec(value, spec, arg.span)
             })
             .collect()
-    }
-
-    /// Call `fmt.format(template, arguments...)` with already displayable
-    /// arguments; returns a view of the owned result.
-    fn emit_format_call(&mut self, template: u8, arguments: &[u8], span: Span) -> u8 {
-        let first_slot = self.next_reg_slot();
-        for &argument in arguments {
-            let slot = self.alloc_reg();
-            if argument != slot {
-                self.chunk.emit(rrr(Opcode::Mov, slot, argument, 0));
-            }
-        }
-        let pointer = self.alloc_reg();
-        let block_length = self.qzi_u8(arguments.len(), "format argument count");
-        self.chunk
-            .emit(mem_lea_block(first_slot, pointer, 0, block_length));
-        let count = self.alloc_reg();
-        self.chunk
-            .emit(ri16(Opcode::MovI, count, arguments.len() as u16));
-        let owner = self.alloc_reg();
-        self.emit_call_by_name("fmt.format", &[template, pointer, count], owner);
-        self.injected_format_view(span, owner)
-    }
-
-    /// Whether displaying a value of the expression at `span` converts it
-    /// into a digit buffer (numbers and bools).
-    fn displays_through_digit_buffer(&self, span: Span) -> bool {
-        let ty = self.type_of_span((span.start, span.end)).map(|ty| match ty {
-            TypeKind::Ref { inner } | TypeKind::MutRef { inner } => self.resolve_type(&inner.node),
-            other => other,
-        });
-        matches!(
-            ty,
-            Some(
-                TypeKind::Int8
-                    | TypeKind::Int16
-                    | TypeKind::Int32
-                    | TypeKind::Int64
-                    | TypeKind::Uint8
-                    | TypeKind::Uint16
-                    | TypeKind::Uint32
-                    | TypeKind::Uint64
-                    | TypeKind::Isize
-                    | TypeKind::Usize
-                    | TypeKind::Float16
-                    | TypeKind::Float32
-                    | TypeKind::Float64
-                    | TypeKind::Bool
-            )
-        )
     }
 
     /// Emit a numeric-to-text conversion. Inside a format call it writes into
@@ -13285,15 +13230,6 @@ fn is_generic_param_name(name: &str) -> bool {
     let mut chars = name.chars();
     matches!(chars.next(), Some(first) if first.is_ascii_uppercase())
         && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
-}
-
-/// Maps receiver types to their `PrimToStr` tag value.
-fn prim_to_str_tag(receiver_type: Option<&TypeKind>) -> u8 {
-    match receiver_type {
-        Some(TypeKind::Float16 | TypeKind::Float32 | TypeKind::Float64) => 1,
-        Some(TypeKind::Bool) => 2,
-        _ => 0,
-    }
 }
 
 /// Resolve a method call on a primitive/built-in receiver to a `PrimitiveMethod` operation.

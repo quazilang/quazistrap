@@ -1481,6 +1481,7 @@ fn function_names_in_source_with_checkpoint(
         .collect())
 }
 
+#[cfg(test)]
 fn parse_source(src: &str) -> Result<Program, String> {
     let mut lexer = Lexer::new(src);
     let tokens = lexer.tokenize();
@@ -1736,6 +1737,7 @@ pub fn find_builtin_prelude_root() -> Option<PathBuf> {
     None
 }
 
+#[cfg(test)]
 fn used_std_modules(src: &str, target: CfgTarget<'_>) -> HashSet<String> {
     used_std_modules_with_checkpoint(src, target, &mut || Ok(()))
         .expect("an infallible loader checkpoint cannot cancel")
@@ -2223,6 +2225,7 @@ fn item_is_enabled(item: &crate::parser::ast::Item, target: CfgTarget<'_>) -> bo
     item_should_include_for(attributes, target.os, target.arch, target.abi)
 }
 
+#[cfg(test)]
 fn is_public_item_in_entry(
     entry: &Path,
     name: &str,

@@ -8,6 +8,5 @@
 *.a
 *.so
 *.dll
-*.dylib
 *.exe
 *.pdb

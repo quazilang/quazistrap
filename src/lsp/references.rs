@@ -15,6 +15,7 @@ use super::analysis::LoadedSnapshot;
 use super::hover::word_at_offset;
 use super::span::{position_to_byte_offset, position_to_char_offset, span_to_range};
 
+#[cfg(test)]
 pub fn references_at(
     report: &SemanticReport,
     source: &str,
@@ -52,6 +53,7 @@ pub fn references_at(
     )
 }
 
+#[cfg(test)]
 pub fn rename_edits(
     report: &SemanticReport,
     source: &str,
@@ -233,6 +235,7 @@ fn loaded_span_text<'a>(snapshot: &'a LoadedSnapshot, span: Span) -> Option<&'a 
     source_span(Span::new(0, 0, start, end), source)
 }
 
+#[cfg(test)]
 fn binding_at(
     report: &SemanticReport,
     source: &str,

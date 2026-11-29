@@ -202,13 +202,6 @@ impl LinkerInvocation {
         None
     }
 
-    /// Detect the best available linker for the host target.
-    /// Search order: $QUAZI_LINKER → ld.lld → mold → ld  (Linux/macOS)
-    ///               $QUAZI_LINKER → lld-link → link      (Windows)
-    pub fn detect() -> Option<PathBuf> {
-        Self::detect_for_target(&TargetSpec::host())
-    }
-
     pub fn run(&self) -> Result<(), String> {
         if is_compiler_driver(&self.linker) {
             return Err(format!(
@@ -310,15 +303,6 @@ impl LinkerInvocation {
                 args.push(self.object.as_os_str().into());
                 for flag in &self.extra_flags { args.push(flag.into()); }
                 args.push("-lc".into());
-            }
-            Os::MacOs => {
-                args.push("-o".into());
-                args.push(self.output.as_os_str().into());
-                args.push(self.object.as_os_str().into());
-                for flag in &self.extra_flags {
-                    args.push(flag.into());
-                }
-                args.push("-lm".into());
             }
             Os::Windows => {
                 // lld-link / link.exe style (MSVC-compatible).
