@@ -231,8 +231,14 @@ pub enum Command {
         #[arg(short = 'l', long = "lib")]
         lib: bool,
     },
-    /// Format project source files
-    Fmt,
+    /// Format source files: the given ones, or every file of the project
+    Fmt {
+        /// report files whose layout differs instead of rewriting them (exit 1)
+        #[arg(long)]
+        check: bool,
+        /// files to format (default: the project's source directory)
+        files: Vec<String>,
+    },
     /// Generate Markdown API reference pages for the project's public declarations
     Doc {
         /// output directory (default: <out_dir>/doc)

@@ -25,8 +25,8 @@ deferred. Implementation: [change record](../changes/2026-11-08-tail-and-if-expr
   returns an owned `String` correctly today).
 - `ret` is `StmtKind::Return`; every analysis pass and the backend understand
   it, including scope-exit cleanup of owners on early returns.
-- `qz fmt` is text based (`analysis::format_quazi_source`), so no pass prints
-  the AST back to source.
+- `qz fmt` is token based (`src/formatter.rs`), so no pass prints the AST
+  back to source.
 
 ## 2. Benefits
 

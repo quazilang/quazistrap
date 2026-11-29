@@ -62,16 +62,3 @@ pub fn analyze_program_with_dependencies(
     analyzer.set_certified_effects(certified_effects);
     analyzer.analyze_program(program)
 }
-
-pub fn format_quazi_source(input: &str) -> String {
-    let lines: Vec<String> = input
-        .lines()
-        .map(|line| line.trim_end().to_string())
-        .collect();
-    if lines.is_empty() {
-        return String::new();
-    }
-    let mut out = lines.join("\n");
-    out.push('\n');
-    out
-}

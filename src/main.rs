@@ -12,6 +12,7 @@ pub mod cli;
 #[cfg(test)]
 mod docs;
 mod evaluation;
+mod formatter;
 mod header;
 mod incremental;
 mod jit;
@@ -28,7 +29,7 @@ pub mod semantic;
 mod test_runner;
 mod type_resolution;
 
-use analysis::{analyze_program_with_dependencies, format_quazi_source};
+use analysis::analyze_program_with_dependencies;
 use backend::linker::{LinkerInvocation, link_object, remove_temp, write_temp_object};
 use backend::{TargetSpec, select_backend};
 use clap::Parser as ClapParser;
@@ -936,16 +937,24 @@ fn write_api_docs(src_dir: &std::path::Path, package: &str, out_dir: &std::path:
     );
 }
 
-fn format_project_sources() {
-    let ctx = load_project_context();
-    let mut files = Vec::new();
-    collect_quazi_files(&ctx.config.src_dir, &mut files).unwrap_or_else(|e| {
-        eprintln!("\x1b[31;1merror:\x1b[0m {}", e);
-        fail_build();
-    });
+/// `qz fmt`: lay out the given files, or every source file of the project.
+/// With `check`, only report the files whose layout differs (exit 1).
+fn format_project_sources(check: bool, files: &[String]) {
+    let mut paths = Vec::new();
+    if files.is_empty() {
+        let ctx = load_project_context();
+        collect_quazi_files(&ctx.config.src_dir, &mut paths).unwrap_or_else(|e| {
+            eprintln!("\x1b[31;1merror:\x1b[0m {}", e);
+            fail_build();
+        });
+    } else {
+        paths.extend(files.iter().map(PathBuf::from));
+    }
+    paths.sort();
 
-    let mut changed = 0usize;
-    for path in files {
+    let mut changed = Vec::new();
+    let mut failed = false;
+    for path in paths {
         let src = std::fs::read_to_string(&path).unwrap_or_else(|e| {
             eprintln!(
                 "\x1b[31;1merror:\x1b[0m cannot read {}: {}",
@@ -954,18 +963,36 @@ fn format_project_sources() {
             );
             fail_build();
         });
-        let formatted = format_quazi_source(&src);
+        let formatted = match formatter::format_source(&src) {
+            Ok(formatted) => formatted,
+            Err(error) => {
+                eprintln!("\x1b[31;1merror:\x1b[0m {}:{error}", path.display());
+                failed = true;
+                continue;
+            }
+        };
         if formatted != src {
-            write_file(&path, &formatted);
-            changed += 1;
+            if check {
+                println!("would reformat {}", path.display());
+            } else {
+                write_file(&path, &formatted);
+            }
+            changed.push(path);
         }
     }
-
-    println!(
-        "formatted {} file{}",
-        changed,
-        if changed == 1 { "" } else { "s" }
-    );
+    if failed {
+        fail_build();
+    }
+    let plural = if changed.len() == 1 { "" } else { "s" };
+    if check {
+        if !changed.is_empty() {
+            println!("{} file{plural} would be reformatted", changed.len());
+            std::process::exit(1);
+        }
+        println!("all files are formatted");
+    } else {
+        println!("formatted {} file{plural}", changed.len());
+    }
 }
 
 fn clean_project_artifacts() {
@@ -2505,8 +2532,8 @@ fn main() {
             init_project(lib);
         }
 
-        CliCmd::Fmt => {
-            format_project_sources();
+        CliCmd::Fmt { check, files } => {
+            format_project_sources(check, &files);
         }
 
         CliCmd::Doc {

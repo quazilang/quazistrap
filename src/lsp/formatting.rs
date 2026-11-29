@@ -4,11 +4,13 @@
 
 use tower_lsp::lsp_types::{Position, Range, TextEdit};
 
-use crate::analysis::format_quazi_source;
 use crate::lsp::span::document_end_position;
 
+/// Whole-document formatting; a source with a lexical error is left as is.
 pub fn format_document(source: &str) -> Option<Vec<TextEdit>> {
-    let formatted = format_quazi_source(source);
+    let Ok(formatted) = crate::formatter::format_source(source) else {
+        return Some(vec![]);
+    };
     if formatted == source {
         return Some(vec![]);
     }

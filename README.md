@@ -306,7 +306,7 @@ qz fetch                  # download, verify, and lock dependencies
 qz deps                   # show resolved dependency sources
 qz add <path-or-url> [--alias name]  # infer package name and add dependency
 qz remove <name>          # remove dependency
-qz fmt                    # trim trailing whitespace in .qz files
+qz fmt [--check] [files]  # canonical layout of .qz files (docs/tooling/formatter.md)
 qz clean                  # remove build artifacts
 qz new <name> [--lib]     # scaffold a new project
 qz init [--lib]           # init in current directory
