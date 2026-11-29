@@ -27,11 +27,14 @@ ret 0;
 """
 
 CANONICAL = """import std.io;
+
 // greeting
 
 fn main() i32 {
     var name: str = \"Quazi\";
-    if name.bytes_len() > 3 { io.println(\"long {name}\"); }
+    if name.bytes_len() > 3 {
+        io.println(\"long {name}\");
+    }
     for i : 0..3 {
         io.println(\"{i}\");
     }
@@ -53,6 +56,10 @@ def project(root, name, source):
     return directory
 
 
+ONE_LINE = 'import std.io; fn main() { io.println("Hello, World!"); }\n'
+ONE_LINE_CANONICAL = 'import std.io;\n\nfn main() {\n    io.println("Hello, World!");\n}\n'
+
+
 def layout(qz, root):
     app = project(root, "messy", MESSY)
     check = run([qz, "fmt", "--check"], app)
@@ -66,12 +73,17 @@ def layout(qz, root):
     output = run([qz, "run", "--silent", "--no-incremental"], app)
     assert output.returncode == 0 and output.stdout == "long Quazi\n0\n1\n2\n", output.stdout + output.stderr
 
+    one_line = root / "one_line.qz"
+    one_line.write_text(ONE_LINE)
+    assert run([qz, "fmt", str(one_line)], root).returncode == 0
+    assert one_line.read_text() == ONE_LINE_CANONICAL, one_line.read_text()
+
     broken = root / "broken.qz"
     broken.write_text('fn main() i32 { const s = "unterminated; ret 0; }\n')
     result = run([qz, "fmt", str(broken)], root)
     assert result.returncode != 0 and "unterminated" in result.stderr, result.stdout + result.stderr
     assert broken.read_text() == 'fn main() i32 { const s = "unterminated; ret 0; }\n'
-    print("PASS formatter: canonical layout, --check exit codes, lexical errors left unchanged")
+    print("PASS formatter: canonical layout (one statement per line), --check exit codes, lexical errors left unchanged")
 
 
 def corpus(qz, root):

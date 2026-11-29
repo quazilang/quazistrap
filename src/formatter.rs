@@ -599,7 +599,239 @@ impl Printer {
     }
 }
 
+/// A `required_breaks` entry that joins an element to the previous line.
+const JOIN: usize = usize::MAX;
+
+/// What a `{ ... }` encloses, which decides its line breaks.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum BraceKind {
+    /// Statements (function, `if`, loop, `unsafe`, `@cfg`, closure and
+    /// match-arm bodies): one statement per line.
+    Block,
+    /// `match` arms: one arm per line.
+    Arms,
+    /// Declaration members (`struct`/`enum`/`union` fields, `trait`/`impl`
+    /// items): one member per line.
+    Members,
+    /// Struct literals, import lists and other braces: laid out as written.
+    Inline,
+}
+
+/// Line breaks the layout requires regardless of the source: `breaks[i]`
+/// is the number of line breaks element `i` must follow (1: a new line, 2:
+/// after a blank line, [`JOIN`]: on the previous line). Statements, match
+/// arms and declaration members each get their own line, block bodies are
+/// indented between `{` and `}` lines, top-level items and the import block
+/// are separated by blank lines, and `} else` stays together.
+fn required_breaks(elements: &[Element]) -> Vec<usize> {
+    use TokenKind::*;
+    let tokens: Vec<(usize, &TokenKind)> = elements
+        .iter()
+        .enumerate()
+        .filter_map(|(index, element)| match &element.piece {
+            Piece::Token { kind, .. } => Some((index, kind)),
+            Piece::Comment(_) => None,
+        })
+        .collect();
+    let kind_at = |position: usize| tokens.get(position).map(|(_, kind)| *kind);
+    // Matching partners (token positions) of every bracket.
+    let mut partner = vec![usize::MAX; tokens.len()];
+    let mut open: Vec<usize> = Vec::new();
+    for (position, (_, kind)) in tokens.iter().enumerate() {
+        match kind {
+            LBrace | LParen | LBracket => open.push(position),
+            RBrace | RParen | RBracket => {
+                if let Some(opener) = open.pop() {
+                    partner[opener] = position;
+                    partner[position] = opener;
+                }
+            }
+            _ => {}
+        }
+    }
+    // The keyword that introduces a `{` at the same nesting level, searching
+    // back to the start of its statement.
+    let header = |position: usize| -> Option<&TokenKind> {
+        let mut cursor = position;
+        // A C-style `for` header has `;` between `for` and its `{`.
+        let mut crossed_semicolon = false;
+        while cursor > 0 {
+            cursor -= 1;
+            let kind = kind_at(cursor)?;
+            match kind {
+                RParen | RBracket if partner[cursor] != usize::MAX => cursor = partner[cursor],
+                Semicolon => crossed_semicolon = true,
+                LBrace | RBrace | LParen | LBracket | Comma | FatArrow => return None,
+                For => return Some(kind),
+                Fn | If | Else | While | Match | Impl | Struct | Enum | Union | Trait | Unsafe => {
+                    return (!crossed_semicolon).then_some(kind);
+                }
+                _ => {}
+            }
+        }
+        None
+    };
+    let mut brace_kind = vec![BraceKind::Inline; tokens.len()];
+    // Positions inside a `for` header (`for var i = 0; i < n; i++ {`):
+    // its `;` do not end statements.
+    let mut in_for_header = vec![false; tokens.len()];
+    for position in 0..tokens.len() {
+        if !matches!(kind_at(position), Some(LBrace)) {
+            continue;
+        }
+        let previous = position.checked_sub(1).and_then(kind_at);
+        let kind = if matches!(previous, Some(Dot)) {
+            BraceKind::Inline
+        } else if matches!(previous, Some(Pipe | FatArrow)) {
+            // A closure body or a match arm's block.
+            BraceKind::Block
+        } else if matches!(previous, Some(RParen))
+            && partner[position - 1] != usize::MAX
+            && partner[position - 1] >= 2
+            && matches!(kind_at(partner[position - 1] - 1), Some(Ident(name)) if name == "cfg")
+            && matches!(kind_at(partner[position - 1] - 2), Some(At))
+        {
+            BraceKind::Block
+        } else {
+            match header(position) {
+                Some(Match) => BraceKind::Arms,
+                Some(Struct | Enum | Union | Trait | Impl) => BraceKind::Members,
+                Some(For) => {
+                    let mut cursor = position;
+                    while cursor > 0 && !matches!(kind_at(cursor), Some(For)) {
+                        in_for_header[cursor] = true;
+                        cursor -= 1;
+                    }
+                    BraceKind::Block
+                }
+                Some(_) => BraceKind::Block,
+                None => BraceKind::Inline,
+            }
+        };
+        brace_kind[position] = kind;
+    }
+    let mut breaks = vec![0usize; elements.len()];
+    let break_before = |position: usize, breaks: &mut Vec<usize>| {
+        if let Some((index, _)) = tokens.get(position) {
+            breaks[*index] = breaks[*index].max(1);
+        }
+    };
+    let blank_before = |position: usize, breaks: &mut Vec<usize>| {
+        if let Some((index, _)) = tokens.get(position) {
+            breaks[*index] = 2;
+        }
+    };
+    // The statement starting at `position` is an import (`import`,
+    // `pub import`, after attributes such as `@cfg(...)`).
+    let is_import = |mut position: usize| {
+        while matches!(kind_at(position), Some(At)) {
+            position += 2;
+            if matches!(kind_at(position), Some(LParen)) && partner[position] != usize::MAX {
+                position = partner[position] + 1;
+            }
+        }
+        matches!(kind_at(position), Some(Import))
+            || (matches!(kind_at(position), Some(Pub)) && matches!(kind_at(position + 1), Some(Import)))
+    };
+    let mut statement_start = 0usize;
+    // Innermost enclosing bracket of every token.
+    let mut enclosing: Vec<usize> = Vec::new();
+    for position in 0..tokens.len() {
+        let kind = kind_at(position).expect("token");
+        let context = enclosing.last().map(|&opener| brace_kind[opener]);
+        let in_braces = enclosing.last().is_some_and(|&opener| matches!(kind_at(opener), Some(LBrace)));
+        let top_level = enclosing.is_empty();
+        match kind {
+            LBrace => {
+                let empty = partner[position] == position + 1;
+                if brace_kind[position] != BraceKind::Inline && !empty {
+                    break_before(position + 1, &mut breaks);
+                    break_before(partner[position], &mut breaks);
+                }
+                enclosing.push(position);
+            }
+            LParen | LBracket => enclosing.push(position),
+            RParen | RBracket => {
+                enclosing.pop();
+            }
+            RBrace => {
+                enclosing.pop();
+                let opener = partner[position];
+                let closes_block = opener != usize::MAX && brace_kind[opener] != BraceKind::Inline;
+                let parent = enclosing.last().map(|&opener| brace_kind[opener]);
+                let statement_level = enclosing.is_empty()
+                    || matches!(parent, Some(BraceKind::Block | BraceKind::Members | BraceKind::Arms));
+                let next = kind_at(position + 1);
+                // `} else` stays on one line (unless a comment is between).
+                if closes_block
+                    && matches!(next, Some(Else))
+                    && let Some((index, _)) = tokens.get(position + 1)
+                    && *index == tokens[position].0 + 1
+                {
+                    breaks[*index] = JOIN;
+                }
+                // `});`, `},` and `}.method()` continue the line.
+                if closes_block
+                    && statement_level
+                    && !matches!(next, None | Some(Else | Semicolon | Comma | RParen | RBracket | Dot | Question | RBrace))
+                {
+                    if enclosing.is_empty() {
+                        blank_before(position + 1, &mut breaks);
+                    } else {
+                        break_before(position + 1, &mut breaks);
+                    }
+                }
+                if enclosing.is_empty() && closes_block {
+                    statement_start = position + 1;
+                }
+            }
+            Semicolon if !in_for_header[position] => {
+                let statement =
+                    top_level || (matches!(context, Some(BraceKind::Block | BraceKind::Members)) && in_braces);
+                if statement && !matches!(kind_at(position + 1), None | Some(RBrace)) {
+                    // The import block ends with a blank line.
+                    if top_level && is_import(statement_start) && !is_import(position + 1) {
+                        blank_before(position + 1, &mut breaks);
+                    } else {
+                        break_before(position + 1, &mut breaks);
+                    }
+                }
+                if top_level {
+                    statement_start = position + 1;
+                }
+            }
+            Comma => {
+                let member = matches!(context, Some(BraceKind::Arms | BraceKind::Members)) && in_braces;
+                if member && !matches!(kind_at(position + 1), None | Some(RBrace)) {
+                    break_before(position + 1, &mut breaks);
+                }
+            }
+            _ => {}
+        }
+    }
+    // A blank line before an item goes above the comments on their own
+    // lines that introduce it.
+    for index in 0..elements.len() {
+        if breaks[index] != 2 {
+            continue;
+        }
+        let mut first = index;
+        while first > 0
+            && matches!(elements[first - 1].piece, Piece::Comment(_))
+            && elements[first - 1].newlines > 0
+        {
+            first -= 1;
+        }
+        if first != index {
+            breaks[index] = 1;
+            breaks[first] = 2;
+        }
+    }
+    breaks
+}
+
 fn layout(elements: &[Element]) -> String {
+    let required = required_breaks(elements);
     let mut printer = Printer {
         out: String::new(),
         stack: Vec::new(),
@@ -621,6 +853,11 @@ fn layout(elements: &[Element]) -> String {
     let mut after_comment_line = false;
     for (index, element) in elements.iter().enumerate() {
         let mut breaks = element.newlines;
+        if required[index] == JOIN {
+            breaks = 0;
+        } else {
+            breaks = breaks.max(required[index]);
+        }
         if after_comment_line {
             // A `//` comment ends its line.
             breaks = breaks.max(1);
@@ -702,7 +939,7 @@ mod tests {
     fn indents_blocks_and_spaces_operators() {
         assert_eq!(
             format("fn main()i32{\nvar x:i32=1+2*3;\nif x>3{x+=1;}\n   ret x;\n}"),
-            "fn main() i32 {\n    var x: i32 = 1 + 2 * 3;\n    if x > 3 { x += 1; }\n    ret x;\n}\n"
+            "fn main() i32 {\n    var x: i32 = 1 + 2 * 3;\n    if x > 3 {\n        x += 1;\n    }\n    ret x;\n}\n"
         );
     }
 
@@ -718,7 +955,7 @@ mod tests {
     fn prefix_operators_references_and_ranges() {
         assert_eq!(
             format("fn f(a:&str!,p:*u8)void{var y=-a;var r=&x!;for i : 0..n{z=!b&&c||d;}ret *p;}"),
-            "fn f(a: &str!, p: *u8) void { var y = -a; var r = &x!; for i : 0..n { z = !b && c || d; } ret *p; }\n"
+            "fn f(a: &str!, p: *u8) void {\n    var y = -a;\n    var r = &x!;\n    for i : 0..n {\n        z = !b && c || d;\n    }\n    ret *p;\n}\n"
         );
     }
 
@@ -726,7 +963,7 @@ mod tests {
     fn calls_generics_indexing_closures_and_attributes() {
         assert_eq!(
             format("@derive( Copy )\nstruct P{x:i32,}\nfn id[T](x:T)T{ret x;}\nfn main()void{var a=id[i32](v[0]);var c=|x|x+1;var d=|| 2;f( a , b );}"),
-            "@derive(Copy)\nstruct P { x: i32, }\nfn id[T](x: T) T { ret x; }\nfn main() void { var a = id[i32](v[0]); var c = |x| x + 1; var d = || 2; f(a, b); }\n"
+            "@derive(Copy)\nstruct P {\n    x: i32,\n}\n\nfn id[T](x: T) T {\n    ret x;\n}\n\nfn main() void {\n    var a = id[i32](v[0]);\n    var c = |x| x + 1;\n    var d = || 2;\n    f(a, b);\n}\n"
         );
     }
 
@@ -742,7 +979,7 @@ mod tests {
     fn match_arms_and_strings_are_kept() {
         assert_eq!(
             format("fn f(x:i32)str{ret match x{0=>\"a  b\",_=>`raw\n  text`,};}"),
-            "fn f(x: i32) str { ret match x { 0 => \"a  b\", _ => `raw\n  text`, }; }\n"
+            "fn f(x: i32) str {\n    ret match x {\n        0 => \"a  b\",\n        _ => `raw\n  text`,\n    };\n}\n"
         );
     }
 
@@ -750,15 +987,15 @@ mod tests {
     fn imports_slices_result_types_and_nested_blocks() {
         assert_eq!(
             format("import std.ffi.{ CString, c_int };\nfn f(v:&T) &K {\nret g(match x {\n0 => v[a:b],\n_ => v[::-1],\n});\n}\nfn p() *u8 { ret 0; }"),
-            "import std.ffi.{CString, c_int};\nfn f(v: &T) &K {\n    ret g(match x {\n        0 => v[a:b],\n        _ => v[::-1],\n    });\n}\nfn p() *u8 { ret 0; }\n"
+            "import std.ffi.{CString, c_int};\n\nfn f(v: &T) &K {\n    ret g(match x {\n        0 => v[a:b],\n        _ => v[::-1],\n    });\n}\n\nfn p() *u8 {\n    ret 0;\n}\n"
         );
         assert_eq!(
             format("fn f() bool {\nif (a &&\nb) { ret x[(1 + 2) as isize:n]; }\nret c\n|| d;\n}"),
-            "fn f() bool {\n    if (a &&\n        b) { ret x[(1 + 2) as isize:n]; }\n    ret c\n        || d;\n}\n"
+            "fn f() bool {\n    if (a &&\n        b) {\n        ret x[(1 + 2) as isize:n];\n    }\n    ret c\n        || d;\n}\n"
         );
         assert_eq!(
             format("pub import ./array.Array;\n@attr(key=T, b = 2)\nfn f() void {\nif (x) &&y { g(); }\nif c { }\n*((p + 1) as **u8!) = 0;\n}"),
-            "pub import ./array.Array;\n@attr(key=T, b = 2)\nfn f() void {\n    if (x) && y { g(); }\n    if c {}\n    *((p + 1) as **u8!) = 0;\n}\n"
+            "pub import ./array.Array;\n\n@attr(key=T, b = 2)\nfn f() void {\n    if (x) && y {\n        g();\n    }\n    if c {}\n    *((p + 1) as **u8!) = 0;\n}\n"
         );
         assert_eq!(
             format("fn long(a: i32,\nb: i32) i32 {\nret a;\n}"),
@@ -766,7 +1003,7 @@ mod tests {
         );
         assert_eq!(
             format("struct M[K:Hash+Eq,V]{k:K,}\nimpl[T:Show] Show for B[T]{}\nfn f[T:Bound](x:T)T{ret x[1:2];}"),
-            "struct M[K: Hash + Eq, V] { k: K, }\nimpl[T: Show] Show for B[T] {}\nfn f[T: Bound](x: T) T { ret x[1:2]; }\n"
+            "struct M[K: Hash + Eq, V] {\n    k: K,\n}\n\nimpl[T: Show] Show for B[T] {}\n\nfn f[T: Bound](x: T) T {\n    ret x[1:2];\n}\n"
         );
         assert_eq!(
             format("fn f() void {\nif a\n|| b {\ng();\n}\n}"),
@@ -778,15 +1015,15 @@ mod tests {
     fn review_cases() {
         assert_eq!(
             format("fn f() void { var a = - -1; var j = * *p; var k = * **p; var m = a - - -b; var c = a&&&b; }"),
-            "fn f() void { var a = - -1; var j = * *p; var k = * **p; var m = a - - -b; var c = a && &b; }\n"
+            "fn f() void {\n    var a = - -1;\n    var j = * *p;\n    var k = * **p;\n    var m = a - - -b;\n    var c = a && &b;\n}\n"
         );
         assert_eq!(
             format("fn f()*u8{ret p;}\nfn g()&T{ret t;}\nfn h() [u8; 4] { ret a; }\nfn n()!{}\nfn m[T](x:T)**u8{ret (a) * b;}"),
-            "fn f() *u8 { ret p; }\nfn g() &T { ret t; }\nfn h() [u8; 4] { ret a; }\nfn n() ! {}\nfn m[T](x: T) **u8 { ret (a) * b; }\n"
+            "fn f() *u8 {\n    ret p;\n}\n\nfn g() &T {\n    ret t;\n}\n\nfn h() [u8; 4] {\n    ret a;\n}\n\nfn n() ! {}\n\nfn m[T](x: T) **u8 {\n    ret (a) * b;\n}\n"
         );
         assert_eq!(
             format("fn f() void { for var i: i32 = 0; i < n; i++ {} for x : xs.map(|p: P| p.x) {} for y : [P { x: 1 }] {} }"),
-            "fn f() void { for var i: i32 = 0; i < n; i++ {} for x : xs.map(|p: P| p.x) {} for y : [P { x: 1 }] {} }\n"
+            "fn f() void {\n    for var i: i32 = 0; i < n; i++ {}\n    for x : xs.map(|p: P| p.x) {}\n    for y : [P { x: 1 }] {}\n}\n"
         );
         assert_eq!(
             format("fn f() i32 {\nvar v = items\n.map(|x| {\nret x;\n})\n.sum();\nret a +\n// why\nb;\n}"),

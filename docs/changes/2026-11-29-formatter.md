@@ -7,6 +7,10 @@ Audience: Quazi users and editor integrators.
 - `qz fmt` was a whitespace trimmer; it now lays out source canonically:
   indentation, spacing around operators and punctuation, blank lines. The
   rules are in [the formatter guide](../tooling/formatter.md).
+- Statements, match arms and declaration members are put on their own
+  lines and blocks are expanded (`import std.io; fn main() { ... }` on one
+  line becomes the usual multi-line layout); top-level items are separated
+  by blank lines.
 - `qz fmt FILE...` formats the given files; `qz fmt --check` lists files
   whose layout differs and exits 1 without writing.
 - The formatter works on tokens and comments and verifies that both are

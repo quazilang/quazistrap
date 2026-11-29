@@ -21,8 +21,8 @@ Layout rules:
   `[` left open at the end of a line, and one more for a line that continues
   an expression (it starts with a binary operator, `.` or `?`, or the
   previous line ended with a binary operator).
-- At most one blank line in a row; none at the start or end of the file,
-  right after `{` or right before `}`. One final newline; no trailing
+- Blank lines you write are kept, at most one in a row; none at the start
+  or end of the file, right after `{` or right before `}`. One final newline; no trailing
   whitespace.
 - One space around binary operators (`=`, `==`, `+`, `&&`, `=>`, `+=`, `as`
   and the rest), after `,`, `;` and `:` (and on both sides of the `:` of a
@@ -32,8 +32,14 @@ Layout rules:
   (`-x`, `!x`, `&x`, `*p`, `**p`), before the exclusive marker `!` (`&x!`,
   `*T!`), between a callee or generic name and its `(`/`[` (`f(x)`,
   `id[T](x)`, `v[0]`), and inside closure bars (`|x| x + 1`, `|| 2`).
-- Line breaks you write are kept: the formatter does not join or split lines.
-  String literals (including raw backtick strings) and comment text are
+- Every statement, `match` arm and declaration member (`struct`/`enum`
+  field, `trait`/`impl` item) gets its own line; a non-empty block body
+  goes between a `{` line and a `}` line (`fn f() {}` stays empty on one
+  line); `} else {` stays together. Top-level items, and the import block
+  before them, are separated by one blank line (placed above the comments
+  that introduce an item). Struct literals, import lists and expressions
+  keep the line breaks you wrote; the formatter does not wrap long lines.
+- String literals (including raw backtick strings) and comment text are
   kept byte for byte, apart from trailing whitespace of a comment.
 
 The contained LSP answers `textDocument/formatting` with the same layout;
