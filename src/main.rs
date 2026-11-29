@@ -1346,6 +1346,7 @@ fn build_with_progress(
                 &result.source_files,
                 &result.namespaced_paths,
                 &excluded_paths,
+                &bytecode::interface::constant_values(&sema.annotated_exprs),
             )
             .unwrap_or_else(|error| {
                 prog.fail("error");

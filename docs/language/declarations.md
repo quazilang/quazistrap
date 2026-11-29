@@ -253,29 +253,134 @@ it by value copies it instead of moving it ([safety](safety.md)).
 
 ## Constants
 
-A module may declare compile-time constants (maintainer answer В20А):
+`const` declares an immutable binding whose value the compiler computes at
+compile time whenever it can ([D-032](../decisions/implicit-const-evaluation.md)).
+There is no separate `comptime` keyword: the same `const` is a compile-time
+value where its initializer can be evaluated, and an ordinary immutable
+runtime binding elsewhere. Only a context that *requires* a constant turns
+a failed evaluation into an error.
+
+### Module constants
+
+A module may declare constants (maintainer answer В20А). A module constant
+requires a compile-time value:
 
 ```quazi
 pub const MAX_USERS: i32 = 100;
 const HALF: i32 = MAX_USERS / 2;
 pub const GREETING: str = "hello";
+const TABLE_SIZE: i64 = next_power_of_two(1000);
+const LABEL: str = describe(TABLE_SIZE);
+
+fn next_power_of_two(n: i64) i64 {
+    var power: i64 = 1;
+    for (power < n) { power = power * 2; }
+    ret power;
+}
+
+fn describe(size: i64) str {
+    ret match size { 1024 => "1 KiB", _ => "other" };
+}
 
 fn main() i32 {
-    if HALF > 10 { ret 0; }
+    if HALF > 10 && TABLE_SIZE == 1024 { ret 0; }
     ret 1;
 }
 ```
 
 - The type is required and must be a number, `bool` or `str`.
-- The value must be a constant expression: literals, operators and other
-  constants. Constants are evaluated before any function, so a function may
-  use a constant declared below it; a constant may use those declared before
-  it.
-- Every use is replaced by the value; constants occupy no memory.
+- Every use is replaced by the value; constants occupy no memory, and a
+  function called only to compute constants is not compiled into the
+  program.
+- Order does not matter: a constant may use constants and functions
+  declared anywhere in the program, including other modules. Constants that
+  depend on each other in a cycle are an error.
 - `pub const` is visible to other modules as `module.NAME` or through
   `import module.NAME`; a private constant is visible only in its module.
-- A QZI library exports `pub const` values written as literals; a constant
-  computed from other constants cannot be exported from a QZI yet.
+- A QZI library exports the computed value of every `pub const`, so a
+  consumer of the QZI alone reads it like a literal.
+
+### Local constants
+
+Inside a function, a `const` whose initializer can be evaluated is replaced
+by its value; otherwise it is computed when the statement runs, exactly as
+written. Nothing reports which of the two happened, because the program
+behaves the same either way:
+
+```quazi
+fn twice(x: i32) i32 { ret x * 2; }
+
+fn example(input: i32) i32 {
+    const a = twice(21);    // compile time: 42
+    const b = twice(input); // run time: `input` is not a constant
+    ret a + b;
+}
+```
+
+### What is evaluated at compile time
+
+An initializer is evaluated when everything it uses is known:
+
+- literals of numbers, `bool` and `str`, and other constants;
+- operators: arithmetic, comparison, logical, bitwise, shifts, `**`, `as`
+  between integer types, `str` concatenation with `+` and comparison;
+- `str` methods `bytes_len()`, `len()`, `is_empty()` and `as_str()`;
+- calls of non-generic functions written in Quazi whose arguments are known
+  and whose body uses only the above plus local `var`/`const` bindings,
+  assignments, `++`/`--`, `if`, `match` on number, `bool` and `str` literal
+  patterns (with guards), `for` loops (conditions, C style and integer
+  ranges), `break`, `continue` and `ret`, and calls of other such functions
+  (recursion included).
+
+A call is *not* evaluated (the value stays unknown) when the function, or
+anything it calls, does something whose result is not fixed at compile time
+or that has an effect: I/O and formatting (variadic functions such as
+`io.println`), `unsafe` blocks and raw pointers, foreign (`@api`), intrinsic
+and other attributed functions, `@cfg` blocks, generic functions, methods of
+user types, struct/enum/array values, function values and closures, reading
+anything other than a constant or a local of the evaluation, `f32`
+arithmetic, floating-point remainder and powers, casts between integers and
+floats, shift counts outside the type's width, and functions with
+target-specific (`@cfg`) definitions or blocks.
+
+### Same result as at run time
+
+A compile-time value is exactly what the program would compute:
+integer arithmetic is checked (D-022), integer `**` is exact (D-016),
+division truncates toward zero, `as` between integers keeps the low bits,
+shifts keep the low bits of their type, `f64` uses the same IEEE
+operations and rounding, and an integer or float literal takes the type of
+the other operand. `f32` arithmetic is left to run time, where intermediate
+results may keep extra precision. Where the program would panic (overflow, division by
+zero, a negative integer exponent), evaluation fails: a module constant is
+then an error, and a local constant is left to run time, where it panics as
+written.
+
+### Limits
+
+One evaluation may take at most 1,000,000 steps (expressions and
+statements), 128 nested calls and 1 MiB of created `str` text. Exceeding a
+limit makes a module constant an error that names the limit; a local
+constant then runs at run time.
+
+### Errors
+
+A module constant that cannot be evaluated is error S06:
+
+```text
+error[S06]: module-level const `N` must be known at compile time, but `io.println` is unsafe or variadic (formatting and I/O run only at run time) (at src/main.qz:2:18)
+```
+
+The message names the reason and, when it lies inside a called function,
+where. Other reasons read, for example, `the program panics here: attempt to
+multiply with overflow`, `compile-time evaluation exceeded its step limit
+(1000000 steps)`, `exceeded its call depth limit (128 nested calls)`, `it
+uses `B`, whose value is not known (constants that depend on each other, or
+on a constant that cannot be evaluated)`, or `` `unsafe` blocks are not
+evaluated at compile time``.
+
+Contexts that require a constant: module constants. Fixed-array lengths
+(`[T; N]`) currently accept integer literals only.
 
 ## Visibility
 

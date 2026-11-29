@@ -18,7 +18,10 @@ const name: str = "Quazi";
 const inferred = 3.14;
 ```
 
-Constants cannot be reassigned after declaration.
+Constants cannot be reassigned after declaration. The compiler computes a
+constant's value at compile time when its initializer can be evaluated
+(including calls of effect-free functions) and otherwise when the statement
+runs; see [constants](declarations.md#constants).
 
 ### Mutable variables
 

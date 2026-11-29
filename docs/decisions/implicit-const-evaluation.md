@@ -33,7 +33,7 @@ Implementation requirements (review notes, 2026-11-28):
   code), division by zero and every other failure behave exactly as at run
   time. A compile-time result must equal what the program would compute.
 
-Status: decided, not implemented yet (after D-030 fat `str`).
+Status: implemented 2026-11-29 (`src/semantic/const_eval.rs`; user docs in [constants](../language/declarations.md#constants)). Fixed-array lengths still accept integer literals only.
 
 Documentation obligation (user request): the implementation lands with an
 explicit, detailed user-facing description in `docs/language/`

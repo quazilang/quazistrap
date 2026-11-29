@@ -30,6 +30,7 @@ use initialization::{
     InitializationCondition, InitializationLoop, join_initialization,
 };
 mod arithmetic;
+mod const_eval;
 #[cfg(test)]
 mod arithmetic_tests;
 use arithmetic::{ArithmeticFacts, ArithmeticOp};
@@ -164,6 +165,12 @@ pub struct Analyzer {
     pub(super) binding_declarations: Vec<BindingDeclaration>,
     pub(super) binding_imports: Vec<BindingImport>,
     pub(super) constant_evaluations: Vec<ConstantEvaluation>,
+    /// Module constants whose initializer needs compile-time evaluation of
+    /// function calls (D-032), evaluated after function bodies are checked.
+    pub(super) deferred_module_constants: Vec<const_eval::DeferredConstant>,
+    /// Functions run by compile-time evaluation of module constants: used,
+    /// although no runtime code may call them.
+    pub(super) compile_time_functions: BTreeSet<String>,
     pub(super) inline_candidates: Vec<InlineCandidate>,
     pub(super) enums: HashMap<String, EnumInfo>,
     pub(super) match_candidates: Vec<MatchCandidate>,
@@ -603,6 +610,29 @@ pub fn item_should_include_for(
     true
 }
 
+/// Synthetic attribute on a function whose `@cfg` attribute or `@cfg`
+/// blocks were resolved for one target by [`strip_cfg_for`].
+pub const CFG_SELECTED_ATTRIBUTE: &str = "__cfg_selected";
+
+/// Whether a block (at any depth) contains an `@cfg` block.
+fn block_has_cfg(block: &Block) -> bool {
+    block.stmts.iter().any(|stmt| match &stmt.node {
+        StmtKind::CfgBlock { .. } => true,
+        StmtKind::If {
+            then_block,
+            else_if,
+            else_block,
+            ..
+        } => {
+            block_has_cfg(then_block)
+                || else_if.iter().any(|(_, block)| block_has_cfg(block))
+                || else_block.as_ref().is_some_and(block_has_cfg)
+        }
+        StmtKind::For { body, .. } | StmtKind::UnsafeBlock { body } => block_has_cfg(body),
+        _ => false,
+    })
+}
+
 /// Strip @cfg-disabled items and CfgBlock statements from a Program before analysis.
 /// Called once after loading; all subsequent passes see the clean AST.
 pub fn strip_cfg(program: &Program) -> Program {
@@ -725,11 +755,27 @@ fn strip_cfg_matching(
                 return_ty: return_ty.clone(),
                 params: params.clone(),
                 body: body.as_ref().map(|block| strip_block(block, enabled)),
-                attributes: attributes
-                    .iter()
-                    .filter(|attribute| attribute.name != "cfg")
-                    .cloned()
-                    .collect(),
+                attributes: {
+                    let mut kept: Vec<Attribute> = attributes
+                        .iter()
+                        .filter(|attribute| attribute.name != "cfg")
+                        .cloned()
+                        .collect();
+                    // The selected body may differ between targets: compile-time
+                    // evaluation must not bake it into a constant (D-032), or
+                    // one function would compile differently in a universal
+                    // QZI and a native build.
+                    let selected = attributes.iter().any(|attribute| attribute.name == "cfg")
+                        || body.as_ref().is_some_and(block_has_cfg);
+                    if selected {
+                        kept.push(Attribute {
+                            name: CFG_SELECTED_ATTRIBUTE.to_string(),
+                            args: Vec::new(),
+                            span: attributes.first().map_or(Span::new(0, 0, 0, 0), |attribute| attribute.span),
+                        });
+                    }
+                    kept
+                },
                 pub_fn: *pub_fn,
                 unsafe_fn: *unsafe_fn,
                 generic_params: generic_params.clone(),
@@ -2624,6 +2670,8 @@ impl Analyzer {
             binding_declarations: Vec::new(),
             binding_imports: Vec::new(),
             constant_evaluations: Vec::new(),
+            deferred_module_constants: Vec::new(),
+            compile_time_functions: BTreeSet::new(),
             inline_candidates: Vec::new(),
             enums: HashMap::new(),
             match_candidates: Vec::new(),
@@ -3164,6 +3212,10 @@ impl Analyzer {
             checkpoint()?;
             self.type_check_item(item, &mut checkpoint)?;
         }
+        // D-032: constants whose values need function calls, evaluated with
+        // the checked bodies' types.
+        checkpoint()?;
+        self.evaluate_compile_time_constants(program);
 
         // Instantiations must satisfy the bounds of their generic parameters,
         // and keep the concrete trait methods they call.
@@ -3617,6 +3669,8 @@ impl Analyzer {
         self.binding_declarations.clear();
         self.binding_imports.clear();
         self.constant_evaluations.clear();
+        self.deferred_module_constants.clear();
+        self.compile_time_functions.clear();
         self.inline_candidates.clear();
         self.enums.clear();
         self.match_candidates.clear();
@@ -9581,7 +9635,10 @@ fn main() void {
         );
         assert!(report.errors.is_empty(), "{:?}", report.errors);
         for (source, message) in [
-            ("fn f() i32 { ret 1; } const X: i32 = f(); fn main() i32 { ret X; }", "needs a constant expression"),
+            (
+                "fn f() i32 { var n: i32 = 0; unsafe { n = 1; } ret n; } const X: i32 = f(); fn main() i32 { ret X; }",
+                "module-level const `X` must be known at compile time, but `unsafe` blocks are not evaluated at compile time",
+            ),
             ("const X: u8 = 300; fn main() i32 { ret 0; }", "does not fit in `u8`"),
             ("const X: i32 = true; fn main() i32 { ret X; }", "expected `i32`, found `bool`"),
             ("struct P { x: i32 } const X: P = 1; fn main() i32 { ret 0; }", "must be a number, `bool` or `str`"),
@@ -9594,6 +9651,84 @@ fn main() void {
                 report.errors
             );
         }
+    }
+
+    /// D-032: module constants evaluate calls of effect-free source
+    /// functions; a value that cannot be known is an error naming why.
+    #[test]
+    fn module_constants_evaluate_pure_calls() {
+        let report = analyze(
+            "fn fib(n: i32) i32 { if n < 2 { ret n; } ret fib(n - 1) + fib(n - 2); } \
+             fn sum(n: i64) i64 { var total: i64 = 0; for i : 0..n { total += i; } ret total; } \
+             fn label(flag: bool) str { ret match flag { true => \"on\", false => \"off\" }; } \
+             const F: i32 = fib(15); const S: i64 = sum(10) * 2; const L: str = label(F > 600); \
+             const LATER: i32 = EARLY + 1; const EARLY: i32 = fib(3); \
+             fn main() i32 { ret F; }",
+        );
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let value = |name: &str| {
+            report
+                .symbol_table
+                .entries
+                .iter()
+                .find(|entry| entry.name == name)
+                .and_then(|entry| entry.symbol.const_value.clone())
+                .map(|value| value.to_string())
+        };
+        assert_eq!(value("F").as_deref(), Some("610"));
+        assert_eq!(value("S").as_deref(), Some("90"));
+        assert_eq!(value("L").as_deref(), Some("\"on\""));
+        assert_eq!(value("LATER").as_deref(), Some("3"));
+        for (source, message) in [
+            (
+                "fn big(x: i32) i32 { ret x * 1000000; } const N: i32 = big(5000); fn main() i32 { ret N; }",
+                "the program panics here: attempt to multiply with overflow",
+            ),
+            (
+                "fn spin() i32 { var i: i32 = 0; for (true) { i = i + 0; } ret i; } const N: i32 = spin(); fn main() i32 { ret N; }",
+                "exceeded its step limit",
+            ),
+            (
+                "fn deep(n: i32) i32 { ret deep(n + 1); } const N: i32 = deep(0); fn main() i32 { ret N; }",
+                "exceeded its call depth limit",
+            ),
+            (
+                "fn id(x: i32) i32 { ret x; } const A: i32 = id(B); const B: i32 = id(A); fn main() i32 { ret A; }",
+                "constants that depend on each other",
+            ),
+            (
+                "fn zero() i32 { ret 0; } fn div(x: i32) i32 { ret x / zero(); } const N: i32 = div(1); fn main() i32 { ret N; }",
+                "attempt to divide by zero",
+            ),
+        ] {
+            let report = analyze(source);
+            assert!(
+                report.errors.iter().any(|error| error.message.contains(message)),
+                "{source}: {:?}",
+                report.errors
+            );
+        }
+    }
+
+    /// D-032: a local `const` whose calls can be evaluated is folded; one
+    /// that cannot stays a runtime binding without a diagnostic.
+    #[test]
+    fn local_constants_fold_pure_calls_and_keep_others_at_run_time() {
+        let source = "fn twice(x: i32) i32 { ret x * 2; } fn read(x: i32) i32 { var n: i32 = x; unsafe { n = x; } ret n; } \
+             fn main() i32 { const a = twice(21); const b = read(1); const c = twice(b); ret a + b + c; }";
+        let report = analyze(source);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let folded_at = |call: &str| {
+            let start = source.find(call).expect("call in source");
+            report
+                .constant_evaluations
+                .iter()
+                .find(|evaluation| evaluation.span.start == start && evaluation.span.end > start + 1)
+                .map(|evaluation| evaluation.value.to_string())
+        };
+        assert_eq!(folded_at("twice(21)").as_deref(), Some("42"));
+        assert_eq!(folded_at("read(1)"), None);
+        assert_eq!(folded_at("twice(b)"), None);
     }
 
     #[test]

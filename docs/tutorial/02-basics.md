@@ -14,6 +14,21 @@ const answer: i32 = 42;
 const greeting: str = "Hello";
 ```
 
+You never ask for compile-time evaluation explicitly: when a constant's
+value can be computed while compiling, even through calls of your own
+functions, the compiler does it and the program just uses the result.
+
+```quazi
+// tutorial: fragment — requires the surrounding chapter context.
+fn square(x: i64) i64 { ret x * x; }
+const AREA: i64 = square(12); // 144, computed by the compiler
+```
+
+A module-level constant must be computable this way (otherwise the compiler
+explains why not); inside a function, a constant that depends on run-time
+input is simply computed when the code runs. The details are in
+[constants](../language/declarations.md#constants).
+
 `var` declares a mutable binding:
 
 ```quazi

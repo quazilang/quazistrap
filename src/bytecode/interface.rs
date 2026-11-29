@@ -31,6 +31,7 @@ pub fn build_qzi_interface(
     source_files: &[SourceFile],
     namespaced_paths: &HashSet<PathBuf>,
     excluded_paths: &HashSet<PathBuf>,
+    constant_values: &ConstantValues,
 ) -> Result<String, String> {
     if !is_quazi_identifier(package_name) {
         return Err(format!(
@@ -109,17 +110,18 @@ pub fn build_qzi_interface(
         }
         if let ItemKind::Const {
             name,
+            ty,
             value,
             public: true,
             ..
         } = &item.node
-            && render_const_literal(value).is_none()
+            && render_const_value(value, &ty.node, constant_values).is_none()
         {
             return Err(format!(
-                "QZI cannot export `pub const {name}` computed from other consts yet; write its value as a literal"
+                "QZI cannot export `pub const {name}`: its value has no literal form (an infinite or NaN float)"
             ));
         }
-        let Some((declaration, exports)) = render_public_item(item) else {
+        let Some((declaration, exports)) = render_public_item(item, constant_values) else {
             continue;
         };
         let module = source_path
@@ -225,6 +227,71 @@ fn private_impl_interface<'a>(
 
 /// The literal text of a public const value. A value computed from other
 /// consts has no literal in the source; the interface would need it folded.
+/// Values the semantic pass computed for constant initializers, by the
+/// initializer's span (D-032 compile-time evaluation included).
+pub type ConstantValues = std::collections::HashMap<(usize, usize), crate::semantic::types::ConstValue>;
+
+/// Constant initializer values recorded in the semantic annotations.
+pub fn constant_values(annotations: &[crate::semantic::types::ExprAnnotation]) -> ConstantValues {
+    annotations
+        .iter()
+        .filter_map(|annotation| {
+            Some(((annotation.span.start, annotation.span.end), annotation.const_value.clone()?))
+        })
+        .collect()
+}
+
+/// The literal written to the interface for a `pub const`: its source
+/// literal, or the value the compiler computed.
+fn render_const_value(
+    value: &crate::parser::ast::Expr,
+    ty: &crate::parser::ast::TypeKind,
+    constant_values: &ConstantValues,
+) -> Option<String> {
+    use crate::semantic::types::ConstValue;
+    if let Some(literal) = render_const_literal(value) {
+        return Some(literal);
+    }
+    Some(match constant_values.get(&(value.span.start, value.span.end))? {
+        // A u64 above i64::MAX is stored with its bit pattern.
+        ConstValue::Int(number)
+            if matches!(ty, crate::parser::ast::TypeKind::Uint64 | crate::parser::ast::TypeKind::Usize) =>
+        {
+            (*number as u64).to_string()
+        }
+        ConstValue::Int(number) => number.to_string(),
+        // Infinities and NaN have no literal form.
+        ConstValue::Float(number) if !number.is_finite() => return None,
+        ConstValue::Float(number) => format!("{number:?}"),
+        ConstValue::Bool(flag) => flag.to_string(),
+        ConstValue::String(text) => quazi_string_literal(text),
+    })
+}
+
+/// `text` as a Quazi string literal: quotes, backslashes and control
+/// characters escaped, braces doubled (string literals are templates).
+fn quazi_string_literal(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for character in text.chars() {
+        match character {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '{' => out.push_str("{{"),
+            '}' => out.push_str("}}"),
+            control if (control as u32) < 0x20 || control as u32 == 0x7f => {
+                out.push_str(&format!("\\x{:02x}", control as u32));
+            }
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    out
+}
+
 fn render_const_literal(value: &crate::parser::ast::Expr) -> Option<String> {
     use crate::parser::ast::{ExprKind, Literal};
     if let Some(number) = crate::evaluation::integer_literal_value(value) {
@@ -233,7 +300,7 @@ fn render_const_literal(value: &crate::parser::ast::Expr) -> Option<String> {
     match &value.node {
         ExprKind::Literal(Literal::Bool(flag)) => Some(flag.to_string()),
         ExprKind::Literal(Literal::Float(number)) => Some(format!("{number:?}")),
-        ExprKind::Literal(Literal::String(text)) => Some(format!("{text:?}").replace('{', "{{").replace('}', "}}")),
+        ExprKind::Literal(Literal::String(text)) => Some(quazi_string_literal(text)),
         ExprKind::Group(inner) => render_const_literal(inner),
         _ => None,
     }
@@ -650,7 +717,7 @@ fn module_name(path: &Path) -> Option<String> {
     }
 }
 
-fn render_public_item(item: &Item) -> Option<(String, Vec<String>)> {
+fn render_public_item(item: &Item, constant_values: &ConstantValues) -> Option<(String, Vec<String>)> {
     match &item.node {
         ItemKind::Fn {
             name,
@@ -832,7 +899,7 @@ fn render_public_item(item: &Item) -> Option<(String, Vec<String>)> {
             output.push_str(&format!(
                 "pub const {name}: {} = {};\n",
                 ty.node,
-                render_const_literal(value)?
+                render_const_value(value, &ty.node, constant_values)?
             ));
             Some((output, vec![name.clone()]))
         }
@@ -943,7 +1010,7 @@ fn render_attributes(attributes: &[Attribute]) -> String {
     for attribute in attributes {
         // Code-generation-only export identity remains in QZI metadata. Keeping
         // it on a bodyless interface declaration would create a second adapter.
-        if matches!(attribute.name.as_str(), "export" | "inline" | "test") {
+        if matches!(attribute.name.as_str(), "export" | "inline" | "test" | crate::semantic::CFG_SELECTED_ATTRIBUTE) {
             continue;
         }
         render_attribute(&mut output, attribute);
@@ -1033,7 +1100,7 @@ pub fn read(value: &Pair) i32;
             line_start: 1,
         }];
         let encoded =
-            build_qzi_interface("math", &program, &files, &HashSet::new(), &HashSet::new())
+            build_qzi_interface("math", &program, &files, &HashSet::new(), &HashSet::new(), &ConstantValues::new())
                 .expect("build interface");
         let bundle = parse_qzi_interface(&encoded).expect("parse interface bundle");
         assert_eq!(bundle.modules.len(), 1);
@@ -1067,6 +1134,7 @@ pub fn answer(seed: i32) i32 { ret seed; }
             &[],
             &HashSet::new(),
             &HashSet::new(),
+            &ConstantValues::new(),
         )
         .unwrap();
         let bundle = parse_qzi_interface(&encoded).unwrap();
@@ -1099,7 +1167,7 @@ pub fn answer(seed: i32) i32 { ret seed; }
         let source = "pub struct Api {} trait Hidden { fn exposed(self: &Self) i32; fn internal(self: &Self) i32; } impl Hidden for Api { pub fn exposed(self: &Api) i32 { ret 7; } fn internal(self: &Api) i32 { ret 1; } }";
         let program = Parser::new(Lexer::new(source).tokenize()).parse().unwrap();
         let encoded =
-            build_qzi_interface("api", &program, &[], &HashSet::new(), &HashSet::new()).unwrap();
+            build_qzi_interface("api", &program, &[], &HashSet::new(), &HashSet::new(), &ConstantValues::new()).unwrap();
         let bundle = parse_qzi_interface(&encoded).unwrap();
         let source = &bundle.modules[0].source;
         assert!(source.contains("impl Api"), "{source}");
@@ -1115,7 +1183,7 @@ pub fn answer(seed: i32) i32 { ret seed; }
         let source =
             "struct Hidden {} impl Hidden { pub fn exposed(self: &Hidden) i32 { ret 7; } }";
         let program = Parser::new(Lexer::new(source).tokenize()).parse().unwrap();
-        let error = build_qzi_interface("api", &program, &[], &HashSet::new(), &HashSet::new())
+        let error = build_qzi_interface("api", &program, &[], &HashSet::new(), &HashSet::new(), &ConstantValues::new())
             .unwrap_err();
         assert!(error.contains("private target") && error.contains("make the target public"));
     }
@@ -1128,7 +1196,7 @@ pub fn answer(seed: i32) i32 { ret seed; }
         ] {
             let program = Parser::new(Lexer::new(source).tokenize()).parse().unwrap();
             let encoded =
-                build_qzi_interface("api", &program, &[], &HashSet::new(), &HashSet::new())
+                build_qzi_interface("api", &program, &[], &HashSet::new(), &HashSet::new(), &ConstantValues::new())
                     .unwrap();
             let bundle = parse_qzi_interface(&encoded).unwrap();
             assert!(
@@ -1176,6 +1244,7 @@ pub fn answer(seed: i32) i32 { ret seed; }
                 &files,
                 &HashSet::from([PathBuf::from("public.qz")]),
                 &excluded,
+            &ConstantValues::new(),
             )
             .unwrap();
             let bundle = parse_qzi_interface(&encoded).unwrap();
@@ -1217,6 +1286,7 @@ pub type Coordinate = i32;
             &files,
             &HashSet::new(),
             &HashSet::new(),
+            &ConstantValues::new(),
         )
         .expect("build interface");
         let bundle = parse_qzi_interface(&encoded).expect("parse interface bundle");
@@ -1244,7 +1314,7 @@ pub type Coordinate = i32;
         let program = Parser::new(Lexer::new(source).tokenize())
             .parse()
             .expect("parse source");
-        let encoded = build_qzi_interface("users", &program, &[], &HashSet::new(), &HashSet::new())
+        let encoded = build_qzi_interface("users", &program, &[], &HashSet::new(), &HashSet::new(), &ConstantValues::new())
             .expect("build interface");
         let bundle = parse_qzi_interface(&encoded).expect("parse interface bundle");
         assert!(bundle.modules[0].source.contains("@ini(\"username\")"));
@@ -1271,7 +1341,7 @@ pub type Coordinate = i32;
         let program = Parser::new(Lexer::new(source).tokenize())
             .parse()
             .expect("parse generic");
-        let error = build_qzi_interface("generic", &program, &[], &HashSet::new(), &HashSet::new())
+        let error = build_qzi_interface("generic", &program, &[], &HashSet::new(), &HashSet::new(), &ConstantValues::new())
             .expect_err("generic QZI API should be rejected");
         assert!(error.contains("depend on this package's sources instead"));
         assert!(error.contains("path, git, or archive project dependency"));
@@ -1287,7 +1357,7 @@ pub type Coordinate = i32;
                 .parse()
                 .expect("parse generic method");
             let error =
-                build_qzi_interface("generic", &program, &[], &HashSet::new(), &HashSet::new())
+                build_qzi_interface("generic", &program, &[], &HashSet::new(), &HashSet::new(), &ConstantValues::new())
                     .expect_err("generic method templates cannot be exported without bodies");
             assert!(error.contains("depend on this package's sources instead"));
         }
@@ -1315,6 +1385,7 @@ pub type Coordinate = i32;
                 &[],
                 &HashSet::new(),
                 &HashSet::new(),
+            &ConstantValues::new(),
             )
             .expect_err("runtime any QZI API should be rejected");
             assert!(error.contains("runtime `any` has no portable representation"));
@@ -1340,6 +1411,7 @@ impl Printer {
             &[],
             &HashSet::new(),
             &HashSet::new(),
+            &ConstantValues::new(),
         )
         .expect("format erased tail does not cross the runtime ABI");
         let bundle = parse_qzi_interface(&encoded).expect("parse format interface");
@@ -1369,7 +1441,7 @@ impl Printer {
             line_start: 1,
         }];
         let excluded = HashSet::from([path]);
-        let encoded = build_qzi_interface("library", &program, &files, &HashSet::new(), &excluded)
+        let encoded = build_qzi_interface("library", &program, &files, &HashSet::new(), &excluded, &ConstantValues::new())
             .expect("excluded dependency API should be ignored");
         let bundle = parse_qzi_interface(&encoded).expect("parse empty interface");
         assert!(bundle.modules.is_empty());

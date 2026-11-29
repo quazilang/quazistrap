@@ -123,7 +123,11 @@ impl Analyzer {
                 );
                 continue;
             }
+            // Calls in the initializer resolve like calls in its module.
+            let module = self.module_path_for_span(item.span);
+            let previous_module = std::mem::replace(&mut self.current_module_path, module);
             let eval = self.type_check_expr_expected(value, true, Some(&declared));
+            self.current_module_path = previous_module;
             if let Some(actual) = &eval.ty
                 && !self.check_expr_compat(value, &declared, actual)
             {
@@ -133,14 +137,22 @@ impl Analyzer {
                     format!("type mismatch: const `{name}` is `{declared}`, got `{actual}`"),
                 );
             }
+            let register_name = if let Some(module) = self.module_path_for_span(item.span) {
+                format!("{}.{}", module, name)
+            } else {
+                name.clone()
+            };
             let Some(constant) = eval.const_value else {
-                self.push_error(
-                    value.span,
-                    "S06",
-                    format!(
-                        "module-level const `{name}` needs a constant expression (literals, operators and other consts)"
-                    ),
-                );
+                // D-032: calls are evaluated once function bodies are
+                // checked; failing then is an error naming the reason.
+                if eval.ty.is_some() {
+                    self.deferred_module_constants.push(super::const_eval::DeferredConstant {
+                        name: name.clone(),
+                        register_name,
+                        declared,
+                        value: value.clone(),
+                    });
+                }
                 continue;
             };
             let constant = match (constant, &declared) {
@@ -148,11 +160,6 @@ impl Analyzer {
                     ConstValue::Float(raw as f64)
                 }
                 (other, _) => other,
-            };
-            let register_name = if let Some(module) = self.module_path_for_span(item.span) {
-                format!("{}.{}", module, name)
-            } else {
-                name.clone()
             };
             self.set_symbol_const_value(&register_name, Some(constant));
         }
@@ -5830,6 +5837,12 @@ impl Analyzer {
                                 const_value: sym.const_value,
                             };
                             self.annotate_expr(expr, &eval, reachable, None);
+                            // The constant's declaration: navigation, and the
+                            // value of a compile-time-evaluated constant (D-032).
+                            let binding = self.resolved_binding_for_name(&resolved);
+                            if let Some(annotation) = self.annotated_exprs.last_mut() {
+                                annotation.resolved_binding = binding;
+                            }
                             return eval;
                         }
                         if let Some(sym) = self.resolve_for_read(&resolved) {

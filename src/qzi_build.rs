@@ -370,6 +370,7 @@ pub fn build(request: QziBuild<'_>, progress: &mut BuildProgress) {
                     &views.source_files,
                     &loaded.namespaced_paths,
                     &excluded,
+                    &bytecode::interface::constant_values(&sema.annotated_exprs),
                 )
                 .unwrap_or_else(|error| {
                     fail(progress, &format!("cannot build QZI interface: {error}"))

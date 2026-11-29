@@ -233,6 +233,12 @@ impl Analyzer {
         let mut reachable: BTreeSet<String> = BTreeSet::new();
         reachable.insert("main".to_string());
         let mut queue: Vec<String> = vec!["main".to_string()];
+        // Functions that compile-time evaluation ran are used (D-032).
+        for name in &self.compile_time_functions {
+            if all_fns.contains(name) && reachable.insert(name.clone()) {
+                queue.push(name.clone());
+            }
+        }
 
         while let Some(fn_name) = queue.pop() {
             checkpoint()?;

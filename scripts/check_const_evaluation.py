@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""Check compile-time evaluation of `const` (D-032).
+
+Each case computes the same call as a module constant (evaluated by the
+compiler), as a local constant (folded) and from `var` arguments (run time);
+all three must print the same text. Module constants that cannot be known
+are rejected with the reason; local ones silently stay runtime bindings. A
+QZI library's computed `pub const` is read by a QZI-only consumer."""
+
+import argparse
+import subprocess
+import tempfile
+from pathlib import Path
+
+FUNCTIONS = """
+fn fib(n: i32) i32 { if n < 2 { ret n; } ret fib(n - 1) + fib(n - 2); }
+fn sum_to(n: i64) i64 { var total: i64 = 0; for i : 0..=n { total += i; } ret total; }
+fn wrap8(x: i32) u8 { ret x as u8; }
+fn mixed(a: i64, b: i64) i64 { ret (a / b) * 1000 + a % b; }
+fn shifts(x: u64) u64 { ret (x << 60) >> 7 ^ (x & 255); }
+fn signed_shift(x: i64) i64 { ret x >> 2; }
+fn power(base: i64, e: i64) i64 { ret base ** e; }
+fn skip_odd(n: i32) i32 { var c: i32 = 0; for i : 0..n { i = i + 1; c++; } ret c; }
+fn add_small(x: u8) u8 { var y: u8 = x; y += 5; ret y; }
+fn wide(x: i64) i64 { ret x + (1 << 40); }
+fn scale64(x: f64) f64 { ret x / 3.0 - 0.25; }
+fn label(n: i32) str { ret match n { 0 => "zero", 1 => "one", _ => "many" }; }
+fn greet(name: str) str { ret "hi " + name + "!"; }
+fn runes(text: str) usize { ret text.len() * 100 + text.bytes_len(); }
+fn classify(x: i32) i32 {
+    var steps: i32 = 0;
+    var n: i32 = x;
+    for (n != 1) {
+        if n % 2 == 0 { n = n / 2; } else { n = 3 * n + 1; }
+        steps++;
+    }
+    ret steps;
+}
+fn first_even(limit: i32) i32 {
+    for i : 1..limit {
+        if i % 7 == 0 { ret i; }
+        if i > 100 { break; }
+    }
+    ret -1;
+}
+"""
+
+# (result type, call with literal arguments, the same call's argument types)
+CASES = [
+    ("i32", "fib", ["20"], ["i32"]),
+    ("i64", "sum_to", ["1000"], ["i64"]),
+    ("u8", "wrap8", ["300"], ["i32"]),
+    ("i64", "mixed", ["-17", "5"], ["i64", "i64"]),
+    ("u64", "shifts", ["11"], ["u64"]),
+    ("i64", "signed_shift", ["-9"], ["i64"]),
+    ("i64", "power", ["-3", "13"], ["i64", "i64"]),
+    ("i64", "power", ["-2", "63"], ["i64", "i64"]),
+    ("i64", "power", ["1", "9223372036854775807"], ["i64", "i64"]),
+    ("i32", "skip_odd", ["11"], ["i32"]),
+    ("u8", "add_small", ["250"], ["u8"]),
+    ("i64", "wide", ["5000000000"], ["i64"]),
+    ("f64", "scale64", ["10.0"], ["f64"]),
+    ("str", "label", ["1"], ["i32"]),
+    ("str", "greet", ['"bob"'], ["str"]),
+    ("usize", "runes", ['"héllo"'], ["str"]),
+    ("i32", "classify", ["27"], ["i32"]),
+    ("i32", "first_even", ["50"], ["i32"]),
+]
+
+INVALID = {
+    "io": ('import std.io;\nfn noisy() i32 { io.println("x"); ret 1; }\nconst N: i32 = noisy();',
+           "formatting and I/O run only at run time"),
+    "overflow": ("fn big(x: i32) i32 { ret x * 1000000; }\nconst N: i32 = big(5000);",
+                 "attempt to multiply with overflow"),
+    "zero": ("fn zero() i32 { ret 0; }\nfn div(x: i32) i32 { ret x / zero(); }\nconst N: i32 = div(1);",
+             "attempt to divide by zero"),
+    "steps": ("fn spin() i32 { var i: i32 = 0; for (true) { i = i + 0; } ret i; }\nconst N: i32 = spin();",
+              "exceeded its step limit"),
+    "depth": ("fn deep(n: i32) i32 { ret deep(n + 1); }\nconst N: i32 = deep(0);",
+              "exceeded its call depth limit"),
+    "cycle": ("fn id(x: i32) i32 { ret x; }\nconst A: i32 = id(B);\nconst N: i32 = id(A);\nconst B: i32 = N;",
+              "constants that depend on each other"),
+    "f32": ("fn add(a: f32, b: f32) f32 { ret a + b; }\nconst N: f32 = add(16777216.0, 1.0);",
+            "`f32` arithmetic is not evaluated at compile time"),
+    "unsafe": ("fn raw() i32 { var n: i32 = 0; unsafe { n = 1; } ret n; }\nconst N: i32 = raw();",
+               "`unsafe` blocks are not evaluated at compile time"),
+}
+
+
+def run(command, cwd, ok=True):
+    result = subprocess.run(command, cwd=cwd, text=True, capture_output=True, timeout=600)
+    if ok:
+        assert result.returncode == 0, f"{command!r}: {result.stdout}{result.stderr}"
+    return result
+
+
+def project(root, name, source, extra=""):
+    directory = root / name
+    (directory / "src").mkdir(parents=True)
+    (directory / "quazi.toml").write_text(
+        f'[package]\nname="{name}"\n{extra}\n[build]\nentry="src/main.qz"\n')
+    (directory / "src/main.qz").write_text(source)
+    return directory
+
+
+def equivalence(qz, root):
+    lines = ["import std.io;", FUNCTIONS]
+    body = []
+    for index, (result, function, args, arg_types) in enumerate(CASES):
+        call = f"{function}({', '.join(args)})"
+        lines.append(f"const M{index}: {result} = {call};")
+        body.append(f"    const l{index}: {result} = {call};")
+        names = []
+        for position, (arg, ty) in enumerate(zip(args, arg_types)):
+            names.append(f"v{index}_{position}")
+            body.append(f"    var v{index}_{position}: {ty} = {arg};")
+        body.append(f"    const r{index}: {result} = {function}({', '.join(names)});")
+        body.append(f'    io.println("{{M{index}}}|{{l{index}}}|{{r{index}}}");')
+    source = "\n".join(lines) + "\nfn main() i32 {\n" + "\n".join(body) + "\n    ret 0;\n}\n"
+    app = project(root, "equivalence", source)
+    output = run([qz, "run", "--silent", "--no-incremental"], app).stdout.splitlines()
+    assert len(output) == len(CASES), output
+    for (result, function, args, _), line in zip(CASES, output):
+        module, local, runtime = line.split("|")
+        assert module == local == runtime, f"{function}({', '.join(args)}): {line}"
+    warnings = run([qz, "check"], app).stdout
+    assert "dead function" not in warnings, warnings
+    print(f"PASS const evaluation: {len(CASES)} calls agree as module const, local const and run time")
+
+
+def rejected(qz, root):
+    for name, (source, message) in INVALID.items():
+        app = project(root, f"invalid_{name}", source + "\nfn main() i32 { ret N; }\n")
+        result = run([qz, "check"], app, ok=False)
+        text = result.stdout + result.stderr
+        assert result.returncode != 0 and "must be known at compile time" in text and message in text, (
+            name, text)
+    print(f"PASS const evaluation: {len(INVALID)} module constants rejected with their reason")
+
+
+def fallback(qz, root):
+    source = """import std.io;
+fn noisy(x: i32) i32 { io.println("noisy {x}"); ret x; }
+fn twice(x: i32) i32 { ret x * 2; }
+fn big(x: i32) i32 { ret x * 1000000; }
+fn main() i32 {
+    const a = noisy(3);
+    const b = twice(a);
+    io.println("{a} {b}");
+    const c = big(5000);
+    io.println("unreachable {c}");
+    ret 0;
+}
+"""
+    app = project(root, "fallback", source)
+    result = run([qz, "run", "--silent", "--no-incremental"], app, ok=False)
+    assert result.stdout.startswith("noisy 3\n3 6\n"), result.stdout + result.stderr
+    assert result.returncode == 101 and "attempt to multiply with overflow" in result.stdout + result.stderr, (
+        result.returncode, result.stdout + result.stderr)
+    print("PASS const evaluation: local constants with effects or panics run at run time")
+
+
+def library(qz, root):
+    lib = root / "constlib"
+    (lib / "src").mkdir(parents=True)
+    (lib / "quazi.toml").write_text('[package]\nname="constlib"\n\n[lib]\npath="src/lib.qz"\n')
+    (lib / "src/lib.qz").write_text(
+        "fn mix(a: i32, b: i32) i32 { ret a * 31 + b; }\n"
+        'pub const KEY: i32 = mix(mix(1, 2), 3);\npub const NAME: str = tag("lib");\n'
+        'pub const ODD: str = tag("a\\x01{{b}}\\"q\\"\\\\");\npub const NEG: i64 = 0 - mix(5, 5) * 1000000;\n'
+        'fn tag(text: str) str { ret "<" + text + ">"; }\n')
+    artifact = root / "constlib.qzi"
+    run([qz, "build", "--silent", "--no-incremental", "-o", str(artifact)], lib)
+    consumer = project(
+        root, "consumer",
+        "import std.io.println;\nimport constlib;\n"
+        'fn main() i32 { const odd: str = constlib.ODD; println("{} {} {} {}", constlib.KEY, constlib.NAME, odd.bytes_len(), constlib.NEG); ret 0; }\n',
+        f'\n[dependencies]\nconstlib = {{ path = "{artifact}", type = "qzi" }}\n')
+    output = run([qz, "run", "--silent", "--no-incremental"], consumer).stdout
+    assert output == "1026 <lib> 11 -160000000\n", output
+    print("PASS const evaluation: a QZI library's computed pub consts read by a QZI-only consumer")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--qz", type=Path, default=Path("target/release/qz"))
+    qz = str(parser.parse_args().qz.resolve())
+    with tempfile.TemporaryDirectory(prefix="quazi-const-eval-") as directory:
+        root = Path(directory)
+        equivalence(qz, root)
+        rejected(qz, root)
+        fallback(qz, root)
+        library(qz, root)
+
+
+if __name__ == "__main__":
+    main()
