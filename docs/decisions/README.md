@@ -246,4 +246,4 @@ Decided 2026-11-28: [no `comptime`; `const` is evaluated at compile time when po
 
 ## D-033: constants in fixed-array lengths
 
-Decided 2026-11-29: [`[T; N]` accepts any constant expression, including constants computed by calls (В39Б)](array-length-constants.md).
+Implemented 2026-11-30: [`[T; N]` accepts any constant expression, including constants computed by calls (В39Б)](array-length-constants.md).

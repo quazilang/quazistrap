@@ -239,3 +239,5 @@ tests or examples establishing behavior.
 - [2026-11-29: Compile-time evaluation of `const`](2026-11-29-const-evaluation.md)
 - [2026-11-29: `qz fmt` formats Quazi source](2026-11-29-formatter.md)
 - [2026-11-29: Crash-hunt fixes](2026-11-29-crash-hunt-fixes.md)
+- [2026-11-30: Constants in fixed-array lengths](2026-11-30-array-length-constants.md)
+- [2026-11-30: Constant patterns, borrowed enum payloads and `Copy` enums](2026-11-30-patterns-and-copy-enums.md)

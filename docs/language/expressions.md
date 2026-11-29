@@ -412,8 +412,56 @@ bitwise operations. See [the migration guide](../migrations/source-initializatio
 
 A borrowed enum may be matched to inspect its variant, for example
 `match view { Some(_) => true, None => false }` where `view: &Option[T]`.
-Payload bindings such as `Some(value)` remain unavailable through a borrowed
-enum because they would require aggregate projection semantics.
+Its payloads may be tested against literals and bound when their type is a
+plain `Copy` value (a number, `bool`, `str`, reference or raw pointer): the
+binding is a copy and the enum stays untouched.
+
+```quazi
+enum Shape { Circle(i64), Rect(i64, i64), Empty }
+
+fn area(shape: &Shape) i64 {
+    ret match shape {
+        Circle(r) => r * r * 3,
+        Rect(w, 0) => 0,
+        Rect(w, h) => w * h,
+        Empty => 0,
+    };
+}
+
+fn main() i32 {
+    const rect = Shape.Rect(2, 5);
+    if area(&rect) == 10 && area(&rect) == 10 { ret 0; }
+    ret 1;
+}
+```
+
+Owned payloads (`String`, structs, other enums) cannot be bound through a
+borrowed enum (S10); match the owned value to move them out.
+
+A pattern that names a module-level constant compares the value with the
+constant instead of binding a new name: `LIMIT => ...`, `limits.MAX => ...`
+or an imported `MIN => ...`. The constant may be computed at compile time
+([constants](declarations.md#constants)) and must have the scrutinee's kind
+(integer, float, `bool` or `str`). A local binding with the same name
+shadows the constant, so the name binds there.
+
+```quazi
+const LIMIT: i32 = 10;
+const NONE: i32 = 0 - 1;
+
+fn describe(value: i32) i32 {
+    ret match value {
+        LIMIT => 1,
+        NONE => 2,
+        _ => 0,
+    };
+}
+
+fn main() i32 {
+    if describe(10) == 1 && describe(-1) == 2 && describe(3) == 0 { ret 0; }
+    ret 1;
+}
+```
 
 ## `if` expressions
 

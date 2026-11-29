@@ -35,3 +35,4 @@ implementation-defined are clearly marked.
 The existing [language guide](../LANGUAGE.md) and
 [types and memory guide](../TYPES_AND_MEMORY.md) contain earlier material
 that has been incorporated into the pages above.
+- [String literals and string types](strings-reference.md)

@@ -21,7 +21,6 @@ macro_rules! eprintln {
     };
 }
 
-use crate::analysis::analyze_program_with_dependencies;
 use crate::bytecode::chunk::{QZI_VERSION, Qzi, decode_qzi};
 use crate::bytecode::qzi_link::{QziLinkInput, link_qzi};
 use crate::bytecode::{self, Codegen, QziMetadata, QziModuleKind};
@@ -277,7 +276,8 @@ pub fn build(request: QziBuild<'_>, progress: &mut BuildProgress) {
         .collect();
     // Compiler-owned codec impls, as for single-target analysis.
     let program = crate::semantic::expand_serialize_derives(&views.program);
-    let sema = analyze_program_with_dependencies(
+    // Code generation uses the program with evaluated array lengths (D-033).
+    let (program, sema) = crate::analysis::analyze_resolving_constants(
         &loaded.merged_source,
         &program,
         loaded.library_fn_names.clone(),

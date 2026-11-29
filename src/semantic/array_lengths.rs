@@ -1,0 +1,183 @@
+// Quazi Programming Language
+// Copyright (c) 2026 quazilang
+// SPDX-License-Identifier: 0BSD
+
+//! Source rewrites that need values of module constants before the final
+//! semantic analysis:
+//!
+//! - D-033 fixed-array lengths: the parser turns `[T; EXPR]` into
+//!   `[T; placeholder]` plus a hidden module constant
+//!   `__array_len_<id>: usize = EXPR`. Array types are needed while
+//!   declarations are processed, before function bodies (and so D-032
+//!   constant evaluation) are checked.
+//! - Named constants in patterns (`LIMIT =>`, `limits.MAX =>`): the analysis
+//!   records which patterns name a module constant (scoping decides, a local
+//!   binding shadows it), and they become literal patterns, so code
+//!   generation, exhaustiveness and ownership see ordinary literals.
+//!
+//! A first analysis (with every length placeholder set to 1) evaluates the
+//! constants; when it finds something to rewrite, the rewritten program is
+//! analyzed again. A program with neither is analyzed once.
+
+use std::borrow::Cow;
+use std::collections::HashMap;
+
+use crate::parser::ast::{ItemKind, LiteralValue, Pattern, PatternKind, Program, Span, Type, TypeKind};
+use crate::parser::unresolved_array_length_id;
+use crate::parser::visit::{self, MutVisitor};
+
+use super::types::{ConstValue, SemanticReport};
+
+/// Whether `name` is a hidden array-length constant.
+pub(crate) fn is_array_length_const(name: &str) -> bool {
+    name.rsplit('.').next().is_some_and(|last| last.starts_with("__array_len_"))
+}
+
+struct Rewrite<'a> {
+    /// Length by placeholder id; `None` sets every placeholder to 1.
+    lengths: Option<&'a HashMap<u64, u64>>,
+    /// Literal by the span of a pattern that names a constant.
+    patterns: &'a HashMap<(usize, usize), LiteralValue>,
+}
+
+impl MutVisitor for Rewrite<'_> {
+    fn visit_type(&mut self, ty: &mut Type) {
+        if let TypeKind::Array { len, .. } = &mut ty.node
+            && let Some(id) = unresolved_array_length_id(*len)
+        {
+            *len = self.lengths.and_then(|lengths| lengths.get(&id).copied()).unwrap_or(1);
+        }
+        visit::walk_type(self, ty);
+    }
+
+    fn visit_pattern(&mut self, pattern: &mut Pattern) {
+        if let Some(literal) = self.patterns.get(&(pattern.span.start, pattern.span.end)) {
+            pattern.node = PatternKind::Literal(literal.clone());
+            return;
+        }
+        visit::walk_pattern(self, pattern);
+    }
+}
+
+fn rewritten(
+    program: &Program,
+    lengths: Option<&HashMap<u64, u64>>,
+    patterns: &HashMap<(usize, usize), LiteralValue>,
+) -> Program {
+    let mut program = program.clone();
+    if lengths.is_some() {
+        program.items.retain(|item| {
+            !matches!(&item.node, ItemKind::Const { name, .. } if is_array_length_const(name))
+        });
+    }
+    let mut visitor = Rewrite { lengths, patterns };
+    for item in &mut program.items {
+        visitor.visit_item(item);
+    }
+    program
+}
+
+fn constant_value(report: &SemanticReport, name: &str) -> Option<ConstValue> {
+    report
+        .symbol_table
+        .entries
+        .iter()
+        .find(|entry| entry.name == name || entry.name.ends_with(&format!(".{name}")))
+        .and_then(|entry| entry.symbol.const_value.clone())
+}
+
+fn literal(value: ConstValue) -> LiteralValue {
+    match value {
+        // A negative integer compares by its 64-bit pattern.
+        ConstValue::Int(raw) => LiteralValue::Int(raw as u64),
+        ConstValue::Float(value) => LiteralValue::Float(value),
+        ConstValue::Bool(value) => LiteralValue::Bool(value),
+        ConstValue::String(text) => LiteralValue::Str(text),
+    }
+}
+
+/// Analyze `program` with `analyze` after the rewrites above. Returns the
+/// program code generation must use and its report; when a length or a
+/// constant pattern cannot be evaluated, the program is returned unchanged
+/// with the report explaining why.
+pub fn resolve_compile_time_constants<'a>(
+    program: &'a Program,
+    analyze: impl Fn(&Program) -> SemanticReport,
+) -> (Cow<'a, Program>, SemanticReport) {
+    let hidden: Vec<(u64, &str, Span)> = program
+        .items
+        .iter()
+        .filter_map(|item| match &item.node {
+            ItemKind::Const { name, value, .. } if is_array_length_const(name) => {
+                let id = name.rsplit("__array_len_").next()?.parse().ok()?;
+                Some((id, name.as_str(), value.span))
+            }
+            _ => None,
+        })
+        .collect();
+    let no_patterns = HashMap::new();
+    let mut report = if hidden.is_empty() {
+        analyze(program)
+    } else {
+        analyze(&rewritten(program, None, &no_patterns))
+    };
+    if hidden.is_empty() && report.const_patterns.is_empty() {
+        return (Cow::Borrowed(program), report);
+    }
+    // Errors inside a length expression (an unknown name, a value out of
+    // `usize` range, an evaluation failure) make that length unknown.
+    let inside = |span: Span| {
+        hidden
+            .iter()
+            .any(|(_, _, value)| span.start >= value.start && span.end <= value.end)
+    };
+    let length_errors: Vec<_> = report
+        .errors
+        .iter()
+        .filter(|error| inside(error.span))
+        .cloned()
+        .map(|mut error| {
+            // Lengths are evaluated with the module's constants.
+            if error.code == "S04" && error.message.starts_with("unknown identifier") {
+                error.message.push_str(" (an array length may use module-level constants, not local ones)");
+            }
+            error
+        })
+        .collect();
+    if !length_errors.is_empty() {
+        report.errors = length_errors;
+        return (Cow::Borrowed(program), report);
+    }
+    let mut lengths = HashMap::new();
+    for (id, name, _) in &hidden {
+        if let Some(ConstValue::Int(raw)) = constant_value(&report, name)
+            && raw >= 0
+        {
+            lengths.insert(*id, raw as u64);
+        }
+    }
+    let mut patterns = HashMap::new();
+    for (span, name) in &report.const_patterns {
+        if let Some(value) = constant_value(&report, name) {
+            patterns.insert((span.start, span.end), literal(value));
+        }
+    }
+    if lengths.len() < hidden.len() || patterns.len() < report.const_patterns.len() {
+        // A constant without a value: its own error explains why (or every
+        // error, when none names an array length).
+        let about_lengths: Vec<_> = report
+            .errors
+            .iter()
+            .filter(|error| error.message.contains("array length"))
+            .cloned()
+            .collect();
+        if !about_lengths.is_empty() {
+            report.errors = about_lengths;
+        }
+        return (Cow::Borrowed(program), report);
+    }
+    let lengths = (!hidden.is_empty()).then_some(&lengths);
+    let program_with_values = rewritten(program, lengths, &patterns);
+    let report = analyze(&program_with_values);
+    (Cow::Owned(program_with_values), report)
+}

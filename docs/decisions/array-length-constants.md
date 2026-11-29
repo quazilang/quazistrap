@@ -17,9 +17,8 @@ is a compile error naming the reason.
 
 Rejected: А (constants without calls only), В (literals only for now).
 
-Status: decided, not implemented yet. Implementation notes: array types are
-needed when struct layouts and signatures are declared (before function
-bodies are checked), so the evaluation of the length constants and of the
-functions they call has to run before declaration processing, with the
-D-032 rules (effects, budgets, identical runtime semantics) and a clear
-error for cycles through types.
+Status: implemented 2026-11-30. The parser turns a non-literal length into
+a hidden module constant; `semantic::resolve_array_lengths` evaluates those
+constants with the D-032 rules in a first analysis and substitutes the
+values before the real one. Lengths may use module-level constants, not
+local `const` bindings (they are not in scope at module level).

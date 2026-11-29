@@ -30,3 +30,6 @@ pages above, the structured page defines the current contract.
 - [Primitive APIs](PRIMITIVE_APIS.md)
 
 Runnable examples form a progressive curriculum under [`examples/`](../examples/).
+
+- [Command-line reference](CLI.md)
+- [Compiler status and history](STATUS.md)

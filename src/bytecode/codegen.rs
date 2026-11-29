@@ -10297,11 +10297,17 @@ impl<'a> FnCompiler<'a> {
         self.expression_depth += 1;
         let reg = self.compile_expr_inner(expr);
         let mut reg = self.emit_autoderef_load(expr.span, reg);
+        // `Enum.Variant` is a constructor, not a place: its fresh value moves.
+        let variant_constructor = matches!(&expr.node, ExprKind::Field { object, name }
+            if matches!(&object.node, ExprKind::Ident(enum_name)
+                if !self.regs.contains_key(enum_name)
+                    && self.enum_defs.get(enum_name).is_some_and(|variants| variants.contains_key(name))));
         let copied_place = consumed
+            && !variant_constructor
             && matches!(expr.node, ExprKind::Ident(_) | ExprKind::Field { .. })
             && self
                 .type_of_expr(expr)
-                .is_some_and(|ty| self.is_copy_struct(&ty));
+                .is_some_and(|ty| self.is_copy_aggregate(&ty));
         if copied_place {
             // A `Copy` struct place stays usable: the consumer receives its
             // own storage shell (D-025).
@@ -10353,22 +10359,33 @@ impl<'a> FnCompiler<'a> {
         reg
     }
 
-    /// Whether `ty` is a struct with an `impl Copy` (`@derive(Copy)`).
-    fn is_copy_struct(&self, ty: &TypeKind) -> bool {
-        self.is_copy_struct_at(ty, 0)
+    /// Whether `ty` is a struct or enum with an `impl Copy` (`@derive(Copy)`).
+    fn is_copy_aggregate(&self, ty: &TypeKind) -> bool {
+        self.is_copy_aggregate_at(ty, 0)
     }
 
     /// A `@derive(Copy)` generic struct is `Copy` exactly when its type
     /// arguments are: every field of this specialization must own nothing
     /// (or be a `Copy` struct itself). `P[String]` moves.
-    fn is_copy_struct_at(&self, ty: &TypeKind, depth: usize) -> bool {
+    fn is_copy_aggregate_at(&self, ty: &TypeKind, depth: usize) -> bool {
         let TypeKind::Named { name, type_args } = self.resolve_type(ty) else {
             return false;
         };
-        if depth > 16
-            || !self.struct_defs.contains_key(name.as_str())
-            || !self.trait_impls.get(&name).is_some_and(|traits| traits.contains("Copy"))
-        {
+        if depth > 16 || !self.trait_impls.get(&name).is_some_and(|traits| traits.contains("Copy")) {
+            return false;
+        }
+        if let Some((params, variants)) = self.enum_payloads.get(name.as_str()) {
+            let substitution: HashMap<String, TypeKind> = params
+                .iter()
+                .cloned()
+                .zip(type_args.iter().map(|argument| argument.node.clone()))
+                .collect();
+            return variants.iter().flatten().all(|payload| {
+                let payload = self.resolve_type(&crate::semantic::typecheck::substitute_type_kind(payload, &substitution));
+                self.is_copy_aggregate_at(&payload, depth + 1) || self.drop_action_for_type(&payload).is_none()
+            });
+        }
+        if !self.struct_defs.contains_key(name.as_str()) {
             return false;
         }
         if type_args.is_empty() {
@@ -10386,9 +10403,58 @@ impl<'a> FnCompiler<'a> {
                 field_ty,
                 &substitution,
             ));
-            self.is_copy_struct_at(&field_ty, depth + 1)
+            self.is_copy_aggregate_at(&field_ty, depth + 1)
                 || self.drop_action_for_type(&field_ty).is_none()
         })
+    }
+
+    /// A new allocation holding a copy of the `Copy` enum in `src`: the
+    /// current variant's discriminant and payload words; `Copy` struct and
+    /// enum payloads are copied recursively.
+    fn emit_enum_copy(&mut self, src: u8, ty: &TypeKind) -> u8 {
+        let resolved = self.resolve_type(ty);
+        let TypeKind::Named { name, .. } = &resolved else {
+            return src;
+        };
+        let variant_count = self.enum_payloads.get(name.as_str()).map_or(0, |(_, variants)| variants.len());
+        let copy = self.alloc_reg();
+        let discriminant = self.alloc_reg();
+        self.chunk.emit(rrr(Opcode::FieldLoad, discriminant, src, ENUM_DISCRIM_OFFSET));
+        let mut done = Vec::new();
+        for tag in 0..variant_count {
+            let payloads = self.enum_variant_payload_types(&resolved, tag).unwrap_or_default();
+            let layout = self.enum_payload_layout(Some(&resolved), tag, payloads.len());
+            let words: usize = layout.iter().map(|(_, slots)| *slots).sum();
+            let expected = self.alloc_reg();
+            let encoded = self.qzi_u16(tag, "enum variant tag");
+            self.chunk.emit(ri16(Opcode::MovI, expected, encoded));
+            self.chunk.emit(rrr(Opcode::Cmp, 0, discriminant, expected));
+            let other = self.chunk.emit(ri16(Opcode::Jne, 0, 0));
+            self.chunk.emit(ri16(Opcode::New, copy, enum_variant_alloc_size(words)));
+            self.chunk.emit(field_store(discriminant, copy, u16::from(ENUM_DISCRIM_OFFSET)));
+            for (payload, (offset, slots)) in payloads.iter().zip(&layout) {
+                if self.is_copy_aggregate(payload) {
+                    let value = self.alloc_reg();
+                    self.chunk.emit(field_load(value, src, *offset));
+                    let value = self.emit_struct_copy(value, payload);
+                    self.chunk.emit(field_store(value, copy, *offset));
+                    continue;
+                }
+                for slot in 0..*slots {
+                    let word = offset + 8 * slot as u16;
+                    let value = self.alloc_reg();
+                    self.chunk.emit(field_load(value, src, word));
+                    self.chunk.emit(field_store(value, copy, word));
+                }
+            }
+            done.push(self.chunk.emit(ri16(Opcode::Jmp, 0, 0)));
+            self.chunk.patch_jump(other, self.chunk.len() as u16);
+        }
+        let end = self.chunk.len() as u16;
+        for jump in done {
+            self.chunk.patch_jump(jump, end);
+        }
+        copy
     }
 
     /// A new storage shell holding a copy of the `Copy` struct in `src`;
@@ -10397,6 +10463,9 @@ impl<'a> FnCompiler<'a> {
         let TypeKind::Named { name, type_args } = self.resolve_type(ty) else {
             return src;
         };
+        if self.enum_payloads.contains_key(name.as_str()) {
+            return self.emit_enum_copy(src, ty);
+        }
         let Some(fields) = self.struct_defs.get(name.as_str()).cloned() else {
             return src;
         };
@@ -10423,7 +10492,7 @@ impl<'a> FnCompiler<'a> {
                 .and_then(|(_, offset)| u16::try_from(*offset).ok())
                 .unwrap_or_else(|| self.field_offset_by_name(&name, &field));
             let field_ty = crate::semantic::typecheck::substitute_type_kind(&field_ty, &substitution);
-            if self.is_copy_struct(&field_ty) {
+            if self.is_copy_aggregate(&field_ty) {
                 let value = self.alloc_reg();
                 self.chunk.emit(field_load(value, src, offset));
                 let value = self.emit_struct_copy(value, &field_ty);

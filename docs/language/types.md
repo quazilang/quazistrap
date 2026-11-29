@@ -84,6 +84,15 @@ const rgb: [u8; 3] = [255, 128, 0];
 const red: u8 = rgb[0];
 ```
 
+`N` is any constant expression of type `usize` (D-033): a literal, a
+module-level constant, operators on constants, or a constant computed by a
+function call ([constants](declarations.md#constants)). `len()` returns `N`.
+
+```quazi
+const SIDE: usize = 3;
+struct Grid { cells: [i32; SIDE * SIDE] }
+```
+
 ### Slices
 
 `[T]` — an unsized borrowed view of a contiguous sequence. Used as function

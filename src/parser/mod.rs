@@ -21,6 +21,26 @@ pub enum CancellableParseError {
     Cancelled,
 }
 
+/// `[T; EXPR]` (D-033): the parser stores a placeholder length that names a
+/// hidden module constant `__array_len_<id>` holding EXPR, and
+/// `semantic::resolve_array_lengths` replaces it with the constant's value
+/// before semantic analysis. Placeholders are the top 2^32 values of `u64`
+/// (no real array is that long); ids are unique in the process, so spans may
+/// move (target views) and files may be parsed separately.
+pub fn unresolved_array_length_id(len: u64) -> Option<u64> {
+    (len > u64::MAX - (1 << 32)).then(|| u64::MAX - len)
+}
+
+/// The hidden module constant of placeholder `id`.
+pub fn array_length_const_name(id: u64) -> String {
+    format!("__array_len_{id}")
+}
+
+fn next_array_length_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % (1 << 32)
+}
+
 /// Deepest expression tree the parser accepts: nesting (parentheses,
 /// prefix operators, arguments) plus operator chains (`a + b + ...`).
 /// Deeper trees would exhaust the compiler's stack in later passes.
@@ -31,6 +51,8 @@ pub struct Parser {
     pos: usize,
     /// Nesting of `parse_expr` calls in the current expression.
     expr_depth: usize,
+    /// Hidden module constants holding non-literal array lengths (D-033).
+    array_length_items: Vec<Item>,
     /// Binary operators folded since the outermost `parse_expr` began.
     expr_folds: usize,
     source: Option<String>,
@@ -55,6 +77,7 @@ impl Parser {
             source_files: Vec::new(),
             unterminated_tails: Vec::new(),
             expr_depth: 0,
+            array_length_items: Vec::new(),
             expr_folds: 0,
             in_condition: false,
             pending_bounds: Vec::new(),
@@ -69,6 +92,7 @@ impl Parser {
             source_files: Vec::new(),
             unterminated_tails: Vec::new(),
             expr_depth: 0,
+            array_length_items: Vec::new(),
             expr_folds: 0,
             in_condition: false,
             pending_bounds: Vec::new(),
@@ -87,6 +111,7 @@ impl Parser {
             source_files,
             unterminated_tails: Vec::new(),
             expr_depth: 0,
+            array_length_items: Vec::new(),
             expr_folds: 0,
             in_condition: false,
             pending_bounds: Vec::new(),
@@ -134,6 +159,7 @@ impl Parser {
         } else {
             Some(to_ast_span(merge_token_spans(start, end)))
         };
+        items.append(&mut self.array_length_items);
 
         Ok(Ok(Program { items, span }))
     }
@@ -2260,17 +2286,31 @@ impl Parser {
                             to_ast_span(merge_token_spans(start, end)),
                         ));
                     }
-                    let len = match len_tok.kind {
-                        TokenKind::Int(n) => n,
-                        other => {
-                            return Err(self.err_tok_with_code(
-                                len_tok.span,
-                                "E05",
-                                format!(
-                                    "expected array length (non-negative integer), found {}",
-                                    other
-                                ),
+                    let literal = match len_tok.kind {
+                        TokenKind::Int(n) if self.at(TokenKind::RBracket) => Some(n),
+                        _ => None,
+                    };
+                    let len = match literal {
+                        Some(n) => n,
+                        None => {
+                            // D-033: a constant expression. It becomes a hidden
+                            // module constant, evaluated before declarations
+                            // (`semantic::resolve_array_lengths`).
+                            self.pos -= 1;
+                            let value = self.parse_expr()?;
+                            let usize_ty = Spanned::new(TypeKind::Usize, value.span);
+                            let id = next_array_length_id();
+                            self.array_length_items.push(Spanned::new(
+                                ItemKind::Const {
+                                    name: array_length_const_name(id),
+                                    ty: usize_ty,
+                                    value: value.clone(),
+                                    attributes: Vec::new(),
+                                    public: false,
+                                },
+                                value.span,
                             ));
+                            u64::MAX - id
                         }
                     };
                     let end = self.expect(TokenKind::RBracket)?.span;

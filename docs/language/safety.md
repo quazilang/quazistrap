@@ -78,6 +78,11 @@ every field is `Copy` and it has no `free` hook; a generic `P[T]` with
 by value gives the receiver its own copy (nested `Copy` structs are copied
 too), so the original stays usable and each copy is released on its own.
 
+An enum becomes `Copy` the same way (`@derive(Copy)` on the enum) when every
+payload of every variant is `Copy` and it has no `free` hook. Using it by
+value copies its current variant and payloads (`Copy` struct and enum
+payloads are copied too); `@derive(Copy) enum Bad { A(String) }` is S14.
+
 A field can move out of a local struct (a place-level move), for example
 `const name: String = person.name;`, `take(person.badge)` or, through nested
 structs, `take(order.customer.badge)`. The local then

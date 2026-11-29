@@ -207,6 +207,19 @@ names and symbolic/injected helper support. Implicit impl target binders include
 bare names that repeat target formal parameters, even with global aliases;
 qualified names and other declared concrete names stay concrete.
 
+### Compile-time constant rewrites (`src/semantic/array_lengths.rs`)
+
+`analysis::analyze_resolving_constants` (every production analysis entry:
+build, check, test, QZI, LSP) runs `semantic::resolve_compile_time_constants`.
+The parser turns `[T; EXPR]` into a placeholder length (top 2^32 `u64`
+values, `parser::unresolved_array_length_id`) plus a hidden module constant
+`__array_len_<id>`; the analyzer records patterns naming module constants
+(`SemanticReport::const_patterns`). A first analysis evaluates them (D-032),
+then a *distinct derived* program with real lengths and literal patterns is
+analyzed again and used by codegen (the parsed AST stays immutable, as with
+`strip_cfg` and `expand_serialize_derives`). Programs with neither are
+analyzed once. Never let a placeholder length reach layout code.
+
 ### Loader (`src/loader.rs`)
 
 - `load_programs` — resolves imports recursively, merges dependency-first, parses as one `Program`.

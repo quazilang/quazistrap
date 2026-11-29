@@ -332,7 +332,7 @@ fn run_project_with(start: &Path, options: &TestOptions) -> Result<bool, String>
         .iter()
         .map(|path| path.to_string_lossy().into_owned())
         .collect();
-    let report = crate::analysis::analyze_program_with_dependencies(
+    let (program, report) = crate::analysis::analyze_resolving_constants(
         &loaded.merged_source,
         &program,
         loaded.library_fn_names,

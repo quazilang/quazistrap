@@ -107,11 +107,15 @@ pub fn analyze_source(source: &str) -> Result<SemanticReport, String> {
     let tokens = lexer.tokenize();
     let mut parser = Parser::new_with_source(tokens, source);
     let program = parser.parse()?;
-    let mut analyzer = Analyzer::new();
     let (library_fn_names, library_symbols) = std_symbols_for_source(source, &program);
-    analyzer.set_library_fns(library_fn_names);
-    analyzer.set_library_symbols(library_symbols);
-    Ok(analyzer.analyze_program(&program))
+    let analyze = |program: &crate::parser::ast::Program| {
+        let mut analyzer = Analyzer::new();
+        analyzer.set_library_fns(library_fn_names.clone());
+        analyzer.set_library_symbols(library_symbols.clone());
+        analyzer.analyze_program(program)
+    };
+    // `[T; EXPR]` lengths and constant patterns first.
+    Ok(crate::semantic::resolve_compile_time_constants(&program, analyze).1)
 }
 
 /// Analyze one open document while honoring a request/document cancellation
@@ -197,7 +201,7 @@ pub fn analyze_loaded_document(
         .iter()
         .map(|path| path.to_string_lossy().into_owned())
         .collect();
-    let report = crate::analysis::analyze_program_with_dependencies(
+    let (_, report) = crate::analysis::analyze_resolving_constants(
         &loaded.merged_source,
         &loaded.program,
         loaded.library_fn_names,

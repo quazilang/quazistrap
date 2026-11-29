@@ -843,6 +843,10 @@ pub struct SemanticReport {
     pub main_takes_args: bool,
     /// Module-qualified functions declared with `@test`.
     pub test_functions: Vec<String>,
+    /// Patterns naming a module constant (`LIMIT =>`), with the constant's
+    /// symbol name: `resolve_compile_time_constants` rewrites them into
+    /// literal patterns.
+    pub const_patterns: Vec<(Span, String)>,
     /// Character ranges belonging to dependencies, used by package-scoped code generation.
     pub library_char_ranges: Vec<std::ops::Range<usize>>,
 }

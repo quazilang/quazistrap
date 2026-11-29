@@ -181,6 +181,78 @@ def library(qz, root):
     print("PASS const evaluation: a QZI library's computed pub consts read by a QZI-only consumer")
 
 
+ARRAY_LENGTHS = """import std.io;
+const SIZE: usize = 4;
+const BLOCK: usize = round_up(SIZE * 2 + 1);
+fn round_up(n: usize) usize { var p: usize = 1; for (p < n) { p = p * 2; } ret p; }
+struct Buffer { data: [u8; BLOCK], used: usize }
+fn sum(values: [i64; SIZE]) i64 { var t: i64 = 0; for i : 0..SIZE { t += values[i]; } ret t; }
+fn main() i32 {
+    var a: [i64; SIZE] = [1, 2, 3, 4];
+    var b = Buffer { data: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7], used: 0 };
+    var c: [i32; SIZE + 1] = [5, 6, 7, 8, 9];
+    io.println("{} {} {} {} {}", sum(a), b.data.len(), b.data[15], c.len(), c[4]);
+    ret 0;
+}
+"""
+
+ARRAY_LENGTH_ERRORS = {
+    "effect": ('import std.io;\nfn noisy() usize { io.println("x"); ret 2; }\nfn main() i32 { var a: [i32; noisy()] = [1, 2]; ret 0; }\n',
+               "the array length must be known at compile time"),
+    "local": ("fn main() i32 { const n: usize = 2; var a: [i32; n] = [1, 2]; ret 0; }\n",
+              "not local ones"),
+    "negative": ("fn main() i32 { var a: [i32; 0 - 1] = []; ret 0; }\n", "does not fit in `usize`"),
+}
+
+
+CONST_PATTERNS = """import std.io;
+import limits;
+import limits.MIN;
+const LIMIT: i32 = 10;
+const NEG: i32 = 0 - 5;
+const NAME: str = "bob";
+const BIG: u64 = squared(LIMIT);
+fn squared(x: i32) u64 { ret (x * x) as u64; }
+fn classify(x: i32) i32 { ret match x { LIMIT => 1, NEG => 2, limits.MAX => 3, MIN => 4, _ => 0 }; }
+fn greet(n: str) i32 { ret match n { NAME => 7, _ => 0 }; }
+fn big(v: u64) bool { ret match v { BIG => true, _ => false }; }
+fn main() i32 {
+    const folded = classify(-5);
+    var values: [i32; 5] = [10, -5, 9, 1, 3];
+    for i : 0..5 { io.print("{classify(values[i])} "); }
+    var who: str = "bob";
+    var hundred: u64 = 100;
+    io.println("{folded} {greet(who)} {big(hundred)}");
+    ret 0;
+}
+"""
+
+
+def const_patterns(qz, root):
+    """Named module constants (also `module.CONST` and imported) as match patterns."""
+    app = project(root, "const_patterns", CONST_PATTERNS)
+    (app / "src/limits.qz").write_text("pub const MAX: i32 = 9;\npub const MIN: i32 = 1;\n")
+    output = run([qz, "run", "--silent", "--no-incremental"], app).stdout
+    assert output == "1 2 3 4 0 2 7 true\n", output
+    bad = project(root, "const_pattern_type", 'const NAME: str = "x";\nfn f(x: i32) i32 { ret match x { NAME => 1, _ => 0 }; }\nfn main() i32 { ret f(1); }\n')
+    result = run([qz, "check"], bad, ok=False)
+    assert result.returncode != 0 and "incompatible with the scrutinee type" in result.stdout + result.stderr, result.stdout
+    print("PASS const evaluation: named constants as match patterns (local, qualified, imported, computed, negative, str)")
+
+
+def array_lengths(qz, root):
+    """D-033: constant expressions, including computed constants, as lengths."""
+    app = project(root, "array_lengths", ARRAY_LENGTHS)
+    output = run([qz, "run", "--silent", "--no-incremental"], app).stdout
+    assert output == "10 16 7 5 9\n", output
+    for name, (source, message) in ARRAY_LENGTH_ERRORS.items():
+        bad = project(root, f"array_length_{name}", source)
+        result = run([qz, "check"], bad, ok=False)
+        text = result.stdout + result.stderr
+        assert result.returncode != 0 and message in text, (name, text)
+    print(f"PASS const evaluation: array lengths from constants and calls; {len(ARRAY_LENGTH_ERRORS)} invalid lengths rejected")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qz", type=Path, default=Path("target/release/qz"))
@@ -191,6 +263,8 @@ def main():
         rejected(qz, root)
         fallback(qz, root)
         library(qz, root)
+        array_lengths(qz, root)
+        const_patterns(qz, root)
 
 
 if __name__ == "__main__":

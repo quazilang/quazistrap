@@ -248,8 +248,9 @@ supported:
 Other derive names are recorded as metadata but do not generate
 implementations.
 
-`@derive(Copy)` makes a struct whose fields are all `Copy` a `Copy` type: using
-it by value copies it instead of moving it ([safety](safety.md)).
+`@derive(Copy)` makes a struct whose fields are all `Copy`, or an enum whose
+payloads are all `Copy`, a `Copy` type: using it by value copies it instead of
+moving it ([safety](safety.md)).
 
 ## Constants
 
@@ -379,8 +380,35 @@ uses `B`, whose value is not known (constants that depend on each other, or
 on a constant that cannot be evaluated)`, or `` `unsafe` blocks are not
 evaluated at compile time``.
 
-Contexts that require a constant: module constants. Fixed-array lengths
-(`[T; N]`) currently accept integer literals only.
+Contexts that require a constant: module constants and fixed-array lengths
+(`[T; N]`, D-033). A length may use literals, module-level constants
+(declared anywhere, including other modules) and calls evaluated by these
+rules, but not local constants; it must be a non-negative `usize`. Errors
+read, for example, `the array length must be known at compile time, but
+...` or `unknown identifier 'n' (an array length may use module-level
+constants, not local ones)`.
+
+```quazi
+const COUNT: usize = 4;
+const CAPACITY: usize = next_power_of_two(COUNT * 3);
+
+fn next_power_of_two(n: usize) usize {
+    var power: usize = 1;
+    for (power < n) { power = power * 2; }
+    ret power;
+}
+
+struct Queue {
+    slots: [i64; CAPACITY],
+    used: usize,
+}
+
+fn main() i32 {
+    var flags: [bool; COUNT + 1] = [true, false, true, false, true];
+    if flags.len() == 5 { ret 0; }
+    ret 1;
+}
+```
 
 ## Visibility
 

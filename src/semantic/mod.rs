@@ -30,7 +30,9 @@ use initialization::{
     InitializationCondition, InitializationLoop, join_initialization,
 };
 mod arithmetic;
+mod array_lengths;
 mod const_eval;
+pub use array_lengths::resolve_compile_time_constants;
 #[cfg(test)]
 mod arithmetic_tests;
 use arithmetic::{ArithmeticFacts, ArithmeticOp};
@@ -380,6 +382,7 @@ pub struct Analyzer {
     /// Whether the entry point is `fn main(args: Array[str])`.
     pub(super) main_takes_args: bool,
     pub(super) test_functions: Vec<String>,
+    pub(super) const_patterns: Vec<(Span, String)>,
 }
 
 pub(super) fn unwrap_type(ty: &Type) -> TypeKind {
@@ -1924,6 +1927,17 @@ pub(crate) fn expand_serialize_derives(program: &Program) -> Program {
     let mut items = program.items.clone();
     for item in &program.items {
         if let ItemKind::Enum { name, generic_params, variants, attributes, .. } = &item.node {
+            // `@derive(Copy)`: an empty `impl Copy` (payloads are checked in
+            // `validate_copy_impls`).
+            if let Some(copy_span) = derive_span(attributes, "Copy") {
+                let type_args = generic_params.iter().map(|param| builder.named_ty(param)).collect();
+                let for_ty = builder.ty(TypeKind::Named { name: name.clone(), type_args });
+                let copy_trait = builder.named_ty("Copy");
+                items.push(Spanned::new(
+                    ItemKind::Impl { trait_ty: Some(copy_trait), for_ty, methods: Vec::new() },
+                    copy_span,
+                ));
+            }
             let serialize = derive_span(attributes, "Serialize");
             let deserialize = derive_span(attributes, "Deserialize");
             if (serialize.is_none() && deserialize.is_none())
@@ -2524,10 +2538,19 @@ impl Analyzer {
         }
     }
 
-    /// `impl Copy for S` (derived or written) needs every field of `S` to be
-    /// `Copy` (its own type parameters count as Copy: `P[T]` is Copy exactly
-    /// when `T` is) and no consuming `free` hook.
+    /// `impl Copy for S` (derived or written) needs every field of a struct,
+    /// or every payload of an enum, to be `Copy` (its own type parameters
+    /// count as Copy: `P[T]` is Copy exactly when `T` is) and no consuming
+    /// `free` hook.
     fn validate_copy_impls(&mut self, program: &Program) {
+        let enum_params: HashMap<String, Vec<String>> = program
+            .items
+            .iter()
+            .filter_map(|item| match &item.node {
+                ItemKind::Enum { name, generic_params, .. } => Some((name.clone(), generic_params.clone())),
+                _ => None,
+            })
+            .collect();
         for item in &program.items {
             let ItemKind::Impl { trait_ty: Some(trait_ty), for_ty, .. } = &item.node else {
                 continue;
@@ -2536,20 +2559,38 @@ impl Analyzer {
                 continue;
             }
             let name = declare::type_kind_base_name(&for_ty.node);
-            let Some(fields) = self.struct_defs.get(&name).cloned() else {
-                self.push_error(item.span, "S14", format!("`Copy` can only be implemented for structs here, not `{name}`"));
-                continue;
+            let enum_fields = self.enums.get(&name).map(|info| {
+                info.order
+                    .iter()
+                    .flat_map(|variant| {
+                        info.variant_fields
+                            .get(variant)
+                            .cloned()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .enumerate()
+                            .map(move |(index, ty)| (format!("{variant}.{index}"), ty))
+                    })
+                    .collect::<Vec<_>>()
+            });
+            let (fields, params) = match (self.struct_defs.get(&name).cloned(), enum_fields) {
+                (Some(fields), _) => (fields, self.struct_generic_params.get(&name).cloned().unwrap_or_default()),
+                (None, Some(payloads)) => (payloads, enum_params.get(&name).cloned().unwrap_or_default()),
+                (None, None) => {
+                    self.push_error(item.span, "S14", format!("`Copy` can only be implemented for structs and enums, not `{name}`"));
+                    continue;
+                }
             };
             if self.consuming_receiver_methods.contains(&format!("{name}.free")) {
                 self.push_error(item.span, "S14", format!("`{name}` has a `free` hook, so it cannot be `Copy`"));
             }
-            let params = self.struct_generic_params.get(&name).cloned().unwrap_or_default();
             for (field, ty) in fields {
                 let resolved = self.resolve_type_aliases(&ty);
                 let own_param = matches!(&resolved, TypeKind::Named { name, type_args }
                     if type_args.is_empty() && params.contains(name));
                 if !own_param && !self.is_copy_type(&resolved) {
-                    self.push_error(item.span, "S14", format!("`{name}` cannot be `Copy`: field `{field}` has type `{resolved}`, which is not `Copy`"));
+                    let what = if self.enums.contains_key(&name) { "payload" } else { "field" };
+                    self.push_error(item.span, "S14", format!("`{name}` cannot be `Copy`: {what} `{field}` has type `{resolved}`, which is not `Copy`"));
                 }
             }
         }
@@ -2711,6 +2752,7 @@ impl Analyzer {
             trait_depth: 0,
             main_takes_args: false,
             test_functions: Vec::new(),
+            const_patterns: Vec::new(),
             library_char_ranges: Vec::new(),
             source_files: Vec::new(),
             warning_ignore_regions: Vec::new(),
@@ -3603,6 +3645,7 @@ impl Analyzer {
             namespaced_paths: self.namespaced_paths.clone(),
             main_takes_args: self.main_takes_args,
             test_functions: self.test_functions.clone(),
+            const_patterns: self.const_patterns.clone(),
             library_char_ranges: self.library_char_ranges.clone(),
         })
     }
@@ -5117,14 +5160,14 @@ mod tests {
             );
         }
         let report = analyze(
-            "type Shared = &Option[i32]; fn test(value: Shared) i32 { ret match value { Some(item) => item, None => 0, }; } fn main() void {}",
+            "type Shared = &Option[String]; fn test(value: Shared) i32 { ret match value { Some(item) => 1, None => 0, }; } fn main() void {}",
         );
         assert!(
             report
                 .errors
                 .iter()
-                .any(|error| error.code == "S10" && error.message.contains("discriminant")),
-            "borrowed alias exposed a payload: {:?}",
+                .any(|error| error.code == "S10" && error.message.contains("plain `Copy` value")),
+            "borrowed alias exposed an owned payload: {:?}",
             report.errors
         );
     }
@@ -9102,7 +9145,7 @@ fn main() i32 {
     }
 
     #[test]
-    fn borrowed_enum_matches_can_inspect_tags_but_not_bind_payloads() {
+    fn borrowed_enum_matches_bind_plain_payloads_but_not_owned_ones() {
         let tag_only = analyze(
             r#"
 enum Maybe { Some(i32), None, }
@@ -9140,18 +9183,32 @@ fn is_one(value: &Maybe) bool {
 fn main() void {}
 "#,
         ] {
+            // A plain `Copy` payload is copied out; the enum stays borrowed.
             let payload_pattern = analyze(source);
             assert!(
-                payload_pattern.errors.iter().any(|error| {
-                    error.code == "S10"
-                        && error
-                            .message
-                            .contains("matching a borrowed enum may inspect only its discriminant")
-                }),
-                "borrowed enum payload pattern was accepted: {:?}",
+                payload_pattern.errors.is_empty(),
+                "borrowed enum plain payload pattern was rejected: {:?}",
                 payload_pattern.errors
             );
         }
+        let owned_payload = analyze(
+            r#"
+enum Named { Some(String), None, }
+
+fn read(value: &Named) i32 {
+    ret match value { Some(text) => 1, None => 0, };
+}
+
+fn main() void {}
+"#,
+        );
+        assert!(
+            owned_payload.errors.iter().any(|error| {
+                error.code == "S10" && error.message.contains("can be bound only when it is a plain `Copy` value")
+            }),
+            "an owned payload was bound through a borrowed enum: {:?}",
+            owned_payload.errors
+        );
 
         let scalar_binding = analyze(
             r#"

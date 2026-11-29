@@ -844,7 +844,8 @@ impl<'a> ConstEvaluator<'a> {
                 PatternKind::Wildcard => true,
                 PatternKind::Bind(_) => true,
                 PatternKind::Literal(literal) => match (literal, &value) {
-                    (LiteralValue::Int(raw), Value::Int(actual, _)) => *raw as i128 == *actual,
+                    // The runtime compares 64-bit register words.
+                    (LiteralValue::Int(raw), Value::Int(actual, _)) => *raw == *actual as u64,
                     (LiteralValue::Bool(raw), Value::Bool(actual)) => raw == actual,
                     (LiteralValue::Str(raw), Value::Str(actual)) => raw == actual,
                     // A negative literal pattern and float patterns.
@@ -1269,13 +1270,15 @@ impl super::Analyzer {
                     } else {
                         format!(" (at {})", self.describe_span(not_constant.span))
                     };
+                    let subject = if super::array_lengths::is_array_length_const(&constant.name) {
+                        "the array length".to_string()
+                    } else {
+                        format!("module-level const `{}`", constant.name)
+                    };
                     self.push_error(
                         constant.value.span,
                         "S06",
-                        format!(
-                            "module-level const `{}` must be known at compile time, but {}{location}",
-                            constant.name, not_constant.reason
-                        ),
+                        format!("{subject} must be known at compile time, but {}{location}", not_constant.reason),
                     );
                 }
             }

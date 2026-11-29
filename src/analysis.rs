@@ -62,3 +62,30 @@ pub fn analyze_program_with_dependencies(
     analyzer.set_certified_effects(certified_effects);
     analyzer.analyze_program(program)
 }
+
+/// [`analyze_program_with_dependencies`] after the compile-time constant
+/// rewrites (`[T; EXPR]` lengths, D-033; constant patterns): returns the
+/// program code generation must use and its report. When a constant cannot
+/// be evaluated, the program is returned unchanged with the report
+/// explaining why.
+pub fn analyze_resolving_constants<'a>(
+    src: &str,
+    program: &'a Program,
+    library_fn_names: HashSet<String>,
+    library_char_ranges: Vec<std::ops::Range<usize>>,
+    source_files: Vec<SourceFile>,
+    namespaced_paths: HashSet<String>,
+    certified_effects: CertifiedEffects,
+) -> (std::borrow::Cow<'a, Program>, SemanticReport) {
+    crate::semantic::resolve_compile_time_constants(program, |program| {
+        analyze_program_with_dependencies(
+            src,
+            program,
+            library_fn_names.clone(),
+            library_char_ranges.clone(),
+            source_files.clone(),
+            namespaced_paths.clone(),
+            certified_effects.clone(),
+        )
+    })
+}

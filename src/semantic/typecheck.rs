@@ -131,11 +131,12 @@ impl Analyzer {
             if let Some(actual) = &eval.ty
                 && !self.check_expr_compat(value, &declared, actual)
             {
-                self.push_error(
-                    value.span,
-                    "S01",
-                    format!("type mismatch: const `{name}` is `{declared}`, got `{actual}`"),
-                );
+                let message = if super::array_lengths::is_array_length_const(name) {
+                    format!("an array length must be a `usize`, got `{actual}`")
+                } else {
+                    format!("type mismatch: const `{name}` is `{declared}`, got `{actual}`")
+                };
+                self.push_error(value.span, "S01", message);
             }
             let register_name = if let Some(module) = self.module_path_for_span(item.span) {
                 format!("{}.{}", module, name)
@@ -6216,17 +6217,6 @@ impl Analyzer {
                     arm_info.span = arm.span;
                     arm_info.has_guard = arm.guard.is_some();
 
-                    if borrowed_enum_scrutinee
-                        && !Self::is_borrowed_enum_discriminant_pattern(&arm.pattern)
-                    {
-                        self.push_error(
-                            arm.pattern.span,
-                            "S10",
-                            "matching a borrowed enum may inspect only its discriminant before aggregate projection semantics are implemented"
-                                .to_string(),
-                        );
-                    }
-
                     self.enter_scope();
                     // Payload slots include wildcards; substitute the actual enum
                     // arguments before assigning direct binding types.
@@ -6246,6 +6236,24 @@ impl Analyzer {
                         && let Some(scrutinee) = match_scrutinee_ty.as_ref()
                     {
                         binding_types.insert(name.clone(), scrutinee.clone());
+                    }
+                    // A borrowed enum keeps its payloads: a pattern may test
+                    // the variant and literals and copy out plain `Copy`
+                    // payloads (numbers, `bool`, `str`, references, raw
+                    // pointers), never move an owned one.
+                    if borrowed_enum_scrutinee
+                        && !Self::is_borrowed_enum_discriminant_pattern(&arm.pattern)
+                    {
+                        let readable = Self::is_borrowed_enum_read_pattern(&arm.pattern)
+                            && binding_types.values().all(|ty| self.is_plain_copy_type(ty));
+                        if !readable {
+                            self.push_error(
+                                arm.pattern.span,
+                                "S10",
+                                "a borrowed enum's payload can be bound only when it is a plain `Copy` value (a number, `bool`, `str`, reference or raw pointer); match the owned value to move an owned payload out"
+                                    .to_string(),
+                            );
+                        }
                     }
                     for binding in bindings {
                         let ty = binding_types
@@ -9688,6 +9696,57 @@ impl Analyzer {
         }
     }
 
+    /// Whether the scrutinee is an enum with a variant called `variant`.
+    fn scrutinee_has_variant(&self, scrutinee_ty: &Option<TypeKind>, variant: &str) -> bool {
+        match scrutinee_ty.as_ref().map(|ty| self.resolve_type_aliases(ty)) {
+            Some(TypeKind::Named { name, .. }) => {
+                self.enums.get(&name).is_some_and(|info| info.variants.contains_key(variant))
+            }
+            _ => false,
+        }
+    }
+
+    /// The module constant `module.name` written in a pattern.
+    fn qualified_const_pattern(&self, module: &str, name: &str) -> Option<String> {
+        let is_const = |symbol: &Symbol| symbol.attributes.iter().any(|attribute| attribute == "module_const");
+        let mut candidates = vec![format!("{module}.{name}")];
+        if let Some(symbol) = self.resolve_symbol(module)
+            && symbol.is_import
+            && let Some(path) = symbol.import_path.as_deref()
+        {
+            candidates.push(format!("{path}.{name}"));
+            if let Some(mangled) = super::declare::mangle_import_path(&format!("{path}.{name}")) {
+                candidates.push(mangled);
+            }
+        }
+        candidates
+            .into_iter()
+            .find(|candidate| self.resolve_symbol(candidate).is_some_and(|symbol| is_const(&symbol)))
+    }
+
+    /// Record a pattern naming module constant `resolved` (rewritten into a
+    /// literal pattern before the final analysis) and check its type.
+    fn note_const_pattern(&mut self, pattern: &Pattern, resolved: &str, scrutinee_ty: &Option<TypeKind>) {
+        self.const_patterns.push((pattern.span, resolved.to_string()));
+        let constant_ty = self.resolve_symbol(resolved).and_then(|symbol| symbol.ty);
+        if let (Some(constant_ty), Some(scrutinee)) = (constant_ty, scrutinee_ty.as_ref()) {
+            let scrutinee = self.resolve_type_aliases(scrutinee);
+            let constant = self.resolve_type_aliases(&constant_ty);
+            let compatible = matches!(scrutinee, TypeKind::Error)
+                || (Self::is_integer(&scrutinee) && Self::is_integer(&constant))
+                || (Self::is_float(&scrutinee) && Self::is_float(&constant))
+                || (matches!(scrutinee, TypeKind::Bool) && matches!(constant, TypeKind::Bool))
+                || (is_string_view_type(&scrutinee) && is_string_view_type(&constant));
+            if !compatible {
+                self.push_error(
+                    pattern.span,
+                    "S01",
+                    format!("constant pattern `{resolved}` of type `{constant}` cannot match a `{scrutinee}` value"),
+                );
+            }
+        }
+    }
+
     pub(super) fn validate_match_pattern(
         &mut self,
         pattern: &Pattern,
@@ -9721,6 +9780,20 @@ impl Analyzer {
                 },
                 Vec::new(),
             ),
+            // A module constant's name tests equality with its value; any
+            // other name binds the value.
+            PatternKind::Bind(name) if self.resolve_module_const_name(name).is_some() => {
+                let resolved = self.resolve_module_const_name(name).expect("checked");
+                self.note_const_pattern(pattern, &resolved, scrutinee_ty);
+                (
+                    MatchArmInfo {
+                        span: pattern.span,
+                        kind: MatchArmKindInfo::Wildcard,
+                        has_guard: false,
+                    },
+                    Vec::new(),
+                )
+            }
             PatternKind::Bind(name) => (
                 MatchArmInfo {
                     span: pattern.span,
@@ -9729,6 +9802,47 @@ impl Analyzer {
                 },
                 vec![name.clone()],
             ),
+            // An upper-case name parses as a variant: it names a constant when
+            // the scrutinee has no such variant.
+            PatternKind::Variant {
+                enum_name: None,
+                variant,
+                sub_patterns,
+            } if sub_patterns.is_empty()
+                && !self.scrutinee_has_variant(scrutinee_ty, variant)
+                && self.resolve_module_const_name(variant).is_some() =>
+            {
+                let resolved = self.resolve_module_const_name(variant).expect("checked");
+                self.note_const_pattern(pattern, &resolved, scrutinee_ty);
+                (
+                    MatchArmInfo {
+                        span: pattern.span,
+                        kind: MatchArmKindInfo::Wildcard,
+                        has_guard: false,
+                    },
+                    Vec::new(),
+                )
+            }
+            // `module.CONST` names another module's constant.
+            PatternKind::Variant {
+                enum_name: Some(module),
+                variant,
+                sub_patterns,
+            } if sub_patterns.is_empty()
+                && !self.enums.contains_key(module)
+                && self.qualified_const_pattern(module, variant).is_some() =>
+            {
+                let resolved = self.qualified_const_pattern(module, variant).expect("checked");
+                self.note_const_pattern(pattern, &resolved, scrutinee_ty);
+                (
+                    MatchArmInfo {
+                        span: pattern.span,
+                        kind: MatchArmKindInfo::Wildcard,
+                        has_guard: false,
+                    },
+                    Vec::new(),
+                )
+            }
             PatternKind::Variant {
                 enum_name,
                 variant,
@@ -10020,6 +10134,26 @@ impl Analyzer {
     /// A borrowed enum can expose its discriminant, but no payload storage. In
     /// particular, a direct wildcard is safe while bindings, literals, and
     /// nested patterns could observe or materialize a payload.
+    /// A variant pattern whose payload patterns only test literals or bind
+    /// (`Rect(w, 0)`); payload bindings are copies then.
+    fn is_borrowed_enum_read_pattern(pattern: &Pattern) -> bool {
+        match &pattern.node {
+            PatternKind::Variant { sub_patterns, .. } => sub_patterns.iter().all(|sub_pattern| {
+                matches!(
+                    sub_pattern.node,
+                    PatternKind::Wildcard | PatternKind::Bind(_) | PatternKind::Literal(_)
+                )
+            }),
+            _ => false,
+        }
+    }
+
+    /// A `Copy` value with no storage of its own (copying it duplicates its
+    /// words): numbers, `bool`, `str`, shared references, raw pointers.
+    fn is_plain_copy_type(&self, ty: &TypeKind) -> bool {
+        !matches!(self.resolve_type_aliases(ty), TypeKind::Named { .. }) && self.is_copy_type(ty)
+    }
+
     fn is_borrowed_enum_discriminant_pattern(pattern: &Pattern) -> bool {
         match &pattern.node {
             PatternKind::Wildcard => true,

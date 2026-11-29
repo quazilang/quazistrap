@@ -1,0 +1,145 @@
+# Compiler status and history
+
+Audience: maintainers and contributors. The [README](../README.md) keeps the
+current plan percentages; this page keeps the detailed status notes and the
+port reports that used to live there.
+
+## Plan completion and checkpoint notes
+
+**Plan completion: 99.3%.**
+
+**Remaining work: 0.7%.**
+
+Completion of unfinished plan items:
+
+| Plan item | Implemented requirements | Complete | Remaining |
+| --- | --- | --- | --- |
+| Built-in linker | 8/9 | 88.9% | 11.1% |
+| Ownership / RAII bytecode | 14/16 | 87.5% | 12.5% |
+
+Revalidated on 2026-10-25 for the
+[declaration-type context prerequisite](changes/2026-10-24-declaration-type-context.md) and
+[runtime String checkpoint](changes/2026-10-23-runtime-string-abi.md), using the
+[requirement checklist](audits/2026-10-20-readme-plan-checklist.md).
+All 1012 tests pass, including the 60 contained-LSP tests. Owned-string operations
+now require the selected runtime declaration and checked data offset. Full import
+paths, aliases and concrete formatting arguments are checked; 25 invalid programs
+are rejected by check/native/QZI/COFF. Real String comparisons, references,
+formatting, parse and custom runtime layouts pass native/source-removed QZI/COFF.
+Runtime-root/cache switches execute the selected code. Earlier operator, power,
+ELF stack, ownership/control and artifact runners pass. The installed release
+passes the String/cache runner. Quazifetch builds/runs without S10 and reports
+Linux used RAM from `MemAvailable`; six isolated STD memory tests pass.
+Stored signatures, fields, payloads and trait methods now preserve defining-source
+types; imported copies inherit those records. Alias formals have private identities
+that prevent collisions with imported nominal names, while symbols retain readable
+parameters. The declaration runner rejects invalid trait implementations in all
+four modes and executes qualified/generic/alias signatures natively and from QZI
+with all fixture source files removed. Windows COFF emission also passes.
+Type names now resolve per source file: unknown types, unimported types and
+another file's private namespace aliases fail with S04 in every source position
+([change record](changes/2026-11-08-source-type-visibility.md)).
+Every `std` module now passes ownership analysis: examples 26 (HTTP) and 31 (UDP)
+build and run end to end after retention, diverging-branch move and module-local
+call fixes ([change record](changes/2026-11-08-std-net-ownership.md)).
+Functions may end with a tail value and `if` with `else` is an expression
+([D-017](decisions/expression-oriented-blocks.md)); both are parsed into
+the existing `ret`/`match` forms and pass native, source-removed QZI and COFF runs.
+QZC34 rebuilds older source caches; QZI14 remains Unverified. Numeric coercion/normalization, effects,
+recursive destruction and artifact certification remain open. Ownership stays
+9/16; LSP stays 16/20. The plan rubric has 32 items and 75 requirements.
+Statuses and percentages are refreshed before committing.
+A read-only method receiver no longer keeps a temporary argument borrow alive
+after the call statement. A live reference result still keeps its source
+borrowed. This corrects loan tracking within the existing ownership milestone.
+The [source ownership graph](internals/source-control-flow.md) records
+ordinary direct invocation after evaluating arguments in declaration order.
+Propagation can skip later arguments and the invocation.
+Functions and closures keep their call identity when an enum variant has the
+same name. QZC36 rebuilds older cached calls.
+Layout intrinsics use their resolved declaration. QZC37 rebuilds calls to
+ordinary functions named `size_of` or `align_of`.
+Only the prelude-selected `panic` receives hidden file and line arguments.
+QZC38 rebuilds calls to other functions named `panic`.
+`@serde` names wire keys for fields and enum variants (В27Б): `"*:key"` for
+every format, `"json:key"` for one, also under `@derive(Serialize,
+Deserialize)`; it replaces `@tag`. QZC39 rebuilds derived codecs.
+A program without `main` compiles only concrete callables, so a missing
+entry point is reported instead of a generic-template layout error.
+QZI format 18 gives trait objects a destroy word, so a `dyn Trait` destroys
+its value; format 17 asks for a rebuild and QZC41 invalidates caches.
+A `&Concrete` call argument converts to `&dyn Trait` (a borrowed trait
+object released after the call) and a value of a bounded type parameter
+`T: Trait` converts to `dyn Trait` (В34А); each generic-type instantiation
+has its own vtable, and QZC42 invalidates caches.
+Raw pointers distinguish access like references (D-027): `*T` reads, `*T!`
+reads and writes; only the literal `0` converts to a pointer.
+QZI format 17 introduced the D-014 ownership certificate: one record of bytecode
+parameter effects per function body (reads, writes through references,
+returned and stored slots, unknown uses), closed over direct calls. Readers
+recompute and compare it; format 16 asks for a rebuild. QZC40 invalidates
+older caches. Verified records of QZI dependencies give their callables
+source parameter effects that compose into callers (global writes are
+assumed); safety decisions do not consume these effects yet.
+QZI builds compile once for every supported target: one load, one analysis
+and one bytecode pass produce the format-17 artifact directly, without
+per-target builds or a merge ([contract](internals/qzi.md)).
+The success summary identifies the artifact as `QZI`, and a failed build names
+what is missing on which target and preserves any previous output.
+`--qzi` is the long form of `-i`. The older `--bytecode` flag is accepted as
+an alias.
+Bytecode lowering carries symbolic calls until function-table binding.
+Incremental rebuilds regenerate recursive destructor helpers with their callers.
+QZI aliases preserve conditional bodies and interfaces. A dependency whose
+interface differs per target is read as one interface with `@cfg`
+declarations.
+Specialized method calls keep their concrete dependencies live, including helpers
+that need the concrete element layout to lower `size_of[T]()`.
+An argument such as `Some(42)` can infer the generic parameter of a declared
+`Option[T]` function or method parameter. Explicit type arguments still
+determine the payload's expected type.
+The prelude provides a shared `Hash` and `Eq` contract for generic keys.
+`Array.empty` and `Array.try_reserve` support fallible storage growth and
+preserve live elements when a reservation fails.
+Owned variadic temporaries transfer to consuming callees after argument
+evaluation. `Array.from` preserves the elements from owned expressions.
+Fixed-array references now index both stack arrays and heap-backed elements
+correctly. QZC35 rebuilds older cache entries that compiled the previous
+reference representation.
+On 2026-11-10 LSP reached 17/20: loader-backed navigation snapshots are
+cached while their inputs are unchanged and `scripts/check_lsp_performance.py`
+enforces measured latency targets (cold 150 ms, warm 0.6 ms in release).
+LSP 18/20: a document that does not parse keeps hover, completion, signature
+help and definition through a recovered analysis of its unbroken regions.
+LSP 19/20: a real Neovim client checks incremental UTF-16 edits beside
+non-BMP text, diagnostic/hover positions and formatting against `qz fmt`.
+LSP 20/20 (2026-11-25): Zed runs the extension without a GPU (Xvfb and
+software Vulkan) and its hover, definition and completion requests are
+answered (`../zed-quazi/tests/runtime-smoke.py`), as Helix's already were.
+Numeric `as` now converts between integers and floats with Rust's rounding
+and saturation rules, and narrowing integer casts truncate at run time
+([change record](changes/2026-11-10-numeric-casts.md)); this strengthens
+correctness without completing another checklist requirement. Integer
+arithmetic is now checked ([D-022](decisions/checked-integer-arithmetic.md)):
+overflow panics, constant overflow and out-of-range literals are compile
+errors, and `wrapping_*` methods wrap explicitly. On 2026-11-15 unbounded
+recursion also reports a stack overflow instead of a bare SIGSEGV.
+The declaration-context prerequisite completes no additional checklist requirement,
+so completion was 75.4% after that removal; native atomics and `qz doc` then raised it to 81.7%.
+Each item has equal weight; its percentage is implemented requirements
+divided by listed requirements. The overall percentage averages those
+fractions before rounding. Pending or failing requirements receive no
+credit. These figures measure checklist coverage, not remaining effort
+or production readiness.
+
+## NetBSD 11.0 port (experimental)
+
+Native x86-64 NetBSD 11.0 builds are supported via the built-in ELF linker
+(`libc.so.12`) or an external linker when native dependencies require one.
+On an actual NetBSD 11.0/amd64 host, the 2026-11-03 example audit reported
+**33/39 QZI compilations**, **31/39 native executable builds**, and
+**32/32 attempted runtime checks passing** (including the INI library test
+suite). This is an experimental port, **not** a claim that every example or
+standard-library API works on all three operating systems.
+
+See [NetBSD 11.0 port status, known bugs, and next steps](changes/2026-11-03-netbsd11-port.md).

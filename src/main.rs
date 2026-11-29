@@ -29,7 +29,6 @@ pub mod semantic;
 mod test_runner;
 mod type_resolution;
 
-use analysis::analyze_program_with_dependencies;
 use backend::linker::{LinkerInvocation, link_object, remove_temp, write_temp_object};
 use backend::{TargetSpec, select_backend};
 use clap::Parser as ClapParser;
@@ -400,7 +399,7 @@ fn check_project_entry(ctx: &ProjectContext, entry: PathBuf, target: &TargetSpec
     let cfg = cfg_target_for_spec(target);
     let (target_os, target_abi) = (cfg.os, cfg.abi);
     let program = semantic::strip_cfg_for(&result.program, target_os, "x86_64", target_abi);
-    let report = analyze_program_with_dependencies(
+    let (_, report) = analysis::analyze_resolving_constants(
         &result.merged_source,
         &program,
         result.library_fn_names,
@@ -1210,7 +1209,7 @@ fn build_with_progress(
         .iter()
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
-    let sema = analyze_program_with_dependencies(
+    let (resolved_program, sema) = analysis::analyze_resolving_constants(
         &result.merged_source,
         &target_program,
         result.library_fn_names,
@@ -1219,6 +1218,8 @@ fn build_with_progress(
         namespaced_paths,
         result.certified_effects.clone(),
     );
+    // Code generation uses the program with evaluated array lengths (D-033).
+    let target_program = resolved_program;
     let has_errors = !sema.errors.is_empty();
     if has_errors {
         prog.fail("error");
@@ -2294,7 +2295,7 @@ fn compiler_main() {
             };
             let target_program =
                 semantic::strip_cfg_for(&result.program, target_os, "x86_64", target_abi);
-            let report = analyze_program_with_dependencies(
+            let (_, report) = analysis::analyze_resolving_constants(
                 &result.merged_source,
                 &target_program,
                 result.library_fn_names.clone(),
