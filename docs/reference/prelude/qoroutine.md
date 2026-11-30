@@ -85,7 +85,7 @@ Wait for the qoroutine to finish: its result, or an error if it panicked.
 ## `Channel`
 
 ```quazi
-pub struct Channel[T] { /* internal fields */ }
+pub struct Channel[T: Transfer] { /* internal fields */ }
 ```
 
 A queue that passes values between qoroutines: `send` adds a value,

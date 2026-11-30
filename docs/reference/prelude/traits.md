@@ -10,6 +10,7 @@ prelude.traits — core language traits
 - [`Ord`](#ord) (trait)
 - [`Clone`](#clone) (trait)
 - [`Copy`](#copy) (trait)
+- [`Transfer`](#transfer) (trait)
 - [`AsRef`](#asref) (trait)
 - [`Default`](#default) (trait)
 - [`Hash`](#hash) (trait)
@@ -120,6 +121,23 @@ A value that may be duplicated bit for bit: using it does not move it.
 Integers, floats, `bool`, `str`, shared references and raw pointers are
 Copy; a struct is Copy through `@derive(Copy)` or `impl Copy for S {}` when
 every field is Copy. A generic parameter is Copy only under `T: Copy`.
+
+## `Transfer`
+
+```quazi
+pub trait Transfer {
+}
+```
+
+── Transfer ─────────────────────────────────────────────────────────────────
+A value that may move to another thread (D-036): into a `thread.spawn`
+closure, out through `join()`, or through a `Channel[T]`. It is inferred
+from the type's contents and cannot be implemented by hand: primitives and
+owned values are `Transfer` when everything they hold is; references, `str`
+views, trait objects, raw pointers and `@thread_local` types are not. The
+library's owning types (`String`, `Array[T]`, `Box[T]`, `Channel[T]`) are
+`Transfer` when their type arguments are. A generic parameter is
+`Transfer` only under `T: Transfer`.
 
 ## `AsRef`
 

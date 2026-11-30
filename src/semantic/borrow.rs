@@ -3095,6 +3095,27 @@ impl Analyzer {
                     // scope (D-023 В14Г); its environment owns them.
                     let mut names = Vec::new();
                     super::typecheck::collect_expr_identifiers(body, &mut names);
+                    // D-036: a closure value may reach another thread
+                    // (`thread.spawn`, returned or passed on), so everything
+                    // it captures must be transferable. A bare raw pointer is
+                    // the author's `unsafe` responsibility where it is used.
+                    let mut reported = BTreeSet::new();
+                    for name in &names {
+                        let blocked = !params.contains(name)
+                            && env.lookup(name).and_then(|var| var.ty.as_ref()).is_some_and(|ty| {
+                                !self.is_transferable_type(ty)
+                                    && !matches!(self.resolve_type_aliases(ty), TypeKind::RawPtr { .. })
+                            });
+                        if blocked && reported.insert(name.clone()) {
+                            self.push_error(
+                                expr.span,
+                                "S10",
+                                format!(
+                                    "a closure cannot capture `{name}`: its type is not `Transfer` (a `@thread_local` type, a trait object or a type holding raw pointers), and closures may run on another thread"
+                                ),
+                            );
+                        }
+                    }
                     for name in names {
                         if params.contains(&name) {
                             continue;

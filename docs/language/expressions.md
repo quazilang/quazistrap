@@ -324,7 +324,9 @@ variables are evaluated inside the qoroutine.
 Results move out through `join()` the same way: a qoroutine may return a
 `String` or a struct.
 
-Current limits: references and `str` views cannot be passed or returned. The `Qoroutine` handle itself is not released yet
+References and `str` views cannot be passed or returned, and every argument
+and the result must be [transferable](#values-that-cross-threads).
+Current limits: the `Qoroutine` handle itself is not released yet
 (struct storage without a `free` hook is not reclaimed in general). At most
 1024 qoroutines (256 on Windows) are alive at once.
 
@@ -370,10 +372,41 @@ fn main() i32 {
 closed and drained; `close` stops further sends. The handle is reference
 counted: `clone()` creates another owner (pass the clone to `qo`), and the
 buffer is released with the last owner, destroying values nobody received.
-A waiting qoroutine yields its worker. Any one-slot value can be sent:
-scalars, `String`, structs, enums and trait objects. `receive` returns
+A waiting qoroutine yields its worker. Any one-slot `Transfer` value can be
+sent: scalars, `String`, `Array`, structs and enums of such values (see
+[values that cross threads](#values-that-cross-threads)). `receive` returns
 `Option[T]`, whose payload is one slot, so a multi-slot `T` such as
 `[i64; 3]` is rejected (S14); send it inside a struct.
+
+### Values that cross threads
+
+A qoroutine may run on another worker thread, and `std.thread.spawn` starts
+an OS thread, so what crosses those boundaries is checked
+([D-036](../decisions/thread-transfer.md)). A type is `Transfer` when the
+compiler infers it from its contents; nothing is declared by hand
+(`impl Transfer for T` is an error):
+
+- primitives, functions, and structs, enums and fixed arrays whose fields,
+  payloads, elements and type arguments are `Transfer`;
+- the library's owning types (`String`, `Array[T]`, `Box[T]`, `Channel[T]`,
+  `Qoroutine[T]`) when their type arguments are;
+- **not**: references, `str` views, trait objects, user types holding raw
+  pointers, and types declared `@thread_local`, nor anything containing them.
+
+`Channel[T]`, the result of `thread.spawn` and of `qo` require `T: Transfer`;
+a `qo` argument must be transferable too, and so must every value any
+closure captures (a closure value can reach another thread however it is
+passed on). A bare raw pointer may be passed (using it takes `unsafe`
+on the other side). Generic code forwarding values to these APIs declares
+`T: Transfer`.
+
+```quazi
+@thread_local
+struct Window { id: i64 }   // an OS handle bound to its thread
+
+const ch: Channel[String] = Channel.new(4);   // ok
+// const bad: Channel[Window] = Channel.new(4);  // S10: not transferable
+```
 
 ## Match expressions
 

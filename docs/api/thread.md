@@ -78,8 +78,10 @@ not treat this API as production-stable.
 
 `thread.spawn(|| work(n))` runs a Quazi closure on a new OS thread and returns
 `Result[JoinHandle[T], ThreadError]` (`CreationFailed` if the thread cannot be
-started); `T` is inferred from the closure. `handle.join()` waits and returns
-`Result[T, ThreadError]`:
+started); `T` is inferred from the closure and must be `Transfer`, as must
+every value a closure captures ([values that cross
+threads](../language/expressions.md#values-that-cross-threads), D-036).
+`handle.join()` waits and returns `Result[T, ThreadError]`:
 
 ```quazi
 import std.thread;

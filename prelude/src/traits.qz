@@ -48,6 +48,18 @@ pub trait Clone {
 pub trait Copy {
 }
 
+// ── Transfer ─────────────────────────────────────────────────────────────────
+// A value that may move to another thread (D-036): into a `thread.spawn`
+// closure, out through `join()`, or through a `Channel[T]`. It is inferred
+// from the type's contents and cannot be implemented by hand: primitives and
+// owned values are `Transfer` when everything they hold is; references, `str`
+// views, trait objects, raw pointers and `@thread_local` types are not. The
+// library's owning types (`String`, `Array[T]`, `Box[T]`, `Channel[T]`) are
+// `Transfer` when their type arguments are. A generic parameter is
+// `Transfer` only under `T: Transfer`.
+pub trait Transfer {
+}
+
 // ── AsRef ────────────────────────────────────────────────────────────────────
 // A cheap shared view of `self` as a `&T`, for generic code that accepts any
 // type which can lend a `T` (`fn show[S: AsRef[String]](value: &S)`). The

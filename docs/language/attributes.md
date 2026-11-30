@@ -247,6 +247,23 @@ fn handle_panic(info: PanicInfo) ! {
 Exactly one non-generic, non-variadic `fn(PanicInfo) !` handler per program.
 See [panic handling](panic.md).
 
+## Threads
+
+### `@thread_local`
+
+Marks a struct or enum whose values must stay on the thread that created
+them (an OS handle bound to its thread, a runtime object that is not
+thread-safe, or a value whose `free` must run on its creating thread). Such
+a type, and any type containing it, is never `Transfer`: it cannot be sent
+through a `Channel`, returned from a thread or `qo`, or captured by a
+`thread.spawn` closure ([values that cross threads](expressions.md#values-that-cross-threads),
+[D-036](../decisions/thread-transfer.md)).
+
+```quazi
+@thread_local
+struct GlContext { handle: i64 }
+```
+
 ## Field attributes
 
 Struct and union fields accept postfix attributes after their type:

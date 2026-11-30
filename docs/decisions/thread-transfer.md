@@ -31,5 +31,25 @@ This completes the model of [D-007](README.md#d-007-concurrency-model-and-termin
   unless the D-014 completion ([D-037](d014-completion.md)) proves the
   borrowed owner outlives the thread (structured joining).
 
-Implementation is pending; until then `spawn` closures capture and return
-plain scalars only.
+## Implementation (2026-11-30)
+
+- `Transfer` is a compiler-known marker trait in the prelude (like `Copy`):
+  `Analyzer::is_transferable_type` decides it structurally; `impl Transfer`
+  is rejected (S04). `Channel[T: Transfer]`, `JoinHandle[T: Transfer]`,
+  `thread.spawn[T: Transfer]` and `__qo_spawn[T: Transfer]` (the `qo`
+  lowering) carry the bound.
+- The verified transfer contract of a library type: a std/prelude type
+  whose raw-pointer (or `String`'s own `str`) fields are released through a
+  consuming method (`free`, `join`) owns what they reach.
+- `qo` arguments must be transferable, and no closure may capture a
+  non-transferable value (S10): a closure value can reach a thread through
+  any function, return or assignment, so the check is at its creation
+  (tracking closure values per binding was bypassable, review 2026-11-30).
+  A bare raw pointer may be passed or captured: dereferencing it takes
+  `unsafe` code.
+- `@thread_local` on a struct or enum. The destructor constraint is
+  expressed through `@thread_local` on the type whose `free` is
+  thread-bound.
+- A generic function forwarding an unbounded `T` to these APIs is checked
+  when it is instantiated.
+- Regressions: `scripts/check_thread_transfer.py`.

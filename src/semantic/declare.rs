@@ -24,6 +24,13 @@ impl Analyzer {
         {
             return;
         }
+        // D-036: `@thread_local` pins a type (and anything holding it) to the
+        // thread that created it.
+        if let ItemKind::Struct { name, attributes, .. } | ItemKind::Enum { name, attributes, .. } = &item.node
+            && attributes.iter().any(|attribute| attribute.name == "thread_local")
+        {
+            self.thread_local_types.insert(name.clone());
+        }
         match &item.node {
             ItemKind::Fn {
                 name,
@@ -664,6 +671,13 @@ impl Analyzer {
                 let type_name = type_kind_base_name(&for_ty.node);
                 if let Some(t) = trait_ty {
                     let trait_name = type_kind_base_name(&t.node);
+                    if trait_name.rsplit('.').next() == Some("Transfer") {
+                        self.push_error(
+                            t.span,
+                            "S04",
+                            "`Transfer` is inferred from a type's contents (D-036); it cannot be implemented by hand".to_string(),
+                        );
+                    }
                     let implemented = self.trait_impls.entry(type_name.clone()).or_default();
                     // `impl stream.Reader for File` satisfies a `Reader` bound too.
                     if let Some((_, short)) = trait_name.rsplit_once('.') {

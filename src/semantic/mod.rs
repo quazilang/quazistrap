@@ -289,6 +289,9 @@ pub struct Analyzer {
     pub(super) struct_generic_params: HashMap<String, Vec<String>>,
     /// Structs explicitly requesting the target C memory layout.
     pub(super) repr_c_structs: std::collections::HashSet<String>,
+    /// Types declared `@thread_local` (D-036): never transferable, nor is
+    /// anything containing them.
+    pub(super) thread_local_types: std::collections::HashSet<String>,
     pub(super) repr_c_unions: std::collections::HashSet<String>,
     pub(super) repr_c_packed: std::collections::HashSet<String>,
     pub(super) repr_c_alignments: HashMap<String, usize>,
@@ -2806,6 +2809,7 @@ impl Analyzer {
             struct_field_bit_widths: HashMap::new(),
             struct_generic_params: HashMap::new(),
             repr_c_structs: std::collections::HashSet::new(),
+            thread_local_types: std::collections::HashSet::new(),
             repr_c_unions: std::collections::HashSet::new(),
             repr_c_packed: std::collections::HashSet::new(),
             repr_c_alignments: HashMap::new(),

@@ -655,7 +655,7 @@ pub struct Qoroutine[T] {
 }
 
 // Target of the `qo f(args)` lowering: run `f` in a new qoroutine.
-pub fn __qo_spawn[T](f: fn() T) Qoroutine[T] {
+pub fn __qo_spawn[T: Transfer](f: fn() T) Qoroutine[T] {
     var task: *u8 = 0;
     unsafe {
         task = __qo_malloc(__qo_task_size() + size_of[T]());
@@ -724,7 +724,7 @@ impl Qoroutine[T] {
 // A queue that passes values between qoroutines: `send` adds a value,
 // `receive` waits for one and returns `None` once the channel is closed and
 // empty. Clones share the same queue.
-pub struct Channel[T] {
+pub struct Channel[T: Transfer] {
     block: *u8,
 }
 

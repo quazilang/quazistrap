@@ -6889,6 +6889,17 @@ impl Analyzer {
                     "a `qo` argument cannot be a reference or a string view; pass an owned value"
                         .to_string(),
                 );
+            } else if !self.is_transferable_type(&ty)
+                // A bare raw pointer may be handed over: using it on the other
+                // side takes `unsafe` code there.
+                && !matches!(self.resolve_type_aliases(&ty), TypeKind::RawPtr { .. })
+            {
+                // A qoroutine may run on another worker thread (D-036).
+                self.push_error(
+                    arg.span,
+                    "S10",
+                    format!("a `qo` argument must be transferable to another thread; `{ty}` is not (trait objects, raw pointers and `@thread_local` types stay on their thread)"),
+                );
             }
         }
     }
@@ -9033,6 +9044,97 @@ impl Analyzer {
         }
     }
 
+    /// D-036: whether a value of `ty` may move to another thread (`spawn`
+    /// closures and results, `Channel[T]`, `qo`). Inferred structurally:
+    /// primitives, owned aggregates whose fields, payloads and type arguments
+    /// are transferable, and functions (closures capture only checked
+    /// values). Borrowed values (`&T`, `str`, slices), trait objects, raw
+    /// pointers outside the library's owning abstractions and `@thread_local`
+    /// types are not. A library (std/prelude) type with raw-pointer fields
+    /// and a consuming method (`free`, `join`) owns what they reach
+    /// (`String`, `Array`, `Box`, `Channel`, `Qoroutine`): its transfer
+    /// contract makes it transferable when its type arguments are. A generic parameter is transferable only under
+    /// a `Transfer` bound.
+    pub(super) fn is_transferable_type(&self, ty: &TypeKind) -> bool {
+        self.transferable(ty, &mut HashSet::new())
+    }
+
+    fn transferable(&self, ty: &TypeKind, visiting: &mut HashSet<String>) -> bool {
+        match self.resolve_type_aliases(ty) {
+            TypeKind::Bool
+            | TypeKind::Int8
+            | TypeKind::Int16
+            | TypeKind::Int32
+            | TypeKind::Int64
+            | TypeKind::Uint8
+            | TypeKind::Uint16
+            | TypeKind::Uint32
+            | TypeKind::Uint64
+            | TypeKind::Isize
+            | TypeKind::Usize
+            | TypeKind::Float16
+            | TypeKind::Float32
+            | TypeKind::Float64
+            | TypeKind::Void
+            | TypeKind::Never
+            | TypeKind::Bytes
+            | TypeKind::CFn { .. } => true,
+            // A closure only captures transferable values (checked where
+            // it is created); its result is checked where it runs.
+            TypeKind::Fn { .. } => true,
+            TypeKind::Array { elem_ty, .. } => self.transferable(&elem_ty.node, visiting),
+            TypeKind::Named { name, type_args } => {
+                if self.current_generic_params.iter().any(|scope| scope.contains(&name)) && type_args.is_empty() {
+                    return self.current_generic_bounds().iter().any(|(param, bound)| {
+                        *param == name && bound.rsplit('.').next() == Some("Transfer")
+                    });
+                }
+                let leaf = name.rsplit('.').next().unwrap_or(&name).to_string();
+                if self.thread_local_types.contains(&name) || self.thread_local_types.contains(&leaf) {
+                    return false;
+                }
+                if !type_args.iter().all(|argument| self.transferable(&argument.node, visiting)) {
+                    return false;
+                }
+                if !visiting.insert(name.clone()) {
+                    return true;
+                }
+                let params = self.declared_type_parameters(&name).cloned().unwrap_or_default();
+                let substitution: std::collections::HashMap<String, TypeKind> = params
+                    .iter()
+                    .cloned()
+                    .zip(type_args.iter().map(|argument| argument.node.clone()))
+                    .collect();
+                let contents: Vec<TypeKind> = self
+                    .struct_defs
+                    .get(&name)
+                    .map(|fields| fields.iter().map(|(_, ty)| ty.clone()).collect())
+                    .or_else(|| self.enums.get(&name).map(|info| info.variant_fields.values().flatten().cloned().collect()))
+                    .unwrap_or_default();
+                // A library type that ends its own life through a consuming
+                // method (`free`, `Qoroutine.join`) owns what its pointers
+                // reach: that is its transfer contract.
+                let prefix = format!("{name}.");
+                let library_owner = self
+                    .resolve_symbol(&name)
+                    .is_some_and(|symbol| self.is_library_span(symbol.span))
+                    && self.consuming_receiver_methods.iter().any(|method| method.starts_with(&prefix));
+                let result = contents.iter().all(|field| {
+                    let field = substitute_type_kind(field, &substitution);
+                    match self.resolve_type_aliases(&field) {
+                        // The library abstraction owns what its pointers (and
+                        // `String`'s view of its own buffer) reach.
+                        TypeKind::RawPtr { .. } | TypeKind::Str => library_owner,
+                        other => self.transferable(&other, visiting),
+                    }
+                });
+                visiting.remove(&name);
+                result
+            }
+            _ => false,
+        }
+    }
+
     fn check_bound(&mut self, argument: &TypeKind, param: &str, bound: &str, owner: &str, span: Span) {
         let argument = self.resolve_type_aliases(argument);
         if self.is_unresolved_type_parameter(&argument) {
@@ -9051,6 +9153,18 @@ impl Analyzer {
         }
         let trait_name = bound.rsplit('.').next().unwrap_or(bound);
         let type_name = super::declare::type_kind_base_name(&argument);
+        if trait_name == "Transfer" {
+            if !self.is_transferable_type(&argument) {
+                self.push_error(
+                    span,
+                    "S10",
+                    format!(
+                        "`{argument}` cannot cross a thread boundary (`{param}` of `{owner}` must be `Transfer`): references, `str` views, trait objects, raw pointers and `@thread_local` types are not transferable"
+                    ),
+                );
+            }
+            return;
+        }
         if trait_name == "Copy" {
             if !self.is_copy_type(&argument) {
                 self.push_error(
@@ -9093,6 +9207,7 @@ impl Analyzer {
                 let trait_name = base.rsplit('.').next().unwrap_or(base);
                 // `Copy` is a compiler-known marker trait (В23А).
                 if trait_name != "Copy"
+                    && trait_name != "Transfer"
                     && !self.trait_method_slots.contains_key(trait_name)
                     && !self.trait_method_slots.contains_key(bound.as_str())
                     && self.bound_trait_signatures(bound).is_none()
