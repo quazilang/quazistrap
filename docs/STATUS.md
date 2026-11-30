@@ -6,16 +6,15 @@ port reports that used to live there.
 
 ## Plan completion and checkpoint notes
 
-**Plan completion: 99.3%.**
+**Plan completion: 99.7%.**
 
-**Remaining work: 0.7%.**
+**Remaining work: 0.3%.**
 
 Completion of unfinished plan items:
 
 | Plan item | Implemented requirements | Complete | Remaining |
 | --- | --- | --- | --- |
 | Built-in linker | 8/9 | 88.9% | 11.1% |
-| Ownership / RAII bytecode | 14/16 | 87.5% | 12.5% |
 
 Revalidated on 2026-10-25 for the
 [declaration-type context prerequisite](changes/2026-10-24-declaration-type-context.md) and
@@ -54,8 +53,11 @@ after the call statement. A live reference result still keeps its source
 borrowed. This corrects loan tracking within the existing ownership milestone.
 [D-031](decisions/effect-driven-loans.md) extends the temporary-loan rule to
 statically dispatched methods, module-path calls and certified QZI functions,
-and checks views stored through exclusive reference arguments; this refines
-the same milestone (percentages unchanged).
+and checks views stored through exclusive reference arguments. With a
+safety rule now driven by them, the remaining Ownership requirements
+"Transitive fixed-point call-effect solver" and "Verified QZI-only ownership
+certificates" are credited (Ownership 16/16; plan 99.7%, remaining 0.3%:
+the built-in linker's native Windows matrix).
 The [source ownership graph](internals/source-control-flow.md) records
 ordinary direct invocation after evaluating arguments in declaration order.
 Propagation can skip later arguments and the invocation.

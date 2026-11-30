@@ -440,7 +440,10 @@ Evidence: [docs/decisions/whole-program-ownership.md](../decisions/whole-program
   identity; parameter-derived `&T` results carry their arguments' loans into
   the caller; loops recheck loans carried by outer views over the back edge;
   calls through function values stay lexical; `scripts/check_reference_results.py`).
-- [ ] Transitive fixed-point call-effect solver.
+- [x] Transitive fixed-point call-effect solver (2026-11-30: the greatest
+  fixed point in `refresh_source_ownership_effects`, now including statically
+  dispatched methods, drives the D-031 temporary-loan rule;
+  `effect_driven_loans_cover_methods`, `scripts/check_effect_loans.py`).
 - [x] Closed-target indirect/callback/trait effects (2026-11-26: `dyn Trait`
   calls in closed programs compose every implementation's effects,
   `OwnershipCallTarget::Closed`; calls through function values and callbacks
@@ -455,7 +458,10 @@ Evidence: [docs/decisions/whole-program-ownership.md](../decisions/whole-program
   scalar_closures_close_function_value_calls_through_their_creator,
   closure_pointer_parameter_writes_are_summarized_per_closure,
   closures_of_generic_creators_compose_every_instance).
-- [ ] Verified QZI-only ownership certificates.
+- [x] Verified QZI-only ownership certificates (2026-11-30: complete
+  certificates make QZI calls eligible for the D-031 loan rule; calls into
+  artifacts without one keep their loans and the error asks for a rebuild;
+  `qzi_certificate_decides_temporary_loans`, `scripts/check_effect_loans.py`).
 - [x] Complete structural destruction including generic/enum/scalar shells
   (2026-11-17: enum payload drop glue, recursive enums and structs through
   generated drop functions, concrete generic structs, struct shells, Option

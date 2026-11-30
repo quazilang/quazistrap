@@ -49,12 +49,11 @@ fn main() i32 {
 Quazi is young and experimental: it is fit for experiments and tools, not
 yet for production systems.
 
-**Plan completion: 99.3%.** **Remaining work: 0.7%.**
+**Plan completion: 99.7%.** **Remaining work: 0.3%.**
 
 | Plan item | Implemented requirements | Complete | Remaining |
 | --- | --- | --- | --- |
 | Built-in linker | 8/9 | 88.9% | 11.1% |
-| Ownership / RAII bytecode | 14/16 | 87.5% | 12.5% |
 
 Each plan item weighs the same; the figures measure checklist coverage, not
 remaining effort. Detailed notes and port reports: [docs/STATUS.md](docs/STATUS.md).
