@@ -95,6 +95,21 @@ fn main() i32 {
 """
 
 
+# The same by assignment through a field of the reference argument.
+STORED_BY_FIELD = """struct H { v: str }
+fn keep(h: &H!, o: &String) void { h.v = o.as_str(); }
+fn fill(h: &H!) void {
+    const o = String.from("hello-world-dangling");
+    keep(h, &o);
+}
+fn main() i32 {
+    var h = H { v: "init" };
+    fill(&h!);
+    ret 0;
+}
+"""
+
+
 def run(command, cwd, ok=True):
     result = subprocess.run(command, cwd=cwd, text=True, capture_output=True, timeout=600)
     if ok:
@@ -115,7 +130,7 @@ def main():
         artifact = root / "counters.qzi"
         run([qz, "build", "--silent", "--no-incremental", "-o", str(artifact)], library)
         for name, source, mode in [("source", ACCEPTED, "source"), ("qzi", ACCEPTED, "qzi"), ("returned", RETURNED, "qzi"), ("stored", STORED_VIEW, "source"),
-                                   ("relay", STORED_THROUGH_RELAY, "source"), ("local", LOCAL_OWNER, "source")]:
+                                   ("relay", STORED_THROUGH_RELAY, "source"), ("field", STORED_BY_FIELD, "source"), ("local", LOCAL_OWNER, "source")]:
             app = root / name
             (app / "src").mkdir(parents=True)
             dependency = (f'counters = {{ path = "{artifact}", type = "qzi" }}' if mode == "qzi"
@@ -129,7 +144,7 @@ def main():
                 assert result.returncode != 0 and "cannot mutate `o` while it is shared-borrowed" in text, text
                 (app / "src/main.qz").write_text(source.replace('    o.push_str("!");\n', ""))
                 assert run([qz, "run", "--silent", "--no-incremental"], app).stdout == "hello\n"
-            elif name in ("returned", "stored", "relay"):
+            elif name in ("returned", "stored", "relay", "field"):
                 result = run([qz, "check"], app, ok=False)
                 text = result.stdout + result.stderr
                 expected = ("cannot mutate `x` while it is shared-borrowed" if name == "returned"

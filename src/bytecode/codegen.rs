@@ -2818,6 +2818,18 @@ impl<'a> Codegen<'a> {
         if sret {
             chunk.emit(rrr(Opcode::Mov, scratch, 0, 0));
         }
+        if instr_name == "quazi.str.from_parts" {
+            // `{ptr, len}` from its two words: no measuring, no copy.
+            if !sret || shapes != [(1, false), (1, false)] {
+                return Err(format!("intrinsic `{name}` must be `fn(*u8, usize) str`"));
+            }
+            chunk.emit(mem_store(scratch, 1, 0));
+            chunk.emit(mem_store(scratch, 2, -8));
+            chunk.emit(rrr(Opcode::Ret, 0, 0, 0));
+            chunk.intrinsic = true;
+            chunk.reg_count = scratch + 1;
+            return Ok(Some(chunk));
+        }
         // Implementations that hand the text to C or the OS need a
         // NUL-terminated string: a `str` view has no terminator (D-030).
         let mut next_register = scratch as usize + 1;
@@ -2854,6 +2866,15 @@ impl<'a> Codegen<'a> {
             argument_words += words;
             source += slots;
         }
+        // A concatenation's length is the sum of its inputs' lengths (an
+        // embedded NUL must not shorten it): computed before the call.
+        let concat_length = (instr_name == "quazi.str_concat" && sret && argument_words == 4)
+            .then(|| {
+                let register = next_register as u8;
+                next_register += 1;
+                chunk.emit(rrr(Opcode::Add, register, 1, 3));
+                register
+            });
         if instr_name == "quazi.str.from_ptr" {
             // `str_from_ptr` is a pure reinterpretation of its pointer.
         } else {
@@ -2863,7 +2884,10 @@ impl<'a> Codegen<'a> {
             instr.flags = argument_words as u8;
             chunk.emit(instr);
         }
-        if sret {
+        if let Some(length) = concat_length {
+            chunk.emit(mem_store(scratch, 0, 0));
+            chunk.emit(mem_store(scratch, length, -8));
+        } else if sret {
             // r0 holds the pointer: store it, then measure it once. The
             // result block is a register block: slot k lies 8k bytes below
             // slot 0.

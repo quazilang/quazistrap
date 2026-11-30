@@ -2157,6 +2157,13 @@ impl Analyzer {
                     }
                 } else {
                     self.bc_reject_view_escape(value, env, "store");
+                    // A parameter's view stored through a place (`h.v = o.as_str()`,
+                    // `*h = view`, `h[0] = view`): record it so callers keep the
+                    // argument's owner borrowed (`param_view_stores`).
+                    let origins = self.bc_view_origins(value, env);
+                    if origins.iter().all(|origin| matches!(origin, ViewOrigin::Parameter { .. })) {
+                        self.bc_record_stored_views(target, origins, env);
+                    }
                     if consumed && self.bc_receiver_is_move_type(target) {
                         // Moving that value back out needs a normalized place
                         // transfer; do not re-evaluate the destination here.

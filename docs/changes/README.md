@@ -243,3 +243,4 @@ tests or examples establishing behavior.
 - [2026-11-30: Constant patterns, borrowed enum payloads and `Copy` enums](2026-11-30-patterns-and-copy-enums.md)
 - [2026-11-30: `str` views without a terminating NUL](2026-11-30-str-views-without-nul.md)
 - [2026-11-30: temporary loans end after more calls (D-031)](2026-11-30-effect-driven-loans.md)
+- [2026-11-30: fixes from the bug hunt](2026-11-30-crash-hunt-fixes.md)

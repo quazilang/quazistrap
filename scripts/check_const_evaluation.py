@@ -202,6 +202,12 @@ ARRAY_LENGTH_ERRORS = {
     "local": ("fn main() i32 { const n: usize = 2; var a: [i32; n] = [1, 2]; ret 0; }\n",
               "not local ones"),
     "negative": ("fn main() i32 { var a: [i32; 0 - 1] = []; ret 0; }\n", "does not fit in `usize`"),
+    # A length at or above 2^63 keeps its value (it used to become 1).
+    "huge": ("const H: usize = 9223372036854775808;\nfn main() i32 { var a: [u8; H] = [7]; ret 0; }\n",
+             "declared [u8; 9223372036854775808]"),
+    # The reason a constant the length reads failed is reported.
+    "failed": ("const N: usize = d(10);\nfn d(n: usize) usize { if n == 0 { ret 1 / n; } ret d(n - 1); }\n"
+               "fn main() i32 { var b: [i32; N] = []; ret 0; }\n", "attempt to divide by zero"),
 }
 
 
@@ -237,6 +243,26 @@ def const_patterns(qz, root):
     bad = project(root, "const_pattern_type", 'const NAME: str = "x";\nfn f(x: i32) i32 { ret match x { NAME => 1, _ => 0 }; }\nfn main() i32 { ret f(1); }\n')
     result = run([qz, "check"], bad, ok=False)
     assert result.returncode != 0 and "incompatible with the scrutinee type" in result.stdout + result.stderr, result.stdout
+    # An integer constant must be a value of the scrutinee's type.
+    narrow = project(root, "const_pattern_range", "const BIG: i64 = 5000000000;\nconst P: u8 = 200;\n"
+                     "fn f(x: i32) i32 { ret match x { BIG => 1, _ => 0 }; }\n"
+                     "fn g(x: i8) i32 { ret match x { P => 1, _ => 0 }; }\nfn main() i32 { ret f(1) + g(1); }\n")
+    result = run([qz, "check"], narrow, ok=False)
+    text = result.stdout + result.stderr
+    assert "`BIG` = 5000000000 is out of range for `i32`" in text and "`P` = 200 is out of range for `i8`" in text, text
+    # A private constant of another module cannot be named by a pattern.
+    private = project(root, "const_pattern_private", "import limits;\n"
+                      "fn f(x: usize) i32 { ret match x { limits.HIDDEN => 1, _ => 0 }; }\nfn main() i32 { ret f(3); }\n")
+    (private / "src/limits.qz").write_text("const HIDDEN: usize = 3;\n")
+    result = run([qz, "check"], private, ok=False)
+    assert "const `HIDDEN` is private to its module" in result.stdout + result.stderr, result.stdout
+    # A local binding shadows a constant also with an upper-case name.
+    shadow = project(root, "const_pattern_shadow", "import std.io;\nconst A: i32 = 1;\n"
+                     "fn f(x: i32, A: i32) i32 { ret match x { A => A * 100, _ => 0 }; }\n"
+                     "fn g(x: i32) i32 { ret match x { A => 7, _ => 0 }; }\n"
+                     'fn main() i32 { io.println("{f(5, 9)} {g(1)} {g(2)}"); ret 0; }\n')
+    output = run([qz, "run", "--silent", "--no-incremental"], shadow).stdout
+    assert output == "500 7 0\n", output
     print("PASS const evaluation: named constants as match patterns (local, qualified, imported, computed, negative, str)")
 
 

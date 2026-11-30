@@ -38,7 +38,7 @@ fn retention_intrinsic(attributes: &[Attribute]) -> Option<RetentionIntrinsic> {
         "quazi.memcpy" | "quazi.memmove" => Some(RetentionIntrinsic::Copy),
         "quazi.memset" => Some(RetentionIntrinsic::Fill),
         "quazi.str.as_ptr" => Some(RetentionIntrinsic::StringPointer),
-        "quazi.str.from_ptr" => Some(RetentionIntrinsic::PointerString),
+        "quazi.str.from_ptr" | "quazi.str.from_parts" => Some(RetentionIntrinsic::PointerString),
         _ => None,
     }
 }

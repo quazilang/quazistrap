@@ -26,7 +26,7 @@ use crate::parser::ast::{ItemKind, LiteralValue, Pattern, PatternKind, Program, 
 use crate::parser::unresolved_array_length_id;
 use crate::parser::visit::{self, MutVisitor};
 
-use super::types::{ConstValue, SemanticReport};
+use super::types::{ConstValue, SemanticError, SemanticReport};
 
 /// Whether `name` is a hidden array-length constant.
 pub(crate) fn is_array_length_const(name: &str) -> bool {
@@ -38,6 +38,8 @@ struct Rewrite<'a> {
     lengths: Option<&'a HashMap<u64, u64>>,
     /// Literal by the span of a pattern that names a constant.
     patterns: &'a HashMap<(usize, usize), LiteralValue>,
+    /// Spans of upper-case patterns that bind a shadowing local's name.
+    bindings: &'a [Span],
 }
 
 impl MutVisitor for Rewrite<'_> {
@@ -55,6 +57,12 @@ impl MutVisitor for Rewrite<'_> {
             pattern.node = PatternKind::Literal(literal.clone());
             return;
         }
+        if self.bindings.contains(&pattern.span)
+            && let PatternKind::Variant { variant, .. } = &pattern.node
+        {
+            pattern.node = PatternKind::Bind(variant.clone());
+            return;
+        }
         visit::walk_pattern(self, pattern);
     }
 }
@@ -63,6 +71,7 @@ fn rewritten(
     program: &Program,
     lengths: Option<&HashMap<u64, u64>>,
     patterns: &HashMap<(usize, usize), LiteralValue>,
+    bindings: &[Span],
 ) -> Program {
     let mut program = program.clone();
     if lengths.is_some() {
@@ -70,7 +79,7 @@ fn rewritten(
             !matches!(&item.node, ItemKind::Const { name, .. } if is_array_length_const(name))
         });
     }
-    let mut visitor = Rewrite { lengths, patterns };
+    let mut visitor = Rewrite { lengths, patterns, bindings };
     for item in &mut program.items {
         visitor.visit_item(item);
     }
@@ -119,9 +128,9 @@ pub fn resolve_compile_time_constants<'a>(
     let mut report = if hidden.is_empty() {
         analyze(program)
     } else {
-        analyze(&rewritten(program, None, &no_patterns))
+        analyze(&rewritten(program, None, &no_patterns, &[]))
     };
-    if hidden.is_empty() && report.const_patterns.is_empty() {
+    if hidden.is_empty() && report.const_patterns.is_empty() && report.variant_bindings.is_empty() {
         return (Cow::Borrowed(program), report);
     }
     // Errors inside a length expression (an unknown name, a value out of
@@ -145,14 +154,18 @@ pub fn resolve_compile_time_constants<'a>(
         })
         .collect();
     if !length_errors.is_empty() {
-        report.errors = length_errors;
+        // Keep why a constant the length reads failed (`N = d(10)` panics).
+        let causes = report.errors.iter().filter(|error| {
+            !inside(error.span) && error.message.contains("must be known at compile time")
+        });
+        report.errors = causes.cloned().chain(length_errors).collect();
         return (Cow::Borrowed(program), report);
     }
     let mut lengths = HashMap::new();
     for (id, name, _) in &hidden {
-        if let Some(ConstValue::Int(raw)) = constant_value(&report, name)
-            && raw >= 0
-        {
+        // A `usize` constant above `i64::MAX` is stored by its 64-bit
+        // pattern; the hidden constant's `usize` type range-checks the value.
+        if let Some(ConstValue::Int(raw)) = constant_value(&report, name) {
             lengths.insert(*id, raw as u64);
         }
     }
@@ -174,10 +187,41 @@ pub fn resolve_compile_time_constants<'a>(
         if !about_lengths.is_empty() {
             report.errors = about_lengths;
         }
+        if report.errors.is_empty() {
+            // Never compile with the placeholder lengths.
+            for (id, _, span) in &hidden {
+                if !lengths.contains_key(id) {
+                    report.errors.push(SemanticError {
+                        code: "S06",
+                        message: "cannot evaluate this array length at compile time".to_string(),
+                        span: *span,
+                    });
+                }
+            }
+            for (span, name) in &report.const_patterns {
+                if !patterns.contains_key(&(span.start, span.end)) {
+                    report.errors.push(SemanticError {
+                        code: "S06",
+                        message: format!("cannot evaluate the constant `{name}` used as a pattern"),
+                        span: *span,
+                    });
+                }
+            }
+        }
         return (Cow::Borrowed(program), report);
     }
+    // Checks of a constant pattern itself (privacy, the value's type) run in
+    // the first analysis only: the rewritten literal no longer names it.
+    let pattern_errors: Vec<_> = report
+        .errors
+        .iter()
+        .filter(|error| patterns.contains_key(&(error.span.start, error.span.end)))
+        .cloned()
+        .collect();
     let lengths = (!hidden.is_empty()).then_some(&lengths);
-    let program_with_values = rewritten(program, lengths, &patterns);
-    let report = analyze(&program_with_values);
+    let bindings = report.variant_bindings.clone();
+    let program_with_values = rewritten(program, lengths, &patterns, &bindings);
+    let mut report = analyze(&program_with_values);
+    report.errors.extend(pattern_errors);
     (Cow::Owned(program_with_values), report)
 }

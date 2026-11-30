@@ -9728,10 +9728,32 @@ impl Analyzer {
     /// literal pattern before the final analysis) and check its type.
     fn note_const_pattern(&mut self, pattern: &Pattern, resolved: &str, scrutinee_ty: &Option<TypeKind>) {
         self.const_patterns.push((pattern.span, resolved.to_string()));
-        let constant_ty = self.resolve_symbol(resolved).and_then(|symbol| symbol.ty);
+        let symbol = self.resolve_symbol(resolved);
+        let constant_ty = symbol.as_ref().and_then(|symbol| symbol.ty.clone());
+        let constant_value = symbol.and_then(|symbol| symbol.const_value);
         if let (Some(constant_ty), Some(scrutinee)) = (constant_ty, scrutinee_ty.as_ref()) {
             let scrutinee = self.resolve_type_aliases(scrutinee);
             let constant = self.resolve_type_aliases(&constant_ty);
+            // An integer constant of another integer type matches only when
+            // its value is a value of the scrutinee's type.
+            if Self::is_integer(&scrutinee)
+                && Self::is_integer(&constant)
+                && let (Some(ConstValue::Int(raw)), Some((low, high)), Some((constant_low, _))) = (
+                    constant_value,
+                    Self::integer_range(&scrutinee),
+                    Self::integer_range(&constant),
+                )
+            {
+                let value = if constant_low == 0 { i128::from(raw as u64) } else { i128::from(raw) };
+                if value < low || value > high {
+                    self.push_error(
+                        pattern.span,
+                        "S01",
+                        format!("constant pattern `{resolved}` = {value} is out of range for `{scrutinee}`"),
+                    );
+                }
+                return;
+            }
             let compatible = matches!(scrutinee, TypeKind::Error)
                 || (Self::is_integer(&scrutinee) && Self::is_integer(&constant))
                 || (Self::is_float(&scrutinee) && Self::is_float(&constant))
@@ -9823,6 +9845,26 @@ impl Analyzer {
                     Vec::new(),
                 )
             }
+            // An upper-case name of a local binding shadows a constant or a
+            // variant of that name, so it binds (`fn f(A: i32) { match x { A => } }`).
+            PatternKind::Variant {
+                enum_name: None,
+                variant,
+                sub_patterns,
+            } if sub_patterns.is_empty()
+                && !self.scrutinee_has_variant(scrutinee_ty, variant)
+                && self.scopes.iter().skip(1).any(|scope| scope.contains_key(variant.as_str())) =>
+            {
+                self.variant_bindings.push(pattern.span);
+                (
+                    MatchArmInfo {
+                        span: pattern.span,
+                        kind: MatchArmKindInfo::Wildcard,
+                        has_guard: false,
+                    },
+                    vec![variant.clone()],
+                )
+            }
             // `module.CONST` names another module's constant.
             PatternKind::Variant {
                 enum_name: Some(module),
@@ -9833,6 +9875,13 @@ impl Analyzer {
                 && self.qualified_const_pattern(module, variant).is_some() =>
             {
                 let resolved = self.qualified_const_pattern(module, variant).expect("checked");
+                if self.resolve_symbol(&resolved).is_some_and(|symbol| !symbol.public) {
+                    self.push_error(
+                        pattern.span,
+                        "S04",
+                        format!("const `{variant}` is private to its module"),
+                    );
+                }
                 self.note_const_pattern(pattern, &resolved, scrutinee_ty);
                 (
                     MatchArmInfo {

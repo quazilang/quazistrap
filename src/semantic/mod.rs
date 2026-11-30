@@ -397,6 +397,7 @@ pub struct Analyzer {
     pub(super) main_takes_args: bool,
     pub(super) test_functions: Vec<String>,
     pub(super) const_patterns: Vec<(Span, String)>,
+    pub(super) variant_bindings: Vec<Span>,
 }
 
 pub(super) fn unwrap_type(ty: &Type) -> TypeKind {
@@ -2768,6 +2769,7 @@ impl Analyzer {
             main_takes_args: false,
             test_functions: Vec::new(),
             const_patterns: Vec::new(),
+            variant_bindings: Vec::new(),
             library_char_ranges: Vec::new(),
             source_files: Vec::new(),
             warning_ignore_regions: Vec::new(),
@@ -3663,6 +3665,7 @@ impl Analyzer {
             main_takes_args: self.main_takes_args,
             test_functions: self.test_functions.clone(),
             const_patterns: self.const_patterns.clone(),
+            variant_bindings: self.variant_bindings.clone(),
             library_char_ranges: self.library_char_ranges.clone(),
         })
     }

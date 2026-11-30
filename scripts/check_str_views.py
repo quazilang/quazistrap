@@ -44,10 +44,14 @@ fn main() i32 {
     const same = prefix == "abc";
     const extended = prefix + "!";
     io.println("{os.env_present(home)} {fs.exists(passwd)} {measured} {same} {extended}");
+    const s1 = String.from("a\\0b");
+    const s2 = String.from("a\\0c");
+    const v1 = s1.as_str();
+    io.println("{s1.len()} {v1.bytes_len()} {s1 == s2} {v1 == s2.as_str()}");
     ret 0;
 }
 """
-EXPECTED = "12 5 false true true\ntrue true 3 true abc!\n"
+EXPECTED = "12 5 false true true\ntrue true 3 true abc!\n3 3 false false\n"
 
 # `str + str` results are unowned today (asks В41), so the leak check runs on
 # the views without concatenation; memory errors are checked on PROGRAM too.

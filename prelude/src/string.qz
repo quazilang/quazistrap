@@ -32,6 +32,10 @@ unsafe fn __string_as_ptr(s: str) *u8;
 @intrinsic("quazi.str.from_ptr")
 unsafe fn __string_from_ptr(s: *u8) str;
 
+// The view of `len` bytes at `data` (no terminator needed).
+@intrinsic("quazi.str.from_parts")
+unsafe fn __string_from_parts(data: *u8, len: usize) str;
+
 // One Unicode scalar value (a code point that is not a surrogate).
 pub type Rune = u32;
 
@@ -720,7 +724,7 @@ impl String {
 
     // Takes ownership of a writable NUL-terminated UTF-8 allocation.
     pub unsafe fn from_raw(data: *u8, len: usize, cap: usize) String {
-        const text: str = __string_from_ptr(data);
+        const text: str = __string_from_parts(data, len);
         ret String { data: text, len: len, cap: cap };
     }
 

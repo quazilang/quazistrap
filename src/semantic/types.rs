@@ -847,6 +847,9 @@ pub struct SemanticReport {
     /// symbol name: `resolve_compile_time_constants` rewrites them into
     /// literal patterns.
     pub const_patterns: Vec<(Span, String)>,
+    /// Upper-case names in patterns that name a local binding (which shadows
+    /// a constant or variant of that name): rewritten into bindings.
+    pub variant_bindings: Vec<Span>,
     /// Character ranges belonging to dependencies, used by package-scoped code generation.
     pub library_char_ranges: Vec<std::ops::Range<usize>>,
 }
