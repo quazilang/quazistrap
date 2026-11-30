@@ -644,6 +644,14 @@ fn projection_root_ident(expr: &Expr) -> Option<&str> {
     }
 }
 
+/// A variable or a field/index projection of one (not a temporary value).
+fn is_place_expr(expr: &Expr) -> bool {
+    matches!(
+        strip_groups(expr).node,
+        ExprKind::Ident(_) | ExprKind::Field { .. } | ExprKind::Index { .. }
+    )
+}
+
 fn strip_groups(expr: &Expr) -> &Expr {
     match &expr.node {
         ExprKind::Group(inner) => strip_groups(inner),
@@ -1212,8 +1220,18 @@ impl Analyzer {
             // storage is now rooted here, while embedded external loans remain
             // those of the scrutinee. Borrowed payloads still retain the
             // scrutinee's storage when no ownership transfer is established.
-            let transferred = self.bc_is_move_type(&ty)
-                && self.bc_contains_owned_storage(&ty, &mut HashSet::new(), &mut 4096);
+            // A payload that is itself only borrows (`&T`, `str`, an
+            // aggregate of them) copied out of a by-value scrutinee points
+            // where the scrutinee pointed, not into the scrutinee (D-037).
+            let scrutinee_by_value = self.bc_annotated_type(scrutinee).is_some_and(|scrutinee_ty| {
+                !matches!(self.resolve_type_aliases(&scrutinee_ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+            });
+            let borrowed_payload = scrutinee_by_value
+                && self.bc_is_view_value(&ty)
+                && !self.bc_contains_owned_storage(&ty, &mut HashSet::new(), &mut 4096);
+            let transferred = borrowed_payload
+                || (self.bc_is_move_type(&ty)
+                    && self.bc_contains_owned_storage(&ty, &mut HashSet::new(), &mut 4096));
             let binding_origins = if transferred {
                 self.bc_view_origins(scrutinee, env)
             } else {
@@ -3329,8 +3347,26 @@ impl Analyzer {
                 ExprKind::Group(inner) | ExprKind::Cast { expr: inner, .. } => pending.push(inner),
                 ExprKind::StructInit { fields, .. } => pending.extend(fields.iter().map(|(_, value)| value)),
                 ExprKind::ArrayLit(elements) => pending.extend(elements.iter()),
+                // `if`/`match` results: any arm may supply the value, and an
+                // arm binding may carry the scrutinee's capability out
+                // (`match Some(H { r: &o! }) { Some(x) => x, ... }`).
+                ExprKind::Match { scrutinee, arms } => {
+                    // A place scrutinee keeps its own loans; a temporary one
+                    // is consumed and its capability flows into the arms.
+                    if !is_place_expr(scrutinee) {
+                        pending.push(scrutinee);
+                    }
+                    pending.extend(arms.iter().map(|arm| &arm.expr));
+                }
                 ExprKind::Call { args, named_args, .. } | ExprKind::MethodCall { args, named_args, .. } => {
                     pending.extend(args.iter().chain(named_args.iter().map(|(_, value)| value)));
+                    if let ExprKind::MethodCall { object, .. } = &expr.node
+                        && (!is_place_expr(object) || self.bc_has_consuming_receiver(expr))
+                    {
+                        // A consumed receiver may hand its capability to the
+                        // result (`Some(H { r: &s! }).unwrap()`).
+                        pending.push(object);
+                    }
                     // A callee keeping a parameter's exclusive capability
                     // (`fn dup(self: &W!) W { ret W { r: self.r }; }`) moves
                     // it out of the argument (`w.dup()` freezes `w`).

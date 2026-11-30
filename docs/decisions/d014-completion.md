@@ -77,7 +77,15 @@ Rules:
   recheck widened loans. `str` views of a field (`p.name.as_str()`) and
   method receivers on a field borrow only that field. Item 2 is complete;
   precision limits: two fields of one root join to the whole root, and an
-  overwritten holder field keeps its old loan. Exclusive capabilities kept by a callee (`self.r` moved
+  overwritten holder field keeps its old loan.
+- **Item 3 (2026-11-30): transfers of holders.** Audited with a matrix of
+  5 holder kinds (`str` view, `&T`, `&T!`, `Option[&T]`, enum payload) and
+  15 transfers (move, assign, store in a struct or array, pass through and
+  return from functions and methods, generic `id`, `if`/`match`, swap,
+  inner scope). Fixes: exclusive capabilities in `if`/`match` arms, in
+  temporary scrutinees and in consumed receivers; `if`/`match` may produce
+  holders; payload bindings that are only borrows borrow what the
+  scrutinee borrowed. Regressions: `scripts/check_aggregate_transfers.py`. Exclusive capabilities kept by a callee (`self.r` moved
   into a returned or stored holder) are summarized per parameter slot
   (`param_exclusive_captures`) so callers freeze the argument; a call may
   not pass an exclusive reference together with another use of its root.

@@ -473,8 +473,10 @@ Evidence: [docs/decisions/whole-program-ownership.md](../decisions/whole-program
   and receivers; `scripts/check_aggregate_views.py`, 164 programs. Precision
   limits: loans of two fields of one root join to the whole root; an
   overwritten holder field keeps its old loan).
-- [ ] Borrow analysis across moves, assignments, stores and returns of
-  aggregates holding borrows.
+- [x] Borrow analysis across moves, assignments, stores and returns of
+  aggregates holding borrows (2026-11-30: `scripts/check_aggregate_transfers.py`,
+  74 transfers of 5 holder kinds each rejected when the owner is touched
+  and accepted otherwise, plus temporary scrutinee/receiver cases).
 - [ ] Effects and borrows through `dyn`, closures and function values.
 - [ ] QZI certificates covering the four items above, composed transitively.
 - [x] Complete structural destruction including generic/enum/scalar shells

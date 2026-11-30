@@ -6401,10 +6401,13 @@ impl Analyzer {
                     arms: arm_infos,
                 });
 
-                if result_ty
-                    .as_ref()
-                    .is_some_and(contains_non_string_reference)
-                {
+                // An aggregate holding references (`Option[&T]`, a struct with
+                // a `&T` field) is tracked per arm by the borrow checker; a
+                // bare reference result is not yet (D-037).
+                if result_ty.as_ref().is_some_and(|ty| match ty {
+                    TypeKind::Ref { .. } | TypeKind::MutRef { .. } => contains_non_string_reference(ty),
+                    other => contains_untracked_reference(other),
+                }) {
                     self.push_error(
                         expr.span,
                         "S10",

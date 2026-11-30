@@ -6,16 +6,16 @@ port reports that used to live there.
 
 ## Plan completion and checkpoint notes
 
-**Plan completion: 99.2%.**
+**Plan completion: 99.4%.**
 
-**Remaining work: 0.8%.**
+**Remaining work: 0.6%.**
 
 Completion of unfinished plan items:
 
 | Plan item | Implemented requirements | Complete | Remaining |
 | --- | --- | --- | --- |
 | Built-in linker | 8/9 | 88.9% | 11.1% |
-| Ownership / RAII bytecode | 18/21 | 85.7% | 14.3% |
+| Ownership / RAII bytecode | 19/21 | 90.5% | 9.5% |
 
 Revalidated on 2026-10-25 for the
 [declaration-type context prerequisite](changes/2026-10-24-declaration-type-context.md) and
@@ -72,6 +72,10 @@ D-037 item 2 (field-level provenance) followed: references inside
 `Option`/`Array`/generic holders, field-level loans and origins (references,
 `str` views and method receivers on a field borrow only that field):
 Ownership 18/21, plan 99.2% (remaining 0.8%).
+D-037 item 3 (aggregates holding borrows moved, assigned, stored and
+returned) is credited after a 74-transfer audit matrix and review fixes
+(`if`/`match` arms, temporary scrutinees and consumed receivers carry
+exclusive capabilities): Ownership 19/21, plan 99.4% (remaining 0.6%).
 The [source ownership graph](internals/source-control-flow.md) records
 ordinary direct invocation after evaluating arguments in declaration order.
 Propagation can skip later arguments and the invocation.
