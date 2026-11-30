@@ -4309,6 +4309,11 @@ impl Analyzer {
                 self.bc_record_destructor_roots(&element.node, owner, visiting);
                 return;
             }
+            // A generic owner's `free` may destroy values of its type
+            // arguments (`Channel[T]` drops the values nobody received).
+            for argument in &type_args {
+                self.bc_record_destructor_roots(&argument.node, owner, visiting);
+            }
         }
         // A `free` hook runs first; the fields it leaves are destroyed after
         // it (D-028), so their destructors are roots too.
@@ -4318,6 +4323,14 @@ impl Analyzer {
         let fields: Vec<TypeKind> = if let Some(fields) = self.struct_defs.get(&name) {
             fields.iter().map(|(_, ty)| ty.clone()).collect()
         } else if let Some(info) = self.enums.get(&name) {
+            // The built-in `Option`/`Result` declare no payload types: their
+            // payloads are their type arguments.
+            if info.variant_fields.is_empty() {
+                for argument in &type_args {
+                    self.bc_record_destructor_roots(&argument.node, owner, visiting);
+                }
+                return;
+            }
             info.order.iter()
                 .filter_map(|variant| info.variant_fields.get(variant))
                 .flatten().cloned().collect()
