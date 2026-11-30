@@ -291,7 +291,8 @@ fn arithmetic_generic_helpers_validate_all_actual_types() {
         "fn neg[T](a:T)T{ret -a;}fn outer[U](a:U)U{ret neg[U](a);}fn main()void{outer[i32](1);outer[bool](true);}",
         "S06",
     );
-    assert_valid("fn add[T](a:T,b:T)T{ret a+b;}fn main()void{add[str](\"a\",\"b\");}");
+    // D-035: text `+` returns `String`, not `T`.
+    assert_error("fn add[T](a:T,b:T)T{ret a+b;}fn main()void{add[str](\"a\",\"b\");}", "S06");
     assert_error(
         "struct String{data:*u8,}fn add[T](a:T,b:T)T{ret a+b;}fn main()void{add[String](String{data:0},String{data:0});}",
         "S06",
@@ -347,7 +348,8 @@ fn arithmetic_string_load_flags_follow_physical_reference_storage() {
             .count(),
         1
     );
-    assert_valid("fn add[T](a:T,b:T)T{ret a+b;}fn main()void{add[&str](\"a\",\"b\");}");
+    // D-035: text `+` returns `String`, not `T`.
+    assert_error("fn add[T](a:T,b:T)T{ret a+b;}fn main()void{add[&str](\"a\",\"b\");}", "S06");
     assert_valid(
         "unsafe fn offset[U](p:&*u8,n:U)*u8{ret p+n;}unsafe fn main()void{var p:*u8=0;offset[i32](&p,4);}",
     );

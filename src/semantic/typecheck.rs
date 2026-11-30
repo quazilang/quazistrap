@@ -128,7 +128,14 @@ impl Analyzer {
             let previous_module = std::mem::replace(&mut self.current_module_path, module);
             let eval = self.type_check_expr_expected(value, true, Some(&declared));
             self.current_module_path = previous_module;
+            // D-035: text computed at compile time (`NAME + "!"`, a function
+            // returning `String`) becomes a static `str`; evaluation decides.
+            let computed_text = matches!(declared, TypeKind::Str)
+                && eval.ty.as_ref().is_some_and(|actual| {
+                    matches!(self.resolve_type_aliases(actual), TypeKind::Named { ref name, ref type_args } if name == "String" && type_args.is_empty())
+                });
             if let Some(actual) = &eval.ty
+                && !computed_text
                 && !self.check_expr_compat(value, &declared, actual)
             {
                 let message = if super::array_lengths::is_array_length_const(name) {
@@ -3798,7 +3805,7 @@ impl Analyzer {
                     const_value,
                 }
             }
-            ExprKind::Binary { left, op, right } => {
+            ExprKind::Binary { left, op, right } => 'binary: {
                 let left_eval = self.type_check_expr(left, reachable);
                 let right_eval = if matches!(op, BinOpKind::AndAnd | BinOpKind::OrOr) {
                     let left_condition = self.take_initialization_condition(left, &left_eval);
@@ -3839,6 +3846,9 @@ impl Analyzer {
                 } else {
                     self.type_check_expr(right, reachable)
                 };
+                if let Some(eval) = self.operator_call(expr.span, op, &left_eval, &right_eval) {
+                    break 'binary eval;
+                }
 
                 self.check_binary_signedness(expr.span, op, left, right, &left_eval, &right_eval);
                 let requirement = match op {
@@ -4162,10 +4172,14 @@ impl Analyzer {
                             .current_module_path
                             .as_ref()
                             .is_some_and(|module| *resolved == format!("{module}.{name}"));
+                        // A zero-width callee is a D-035 operator lowered
+                        // into a prelude call by the compiler.
+                        let lowered_operator = callee.span.start == callee.span.end;
                         if self.library_fn_names.contains(resolved.as_str())
                             && !self.explicitly_imported_fns.contains_key(name.as_str())
                             && !caller_is_library
                             && !same_module
+                            && !lowered_operator
                         {
                             self.push_error(
                                 callee.span,
@@ -6414,7 +6428,7 @@ impl Analyzer {
                     const_value: None,
                 }
             }
-            ExprKind::CompoundAssign { target, op, value } => {
+            ExprKind::CompoundAssign { target, op, value } => 'compound: {
                 let target_eval = self.type_check_expr(target, reachable);
                 self.analyze_assign_target(target);
                 let value_eval = self.type_check_expr(value, reachable);
@@ -6426,6 +6440,41 @@ impl Analyzer {
                     CompoundAssignOp::Div => BinOpKind::Div,
                     CompoundAssignOp::Mod => BinOpKind::Mod,
                 };
+                // D-035: `s += x` on a `String` (or a type with an operator
+                // method) is `s = s + x`; a `str` target cannot hold the
+                // owned result.
+                let target_is_view = target_eval
+                    .ty
+                    .as_ref()
+                    .is_some_and(|ty| is_string_view_type(&self.resolve_type_aliases(ty)));
+                if !target_is_view
+                    && let Some(eval) = self.operator_call(
+                        expr.span,
+                        &bin_op,
+                        &ExprEval { ty: target_eval.ty.clone(), const_value: None },
+                        &value_eval,
+                    )
+                {
+                    // A `String` target appends in place (one evaluation of
+                    // the place, no move out of a field or element).
+                    if let Some((_, OperatorCall::Function(name))) = self.operator_calls.last()
+                        && (name == "string.__string_plus_str" || name == "string.__string_plus_string")
+                    {
+                        let owned_value = name == "string.__string_plus_string";
+                        self.operator_calls.last_mut().expect("recorded").1 = OperatorCall::Append { owned_value };
+                    } else if !matches!(target.node, ExprKind::Ident(_))
+                        && self.operator_calls.last().is_some_and(|(recorded, _)| *recorded == expr.span)
+                    {
+                        // Not lowered: the final analysis reports it again.
+                        self.operator_calls.pop();
+                        self.push_error(
+                            target.span,
+                            "S06",
+                            "a compound assignment through an operator trait needs a local variable; write `place = place + value`".to_string(),
+                        );
+                    }
+                    break 'compound eval;
+                }
                 self.check_arithmetic_op(
                     expr.span,
                     ArithmeticOp::Compound(op.clone()),
@@ -7418,9 +7467,11 @@ impl Analyzer {
                 if let Some(expanded) =
                     crate::parser::format::expand_format_call_args(std::slice::from_ref(expr))
                 {
+                    self.format_placeholder_depth += 1;
                     for argument in &expanded.args {
                         self.type_check_expr(argument, reachable);
                     }
+                    self.format_placeholder_depth -= 1;
                     self.check_format_specs(&expanded);
                 }
                 let string = self
@@ -7652,11 +7703,13 @@ impl Analyzer {
             if let Some(expanded) = crate::parser::format::expand_format_call_args(args) {
                 // Explicit arguments were already checked as call arguments;
                 // only placeholder expressions from the template are new.
+                self.format_placeholder_depth += 1;
                 for arg in &expanded.args {
                     if !args.iter().any(|explicit| explicit.span == arg.span) {
                         self.type_check_expr(arg, true);
                     }
                 }
+                self.format_placeholder_depth -= 1;
                 self.check_format_specs(&expanded);
             }
         }
@@ -9767,6 +9820,113 @@ impl Analyzer {
                 );
             }
         }
+    }
+
+    /// D-035: `+` on text gives an owned `String` (`__text_concat`), except
+    /// for two compile-time constants, which stay a constant `str`; an
+    /// arithmetic operator on a type with an `add`/`sub`/`mul`/`div`/`rem`
+    /// method (the `Add`... traits) calls it. Returns the operator's type
+    /// when it is lowered to a call.
+    fn operator_call(&mut self, span: Span, op: &BinOpKind, left: &ExprEval, right: &ExprEval) -> Option<ExprEval> {
+        let (Some(left_ty), Some(right_ty)) = (left.ty.as_ref(), right.ty.as_ref()) else {
+            return None;
+        };
+        // Placeholder expressions are expanded by code generation from the
+        // literal, after the rewrite: `str + str` keeps the built-in view
+        // concatenation there, and other lowered operators need a binding.
+        if self.format_placeholder_depth > 0 {
+            let depth = std::mem::take(&mut self.format_placeholder_depth);
+            let lowered = self.operator_call(span, op, left, right);
+            self.format_placeholder_depth = depth;
+            let call = self.operator_calls.pop_if(|(recorded, _)| *recorded == span);
+            return match (lowered, call) {
+                (Some(_), Some((_, OperatorCall::Function(name)))) if name == "string.__text_concat" => None,
+                (Some(eval), Some(_)) => {
+                    self.push_error(
+                        span,
+                        "S06",
+                        "this operator calls a function (`String` text or an operator trait); bind its result to a name before the `{...}` placeholder".to_string(),
+                    );
+                    Some(eval)
+                }
+                _ => None,
+            };
+        }
+        let left_ty = self.resolve_type_aliases(left_ty);
+        let right_ty = self.resolve_type_aliases(right_ty);
+        let text = |ty: &TypeKind| {
+            if is_string_view_type(ty) {
+                Some(false)
+            } else if matches!(ty, TypeKind::Named { name, type_args } if name == "String" && type_args.is_empty()) {
+                Some(true)
+            } else {
+                None
+            }
+        };
+        if matches!(op, BinOpKind::Add)
+            && let (Some(left_owned), Some(right_owned)) = (text(&left_ty), text(&right_ty))
+        {
+            if !left_owned && !right_owned && left.const_value.is_some() && right.const_value.is_some() {
+                return None;
+            }
+            let function = match (left_owned, right_owned) {
+                (false, false) => "string.__text_concat",
+                (true, false) => "string.__string_plus_str",
+                (true, true) => "string.__string_plus_string",
+                (false, true) => "string.__str_plus_string",
+            };
+            // Without the prelude (a bare analyzer) the operator keeps its
+            // built-in checks.
+            self.resolve_symbol(function)?;
+            self.operator_calls.push((span, OperatorCall::Function(function.to_string())));
+            return Some(ExprEval {
+                ty: Some(TypeKind::Named { name: "String".to_string(), type_args: Vec::new() }),
+                const_value: None,
+            });
+        }
+        let (trait_name, method) = match op {
+            BinOpKind::Add => ("Add", "add"),
+            BinOpKind::Sub => ("Sub", "sub"),
+            BinOpKind::Mul => ("Mul", "mul"),
+            BinOpKind::Div => ("Div", "div"),
+            BinOpKind::Mod => ("Rem", "rem"),
+            _ => return None,
+        };
+        let TypeKind::Named { name, type_args } = &left_ty else {
+            return None;
+        };
+        // `a + b` with `a: T` and `T: Add[...]`: the bound's method.
+        if type_args.is_empty() && self.current_generic_params.iter().any(|scope| scope.contains(name)) {
+            let bounded = self.current_generic_bounds().into_iter().any(|(param, bound)| {
+                param == *name && {
+                    let (base, _) = self.bound_parts(&bound);
+                    base.rsplit('.').next() == Some(trait_name)
+                }
+            });
+            if !bounded {
+                return None;
+            }
+            let ty = self.bounded_generic_method(Some(&left_ty), method, span)??;
+            self.operator_calls.push((span, OperatorCall::Method(method.to_string())));
+            return Some(ExprEval { ty: Some(ty), const_value: None });
+        }
+        if name == "String" || !(self.struct_defs.contains_key(name) || self.enums.contains_key(name)) {
+            return None;
+        }
+        // Only an implementation of the operator trait overloads it, not
+        // any method that happens to be called `add`.
+        let leaf = name.rsplit('.').next().unwrap_or(name);
+        let implements = [name.as_str(), leaf].iter().any(|key| {
+            self.trait_impls.get(*key).is_some_and(|traits| traits.contains(trait_name))
+        });
+        if !implements {
+            return None;
+        }
+        let symbol = [format!("{name}.{method}"), format!("{leaf}.{method}")]
+            .into_iter()
+            .find_map(|candidate| self.resolve_symbol(&candidate))?;
+        self.operator_calls.push((span, OperatorCall::Method(method.to_string())));
+        Some(ExprEval { ty: symbol.ty, const_value: None })
     }
 
     pub(super) fn validate_match_pattern(

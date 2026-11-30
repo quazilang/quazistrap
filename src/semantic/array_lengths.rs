@@ -22,11 +22,13 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use crate::parser::ast::{ItemKind, LiteralValue, Pattern, PatternKind, Program, Span, Type, TypeKind};
+use crate::parser::ast::{
+    Expr, ExprKind, ItemKind, LiteralValue, Pattern, PatternKind, Program, Span, Type, TypeKind,
+};
 use crate::parser::unresolved_array_length_id;
 use crate::parser::visit::{self, MutVisitor};
 
-use super::types::{ConstValue, SemanticError, SemanticReport};
+use super::types::{ConstValue, OperatorCall, SemanticError, SemanticReport};
 
 /// Whether `name` is a hidden array-length constant.
 pub(crate) fn is_array_length_const(name: &str) -> bool {
@@ -40,6 +42,8 @@ struct Rewrite<'a> {
     patterns: &'a HashMap<(usize, usize), LiteralValue>,
     /// Spans of upper-case patterns that bind a shadowing local's name.
     bindings: &'a [Span],
+    /// D-035 operator expressions lowered into calls, by span.
+    operators: &'a HashMap<(usize, usize), OperatorCall>,
 }
 
 impl MutVisitor for Rewrite<'_> {
@@ -50,6 +54,95 @@ impl MutVisitor for Rewrite<'_> {
             *len = self.lengths.and_then(|lengths| lengths.get(&id).copied()).unwrap_or(1);
         }
         visit::walk_type(self, ty);
+    }
+
+    fn visit_expr(&mut self, expr: &mut Expr) {
+        if std::env::var_os("QZ_DEBUG_OPS").is_some() && matches!(expr.node, ExprKind::Binary { .. }) && self.operators.len() < 50 { eprintln!("BIN {:?} hit={}", (expr.span.start, expr.span.end), self.operators.contains_key(&(expr.span.start, expr.span.end))); }
+        if let Some(call) = self.operators.get(&(expr.span.start, expr.span.end))
+            && let ExprKind::Binary { left, right, .. } = &mut expr.node
+        {
+            let left = std::mem::replace(left.as_mut(), Expr::new(ExprKind::Ident(String::new()), expr.span));
+            let right = std::mem::replace(right.as_mut(), Expr::new(ExprKind::Ident(String::new()), expr.span));
+            expr.node = match call {
+                OperatorCall::Append { .. } => unreachable!("only compound assignments append"),
+                OperatorCall::Function(name) => ExprKind::Call {
+                    // A zero-width span keeps the callee's annotation apart
+                    // from the call's.
+                    callee: Box::new(Expr::new(
+                        ExprKind::Ident(name.clone()),
+                        Span::new(expr.span.line, expr.span.col, expr.span.start, expr.span.start),
+                    )),
+                    type_args: Vec::new(),
+                    args: vec![left, right],
+                    named_args: Vec::new(),
+                },
+                OperatorCall::Method(method) => ExprKind::MethodCall {
+                    object: Box::new(left),
+                    method: method.clone(),
+                    type_args: Vec::new(),
+                    args: vec![right],
+                    named_args: Vec::new(),
+                },
+            };
+        }
+        if let Some(call) = self.operators.get(&(expr.span.start, expr.span.end))
+            && let ExprKind::CompoundAssign { target, value, .. } = &mut expr.node
+        {
+            if let OperatorCall::Append { owned_value } = call {
+                let place = std::mem::replace(target.as_mut(), Expr::new(ExprKind::Ident(String::new()), expr.span));
+                let mut value = std::mem::replace(value.as_mut(), Expr::new(ExprKind::Ident(String::new()), expr.span));
+                if *owned_value {
+                    let span = value.span;
+                    value = Expr::new(
+                        ExprKind::MethodCall {
+                            object: Box::new(value),
+                            method: "as_str".to_string(),
+                            type_args: Vec::new(),
+                            args: Vec::new(),
+                            named_args: Vec::new(),
+                        },
+                        Span::new(span.line, span.col, span.start, span.end + 1),
+                    );
+                }
+                expr.node = ExprKind::MethodCall {
+                    object: Box::new(place),
+                    method: "push_str".to_string(),
+                    type_args: Vec::new(),
+                    args: vec![value],
+                    named_args: Vec::new(),
+                };
+                visit::walk_expr(self, expr);
+                return;
+            }
+            // `t += v` is `t = t + v`.
+            let place = target.as_ref().clone();
+            let value = std::mem::replace(value.as_mut(), Expr::new(ExprKind::Ident(String::new()), expr.span));
+            let combined = match call {
+                OperatorCall::Append { .. } => unreachable!("handled above"),
+                OperatorCall::Function(name) => ExprKind::Call {
+                    callee: Box::new(Expr::new(
+                        ExprKind::Ident(name.clone()),
+                        Span::new(expr.span.line, expr.span.col, expr.span.start, expr.span.start),
+                    )),
+                    type_args: Vec::new(),
+                    args: vec![place, value],
+                    named_args: Vec::new(),
+                },
+                OperatorCall::Method(method) => ExprKind::MethodCall {
+                    object: Box::new(place),
+                    method: method.clone(),
+                    type_args: Vec::new(),
+                    args: vec![value],
+                    named_args: Vec::new(),
+                },
+            };
+            // The new value expression gets a span of its own (the value's
+            // end), apart from the assignment's.
+            let span = Span::new(expr.span.line, expr.span.col, expr.span.start + 1, expr.span.end);
+            let target = std::mem::replace(target.as_mut(), Expr::new(ExprKind::Ident(String::new()), expr.span));
+            expr.node = ExprKind::Assign { target: Box::new(target), value: Box::new(Expr::new(combined, span)) };
+        }
+        visit::walk_expr(self, expr);
     }
 
     fn visit_pattern(&mut self, pattern: &mut Pattern) {
@@ -72,6 +165,7 @@ fn rewritten(
     lengths: Option<&HashMap<u64, u64>>,
     patterns: &HashMap<(usize, usize), LiteralValue>,
     bindings: &[Span],
+    operators: &HashMap<(usize, usize), OperatorCall>,
 ) -> Program {
     let mut program = program.clone();
     if lengths.is_some() {
@@ -79,7 +173,7 @@ fn rewritten(
             !matches!(&item.node, ItemKind::Const { name, .. } if is_array_length_const(name))
         });
     }
-    let mut visitor = Rewrite { lengths, patterns, bindings };
+    let mut visitor = Rewrite { lengths, patterns, bindings, operators };
     for item in &mut program.items {
         visitor.visit_item(item);
     }
@@ -128,9 +222,13 @@ pub fn resolve_compile_time_constants<'a>(
     let mut report = if hidden.is_empty() {
         analyze(program)
     } else {
-        analyze(&rewritten(program, None, &no_patterns, &[]))
+        analyze(&rewritten(program, None, &no_patterns, &[], &HashMap::new()))
     };
-    if hidden.is_empty() && report.const_patterns.is_empty() && report.variant_bindings.is_empty() {
+    if hidden.is_empty()
+        && report.const_patterns.is_empty()
+        && report.variant_bindings.is_empty()
+        && report.operator_calls.is_empty()
+    {
         return (Cow::Borrowed(program), report);
     }
     // Errors inside a length expression (an unknown name, a value out of
@@ -220,7 +318,13 @@ pub fn resolve_compile_time_constants<'a>(
         .collect();
     let lengths = (!hidden.is_empty()).then_some(&lengths);
     let bindings = report.variant_bindings.clone();
-    let program_with_values = rewritten(program, lengths, &patterns, &bindings);
+    let operators: HashMap<(usize, usize), OperatorCall> = report
+        .operator_calls
+        .iter()
+        .map(|(span, call)| ((span.start, span.end), call.clone()))
+        .collect();
+    if std::env::var_os("QZ_DEBUG_OPS").is_some() { eprintln!("OPS {:?}", report.operator_calls.iter().map(|(s,c)| (s.start,s.end,c.clone())).collect::<Vec<_>>()); }
+    let program_with_values = rewritten(program, lengths, &patterns, &bindings, &operators);
     let mut report = analyze(&program_with_values);
     report.errors.extend(pattern_errors);
     (Cow::Owned(program_with_values), report)

@@ -73,6 +73,23 @@ fn __string_appended(text: str, text_len: usize, suffix: str) String {
     ret String { data: combined, len: length, cap: length + 1 };
 }
 
+// D-035: `a + b` on text. The compiler lowers the operator into these
+// calls; an owned `String` operand is consumed.
+pub fn __text_concat(a: str, b: str) String { ret __string_appended(a, __string_strlen(a), b); }
+pub fn __string_plus_str(a: String, b: str) String {
+    var result: String = a;
+    result.push_str(b);
+    ret result;
+}
+pub fn __string_plus_string(a: String, b: String) String {
+    var result: String = a;
+    result.push_str(b.as_str());
+    ret result;
+}
+pub fn __str_plus_string(a: str, b: String) String {
+    ret __string_appended(a, __string_strlen(a), b.as_str());
+}
+
 fn __utf8_width(first: u8) usize {
     if (first < 128) { ret 1; }
     if (first < 224) { ret 2; }

@@ -247,3 +247,12 @@ Decided 2026-11-28: [no `comptime`; `const` is evaluated at compile time when po
 ## D-033: constants in fixed-array lengths
 
 Implemented 2026-11-30: [`[T; N]` accepts any constant expression, including constants computed by calls (В39Б)](array-length-constants.md).
+
+## D-034: zero-copy `str` slices
+
+Decided 2026-11-30: [`text[a:b]` returns a `str` view without copying (В40А)](zero-copy-slices.md).
+
+## D-035: text concatenation and operator traits
+
+Decided and implemented 2026-11-30: [`+` on text returns an owned `String`; `Add`/`Sub`/`Mul`/`Div`/`Rem` overload operators for user types (В41А)](concatenation-and-operator-traits.md).
+

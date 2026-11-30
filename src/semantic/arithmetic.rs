@@ -87,7 +87,7 @@ impl ArithmeticOp {
         } else if !self.permits_float() {
             "integer operands"
         } else {
-            "numeric operands, str concatenation or a permitted pointer offset"
+            "numeric operands, text (`str`/`String` with `+`), an operator trait (`Add`...) or a permitted pointer offset"
         }
     }
 }
@@ -406,6 +406,9 @@ impl Analyzer {
                             {
                                 Ok(Operand::Number(actual))
                             } else if site.kind.permits_string_views()
+                                // D-035: `str + str` is an owned `String`, not
+                                // the parameter's type; bound `T: Add[T]` instead.
+                                && !matches!(site.kind, ArithmeticOp::Binary(BinOpKind::Add))
                                 && Self::arithmetic_string_load(&actual) == Some(false)
                             {
                                 Ok(Operand::StringView)

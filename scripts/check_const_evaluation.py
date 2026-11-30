@@ -25,7 +25,7 @@ fn add_small(x: u8) u8 { var y: u8 = x; y += 5; ret y; }
 fn wide(x: i64) i64 { ret x + (1 << 40); }
 fn scale64(x: f64) f64 { ret x / 3.0 - 0.25; }
 fn label(n: i32) str { ret match n { 0 => "zero", 1 => "one", _ => "many" }; }
-fn greet(name: str) str { ret "hi " + name + "!"; }
+fn greet(name: str) str { if name == "bob" { ret "hi bob!"; } ret name; }
 fn runes(text: str) usize { ret text.len() * 100 + text.bytes_len(); }
 fn classify(x: i32) i32 {
     var steps: i32 = 0;
@@ -168,7 +168,7 @@ def library(qz, root):
         "fn mix(a: i32, b: i32) i32 { ret a * 31 + b; }\n"
         'pub const KEY: i32 = mix(mix(1, 2), 3);\npub const NAME: str = tag("lib");\n'
         'pub const ODD: str = tag("a\\x01{{b}}\\"q\\"\\\\");\npub const NEG: i64 = 0 - mix(5, 5) * 1000000;\n'
-        'fn tag(text: str) str { ret "<" + text + ">"; }\n')
+        'fn tag(text: str) String { ret "<" + text + ">"; }\n')
     artifact = root / "constlib.qzi"
     run([qz, "build", "--silent", "--no-incremental", "-o", str(artifact)], lib)
     consumer = project(

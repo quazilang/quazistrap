@@ -303,6 +303,10 @@ impl<'a> ConstEvaluator<'a> {
             (Value::Float(value, _), TypeKind::Float32) => Ok(Value::Float(value as f32 as f64, true)),
             (Value::Bool(value), TypeKind::Bool) => Ok(Value::Bool(value)),
             (Value::Str(text), TypeKind::Str) => Ok(Value::Str(text)),
+            // A `String` result of D-035 text concatenation, as its text.
+            (Value::Str(text), TypeKind::Named { name, type_args }) if name == "String" && type_args.is_empty() => {
+                Ok(Value::Str(text))
+            }
             (Value::Str(text), TypeKind::Ref { inner }) if matches!(inner.node, TypeKind::Str) => {
                 Ok(Value::Str(text))
             }
@@ -756,6 +760,18 @@ impl<'a> ConstEvaluator<'a> {
     }
 
     fn call(&mut self, target: &str, args: &[Expr], named_args: &[(String, Expr)], expr: &Expr) -> Eval<Value> {
+        // D-035: `a + b` on text, lowered into these prelude calls.
+        if matches!(
+            target,
+            "string.__text_concat" | "string.__string_plus_str" | "string.__string_plus_string" | "string.__str_plus_string"
+        ) && named_args.is_empty()
+            && let [left, right] = args
+        {
+            return match (self.expr(left)?, self.expr(right)?) {
+                (Value::Str(left), Value::Str(right)) => Ok(Value::Str(left + &right)),
+                _ => fail(expr.span, "`+` on text needs text operands"),
+            };
+        }
         let item = match self.functions.get(target).copied() {
             Some(Some(item)) => item,
             Some(None) => {
@@ -1238,6 +1254,11 @@ impl super::Analyzer {
                 let Some(declared) = declared.cloned().or_else(|| annotation.ty.clone()) else {
                     continue;
                 };
+                // An owned `String` local stays a run-time value: only a
+                // module `str` constant turns compile-time text into static data.
+                if matches!(&declared, TypeKind::Named { .. }) {
+                    continue;
+                }
                 if let Ok(constant) = ConstEvaluator::new(&functions, &annotations, &constants, &no_pending)
                     .evaluate(value, &declared)
                 {

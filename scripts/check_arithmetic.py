@@ -30,6 +30,9 @@ INVALID.update({
     "owned_concat": ("struct String{data:*u8,}fn main()void{var a=String{data:0};var b=String{data:0};var c=a+b;}", "S06"),
     "generic_owned_concat": ("struct String{data:*u8,}fn add[T](a:T,b:T)T{ret a+b;}fn main()void{add[String](String{data:0},String{data:0});}", "S06"),
     "generic_ref": ("fn add[T](a:T,b:&T)T{ret a+b;}fn main()void{}", "S06"),
+    # D-035: text `+` returns an owned `String`, not the parameter type.
+    "generic_text": ('fn add[T](a:T,b:T)T{ret a+b;}fn main()void{add[str]("a","b");}', "S06"),
+    "generic_text_left": ('fn concat_left[T](a:&str,b:T)str{ret a+b;}fn main()void{var a="a";concat_left[str](&a,"b");}', "S06"),
     "generic_pointer_mul": ("fn mul[T](a:T,b:i32)T{ret a*b;}unsafe fn main()void{mul[*u8](0,2);}", "S06"),
 })
 for name, expression in [("ptr_add", "p+p"), ("ptr_diff", "p-p"), ("ptr_rhs", "1+p"), ("ptr_mul", "p*2"), ("ptr_float", "p+1.5")]:
@@ -50,11 +53,9 @@ fn aliases(a:FloatRef,b:FloatRef)f64{ret a+b;}
 fn add_right[T](a:T,b:&f64)T{ret a+b;}
 fn add_left[T](a:&f64,b:T)f64{ret a+b;}
 fn references()bool{var a=1.5;var b=2.5;var ar=&a;var br=&b;ret aliases(ar,br)==4.0&&add_right[f64](1.5,br)==4.0&&add_left[f64](ar,2.5)==4.0;}
-fn concat_left[T](a:&str,b:T)str{ret a+b;}
-fn concat_right[T](a:T,b:&str!)T{ret a+b;}
 fn nested_views()bool{var text="a";var shared=&text;var result=*shared+"b";ret result=="ab";}
 fn mixed_views()bool{var text="a";var exclusive=&text!;var shared=&exclusive;var result=*shared+"b";ret result=="ab";}
-fn views()bool{var a="a";var b="b";var ar=&a;var br=&b!;ret (ar+br)=="ab"&&concat_left[str](ar,"b")=="ab"&&concat_right[str]("a",br)=="ab"&&add[str]("a","b")=="ab"&&add[&str]("a","b")=="ab"&&nested_views()&&mixed_views();}
+fn views()bool{var a="a";var b="b";var ar=&a;var br=&b!;ret (ar+br)=="ab"&&nested_views()&&mixed_views();}
 unsafe fn offset[T](a:T,b:i32)T{ret a+b-1;}
 unsafe fn offset_reference[U](pointer:&*u8,amount:U)*u8{ret pointer+amount;}
 fn pointers()bool{unsafe{var p:*u8=0;ret offset[*u8](p,4)==3&&offset_reference[i32](&p,4)==4;}}

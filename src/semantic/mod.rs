@@ -398,6 +398,10 @@ pub struct Analyzer {
     pub(super) test_functions: Vec<String>,
     pub(super) const_patterns: Vec<(Span, String)>,
     pub(super) variant_bindings: Vec<Span>,
+    pub(super) operator_calls: Vec<(Span, OperatorCall)>,
+    /// Nesting of format placeholder expressions (`"{a + b}"`), which code
+    /// generation expands from the literal: operators there are not lowered.
+    pub(super) format_placeholder_depth: usize,
 }
 
 pub(super) fn unwrap_type(ty: &Type) -> TypeKind {
@@ -2770,6 +2774,8 @@ impl Analyzer {
             test_functions: Vec::new(),
             const_patterns: Vec::new(),
             variant_bindings: Vec::new(),
+            operator_calls: Vec::new(),
+            format_placeholder_depth: 0,
             library_char_ranges: Vec::new(),
             source_files: Vec::new(),
             warning_ignore_regions: Vec::new(),
@@ -3666,6 +3672,7 @@ impl Analyzer {
             test_functions: self.test_functions.clone(),
             const_patterns: self.const_patterns.clone(),
             variant_bindings: self.variant_bindings.clone(),
+            operator_calls: self.operator_calls.clone(),
             library_char_ranges: self.library_char_ranges.clone(),
         })
     }

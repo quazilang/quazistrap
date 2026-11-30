@@ -324,7 +324,9 @@ An initializer is evaluated when everything it uses is known:
 
 - literals of numbers, `bool` and `str`, and other constants;
 - operators: arithmetic, comparison, logical, bitwise, shifts, `**`, `as`
-  between integer types, `str` concatenation with `+` and comparison;
+  between integer types, text concatenation with `+` and comparison (a
+  module `str` constant may be computed from `String` text, such as
+  `const TAG: str = tag("lib");` with `fn tag(t: str) String`);
 - `str` methods `bytes_len()`, `len()`, `is_empty()` and `as_str()`;
 - calls of non-generic functions written in Quazi whose arguments are known
   and whose body uses only the above plus local `var`/`const` bindings,

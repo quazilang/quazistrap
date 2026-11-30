@@ -95,6 +95,18 @@ pub struct Symbol {
     pub generic_params: Vec<String>,
 }
 
+/// How an operator expression is lowered (D-035).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OperatorCall {
+    /// A prelude function of both operands.
+    Function(String),
+    /// A method of the left operand taking the right one.
+    Method(String),
+    /// `s += x` on a `String` place: `s.push_str(x)`, with `x.as_str()`
+    /// when `x` is an owned `String`.
+    Append { owned_value: bool },
+}
+
 #[derive(Debug, Clone)]
 pub struct SemanticError {
     pub code: &'static str,
@@ -850,6 +862,10 @@ pub struct SemanticReport {
     /// Upper-case names in patterns that name a local binding (which shadows
     /// a constant or variant of that name): rewritten into bindings.
     pub variant_bindings: Vec<Span>,
+    /// D-035 operators turned into calls: `a + b` on text becomes
+    /// `__text_concat(a, b)`, and an operator on a type implementing
+    /// `Add`/`Sub`/`Mul`/`Div`/`Rem` becomes `a.add(b)`.
+    pub operator_calls: Vec<(Span, OperatorCall)>,
     /// Character ranges belonging to dependencies, used by package-scoped code generation.
     pub library_char_ranges: Vec<std::ops::Range<usize>>,
 }

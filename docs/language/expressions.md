@@ -47,8 +47,42 @@ signed infinity; `0.0 / 0.0` produces NaN.
 Eager `+ - * / %` and unary minus require numeric values. Concrete generic
 instantiations satisfy the same requirements. Unary minus on references requires
 explicit dereference. Known numeric reference binary operands load their values.
-Only `+` supports str-view concatenation; owned String operands use explicit
-String operations. Raw pointer `+`/`-` integer uses byte offsets with the pointer
+`+` on text ([D-035](../decisions/concatenation-and-operator-traits.md))
+returns a new owned `String`, freed automatically: `str + str`, `String + str`,
+`String + String` and `str + String`. An owned `String` operand is consumed
+(its buffer is reused); a `str` operand is copied. Two compile-time constants
+(`"a" + NAME`) stay a constant `str`. `s += x` on a `String` appends
+(`s = s + x`); a `str` variable cannot take the owned result, call
+`.as_str()` on a `String` bound elsewhere instead.
+
+User types overload `+`, `-`, `*`, `/` and `%` (and `+=` ... `%=`) with the
+prelude traits `Add[T]`, `Sub[T]`, `Mul[T]`, `Div[T]` and `Rem[T]`, whose
+method takes the right operand and returns `T`:
+
+```quazi
+@derive(Copy)
+struct V { x: i32, y: i32 }
+impl Add[V] for V {
+    fn add(self: V, rhs: V) V { ret V { x: self.x + rhs.x, y: self.y + rhs.y }; }
+}
+fn main() i32 {
+    var v = V { x: 1, y: 2 } + V { x: 3, y: 4 };
+    v += V { x: 1, y: 1 };
+    ret v.x;
+}
+```
+
+`a + b` calls `a.add(b)`, so a non-`Copy` left operand is moved. Only an
+`impl Add[...] for Type` overloads `+` (a method merely named `add` does not).
+Built-in numeric operators keep their meaning. In generic code, `a + b` with
+`a: T` needs a bound such as `T: Add[T]`; an unbounded `T` instantiated with
+`str` is rejected, because text concatenation returns `String`, not `T`.
+
+`s += x` on a `String` place (a local, a field) appends in place with
+`push_str`. A compound assignment through an operator trait needs a local
+variable target; write `place = place + value` otherwise. Inside a `{...}`
+placeholder `str + str` works as before; an operator that becomes a call
+(`String` text, an operator trait) must be bound to a name first. Raw pointer `+`/`-` integer uses byte offsets with the pointer
 on the left; pointer differences are unsupported.
 
 Floating `%` uses a quotient truncated toward zero, preserves the dividend's
