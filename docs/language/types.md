@@ -123,9 +123,15 @@ model:
 
 - `&value` accepts a local variable, a parameter, or a field of one
   (`&point.y`).
-- Reference bindings cannot be rebound, stored in aggregates, or captured by
-  closures; a function may return a reference derived from a reference
-  parameter ([safety](safety.md)).
+- Reference bindings cannot be rebound or captured by closures; a function
+  may return a reference derived from a reference parameter
+  ([safety](safety.md)).
+- References may be stored in struct fields, enum payloads and holders such
+  as `Option[&T]`, `Array[&T]` and generic structs; the referent (or just the
+  referenced field) stays borrowed while the holder is used, and the holder
+  cannot outlive it ([borrowed values in aggregates](safety.md),
+  [D-037](../decisions/d014-completion.md)). References to references and
+  slices of references are not supported yet.
 - The referenced owner cannot be mutated or moved while the borrow exists.
   A method declared with a read-only `self: &T` receiver is permitted.
 - Indexes, dereferences, and temporaries are not valid address-of
@@ -147,23 +153,24 @@ tracks that exclusive loan, the owner cannot be read, moved, mutated, or
 borrowed again; a shared loan and an exclusive loan cannot overlap.
 
 A loan ends after the last statement that uses a binding derived from it
-(flow-sensitive loan regions, see [safety](safety.md)). An address-of
-expression used only as an argument of a resolved direct Quazi call has a
-call-length loan, because current safe references cannot escape that call.
-It does not yet infer shorter use-based control-flow regions, reborrow regions,
-flow-sensitive receiver effects, cross-call effects, or QZI-only ownership
-summaries. A read-only method may explicitly declare `self: &T`; it can be
+(flow-sensitive loan regions, see [safety](safety.md)). A reference passed
+to a call is borrowed for the call only, unless the callee's summary shows
+it is retained (returned, stored through a reference parameter or kept in a
+result): source callees, QZI callees through their verified ownership
+certificate, and calls through `fn` values or `dyn` with a known set of
+targets are all summarized. A read-only method may explicitly declare `self: &T`; it can be
 called through a shared reference and may not write through that receiver. An
 exclusive method may declare `self: &T!`; it borrows the owner exclusively for
 the call and may write through that receiver. A direct inherent call to a bare
 move-only `self: T` receiver consumes a local or temporary owner. A field of
 a struct local can move out (see [place-level moves](safety.md#move-types));
 indexed elements and dereferences cannot.
-Those D-014 requirements remain incomplete; do not treat `&T!` as evidence
-that arbitrary reference escape or safe concurrent sharing is supported.
+References never cross a thread boundary: values that move to another
+thread must be `Transfer` ([values that cross
+threads](expressions.md#values-that-cross-threads)).
 
-These restrictions keep references sound while the whole-program ownership
-analysis is implemented.
+Whatever the compiler cannot prove safe is rejected; there is no lifetime
+syntax ([D-014](../decisions/whole-program-ownership.md)).
 
 ### Raw pointers
 

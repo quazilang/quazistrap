@@ -226,11 +226,11 @@ local (D-037 item 2): while `const r = &p.a` is live, `p.b = 5` is accepted
 and `p.a = 5` or `p = ...` is not; `&p.a!` still allows reading and
 borrowing `p.b`. A reference to a field stored in an aggregate
 (`H { r: &p.a }`, `items.push(&p.a)`) also borrows only that field. Two
-loans of different fields of one local cover the whole local. A loan created next to a
-call through a function value stays until the end of its scope, and a loan
-that a loop body leaves to an outer `str` variable is checked against the next
-iteration as well. Reborrowing and the remaining cross-call effects
-remain D-014 implementation work.
+loans of different fields of one local cover the whole local. A loan created
+next to a call through a function value whose targets are not known (a
+closure in the target set, a QZI dependency) stays until the end of its
+scope, and a loan that a loop body leaves to an outer view or holder is
+checked against the next iteration as well.
 
 A struct, enum or generic value may hold `str` views
 ([D-037](../decisions/d014-completion.md) stage 1): the owners of those views
@@ -282,8 +282,10 @@ reference field: `items.push(&x)` keeps `x` borrowed while `items` is used,
 and an `Option[&T]` assigned in an inner scope cannot outlive its referent.
 Not yet supported (rejected with S10): references to references
 (`Option[&&T]`, `&Option[&T]`), slices of references, fixed arrays of
-references, functions returning references, and reference-holding values
-returned by QZI dependencies without source result-retention facts.
+references, and functions returning references. Values returned by QZI
+dependencies are checked through their verified ownership certificates; a
+value holding borrows returned by an artifact without one is rejected with
+a rebuild hint.
 
 Calls through `fn` values and `dyn` trait objects are checked with the
 borrow effects of every function or implementation they can reach (when
@@ -293,8 +295,9 @@ borrowed. A trait object can hold views and references like a struct, and
 a value pointing into it keeps it borrowed. Closures cannot take, capture or
 return borrowed values.
 
-These restrictions keep references sound while whole-program ownership is
-implemented. See
+What cannot be proven safe is rejected; there is no lifetime syntax
+([D-014](../decisions/whole-program-ownership.md), completed by
+[D-037](../decisions/d014-completion.md)). See
 [reference migration](../migrations/references.md).
 
 ## Borrowed fields in aggregate results
