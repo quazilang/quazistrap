@@ -9036,12 +9036,29 @@ impl<'a> FnCompiler<'a> {
                                 );
                                 self.emit_call_by_name(&len_target, &[receiver], len_reg);
 
+                                // A multi-slot element (`str`) needs a register
+                                // block for the loop variable and the result of
+                                // `get` (the call copies every slot into it).
+                                let element_slots = self
+                                    .fn_value_layouts
+                                    .get(&get_target)
+                                    .and_then(|layout| layout.result.layout.slot_count())
+                                    .unwrap_or(1);
+                                let bind_value = |codegen: &mut Self, name: &String| {
+                                    if element_slots > 1 {
+                                        let block = codegen.reserve_reg_block(element_slots);
+                                        codegen.regs.insert(name.clone(), block);
+                                        block
+                                    } else {
+                                        codegen.bind(name.clone())
+                                    }
+                                };
                                 let (r_idx, r_val_opt) = match vars.as_slice() {
                                     [] => (self.alloc_reg(), None),
-                                    [v] => (self.alloc_reg(), Some(self.bind(v.clone()))),
+                                    [v] => (self.alloc_reg(), Some(bind_value(self, v))),
                                     [i, v, ..] => {
                                         let ri = self.bind(i.clone());
-                                        let rv = self.bind(v.clone());
+                                        let rv = bind_value(self, v);
                                         (ri, Some(rv))
                                     }
                                 };
@@ -9050,7 +9067,11 @@ impl<'a> FnCompiler<'a> {
                                 self.chunk.emit(rrr(Opcode::Cmp, 0, r_idx, len_reg));
                                 let jump_exit = self.chunk.emit(ri16(Opcode::Jge, 0, 0));
                                 if let Some(r_val) = r_val_opt {
-                                    let elem_reg = self.alloc_reg();
+                                    let elem_reg = if element_slots > 1 {
+                                        self.reserve_reg_block(element_slots)
+                                    } else {
+                                        self.alloc_reg()
+                                    };
                                     let receiver = self.prepare_method_receiver(
                                         arr_reg,
                                         self.type_of_expr(expr),
@@ -9061,7 +9082,11 @@ impl<'a> FnCompiler<'a> {
                                         &[receiver, r_idx],
                                         elem_reg,
                                     );
-                                    self.chunk.emit(rrr(Opcode::Mov, r_val, elem_reg, 0));
+                                    if element_slots > 1 {
+                                        self.emit_block_copy(r_val, elem_reg, element_slots);
+                                    } else {
+                                        self.chunk.emit(rrr(Opcode::Mov, r_val, elem_reg, 0));
+                                    }
                                 }
                                 self.loop_stack
                                     .push(LoopFrame::new(self.drop_scopes.len()));

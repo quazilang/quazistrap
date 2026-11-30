@@ -2,7 +2,8 @@
 """Check `for` over prelude Array[T]: `for value : array` and
 `for index, value : array` (index first), copyable elements read in place,
 owning elements (String) moved out one by one with `continue`, `break` and
-moves into another array, borrowed arrays through a reference parameter,
+moves into another array, borrowed arrays through a reference parameter (also two-slot `str`
+elements),
 `for index, value` over a has_next/next iterator, and inclusive `a..=b`
 ranges (including one ending at the type's maximum). Peak memory must not
 grow with the iteration count (no leak, no double free). Native and QZI."""
@@ -24,6 +25,13 @@ fn sum(values: &Array[i32]) i32 {
     for value : values { total = total + value; }
     total
 }
+// Two-slot `str` elements through a reference (element block copy).
+fn letters(words: &Array[str]) i32 {
+    var total: i32 = 0;
+    for word : words { total = total + word.len() as i32; }
+    for index, word : words { total = total + index as i32; }
+    total
+}
 fn round(n: usize) usize {
     var names: Array[String] = Array.new();
     var i: usize = 0;
@@ -43,6 +51,12 @@ fn main() i32 {
     values.push(10);
     values.push(20);
     println("{}", sum(&values));
+    var words: Array[str] = Array.new();
+    words.push("ab");
+    words.push("cde");
+    var local: i32 = 0;
+    for word : &words { local = local + word.len() as i32; }
+    println("{} {}", letters(&words), local);
     for index, value : values { println("{} {}", index, value); }
     const fixed = [7, 8];
     for index, value : fixed { println("{} {}", index, value); }
@@ -63,7 +77,7 @@ fn main() i32 {
     0
 }
 """
-EXPECTED = "30\n0 10\n1 20\n0 7\n1 8\n0 1\n1 0\n15 3 16\n"
+EXPECTED = "30\n6 5\n0 10\n1 20\n0 7\n1 8\n0 1\n1 0\n15 3 16\n"
 
 
 def run(command, root):
