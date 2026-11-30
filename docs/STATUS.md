@@ -6,16 +6,16 @@ port reports that used to live there.
 
 ## Plan completion and checkpoint notes
 
-**Plan completion: 98.9%.**
+**Plan completion: 99.1%.**
 
-**Remaining work: 1.1%.**
+**Remaining work: 0.9%.**
 
 Completion of unfinished plan items:
 
 | Plan item | Implemented requirements | Complete | Remaining |
 | --- | --- | --- | --- |
 | Built-in linker | 8/9 | 88.9% | 11.1% |
-| Ownership / RAII bytecode | 16/21 | 76.2% | 23.8% |
+| Ownership / RAII bytecode | 17/21 | 81.0% | 19.0% |
 
 Revalidated on 2026-10-25 for the
 [declaration-type context prerequisite](changes/2026-10-24-declaration-type-context.md) and
@@ -64,9 +64,10 @@ required D-014 to be completed before self-hosting
 (borrowed values in structs and enums, field-level provenance, aggregate
 moves and returns, borrows through indirect calls, certificates for them),
 so Ownership is 16/21 and the plan 98.9% (remaining 1.1%).
-D-037 progress: stage 1 (`str` views in aggregates) and stage 2a (shared
-`&T` fields and payloads) are done; the first requirement stays open until
-exclusive `&T!` fields (stage 2b) are supported, so the count is unchanged.
+D-037 progress: stage 1 (`str` views in aggregates), stage 2a (shared `&T`
+fields and payloads) and stage 2b (exclusive `&T!` fields and payloads, with
+interprocedural exclusive-capture summaries) are done, so the first D-037
+requirement is credited: Ownership 17/21, plan 99.1% (remaining 0.9%).
 The [source ownership graph](internals/source-control-flow.md) records
 ordinary direct invocation after evaluating arguments in declaration order.
 Propagation can skip later arguments and the invocation.

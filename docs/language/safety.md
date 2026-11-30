@@ -250,8 +250,26 @@ of or reference to itself (`s.r = &s.a` is an S10 error). A
 callee that stores a reference parameter into a field (`out.r = p`) makes its
 callers keep the argument borrowed. Replacing a field (`c.text = &other`)
 adds the new referent's loan; the old loan currently lasts as long as the
-value (whole-value granularity). Not yet supported (rejected with S10):
-exclusive reference fields (`&T!`), references nested inside other types
+value (whole-value granularity).
+
+Exclusive references (`&T!`) may be fields and payloads too (stage 2b):
+
+```quazi
+struct Cursor { buf: &String!, n: i32 }
+var text = String.from("a");
+var c = Cursor { buf: &text!, n: 0 };   // `text` is exclusively borrowed
+c.buf.push_str("b");                    // writes go through the holder
+```
+
+While the holder is used, its referent cannot be read, written, borrowed
+again or moved by any other path. Storing a `&T!` variable or field in a
+holder (`W { r: p }`, `v.r = w.r`, `E.Has(p)`) reborrows it: the source stays
+exclusively borrowed while the holder lives. A holder of an exclusive
+reference is never `Copy`, and a call cannot pass an exclusive reference
+together with another use of its root (`both(w.r, &w)`). Loans are still
+lexical: a holder mentioned later in a loop body keeps its referent
+borrowed for the whole iteration. Not yet supported (rejected with S10):
+references nested inside other types
 (`Option[&T]`, `Array[&T]`, generic arguments such as `Holder[&i32]`), and
 reference-holding values returned by QZI dependencies without source
 result-retention facts.

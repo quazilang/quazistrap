@@ -247,4 +247,4 @@ tests or examples establishing behavior.
 - [2026-11-30: owned text concatenation and operator traits (D-035)](2026-11-30-text-concatenation-and-operators.md)
 - [2026-11-30: zero-copy string slices (D-034)](2026-11-30-zero-copy-slices.md)
 - [2026-11-30: `str` views inside structs and enums (D-037 stage 1)](2026-11-30-aggregate-views.md)
-- [2026-11-30: shared references in struct fields and enum payloads (D-037 stage 2a)](2026-11-30-reference-fields.md)
+- [2026-11-30: references in struct fields and enum payloads (D-037 stages 2a and 2b)](2026-11-30-reference-fields.md)

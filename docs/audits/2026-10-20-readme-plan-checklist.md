@@ -462,8 +462,11 @@ Evidence: [docs/decisions/whole-program-ownership.md](../decisions/whole-program
   certificates make QZI calls eligible for the D-031 loan rule; calls into
   artifacts without one keep their loans and the error asks for a rebuild;
   `qzi_certificate_decides_temporary_loans`, `scripts/check_effect_loans.py`).
-- [ ] Inferred regions for references, `str` and borrowed views inside
-  structs and enums, without lifetime syntax ([D-037](../decisions/d014-completion.md)).
+- [x] Inferred regions for references, `str` and borrowed views inside
+  structs and enums, without lifetime syntax ([D-037](../decisions/d014-completion.md);
+  2026-11-30: stages 1, 2a, 2b; `scripts/check_aggregate_views.py`, 104
+  programs; references nested in other types or generic arguments belong
+  to the field-level provenance item below).
 - [ ] Field-level borrow provenance, including nested aggregates and generics.
 - [ ] Borrow analysis across moves, assignments, stores and returns of
   aggregates holding borrows.

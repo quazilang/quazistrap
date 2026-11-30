@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Check D-037 stages 1 and 2a: `str` views and shared references (`&T`)
+"""Check D-037 stages 1-2b: `str` views, shared (`&T`) and exclusive (`&T!`)
+references
 (and aggregates holding them) inside structs, enums, generic structs and
 arrays, with regions inferred from the
 owners (no lifetime syntax). `ok_*` programs run, `err_*` programs are
@@ -45,7 +46,6 @@ CASES = {
     "err_droparr": "import std.io;\nstruct D { first: str }\nimpl D { fn free(self: D) void { io.println(\"drop {self.first}\"); } }\nfn main() i32 { var all: Array[D] = Array.new(); const owner = String.from(\"abcabcabcabcabcabcabcabc\"); all.push(D { first: owner.as_str() }); ret 0; }\n",
     "err_ref_callee_stores_local": "struct R { r: &i32 }\nfn fill(out: &R!) void { const x: i32 = 5; out.r = &x; }\nfn main() i32 { const y: i32 = 0; var w = R { r: &y }; fill(&w!); ret *w.r; }\n",
     "err_ref_callee_stores_shared": "struct R { r: &i32 }\nfn keep(out: &R!, p: &i32) void { out.r = p; }\nfn main() i32 { const y: i32 = 0; var w = R { r: &y }; var x: i32 = 7; keep(&w!, &x); x = 3; ret *w.r; }\n",
-    "err_ref_exclusive_field": "struct W { r: &i32! }\nfn main() i32 { ret 0; }\n",
     "err_ref_free_hook_ref_ref": "import std.io;\nstruct D { r: &i32 }\nimpl D { fn free(self: D) void { io.println(\"{*self.r}\"); } }\nfn main() i32 { var x: i32 = 1; const d = D { r: &x }; ret 0; }\n",
     "err_ref_moved_holder": "struct R { r: &i32 }\nfn main() i32 { var x: i32 = 7; const v = R { r: &x }; const m = v; x = 1; ret *m.r; }\n",
     "err_ref_nested_ref_field": "struct W { r: Option[&i32] }\nfn main() i32 { ret 0; }\n",
@@ -80,6 +80,45 @@ CASES = {
     "err_view_self_reference_param": "struct H { name: String, v: str }\nfn set(h: &H!) void { h.v = h.name.as_str(); }\nfn main() i32 { var h = H { name: String.from(\"abc\"), v: \"x\" }; set(&h!); ret 0; }\n",
     "ok_ref_alias_param": "import std.io;\nstruct S { r: &i32, q: &i32 }\nfn alias(s: &S!) void { s.r = s.q; }\nfn main() i32 { const a: i32 = 1; const b: i32 = 2; var s = S { r: &a, q: &b }; alias(&s!); io.println(\"{*s.r}\"); ret 0; }\n",
     "ok_view_copy_param": "import std.io;\nstruct H { v: str, w: str }\nfn set(h: &H!) void { h.v = h.w; }\nfn main() i32 { var h = H { v: \"a\", w: \"b\" }; set(&h!); io.println(\"{h.v}\"); ret 0; }\n",
+    "err_excl_alias_field": "struct W { r: &i32! }\nfn main() i32 { var x: i32 = 1; const w = W { r: &x! }; const a = w.r; const b = w.r; *a = 2; ret *b; }\n",
+    "err_excl_closure": "struct W { r: &i32! }\nfn main() i32 { var x: i32 = 1; const w = W { r: &x! }; const f = || *w.r; ret f(); }\n",
+    "err_excl_copy": "struct W { r: &i32! }\nfn main() i32 { var x: i32 = 1; const w = W { r: &x! }; const v = w; *w.r = 2; ret *v.r; }\n",
+    "err_excl_cursor_bad": "import std.io;\nstruct Cursor { buf: &String!, n: i32 }\nimpl Cursor { fn put(self: &Cursor!, t: str) void { self.buf.push_str(t); } }\nfn main() i32 { var s = String.from(\"a\"); var c = Cursor { buf: &s!, n: 0 }; c.put(\"b\"); io.println(\"{s}\"); c.put(\"c\"); ret 0; }\n",
+    "err_excl_drop_owner": "struct Cursor { buf: &String! }\nfn eat(s: String) void {}\nfn main() i32 { var s = String.from(\"a\"); const c = Cursor { buf: &s! }; eat(s); c.buf.push_str(\"x\"); ret 0; }\n",
+    "err_excl_enum": "enum S { Has(&i32!), No }\nfn main() i32 { var x: i32 = 1; const s = S.Has(&x!); const y = x; ret match s { Has(r) => *r + y, No => 0 }; }\n",
+    "err_excl_enum_param": "enum S { Has(&i32!), No }\nfn f(p: &i32!) i32 { const s = S.Has(p); *p = 4; ret match s { Has(r) => *r, No => 0 }; }\nfn main() i32 { var x: i32 = 1; ret f(&x!); }\n",
+    "err_excl_field_dup": "struct W { r: &i32! }\nfn main() i32 { var x: i32 = 1; const w = W { r: &x! }; const v = W { r: w.r }; *w.r = 7; ret *v.r; }\n",
+    "err_excl_field_store_dup": "struct W { r: &i32! }\nfn main() i32 { var x: i32 = 1; var y: i32 = 0; const w = W { r: &x! }; var v = W { r: &y! }; v.r = w.r; *w.r = 7; ret *v.r; }\n",
+    "err_excl_loop": "struct W { r: &i32! }\nfn main() i32 { var x: i32 = 0; var y: i32 = 0; var w = W { r: &y! }; for i : 0..3 { w.r = &x!; x = x + 1; } ret *w.r; }\n",
+    "err_excl_method_store": "struct W { r: &i32! }\nimpl W { fn set(self: &W!, p: &i32!) void { self.r = p; } }\nfn main() i32 { var y: i32 = 0; var w = W { r: &y! }; var x: i32 = 1; w.set(&x!); const z = x; *w.r = 3; ret z; }\n",
+    "err_excl_outer_scope_freeze": "struct W { r: &i32! }\nfn main() i32 { var y: i32 = 0; var x: i32 = 1; var w = W { r: &y! }; if true { w.r = &x!; } const z = x; *w.r = 3; ret z; }\n",
+    "err_excl_param_alias": "struct W { r: &i32! }\nfn f(p: &i32!) i32 { const w = W { r: p }; *p = 2; ret *w.r; }\nfn main() i32 { var x: i32 = 1; ret f(&x!); }\n",
+    "err_excl_param_store": "struct W { r: &i32! }\nfn keep(out: &W!, p: &i32!) void { out.r = p; }\nfn main() i32 { var y: i32 = 0; var w = W { r: &y! }; var x: i32 = 1; keep(&w!, &x!); const z = x; *w.r = 3; ret z; }\n",
+    "err_excl_read_owner": "struct W { r: &i32! }\nfn main() i32 { var x: i32 = 1; const w = W { r: &x! }; const y = x; *w.r = 5; ret y; }\n",
+    "err_excl_ret_local": "struct W { r: &i32! }\nfn make() W { var x: i32 = 1; ret W { r: &x! }; }\nfn main() i32 { const w = make(); ret *w.r; }\n",
+    "err_excl_scope": "struct W { r: &i32! }\nfn main() i32 { var y: i32 = 0; var w = W { r: &y! }; if true { var x: i32 = 1; w.r = &x!; } ret *w.r; }\n",
+    "err_excl_self": "struct S { a: i32, r: &i32! }\nfn main() i32 { var z: i32 = 0; var s = S { a: 1, r: &z! }; s.r = &s.a!; ret *s.r; }\n",
+    "err_excl_self_param": "struct S { a: i32, r: &i32! }\nfn set(s: &S!) void { s.r = &s.a!; }\nfn main() i32 { var z: i32 = 0; var s = S { a: 1, r: &z! }; set(&s!); ret *s.r; }\n",
+    "err_excl_shared_owner": "struct W { r: &i32! }\nfn main() i32 { var x: i32 = 1; const w = W { r: &x! }; const p = &x; *w.r = 5; ret *p; }\n",
+    "err_excl_two_holders": "struct W { r: &i32! }\nfn main() i32 { var x: i32 = 1; const w = W { r: &x! }; const v = W { r: &x! }; *w.r = 5; *v.r = 6; ret 0; }\n",
+    "err_excl_wrap_call": "struct W { r: &i32! }\nfn wrap(p: &i32!) W { ret W { r: p }; }\nfn main() i32 { var x: i32 = 1; const w = wrap(&x!); const y = x; *w.r = 3; ret y; }\n",
+    "ok_excl_after_use": "import std.io;\nstruct W { r: &i32! }\nfn main() i32 { var x: i32 = 1; const w = W { r: &x! }; *w.r = 5; x = x + 1; io.println(\"{x}\"); ret 0; }\n",
+    "ok_excl_basic": "import std.io;\nstruct W { r: &i32! }\nfn main() i32 { var x: i32 = 1; const w = W { r: &x! }; *w.r = 5; io.println(\"{*w.r}\"); ret 0; }\n",
+    "ok_excl_cursor": "import std.io;\nstruct Cursor { buf: &String!, n: i32 }\nimpl Cursor { fn put(self: &Cursor!, t: str) void { self.buf.push_str(t); self.n = self.n + 1; } }\nfn main() i32 { var s = String.from(\"a\"); var c = Cursor { buf: &s!, n: 0 }; c.put(\"b\"); c.put(\"c\"); const n = c.n; io.println(\"{s} {n}\"); ret 0; }\n",
+    "ok_excl_enum_param": "import std.io;\nenum S { Has(&i32!), No }\nfn f(p: &i32!) i32 { const s = S.Has(p); ret match s { Has(r) => *r, No => 0 }; }\nfn main() i32 { var x: i32 = 4; io.println(\"{f(&x!)}\"); ret 0; }\n",
+    "ok_excl_enum_write": "import std.io;\nenum S { Has(&i32!), No }\nfn put(r: &i32!) i32 { *r = 8; ret 0; }\nfn set(s: S) i32 { ret match s { Has(r) => put(r), No => 0 }; }\nfn main() i32 { var x: i32 = 4; set(S.Has(&x!)); io.println(\"{x}\"); ret 0; }\n",
+    "ok_excl_loop": "import std.io;\nstruct W { r: &i32! }\nfn main() i32 { var x: i32 = 0; for i : 0..3 { const w = W { r: &x! }; *w.r = *w.r + 1; } io.println(\"{x}\"); ret 0; }\n",
+    "ok_excl_method": "import std.io;\nstruct W { r: &i32! }\nimpl W { fn bump(self: &W!) void { *self.r = *self.r + 10; } }\nfn main() i32 { var x: i32 = 1; var w = W { r: &x! }; w.bump(); w.bump(); io.println(\"{x}\"); ret 0; }\n",
+    "ok_excl_param": "import std.io;\nstruct W { r: &i32! }\nfn f(p: &i32!) void { const w = W { r: p }; *w.r = 9; }\nfn main() i32 { var x: i32 = 1; f(&x!); io.println(\"{x}\"); ret 0; }\n",
+    "ok_excl_reborrow": "import std.io;\nstruct W { r: &i32! }\nfn bump(p: &i32!) void { *p = *p + 1; }\nfn main() i32 { var x: i32 = 1; const w = W { r: &x! }; bump(w.r); bump(w.r); io.println(\"{*w.r}\"); ret 0; }\n",
+    "ok_excl_wrap_call": "import std.io;\nstruct W { r: &i32! }\nfn wrap(p: &i32!) W { ret W { r: p }; }\nfn main() i32 { var x: i32 = 1; const w = wrap(&x!); *w.r = 3; io.println(\"{x}\"); ret 0; }\n",
+    "err_excl_args_field_and_holder": "struct W { r: &i32! }\nfn both(a: &i32!, w: &W) i32 { *a = 1; ret *w.r; }\nfn main() i32 { var x: i32 = 0; var w = W { r: &x! }; ret both(w.r, &w); }\n",
+    "err_excl_args_twice": "struct W { r: &i32! }\nfn both(a: &i32!, b: &i32!) i32 { *a = 1; *b = 2; ret *a; }\nfn main() i32 { var x: i32 = 0; var w = W { r: &x! }; ret both(w.r, w.r); }\n",
+    "err_excl_args_var_twice": "fn both(a: &i32!, b: &i32!) i32 { *a = 1; *b = 2; ret *a; }\nfn main() i32 { var x: i32 = 0; const p: &i32! = &x!; ret both(p, p); }\n",
+    "err_excl_loop_carried": "struct W { r: &i32! }\nfn main() i32 { var x: i32 = 1; var z: i32 = 0; var w = W { r: &z! }; var i = 0; for i < 2 { const y = x; *w.r = y + 5; w = W { r: &x! }; i = i + 1; } ret x; }\n",
+    "err_excl_method_dup": "struct W { r: &i32! }\nimpl W { fn dup(self: &W!) W { ret W { r: self.r }; } }\nfn main() i32 { var x: i32 = 1; var w = W { r: &x! }; const v = w.dup(); *v.r = 2; *w.r = 3; ret *v.r; }\n",
+    "err_excl_method_give": "struct W { r: &i32! }\nfn put(dst: &W!, src: &i32!) void { dst.r = src; }\nimpl W { fn give(self: &W!, dst: &W!) void { put(dst, self.r); } }\nfn main() i32 { var x: i32 = 1; var z: i32 = 0; var w = W { r: &x! }; var v = W { r: &z! }; w.give(&v!); *v.r = 2; *w.r = 3; ret *v.r; }\n",
+    "err_excl_method_steal": "struct W { r: &i32! }\nimpl W { fn steal(self: &W!, dst: &W!) void { dst.r = self.r; } }\nfn main() i32 { var x: i32 = 1; var z: i32 = 0; var w = W { r: &x! }; var v = W { r: &z! }; w.steal(&v!); *v.r = 2; *w.r = 3; ret *v.r; }\n",
     "ok_ref_shared_ref": "import std.io;\nstruct R { r: &i32 }\nfn main() i32 { const x: i32 = 5; const v = R { r: &x }; io.println(\"{*v.r}\"); ret 0; }\n"
 }
 

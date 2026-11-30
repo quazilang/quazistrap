@@ -1,4 +1,4 @@
-# Shared references in struct fields and enum payloads (D-037 stage 2a)
+# References in struct fields and enum payloads (D-037 stages 2a and 2b)
 
 Date: 2026-11-30
 
@@ -22,7 +22,16 @@ argument borrowed. Assigning a field of a struct that holds `str` views or
 references (`v.s = b.as_str()`) is no longer rejected as a write through
 the view.
 
-Still rejected: `&T!` fields, references inside other types (`Option[&T]`,
-`Array[&T]`, `Holder[&i32]`). Before, every reference field was rejected.
+Exclusive references (`&T!`) work the same way (stage 2b), except that the
+referent is *exclusively* borrowed while the holder is used: no other read,
+write, borrow or move of it is accepted. Storing a `&T!` variable or field
+in a holder reborrows it.
+
+```quazi
+struct Cursor { buf: &String!, n: i32 }
+```
+
+Still rejected: references inside other types (`Option[&T]`, `Array[&T]`,
+`Holder[&i32]`). Before, every reference field was rejected.
 
 Regressions: `scripts/check_aggregate_views.py`.

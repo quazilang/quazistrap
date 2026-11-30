@@ -471,6 +471,22 @@ impl MoveEnv {
         }
     }
 
+    /// Keep `root` borrowed while a holder declared at `depth` lives; an
+    /// exclusive capability stored in the holder freezes the root entirely.
+    fn extend_holder_loan(&mut self, root: &OwnerRoot, exclusive: bool, at: Span, depth: usize) {
+        if let Some(variable) = self.root_mut(root) {
+            let loan = if exclusive {
+                &mut variable.exclusive_borrow
+            } else {
+                &mut variable.shared_borrow
+            };
+            match loan {
+                Some(loan) => loan.scope_depth = loan.scope_depth.min(depth),
+                None => *loan = Some(Loan { at, scope_depth: depth }),
+            }
+        }
+    }
+
     fn mark_shared_borrowed(&mut self, name: &str, at: Span) {
         let scope_depth = self.scopes.len().saturating_sub(1);
         for scope in self.scopes.iter_mut().rev() {
@@ -595,10 +611,10 @@ impl Analyzer {
     /// kept. Summaries only grow, so this terminates.
     pub(super) fn run_borrow_check_pass(&mut self, program: &Program) {
         loop {
-            let before = self.param_view_stores.clone();
+            let before = (self.param_view_stores.clone(), self.param_exclusive_captures.clone());
             let errors = self.errors.len();
             self.run_borrow_check_round(program);
-            if self.param_view_stores == before {
+            if (&self.param_view_stores, &self.param_exclusive_captures) == (&before.0, &before.1) {
                 break;
             }
             self.errors.truncate(errors);
@@ -1384,6 +1400,17 @@ impl Analyzer {
             let binding_ty = env.lookup(name).and_then(|variable| variable.ty.clone());
             self.bc_reject_views_in_drop_hook_value(binding_ty.as_ref(), &roots, value.span);
         }
+        let exclusive = self.bc_exclusive_roots(&[value], env);
+        if is_view && !is_reference {
+            self.bc_note_exclusive_captures(&exclusive, env);
+        }
+        // A holder taking a capability from another holder or a `&T!`
+        // variable (`const v = W { r: w.r }`) freezes that source.
+        if is_view && !is_reference {
+            for root in &exclusive {
+                env.extend_holder_loan(root, true, value.span, binding_depth);
+            }
+        }
         for origin in roots.iter().filter(|_| is_view) {
             if matches!(origin, ViewOrigin::UnverifiedCall) {
                 self.push_error(value.span, "S10", "cannot store an aggregate containing string views or references without source result-retention facts; rebuild the dependency from source before using this result".to_string());
@@ -1402,16 +1429,7 @@ impl Analyzer {
                         ),
                     );
                 }
-                if let Some(var) = env.root_mut(root) {
-                    if let Some(loan) = &mut var.shared_borrow {
-                        loan.scope_depth = loan.scope_depth.min(binding_depth);
-                    } else {
-                        var.shared_borrow = Some(Loan {
-                            at: value.span,
-                            scope_depth: binding_depth,
-                        });
-                    }
-                }
+                env.extend_holder_loan(root, exclusive.contains(root), value.span, binding_depth);
             }
         }
         // An exclusive parameter capability moves to the new binding. Its
@@ -1681,6 +1699,8 @@ impl Analyzer {
                 if !transfers_field {
                     self.bc_reject_view_escape(expr, env, "return");
                 }
+                let captured = self.bc_exclusive_roots(&[expr], env);
+                self.bc_note_exclusive_captures(&captured, env);
                 // Return exits the function; moves here don't affect post-return code.
                 // Use a cloned env with loop_depth=0 to suppress the "move in loop" error
                 // (the loop never runs again after a return) and don't apply back.
@@ -1769,16 +1789,17 @@ impl Analyzer {
                 // A loan created in the body that outlives the iteration is
                 // live on the back edge: check the body once more under it,
                 // keeping only the borrow conflicts this second pass finds.
-                // Only a reassignable view (`str`) declared outside the loop
-                // can carry a loan into the next iteration: references cannot
-                // be rebound, and owned values hold no views.
+                // Only a reassignable view (`str`, or an aggregate holding
+                // views or references, D-037) declared outside the loop can
+                // carry a loan into the next iteration: references cannot be
+                // rebound, and owned values hold no views.
                 let mut body_names = Vec::new();
                 for s in &body.stmts {
                     collect_stmt_identifiers(s, &mut body_names);
                 }
                 let outer_view = body_names.iter().any(|name| {
                     outer.lookup(name).is_some_and(|var| {
-                        var.ty.as_ref().is_some_and(|ty| self.bc_is_string_view(&self.resolve_type_aliases(ty)))
+                        var.ty.as_ref().is_some_and(|ty| self.bc_is_view_value(&self.resolve_type_aliases(ty)))
                     })
                 });
                 let carried = outer_view
@@ -2148,7 +2169,9 @@ impl Analyzer {
                 if let Some(name) = assignment_target_ident(target) {
                     env.reassign_targets.insert(name.to_string());
                 }
-                self.bc_expr(value, env, true);
+                // `w.r = p` with `p: &T!` reborrows into the field (D-037).
+                let consumed_value = !(projected && self.bc_is_exclusive_capability(value));
+                self.bc_expr(value, env, consumed_value);
                 if let Some(name) = assignment_target_ident(target) {
                     if !enclosing_reassignment {
                         env.reassign_targets.remove(name);
@@ -2209,7 +2232,7 @@ impl Analyzer {
                             _ => {}
                         }
                     }
-                    self.bc_record_stored_views(target, origins, env);
+                    self.bc_record_stored_views(target, origins, &[value], env);
                     if consumed && self.bc_receiver_is_move_type(target) {
                         self.bc_reject_partial_move(target);
                     }
@@ -2254,7 +2277,7 @@ impl Analyzer {
                     // `*h = view`, `h[0] = view`): record it so callers keep the
                     // argument's owner borrowed (`param_view_stores`).
                     if origins.iter().all(|origin| matches!(origin, ViewOrigin::Parameter { .. })) {
-                        self.bc_record_stored_views(target, origins, env);
+                        self.bc_record_stored_views(target, origins, &[value], env);
                     }
                     if consumed && self.bc_receiver_is_move_type(target) {
                         // Moving that value back out needs a normalized place
@@ -2330,6 +2353,8 @@ impl Analyzer {
                 if !direct_call {
                     self.bc_note_uncertified_call(expr, &all_arguments);
                 }
+                let exclusive_slots = self.bc_exclusive_argument_slots(expr, &all_arguments);
+                self.bc_reject_aliased_exclusive_arguments(&all_arguments, &exclusive_slots);
                 let argument_origins: Vec<BTreeSet<ViewOrigin>> = all_arguments
                     .iter()
                     .map(|argument| self.bc_view_origins(argument, env))
@@ -2354,7 +2379,13 @@ impl Analyzer {
                             .filter(|(other, _)| *other != position)
                             .flat_map(|(_, origins)| origins.iter().cloned())
                             .collect();
-                        self.bc_record_stored_views(target, others, env);
+                        let sources: Vec<&Expr> = all_arguments
+                            .iter()
+                            .enumerate()
+                            .filter(|(other, _)| *other != position)
+                            .map(|(_, argument)| *argument)
+                            .collect();
+                        self.bc_record_stored_views(target, others, &sources, env);
                     }
                 }
                 self.bc_apply_param_view_stores(expr, env);
@@ -2399,6 +2430,13 @@ impl Analyzer {
                 // the receiver's and the other arguments' views, as in calls.
                 let method_arguments: Vec<&Expr> =
                     args.iter().chain(named_args.iter().map(|(_, arg)| arg)).collect();
+                {
+                    let mut exclusive_slots = self.bc_exclusive_argument_slots(expr, &method_arguments);
+                    exclusive_slots.push(self.bc_has_explicit_exclusive_receiver(expr));
+                    let operands: Vec<&Expr> =
+                        method_arguments.iter().copied().chain(std::iter::once(object.as_ref())).collect();
+                    self.bc_reject_aliased_exclusive_arguments(&operands, &exclusive_slots);
+                }
                 let method_argument_origins: Vec<BTreeSet<ViewOrigin>> = method_arguments
                     .iter()
                     .map(|argument| self.bc_view_origins(argument, env))
@@ -2447,7 +2485,12 @@ impl Analyzer {
                             env,
                         );
                     } else {
-                        self.bc_expr(arg, env, true);
+                        // `S.Has(p)` with `p: &T!` reborrows into the payload;
+                        // the bound value keeps `p` exclusively borrowed.
+                        let constructor = matches!(&object.node, ExprKind::Ident(name)
+                            if self.enums.get(name).is_some_and(|info| info.variants.contains_key(method)));
+                        let consumed = !(constructor && self.bc_is_exclusive_capability(arg));
+                        self.bc_expr(arg, env, consumed);
                         self.bc_loan_view_argument(arg, env);
                     }
                 }
@@ -2460,7 +2503,7 @@ impl Analyzer {
                 {
                     env.exit_scope();
                 }
-                self.bc_record_stored_views(object, stored_origins, env);
+                self.bc_record_stored_views(object, stored_origins, &method_arguments, env);
                 for (position, argument) in method_arguments.iter().enumerate() {
                     if let Some(target) = self.bc_exclusive_address_argument(argument) {
                         let others: BTreeSet<ViewOrigin> = method_argument_origins
@@ -2470,7 +2513,14 @@ impl Analyzer {
                             .flat_map(|(_, origins)| origins.iter().cloned())
                             .chain(receiver_origins.iter().cloned())
                             .collect();
-                        self.bc_record_stored_views(target, others, env);
+                        let sources: Vec<&Expr> = method_arguments
+                            .iter()
+                            .enumerate()
+                            .filter(|(other, _)| *other != position)
+                            .map(|(_, argument)| *argument)
+                            .chain(std::iter::once(object.as_ref()))
+                            .collect();
+                        self.bc_record_stored_views(target, others, &sources, env);
                     }
                 }
                 self.bc_apply_param_view_stores(expr, env);
@@ -2784,7 +2834,10 @@ impl Analyzer {
                 // (`bc_view_origins` unions the fields); where it is bound,
                 // returned or stored decides, like for a `str`.
                 for (_, fval) in schedule {
-                    self.bc_expr(fval, env, true);
+                    // An exclusive capability stored in a field is reborrowed:
+                    // the holder keeps its root exclusively borrowed instead.
+                    let consumed = !self.bc_is_exclusive_capability(fval);
+                    self.bc_expr(fval, env, consumed);
                 }
             }
 
@@ -2959,6 +3012,14 @@ impl Analyzer {
         positional_index: usize,
         named_argument: Option<&str>,
     ) -> CallArgumentEffect {
+        // A bare variant constructor (`Has(p)`) reborrows a `&T!` payload.
+        if let ExprKind::Call { callee, args, .. } = &call.node
+            && matches!(&callee.node, ExprKind::Ident(variant) if self.bc_is_enum_constructor(call, variant))
+            && named_argument.is_none()
+            && args.get(positional_index).is_some_and(|argument| self.bc_is_exclusive_capability(argument))
+        {
+            return CallArgumentEffect::ExclusiveBorrow;
+        }
         let Some(resolved) = self.bc_resolved_call_name(call) else {
             return CallArgumentEffect::Consume;
         };
@@ -3040,7 +3101,164 @@ impl Analyzer {
                     ExprKind::Unary { op: UnaryOpKind::RefMut | UnaryOpKind::Ref, expr: place } => place,
                     _ => *target,
                 };
-                self.bc_record_stored_views(place, origins.clone(), env);
+                self.bc_record_stored_views(place, origins.clone(), sources, env);
+                // The callee keeps the source's exclusive capability in the
+                // target (`steal(&w!, &v!)` storing `w.r` into `v`).
+                if self.param_exclusive_captures.get(&callee).is_some_and(|captured| captured.contains(&source_slot))
+                    && let Some(target_root) = projection_root_ident(place)
+                {
+                    let depth = env.binding_depth(target_root).unwrap_or(0);
+                    for source in sources {
+                        let source = match &source.node {
+                            ExprKind::Unary { op: UnaryOpKind::RefMut | UnaryOpKind::Ref, expr: inner } => inner.as_ref(),
+                            _ => *source,
+                        };
+                        if let ExprKind::Ident(name) = &projection_base(source).node
+                            && let Some(owner) = env.owner_root(name)
+                        {
+                            env.extend_holder_loan(&owner, true, call.span, depth);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// An exclusive capability passed as an argument (`p`, `w.r`) is reborrowed
+    /// for the call; no other operand of the same call may reach its root
+    /// (`both(w.r, w.r)`, `both(w.r, &w)`), or the callee would hold two
+    /// aliases of an exclusive referent.
+    fn bc_reject_aliased_exclusive_arguments(&mut self, arguments: &[&Expr], exclusive_slots: &[bool]) {
+        for (position, argument) in arguments.iter().enumerate() {
+            if !exclusive_slots.get(position).copied().unwrap_or(false) || !self.bc_is_exclusive_capability(argument) {
+                continue;
+            }
+            let ExprKind::Ident(root) = &projection_base(argument).node else {
+                continue;
+            };
+            let aliased = arguments.iter().enumerate().any(|(other, operand)| {
+                let mut names = Vec::new();
+                super::typecheck::collect_expr_identifiers(operand, &mut names);
+                other != position && names.iter().any(|name| name == root)
+            });
+            if aliased {
+                self.push_error(
+                    argument.span,
+                    "S10",
+                    format!("cannot pass the exclusive reference `{root}` together with another use of `{root}` in the same call"),
+                );
+            }
+        }
+    }
+
+    /// For each of `arguments`, whether the callee takes it as `&T!`.
+    fn bc_exclusive_argument_slots(&self, call: &Expr, arguments: &[&Expr]) -> Vec<bool> {
+        let schedule = self.bc_argument_schedule(call);
+        arguments
+            .iter()
+            .map(|argument| {
+                schedule.iter().any(|(index, name, scheduled)| {
+                    std::ptr::eq(*scheduled, *argument)
+                        && self.bc_call_argument_effect(call, *index, *name) == CallArgumentEffect::ExclusiveBorrow
+                })
+            })
+            .collect()
+    }
+
+    /// A `&T!` variable or field read as a value (`p`, `t.r`).
+    fn bc_is_exclusive_capability(&self, expr: &Expr) -> bool {
+        matches!(strip_groups(expr).node, ExprKind::Ident(_) | ExprKind::Field { .. } | ExprKind::Index { .. })
+            && self
+                .bc_annotated_type(expr)
+                .is_some_and(|ty| matches!(self.resolve_type_aliases(&ty), TypeKind::MutRef { inner } if !matches!(inner.node, TypeKind::Str)))
+    }
+
+    /// Roots whose exclusive capability a value carries (D-037 stage 2b):
+    /// `&place!`, and `&T!` variables or fields moved into it (`W { r: p }`,
+    /// `W { r: t.r }`). A holder keeping such a value keeps these roots
+    /// exclusively borrowed, not merely shared.
+    fn bc_exclusive_roots(&self, sources: &[&Expr], env: &MoveEnv) -> BTreeSet<OwnerRoot> {
+        let mut roots = BTreeSet::new();
+        let mut pending: Vec<&Expr> = sources.to_vec();
+        while let Some(expr) = pending.pop() {
+            match &expr.node {
+                ExprKind::Unary { op: UnaryOpKind::RefMut, expr: place } => {
+                    if let ExprKind::Ident(name) = &projection_base(place).node
+                        && let Some(owner) = env.owner_root(name)
+                    {
+                        roots.insert(owner);
+                    }
+                }
+                ExprKind::Ident(_) | ExprKind::Field { .. } | ExprKind::Index { .. }
+                    if self
+                        .bc_annotated_type(expr)
+                        .is_some_and(|ty| matches!(self.resolve_type_aliases(&ty), TypeKind::MutRef { .. })) =>
+                {
+                    if let ExprKind::Ident(name) = &projection_base(expr).node
+                        && let Some(owner) = env.owner_root(name)
+                    {
+                        roots.insert(owner);
+                    }
+                }
+                ExprKind::Group(inner) | ExprKind::Cast { expr: inner, .. } => pending.push(inner),
+                ExprKind::StructInit { fields, .. } => pending.extend(fields.iter().map(|(_, value)| value)),
+                ExprKind::ArrayLit(elements) => pending.extend(elements.iter()),
+                ExprKind::Call { args, named_args, .. } | ExprKind::MethodCall { args, named_args, .. } => {
+                    pending.extend(args.iter().chain(named_args.iter().map(|(_, value)| value)));
+                    // A callee keeping a parameter's exclusive capability
+                    // (`fn dup(self: &W!) W { ret W { r: self.r }; }`) moves
+                    // it out of the argument (`w.dup()` freezes `w`).
+                    for argument in self.bc_capturing_arguments(expr) {
+                        if let ExprKind::Ident(name) = &projection_base(argument).node
+                            && let Some(owner) = env.owner_root(name)
+                        {
+                            roots.insert(owner);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        roots
+    }
+
+    /// Arguments of `call` in the slots whose exclusive capability the callee
+    /// keeps (`param_exclusive_captures`), with `&place!` unwrapped.
+    fn bc_capturing_arguments<'e>(&self, call: &'e Expr) -> Vec<&'e Expr> {
+        let Some(callee) = self.bc_resolved_call_name(call) else {
+            return Vec::new();
+        };
+        let Some(captured) = self.param_exclusive_captures.get(callee) else {
+            return Vec::new();
+        };
+        let Some(slots) = self.ownership_call_argument_slots(call, callee) else {
+            return Vec::new();
+        };
+        captured
+            .iter()
+            .filter_map(|slot| slots.get(*slot))
+            .flatten()
+            .map(|argument| match &argument.node {
+                ExprKind::Unary { op: UnaryOpKind::RefMut | UnaryOpKind::Ref, expr: place } => place.as_ref(),
+                _ => *argument,
+            })
+            .collect()
+    }
+
+    /// Record the parameter slots among `roots` as captured by the current
+    /// function (`param_exclusive_captures`).
+    fn bc_note_exclusive_captures(&mut self, roots: &BTreeSet<OwnerRoot>, env: &MoveEnv) {
+        let Some(callable) = self.current_function.last().cloned() else {
+            return;
+        };
+        for root in roots {
+            let Some(variable) = env.root(root) else {
+                continue;
+            };
+            for origin in &variable.view_origins {
+                if let ViewOrigin::Parameter { slot, .. } = origin {
+                    self.param_exclusive_captures.entry(callable.clone()).or_default().insert(*slot);
+                }
             }
         }
     }
@@ -3196,11 +3414,14 @@ impl Analyzer {
         &mut self,
         target: &Expr,
         origins: BTreeSet<ViewOrigin>,
+        sources: &[&Expr],
         env: &mut MoveEnv,
     ) {
         if origins.is_empty() {
             return;
         }
+        let exclusive = self.bc_exclusive_roots(sources, env);
+        self.bc_note_exclusive_captures(&exclusive, env);
         // Only storage that can hold borrowed views matters: `self.stream`
         // (a socket) cannot keep a view although `self` is a reference.
         let holds = |ty: TypeKind| match self.resolve_type_aliases(&ty) {
@@ -3286,18 +3507,13 @@ impl Analyzer {
         // a `const view = owner.as_str()` binding.
         let depth = env.binding_depth(name).unwrap_or(0);
         for origin in &origins {
-            if let Some(root) = origin.storage_root()
-                && let Some(var) = env.root_mut(root)
-            {
-                if let Some(loan) = &mut var.shared_borrow {
-                    loan.scope_depth = loan.scope_depth.min(depth);
-                } else {
-                    var.shared_borrow = Some(Loan {
-                        at: target.span,
-                        scope_depth: depth,
-                    });
-                }
+            if let Some(root) = origin.storage_root() {
+                env.extend_holder_loan(root, exclusive.contains(root), target.span, depth);
             }
+        }
+        // A capability moved in from another holder (`v.r = w.r`) freezes it.
+        for root in &exclusive {
+            env.extend_holder_loan(root, true, target.span, depth);
         }
         current.extend(origins);
         env.set_view_origins(name, current);

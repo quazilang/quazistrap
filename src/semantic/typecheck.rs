@@ -11685,7 +11685,8 @@ fn reference_field_restriction(ty: &TypeKind) -> Option<&'static str> {
                 .then_some("cannot store a reference to a reference yet")
         }
         TypeKind::MutRef { inner } if !matches!(inner.node, TypeKind::Str) => {
-            Some("cannot store an exclusive reference (`&T!`) yet; a shared `&T` field is supported")
+            contains_non_string_reference(&inner.node)
+                .then_some("cannot store a reference to a reference yet")
         }
         _ => contains_non_string_reference(ty)
             .then_some("cannot store a reference inside another type yet; a plain `&T` field is supported"),

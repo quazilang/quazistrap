@@ -261,6 +261,12 @@ pub struct Analyzer {
     /// Callers apply it to their arguments; computed to a fixed point by
     /// `run_borrow_check_pass`.
     pub(super) param_view_stores: HashMap<String, BTreeSet<(usize, usize)>>,
+    /// Per function, the parameter slots whose exclusive capability (a `&T!`
+    /// parameter or a `&T!` field reached through one, `self.r`) is kept by
+    /// a holder the function returns or stores (D-037 stage 2b). Callers
+    /// keep those arguments' roots exclusively borrowed while the result or
+    /// the store target lives. Same fixed point as `param_view_stores`.
+    pub(super) param_exclusive_captures: HashMap<String, BTreeSet<usize>>,
     /// Function names that live in library (dependency) files.
     /// Set once from LoadResult; not reset between analyses.
     pub(super) library_fn_names: std::collections::HashSet<String>,
@@ -2791,6 +2797,7 @@ impl Analyzer {
             certified_effects: Default::default(),
             uncertified_loans: HashMap::new(),
             param_view_stores: HashMap::new(),
+            param_exclusive_captures: HashMap::new(),
             library_fn_names: std::collections::HashSet::new(),
             library_symbols: Vec::new(),
             explicitly_imported_fns: std::collections::HashMap::new(),
@@ -3748,6 +3755,7 @@ impl Analyzer {
         self.method_call_effects.clear();
         self.uncertified_loans.clear();
         self.param_view_stores.clear();
+        self.param_exclusive_captures.clear();
         self.ownership_call_sites.clear();
         self.ownership_target_places.clear();
         self.ownership_read_places.clear();
@@ -9171,7 +9179,7 @@ fn main() i32 {
             // cannot carry a local's reference out of its scope.
             "struct Holder { value: &i32, } fn leak() Holder { var value: i32 = 1; ret Holder { value: &value }; } fn main() void {}",
             "enum Holder { Value(&i32), } fn leak() Holder { var value: i32 = 1; ret Holder.Value(&value); } fn main() void {}",
-            "struct Holder { value: &i32!, } fn main() void {}",
+            "struct Holder { value: &i32!, } fn main() void { var x: i32 = 1; const h = Holder { value: &x! }; const y = x; *h.value = y; }",
             "fn main() void { var value: i32 = 1; var items = [&value]; }",
             "fn main() void { var items: Array[&i32]; }",
             "fn main() void { var first: i32 = 1; var second: i32 = 2; var reference: &i32 = &first; reference = &second; }",
@@ -10712,12 +10720,14 @@ fn main() i32 {
     #[test]
     fn safe_code_cannot_store_references_beyond_a_call() {
         // D-031 temporary loans rely on every place a reference can go being
-        // tracked: `ret`, captures, and (D-037 stage 2a) shared `&T` fields,
-        // whose stores through parameters feed `param_view_stores`. Exclusive
-        // and nested references stay unavailable.
+        // tracked: `ret`, captures, and (D-037 stages 2a/2b) `&T` and `&T!`
+        // fields, whose stores through parameters feed `param_view_stores`.
+        // Nested references stay unavailable.
         for source in [
             r#"struct Holder { r: &i32 } fn main() void {}"#,
             r#"enum Slot { Some(&i32), None } fn main() void {}"#,
+            // Stage 2b: exclusive `&T!` fields keep exclusive loans.
+            r#"struct Holder { r: &i32! } fn main() void {}"#,
         ] {
             let report = analyze(source);
             assert!(report.errors.is_empty(), "{source}: {:?}", report.errors);
@@ -10732,7 +10742,6 @@ fn main() i32 {
             stored.errors
         );
         for (source, message) in [
-            (r#"struct Holder { r: &i32! } fn main() void {}"#, "cannot store an exclusive reference"),
             (r#"struct Holder { r: Option[&i32] } fn main() void {}"#, "inside another type"),
             (r#"fn keep(v: &i32) void { var items: Array[&i32] = Array.new(); } fn main() void {}"#, "cannot own a value containing shared references"),
         ] {

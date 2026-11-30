@@ -56,3 +56,17 @@ Rules:
   2b), references nested in other types or generic arguments, and
   reference-holding results of uncertified QZI callees. Regressions:
   `scripts/check_aggregate_views.py` (66 programs).
+- **Stage 2b (2026-11-30): exclusive references `&T!` in fields and
+  payloads.** A holder receiving an exclusive capability (`&x!`, a `&T!`
+  variable or another holder's `&T!` field) keeps its root *exclusively*
+  borrowed for the holder's life, through bindings, field stores, calls
+  that retain arguments and callee store summaries; storing a `&T!`
+  variable or field reborrows instead of moving it. Item 1 (borrowed
+  values in structs and enums) is complete for plain fields and payloads;
+  references nested in other types or generic arguments remain rejected
+  and belong to item 2. Regressions: `scripts/check_aggregate_views.py`
+  (104 programs). Exclusive capabilities kept by a callee (`self.r` moved
+  into a returned or stored holder) are summarized per parameter slot
+  (`param_exclusive_captures`) so callers freeze the argument; a call may
+  not pass an exclusive reference together with another use of its root.
+  Loops recheck loans carried by any outer view-holding aggregate.
