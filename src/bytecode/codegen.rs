@@ -2589,28 +2589,51 @@ impl<'a> Codegen<'a> {
         };
         let idx = chunk.add_constant(entry);
         let arg_count = params.len() as u8;
-        // D-030: a fat `str` argument passes its pointer; compact the first
-        // word of every parameter into r0, r1, ... as the kernel expects.
+        // D-030: a fat `str` argument passes a NUL-terminated pointer (the
+        // kernel reads paths up to a NUL); compact the first word of every
+        // parameter into r0, r1, ... as the kernel expects.
         let empty = HashMap::new();
+        let slots: Vec<usize> = params
+            .iter()
+            .map(|param| {
+                crate::runtime_layout::runtime_value_layout(&self.resolve_type_for_layout(&param.ty.node, &empty))
+                    .slot_count()
+                    .unwrap_or(1)
+                    .max(1)
+            })
+            .collect();
+        let total: usize = slots.iter().sum();
+        let mut next = total.max(params.len());
         let mut source = 0usize;
-        for (index, param) in params.iter().enumerate() {
+        let mut pairs = Vec::new();
+        for slot_count in &slots {
+            if *slot_count == 2 {
+                pairs.push((source as u8, (source + 1) as u8));
+            }
+            source += slot_count;
+        }
+        // Out of registers (more than 255): pass the views as they are.
+        let strings = emit_c_string_arguments(&mut chunk, &pairs, &mut next)
+            .unwrap_or_else(|_| pairs.iter().map(|&(pointer, _)| (pointer, 0)).collect());
+        for ((pointer, _), (argument, _)) in pairs.iter().zip(&strings) {
+            chunk.emit(rrr(Opcode::Mov, *pointer, *argument, 0));
+        }
+        let mut source = 0usize;
+        for (index, slot_count) in slots.iter().enumerate() {
             if source != index {
                 chunk.emit(rrr(Opcode::Mov, index as u8, source as u8, 0));
             }
-            source += crate::runtime_layout::runtime_value_layout(
-                &self.resolve_type_for_layout(&param.ty.node, &empty),
-            )
-            .slot_count()
-            .unwrap_or(1)
-            .max(1);
+            source += slot_count;
         }
-        if source != params.len() {
-            chunk.param_count = source;
-            chunk.reg_count = chunk.reg_count.max(source as u8);
+        if total != params.len() {
+            chunk.param_count = total;
         }
         let mut instr = ri16(Opcode::Syscall, 0, idx);
         instr.flags = arg_count;
         chunk.emit(instr);
+        let owned: Vec<u8> = strings.iter().map(|(_, owned)| *owned).collect();
+        let _ = emit_release_c_strings(&mut chunk, &owned, &mut next);
+        chunk.reg_count = chunk.reg_count.max(u8::try_from(next).unwrap_or(u8::MAX));
         chunk.emit(rrr(Opcode::Ret, 0, 0, 0));
         chunk
     }
@@ -2795,12 +2818,40 @@ impl<'a> Codegen<'a> {
         if sret {
             chunk.emit(rrr(Opcode::Mov, scratch, 0, 0));
         }
-        // Compact the first word of every parameter into r0, r1, ...
-        let mut source = usize::from(sret);
-        for (index, (slots, _)) in shapes.iter().enumerate() {
-            if source != index {
-                chunk.emit(rrr(Opcode::Mov, index as u8, source as u8, 0));
+        // Implementations that hand the text to C or the OS need a
+        // NUL-terminated string: a `str` view has no terminator (D-030).
+        let mut next_register = scratch as usize + 1;
+        let mut copies = Vec::new();
+        if NUL_TERMINATED_STR_INTRINSICS.contains(&instr_name) {
+            let mut source = usize::from(sret);
+            let mut pairs = Vec::new();
+            for (slots, is_str) in &shapes {
+                if *slots == 2 && *is_str {
+                    pairs.push((source as u8, (source + 1) as u8));
+                }
+                source += slots;
             }
+            let arguments = emit_c_string_arguments(&mut chunk, &pairs, &mut next_register)
+                .map_err(|error| format!("intrinsic `{name}`: {error}"))?;
+            for ((pointer, _), (argument, owned)) in pairs.iter().zip(arguments) {
+                chunk.emit(rrr(Opcode::Mov, *pointer, argument, 0));
+                copies.push(owned);
+            }
+        }
+        // Backend implementations that read lengths take every word of their
+        // `str` parameters (pointer, length); the others take the pointer.
+        let length_aware = LENGTH_AWARE_STR_INTRINSICS.contains(&instr_name);
+        let mut argument_words = 0usize;
+        let mut source = usize::from(sret);
+        for (slots, _) in &shapes {
+            let words = if length_aware { *slots } else { 1 };
+            for word in 0..words {
+                let target = argument_words + word;
+                if source + word != target {
+                    chunk.emit(rrr(Opcode::Mov, target as u8, (source + word) as u8, 0));
+                }
+            }
+            argument_words += words;
             source += slots;
         }
         if instr_name == "quazi.str.from_ptr" {
@@ -2809,7 +2860,7 @@ impl<'a> Codegen<'a> {
             let id = intrinsic_id_by_name(instr_name)
                 .ok_or_else(|| format!("unknown intrinsic `{instr_name}` on function `{name}`"))?;
             let mut instr = ri16(Opcode::Intrinsic, 0, id);
-            instr.flags = params.len() as u8;
+            instr.flags = argument_words as u8;
             chunk.emit(instr);
         }
         if sret {
@@ -2822,9 +2873,14 @@ impl<'a> Codegen<'a> {
             chunk.emit(measure);
             chunk.emit(mem_store(scratch, 0, -8));
         }
+        emit_release_c_strings(&mut chunk, &copies, &mut next_register)
+            .map_err(|error| format!("intrinsic `{name}`: {error}"))?;
         chunk.emit(rrr(Opcode::Ret, 0, 0, 0));
         chunk.intrinsic = true;
-        chunk.reg_count = scratch.saturating_add(1).max(params.len() as u8);
+        chunk.reg_count = u8::try_from(next_register)
+            .unwrap_or(u8::MAX)
+            .max(scratch.saturating_add(1))
+            .max(params.len() as u8);
         chunk.param_count = total;
         Ok(Some(chunk))
     }
@@ -3080,10 +3136,31 @@ impl<'a> Codegen<'a> {
             .and_then(|layout| layout.result.layout.slot_count())
             .unwrap_or(1);
         let sret = result_slots > 1;
+        // A `str` reaches C as a NUL-terminated `char*` (a copy when the view
+        // is not terminated).
+        let parameter_slots = usize::from(sret) + slots.iter().sum::<usize>();
+        let mut next = parameter_slots + usize::from(sret) + 1;
+        let mut register = usize::from(sret);
+        let mut pairs = Vec::new();
+        for slot_count in &slots {
+            if *slot_count == 2 {
+                pairs.push((register as u8, (register + 1) as u8));
+            }
+            register += slot_count;
+        }
+        // Out of registers (more than 255): pass the views as they are.
+        let strings = emit_c_string_arguments(&mut chunk, &pairs, &mut next)
+            .unwrap_or_else(|_| pairs.iter().map(|&(pointer, _)| (pointer, 0)).collect());
         // Normalize fixed Quazi parameters into an explicit foreign-call argument list.
         let mut register = usize::from(sret);
+        let mut string_index = 0;
         for slot_count in &slots {
-            chunk.emit(rrr(Opcode::CallArg, register as u8, 0, 0));
+            if *slot_count == 2 {
+                chunk.emit(rrr(Opcode::CallArg, strings[string_index].0, 0, 0));
+                string_index += 1;
+            } else {
+                chunk.emit(rrr(Opcode::CallArg, register as u8, 0, 0));
+            }
             register += slot_count;
         }
         let mut instr = ri16(Opcode::CallExt, 0, sym_idx);
@@ -3103,6 +3180,9 @@ impl<'a> Codegen<'a> {
         } else {
             chunk.emit(instr);
         }
+        let owned: Vec<u8> = strings.iter().map(|(_, owned)| *owned).collect();
+        let _ = emit_release_c_strings(&mut chunk, &owned, &mut next);
+        chunk.reg_count = chunk.reg_count.max(u8::try_from(next).unwrap_or(u8::MAX));
         if register != params.len() || sret {
             chunk.param_count = register;
             chunk.reg_count = chunk.reg_count.max(register as u8 + u8::from(sret));
@@ -4257,13 +4337,18 @@ impl<'a> FnCompiler<'a> {
         let left_data = self.string_data_reg(left, left_value);
         let right_value = self.compile_expr(right);
         let right_data = self.string_data_reg(right, right_value);
-        let result = self.alloc_reg();
-        let second = self.alloc_reg();
-        self.chunk.emit(rrr(Opcode::Mov, result, left_data, 0));
-        self.chunk.emit(rrr(Opcode::Mov, second, right_data, 0));
-        let mut compare = ri16(Opcode::Intrinsic, result, 33);
-        compare.flags = 2;
+        // Pointers and lengths of both views (D-030): an embedded NUL is text.
+        let words = self.str_slots();
+        let arguments = self.reserve_reg_block(2 * words);
+        for word in 0..words {
+            self.chunk.emit(rrr(Opcode::Mov, arguments + word as u8, left_data + word as u8, 0));
+            self.chunk.emit(rrr(Opcode::Mov, arguments + (words + word) as u8, right_data + word as u8, 0));
+        }
+        let mut compare = ri16(Opcode::Intrinsic, arguments, 33);
+        compare.flags = (2 * words) as u8;
         self.chunk.emit(compare);
+        let result = self.alloc_reg();
+        self.chunk.emit(rrr(Opcode::Mov, result, arguments, 0));
         result
     }
 
@@ -10832,6 +10917,23 @@ impl<'a> FnCompiler<'a> {
                 let dst = self.alloc_reg();
                 let arith = if is_float { rrr_f } else { rrr };
                 match op {
+                    BinOpKind::Add if is_str && self.str_slots() > 1 => {
+                        // str + str with fat views: the concat intrinsic (ID 14)
+                        // takes both pointers and lengths; the result length is
+                        // their sum.
+                        let arguments = self.reserve_reg_block(4);
+                        self.chunk.emit(rrr(Opcode::Mov, arguments, r1, 0));
+                        self.chunk.emit(rrr(Opcode::Mov, arguments + 1, r1 + 1, 0));
+                        self.chunk.emit(rrr(Opcode::Mov, arguments + 2, r2, 0));
+                        self.chunk.emit(rrr(Opcode::Mov, arguments + 3, r2 + 1, 0));
+                        let mut instr = ri16(Opcode::Intrinsic, arguments, 14);
+                        instr.flags = 4;
+                        self.chunk.emit(instr);
+                        let block = self.reserve_reg_block(2);
+                        self.chunk.emit(rrr(Opcode::Mov, block, arguments, 0));
+                        self.chunk.emit(rrr(Opcode::Add, block + 1, r1 + 1, r2 + 1));
+                        return block;
+                    }
                     BinOpKind::Add if is_str => {
                         // str + str: call runtime concat intrinsic (ID 14).
                         // Arguments must be in consecutive registers starting at `dst`.
@@ -13315,6 +13417,85 @@ fn extract_field_chain(expr: &Expr) -> Option<(String, Vec<String>)> {
         _ => None,
     }
 }
+
+/// D-030: C and the OS read strings up to a NUL, but a `str` view need not
+/// end with one. For each `(pointer, length)` register pair, emit code that
+/// yields a NUL-terminated pointer: the view itself when the byte after it is
+/// already NUL (every string the implementation creates, and every view that
+/// reaches the end of one), otherwise a fresh copy. Returns, per pair, the
+/// register to pass and the register holding the copy to release (0 when
+/// none). Uses registers from `next` upwards.
+fn emit_c_string_arguments(chunk: &mut Chunk, pairs: &[(u8, u8)], next: &mut usize) -> Result<Vec<(u8, u8)>, String> {
+    const MALLOC_CASE: u16 = 3;
+    const MEMCPY_CASE: u16 = 6;
+    let mut result = Vec::new();
+    for &(pointer, length) in pairs {
+        u8::try_from(*next + 8).map_err(|_| "too many registers for C string arguments".to_string())?;
+        let base = *next as u8;
+        let (argument, owned, end, byte, zero, size, call) =
+            (base, base + 1, base + 2, base + 3, base + 4, base + 5, base + 6);
+        *next += 9;
+        chunk.emit(rrr(Opcode::Mov, argument, pointer, 0));
+        chunk.emit(ri16(Opcode::MovI, owned, 0));
+        chunk.emit(rrr(Opcode::Add, end, pointer, length));
+        chunk.emit(mem_load_w(end, byte, 0, MemWidth::Byte, false));
+        chunk.emit(ri16(Opcode::MovI, zero, 0));
+        chunk.emit(rrr(Opcode::Cmp, 0, byte, zero));
+        let terminated = chunk.emit(ri16(Opcode::Je, 0, 0));
+        chunk.emit(ri16(Opcode::MovI, size, 1));
+        chunk.emit(rrr(Opcode::Add, size, length, size));
+        let mut allocate = ri16(Opcode::Intrinsic, size, MALLOC_CASE);
+        allocate.flags = 1;
+        chunk.emit(allocate);
+        chunk.emit(rrr(Opcode::Mov, owned, size, 0));
+        chunk.emit(rrr(Opcode::Mov, call, owned, 0));
+        chunk.emit(rrr(Opcode::Mov, call + 1, pointer, 0));
+        chunk.emit(rrr(Opcode::Mov, call + 2, length, 0));
+        let mut duplicate = ri16(Opcode::Intrinsic, call, MEMCPY_CASE);
+        duplicate.flags = 3;
+        chunk.emit(duplicate);
+        chunk.emit(rrr(Opcode::Add, end, owned, length));
+        chunk.emit(mem_store_w(end, zero, 0, MemWidth::Byte));
+        chunk.emit(rrr(Opcode::Mov, argument, owned, 0));
+        let after = chunk.len() as u16;
+        chunk.patch_jump(terminated, after);
+        result.push((argument, owned));
+    }
+    Ok(result)
+}
+
+/// Release the copies made by [`emit_c_string_arguments`], keeping r0.
+fn emit_release_c_strings(chunk: &mut Chunk, owned: &[u8], next: &mut usize) -> Result<(), String> {
+    const FREE_CASE: u16 = 4;
+    if owned.is_empty() {
+        return Ok(());
+    }
+    u8::try_from(*next + 3).map_err(|_| "too many registers for C string arguments".to_string())?;
+    let (saved, argument, zero) = (*next as u8, *next as u8 + 1, *next as u8 + 2);
+    *next += 3;
+    chunk.emit(rrr(Opcode::Mov, saved, 0, 0));
+    chunk.emit(ri16(Opcode::MovI, zero, 0));
+    for &copy in owned {
+        chunk.emit(rrr(Opcode::Cmp, 0, copy, zero));
+        let none = chunk.emit(ri16(Opcode::Je, 0, 0));
+        chunk.emit(rrr(Opcode::Mov, argument, copy, 0));
+        let mut release = ri16(Opcode::Intrinsic, argument, FREE_CASE);
+        release.flags = 1;
+        chunk.emit(release);
+        let after = chunk.len() as u16;
+        chunk.patch_jump(none, after);
+    }
+    chunk.emit(rrr(Opcode::Mov, 0, saved, 0));
+    Ok(())
+}
+
+/// Intrinsics that pass a `str` argument to C or the OS as a NUL-terminated
+/// string: the adapter hands them a temporary NUL-terminated copy (D-030).
+const NUL_TERMINATED_STR_INTRINSICS: &[&str] = &["quazi.getenv", "quazi.net.connect_tcp", "quazi.process.spawn"];
+
+/// Intrinsics whose backend implementation reads the length of each `str`
+/// argument (pointer and length words) instead of scanning for a NUL.
+const LENGTH_AWARE_STR_INTRINSICS: &[&str] = &["quazi.str_concat", "quazi.str.cmp"];
 
 /// Maps `@intrinsic("quazi.X")` attribute strings to case IDs for the `Intrinsic` opcode.
 fn intrinsic_id_by_name(name: &str) -> Option<u16> {

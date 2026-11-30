@@ -121,3 +121,25 @@ the element's words for `Array[str]`).
 Remaining NUL-dependent consumers for stage 7 (zero-copy slices) are listed
 in the stage 3 plan above; `str.len()` already counts to the stored length
 (intrinsic 34 with two arguments).
+
+## Stage 7 preparation (2026-11-30)
+
+The NUL-dependent consumers listed in the stage 3 plan no longer rely on a
+terminator:
+
+- `str + str` and `quazi.str_concat` (`push_str`) pass both views' pointers
+  and lengths (intrinsic 14 with four arguments, adapter list
+  `LENGTH_AWARE_STR_INTRINSICS`); comparisons (`==`, `<`, ...) use intrinsic
+  33 with four arguments: bytes up to the shorter length, then the lengths.
+- Strings handed to C or the OS (`@syscall` and `@api` parameters, the
+  `getenv`, `net.connect_tcp` and `process.spawn` intrinsics) go through
+  `emit_c_string_arguments`: the view itself when the byte after it is NUL,
+  otherwise a temporary NUL-terminated copy released after the call
+  (`emit_release_c_strings`). Every string the implementation creates is
+  still terminated, so today no copy is made; a mid-string view (stage 7)
+  gets one.
+- `StrToInt`/`StrToFloat` are never emitted (parsing is prelude code over
+  `bytes_len`/`byte_at`).
+
+What remains for stage 7 is the slicing surface itself (asks В40) and the
+ownership of `str + str` results (asks В41).

@@ -2861,6 +2861,71 @@ impl<'a> FnEncoder<'a> {
                         }
                         emit!(asm.mov(slot(dst), rax));
                     }
+                    14 if arg_count >= 4 => {
+                        // quazi.str_concat with fat `str` operands (D-030):
+                        // slot(dst..dst+4) = ptr1, len1, ptr2, len2. Copies
+                        // exactly len1 + len2 bytes (an embedded NUL is text,
+                        // a view needs no terminator) into a fresh
+                        // NUL-terminated buffer, whose address is the result.
+                        emit!(asm.push(rbx));
+                        emit!(asm.push(r12));
+                        emit!(asm.push(r13));
+                        emit!(asm.push(r14));
+                        if is_win64 {
+                            emit!(asm.sub(rsp, 32i32));
+                        }
+                        emit!(asm.mov(r12, slot(dst))); // ptr1
+                        emit!(asm.mov(rbx, slot(dst + 1))); // len1
+                        emit!(asm.mov(r13, slot(dst + 2))); // ptr2
+                        emit!(asm.mov(r14, slot(dst + 3))); // len2
+                        if is_win64 {
+                            call_ext!("GetProcessHeap".into(), RelocKind::Plt32);
+                            emit!(asm.mov(rcx, rax));
+                            emit!(asm.xor(edx, edx));
+                            emit!(asm.lea(r8, qword_ptr(rbx + r14 + 1)));
+                            call_ext!("HeapAlloc".into(), RelocKind::Plt32);
+                        } else {
+                            emit!(asm.lea(rdi, qword_ptr(rbx + r14 + 1)));
+                            call_ext!("malloc".into(), RelocKind::Plt32);
+                        }
+                        let mut allocated = asm.create_label();
+                        emit!(asm.test(rax, rax));
+                        emit!(asm.jnz(allocated));
+                        emit!(asm.ud2()); // infallible construction terminates on allocation failure
+                        emit!(asm.set_label(&mut allocated));
+                        let mut first = asm.create_label();
+                        let mut first_done = asm.create_label();
+                        let mut second = asm.create_label();
+                        let mut second_done = asm.create_label();
+                        emit!(asm.xor(ecx, ecx));
+                        emit!(asm.set_label(&mut first));
+                        emit!(asm.cmp(rcx, rbx));
+                        emit!(asm.jae(first_done));
+                        emit!(asm.movzx(edx, byte_ptr(r12 + rcx)));
+                        emit!(asm.mov(byte_ptr(rax + rcx), dl));
+                        emit!(asm.inc(rcx));
+                        emit!(asm.jmp(first));
+                        emit!(asm.set_label(&mut first_done));
+                        emit!(asm.lea(r11, qword_ptr(rax + rbx))); // destination of the second part
+                        emit!(asm.xor(ecx, ecx));
+                        emit!(asm.set_label(&mut second));
+                        emit!(asm.cmp(rcx, r14));
+                        emit!(asm.jae(second_done));
+                        emit!(asm.movzx(edx, byte_ptr(r13 + rcx)));
+                        emit!(asm.mov(byte_ptr(r11 + rcx), dl));
+                        emit!(asm.inc(rcx));
+                        emit!(asm.jmp(second));
+                        emit!(asm.set_label(&mut second_done));
+                        emit!(asm.mov(byte_ptr(r11 + r14), 0i32));
+                        emit!(asm.mov(slot(dst), rax));
+                        if is_win64 {
+                            emit!(asm.add(rsp, 32i32));
+                        }
+                        emit!(asm.pop(r14));
+                        emit!(asm.pop(r13));
+                        emit!(asm.pop(r12));
+                        emit!(asm.pop(rbx));
+                    }
                     14 => {
                         // quazi.str_concat(s1, s2) → str (heap-allocated, null-terminated)
                         // slot(dst)=s1, slot(dst+1)=s2
@@ -3546,6 +3611,46 @@ impl<'a> FnEncoder<'a> {
                         } else {
                             emit!(asm.xor(eax, eax));
                         }
+                        emit!(asm.mov(slot(dst), rax));
+                    }
+                    33 if arg_count >= 4 => {
+                        // Lexicographic comparison of fat `str` values (D-030):
+                        // slot(dst..dst+4) = ptr1, len1, ptr2, len2. Bytes up to
+                        // the shorter length decide; then the shorter is less.
+                        let mut compare = asm.create_label();
+                        let mut prefix_equal = asm.create_label();
+                        let mut less = asm.create_label();
+                        let mut greater = asm.create_label();
+                        let mut finished = asm.create_label();
+                        emit!(asm.mov(r8, slot(dst)));
+                        emit!(asm.mov(r10, slot(dst + 1)));
+                        emit!(asm.mov(r9, slot(dst + 2)));
+                        emit!(asm.mov(r11, slot(dst + 3)));
+                        emit!(asm.mov(rdx, r10));
+                        emit!(asm.cmp(rdx, r11));
+                        emit!(asm.cmova(rdx, r11)); // rdx = min(len1, len2)
+                        emit!(asm.xor(ecx, ecx)); // rcx = index
+                        emit!(asm.set_label(&mut compare));
+                        emit!(asm.cmp(rcx, rdx));
+                        emit!(asm.jae(prefix_equal));
+                        emit!(asm.movzx(eax, byte_ptr(r8 + rcx)));
+                        emit!(asm.cmp(al, byte_ptr(r9 + rcx)));
+                        emit!(asm.jb(less));
+                        emit!(asm.ja(greater));
+                        emit!(asm.inc(rcx));
+                        emit!(asm.jmp(compare));
+                        emit!(asm.set_label(&mut prefix_equal));
+                        emit!(asm.xor(eax, eax));
+                        emit!(asm.cmp(r10, r11));
+                        emit!(asm.jb(less));
+                        emit!(asm.ja(greater));
+                        emit!(asm.jmp(finished));
+                        emit!(asm.set_label(&mut less));
+                        emit!(asm.mov(rax, -1i64));
+                        emit!(asm.jmp(finished));
+                        emit!(asm.set_label(&mut greater));
+                        emit!(asm.mov(rax, 1i64));
+                        emit!(asm.set_label(&mut finished));
                         emit!(asm.mov(slot(dst), rax));
                     }
                     33 => {
