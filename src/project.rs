@@ -1816,13 +1816,23 @@ mod certified_dependency_tests {
     /// A library QZI named `dep` whose `set` writes through its reference
     /// parameter, consumed under the alias `numbers` by `relay`.
     fn analyze_consumer(certify: bool) -> crate::semantic::SemanticReport {
+        let report = analyze_consumer_source(
+            certify,
+            "relay",
+            "import numbers.Pair;\nimport numbers.set;\nfn relay(pair: &Pair!) void { set(pair); }\nfn main() i32 { var p = Pair { left: 0, right: 0 }; relay(&p!); ret p.left; }\n",
+        );
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        report
+    }
+
+    fn analyze_consumer_source(certify: bool, tag: &str, main: &str) -> crate::semantic::SemanticReport {
         let root = std::env::temp_dir().join(format!(
-            "qz_certified_dependency_{}_{certify}",
+            "qz_certified_dependency_{}_{certify}_{tag}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("src")).unwrap();
-        let library = "pub struct Pair { left: i32, right: i32 }\npub fn set(pair: &Pair!) void { pair.left = 1; }\n";
+        let library = "pub struct Pair { left: i32, right: i32 }\npub fn set(pair: &Pair!) void { pair.left = 1; }\npub fn put(value: &i32!, pair: &Pair!) void { pair.left = *value; }\n";
         let program = crate::parser::Parser::new(crate::lexer::Lexer::new(library).tokenize())
             .parse()
             .unwrap();
@@ -1841,8 +1851,8 @@ mod certified_dependency_tests {
             heap_fixed_array_refs: true,
             modules: vec![QziInterfaceModule {
                 name: "dep".into(),
-                exports: vec!["Pair".into(), "set".into()],
-                source: "pub struct Pair { left: i32, right: i32 }\npub fn set(pair: &Pair!) void;\n"
+                exports: vec!["Pair".into(), "set".into(), "put".into()],
+                source: "pub struct Pair { left: i32, right: i32 }\npub fn set(pair: &Pair!) void;\npub fn put(value: &i32!, pair: &Pair!) void;\n"
                     .into(),
             }],
         })
@@ -1860,11 +1870,7 @@ mod certified_dependency_tests {
             bytes = crate::bytecode::chunk::tests_support::serialize_uncertified(&decoded);
         }
         fs::write(root.join("dep.qzi"), bytes).unwrap();
-        fs::write(
-            root.join("src/main.qz"),
-            "import numbers.Pair;\nimport numbers.set;\nfn relay(pair: &Pair!) void { set(pair); }\nfn main() i32 { var p = Pair { left: 0, right: 0 }; relay(&p!); ret p.left; }\n",
-        )
-        .unwrap();
+        fs::write(root.join("src/main.qz"), main).unwrap();
         fs::write(
             root.join("quazi.toml"),
             "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\nnumbers = { path = \"dep.qzi\" }\n",
@@ -1890,9 +1896,25 @@ mod certified_dependency_tests {
             namespaced,
             loaded.certified_effects.clone(),
         );
-        assert!(report.errors.is_empty(), "{:?}", report.errors);
         let _ = fs::remove_dir_all(&root);
         report
+    }
+
+    /// D-031: a certified QZI callee ends a temporary loan after the call;
+    /// without a certificate the loan is kept and the error asks for a rebuild.
+    #[test]
+    fn qzi_certificate_decides_temporary_loans() {
+        // Without a certificate `put` might store `&x!` in `*pair`.
+        let main = "import numbers.Pair;\nimport numbers.put;\nfn main() i32 { var x: i32 = 1; var p = Pair { left: 0, right: 0 }; put(&x!, &p!); x = x + 1; ret x + p.left; }\n";
+        let certified = analyze_consumer_source(true, "loan", main);
+        assert!(certified.errors.is_empty(), "{:?}", certified.errors);
+        let uncertified = analyze_consumer_source(false, "loan", main);
+        assert!(
+            uncertified.errors.iter().any(|error| error.code == "S10"
+                && error.message.contains("without an ownership certificate: rebuild that dependency")),
+            "{:?}",
+            uncertified.errors
+        );
     }
 
     fn effects<'a>(

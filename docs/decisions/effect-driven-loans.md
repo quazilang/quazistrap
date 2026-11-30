@@ -17,3 +17,24 @@ a reference in a struct field, enum payload, generic argument or owned
 aggregate, so `ret` and closure captures are the only escape channels.
 
 Rejected alternative (Б): complete the summaries and certificates first.
+
+## Implementation (2026-11-30)
+
+- Method calls are recorded as opaque while bodies are checked and become
+  direct effects when the type checker resolved them statically
+  (`resolve_method_call_effects`); dynamic dispatch stays opaque. The
+  greatest fixed point in `refresh_source_ownership_effects` then decides
+  eligibility as for plain calls.
+- A QZI function is eligible when its certificate record is complete
+  (`unknown == 0`) and `returned == 0`. The record's `stored` set is not
+  used: it also counts values loaded through an argument (`*v = *v + 1`
+  stores a value derived from `v`), and the pinned language fact already
+  rules out storing a reference.
+- An artifact without a certificate is not an outright error: such a call
+  keeps its loans as before, and a borrow error caused by one names the
+  dependency and asks for a rebuild (`loan_label`). This keeps every program
+  accepted before accepted.
+
+Tests: `effect_driven_loans_cover_methods`,
+`qzi_certificate_decides_temporary_loans`, `scripts/check_effect_loans.py`.
+

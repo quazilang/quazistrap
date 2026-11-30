@@ -238,7 +238,7 @@ Decided 2026-11-27: [`str` is `{ptr, len}`, no NUL; zero-copy slices; explicit C
 
 ## D-031: effect-driven call-length loans
 
-Decided 2026-11-27: [the temporary-loan rule uses complete effect summaries for methods, module calls and certified QZI](effect-driven-loans.md).
+Decided 2026-11-27, implemented 2026-11-30: [the temporary-loan rule uses complete effect summaries for methods, module calls and certified QZI](effect-driven-loans.md).
 
 ## D-032: implicit compile-time evaluation of `const`
 

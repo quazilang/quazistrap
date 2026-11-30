@@ -1115,7 +1115,7 @@ fn main() void {}
     }
 
     #[test]
-    fn ownership_graph_records_inherent_specializations_without_widening_loans() {
+    fn ownership_graph_records_inherent_specializations_and_d031_loans() {
         let report = analyze(
             r#"
 struct Token { value: i32 }
@@ -1149,9 +1149,11 @@ fn main() void {}
             .iter()
             .find(|summary| summary.callable == "caller")
             .unwrap();
+        // D-031: a statically dispatched method with complete effects keeps
+        // its caller eligible for the temporary-loan rule.
         assert!(
-            !lexical.direct_call_eligible,
-            "method syntax remains outside the lexical shortcut"
+            lexical.direct_call_eligible,
+            "a resolved inherent method call keeps the caller's effects complete"
         );
     }
 

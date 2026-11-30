@@ -4404,9 +4404,9 @@ impl Analyzer {
                     return ExprEval::default();
                 }
                 self.record_ownership_call_site(expr.span, None);
-                // Receiver dispatch, including an inherent method, remains
-                // outside the unqualified direct-call ownership checkpoint.
-                self.record_source_call_effect(OwnershipCallEffect::Opaque);
+                // Resolved to a direct effect after checking when the target
+                // is statically dispatched (D-031); dynamic dispatch stays opaque.
+                self.record_method_call_effect(expr.span);
                 for type_arg in type_args {
                     if type_contains_any(&type_arg.node) {
                         self.push_error(

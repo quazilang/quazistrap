@@ -205,16 +205,23 @@ local variable or parameter through `&value!`, and assignment through
 `*reference` is allowed.
 The conservative local checker rejects owner reads, moves, mutation, and any
 overlapping shared or exclusive borrow while the loan is live.
-For a temporary `&value` or `&value!` argument to a resolved direct Quazi call,
-the checker ends the loan after that call; current safe references cannot
-escape such a callee.
+For a temporary `&value` or `&value!` argument, the checker ends the loan
+after the call when the callee's effects are fully described
+([D-031](../decisions/effect-driven-loans.md)): a Quazi function, a
+statically dispatched method or a module-path call whose body (transitively)
+reaches no function value, foreign, intrinsic or dynamically dispatched
+call, or a QZI dependency function whose ownership certificate is complete
+and returns none of its arguments. Safe references cannot escape such a
+callee except through its result, which keeps the loan as usual. A QZI
+artifact without a certificate keeps the loan, and the error asks to rebuild
+that dependency.
 A loan ends after the last statement of its block that mentions a binding
 holding a reference or view derived from it (a statement mentioning a holder
 or the root makes its other non-scalar locals holders too), so
 `const r = &p.y; use(r); p.y = 2;` is accepted. A loan created next to a
 call through a function value stays until the end of its scope, and a loan
 that a loop body leaves to an outer `str` variable is checked against the next
-iteration as well. Reborrowing, cross-call effects, and QZI-only summaries
+iteration as well. Reborrowing and the remaining cross-call effects
 remain D-014 implementation work.
 
 These restrictions keep references sound while whole-program ownership is

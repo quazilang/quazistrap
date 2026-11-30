@@ -52,6 +52,10 @@ Statuses and percentages are refreshed before committing.
 A read-only method receiver no longer keeps a temporary argument borrow alive
 after the call statement. A live reference result still keeps its source
 borrowed. This corrects loan tracking within the existing ownership milestone.
+[D-031](decisions/effect-driven-loans.md) extends the temporary-loan rule to
+statically dispatched methods, module-path calls and certified QZI functions,
+and checks views stored through exclusive reference arguments; this refines
+the same milestone (percentages unchanged).
 The [source ownership graph](internals/source-control-flow.md) records
 ordinary direct invocation after evaluating arguments in declaration order.
 Propagation can skip later arguments and the invocation.

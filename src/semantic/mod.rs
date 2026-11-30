@@ -193,6 +193,10 @@ pub struct Analyzer {
     /// Source-body call facts for the conservative ownership shortcut. Unlike
     /// `call_dependencies`, this records indirect and opaque calls explicitly.
     pub(super) source_call_effects: HashMap<String, Vec<OwnershipCallEffect>>,
+    /// Method calls recorded as opaque while their target is unresolved:
+    /// (caller, index in its effects, call span). D-031 resolves statically
+    /// dispatched ones to direct effects once bodies are checked.
+    pub(super) method_call_effects: Vec<(String, usize, Span)>,
     ownership_call_sites:
         HashMap<String, std::collections::BTreeMap<(usize, usize), ownership::SourceOwnershipCall>>,
     /// Places written by assignments, compound assignments and increments,
@@ -247,6 +251,10 @@ pub struct Analyzer {
     pub(super) namespaced_paths: std::collections::HashSet<String>,
     /// Verified ownership records of QZI dependency callables by name.
     pub(super) certified_effects: crate::bytecode::CertifiedEffects,
+    /// Loans taken for arguments of calls into QZI functions whose artifact
+    /// has no ownership certificate (D-031): the dependency they name, for a
+    /// rebuild hint on borrow errors.
+    pub(super) uncertified_loans: HashMap<(usize, usize), String>,
     /// Function names that live in library (dependency) files.
     /// Set once from LoadResult; not reset between analyses.
     pub(super) library_fn_names: std::collections::HashSet<String>,
@@ -2726,6 +2734,7 @@ impl Analyzer {
             pure_value_intrinsics: HashSet::new(),
             retention_annotation_index: HashMap::new(),
             source_call_effects: HashMap::new(),
+            method_call_effects: Vec::new(),
             ownership_call_sites: HashMap::new(),
             ownership_target_places: HashMap::new(),
             ownership_read_places: HashMap::new(),
@@ -2766,6 +2775,7 @@ impl Analyzer {
             display_requirement_bytes: 0,
             namespaced_paths: std::collections::HashSet::new(),
             certified_effects: Default::default(),
+            uncertified_loans: HashMap::new(),
             library_fn_names: std::collections::HashSet::new(),
             library_symbols: Vec::new(),
             explicitly_imported_fns: std::collections::HashMap::new(),
@@ -3718,6 +3728,8 @@ impl Analyzer {
         self.pure_value_intrinsics.clear();
         self.retention_annotation_index.clear();
         self.source_call_effects.clear();
+        self.method_call_effects.clear();
+        self.uncertified_loans.clear();
         self.ownership_call_sites.clear();
         self.ownership_target_places.clear();
         self.ownership_read_places.clear();
@@ -4330,7 +4342,17 @@ impl Analyzer {
                     result,
                     has_body: self.source_function_symbols.contains(&entry.name),
                     generic_template: !self.generic_params_for_function(&entry.name).is_empty(),
-                    direct_call_eligible: self.source_function_symbols.contains(&entry.name)
+                    // A source body, or (D-031) a QZI dependency body whose
+                    // verified certificate is complete and returns none of its
+                    // arguments. The certificate's `stored` set is not
+                    // consulted: it also counts values loaded through an
+                    // argument, and safe code cannot store a reference
+                    // (`safe_code_cannot_store_references_beyond_a_call`).
+                    direct_call_eligible: (self.source_function_symbols.contains(&entry.name)
+                        || self
+                            .certified_effects
+                            .get(&entry.name)
+                            .is_some_and(|record| record.is_complete() && record.returned == 0))
                         && !entry.symbol.unsafe_fn
                         && !entry.symbol.variadic
                         && !entry
@@ -4352,6 +4374,7 @@ impl Analyzer {
     /// accepts recursion when every edge remains within the safe-source set,
     /// and rejects any path that reaches an opaque boundary.
     fn refresh_source_ownership_effects(&mut self) {
+        self.resolve_method_call_effects();
         let mut summaries = self.derive_callable_ownership_summaries(&self.build_symbol_table());
         let candidates = summaries
             .iter()
@@ -4390,6 +4413,54 @@ impl Analyzer {
             .into_iter()
             .map(|summary| (summary.callable.clone(), summary))
             .collect();
+    }
+
+    /// A method call: opaque until `resolve_method_call_effects` finds its
+    /// statically resolved target.
+    pub(super) fn record_method_call_effect(&mut self, span: Span) {
+        let Some(caller) = self.current_function.last().cloned() else {
+            return;
+        };
+        if self.source_function_symbols.contains(&caller) {
+            let effects = self.source_call_effects.entry(caller.clone()).or_default();
+            effects.push(OwnershipCallEffect::Opaque);
+            self.method_call_effects.push((caller, effects.len() - 1, span));
+        }
+    }
+
+    /// D-031: a method or module-path call whose target the type checker
+    /// resolved statically (an inherent method, a module function) is a
+    /// direct effect; dynamic dispatch keeps the call opaque. Whether the
+    /// target's own effects are fully described is decided by the fixed point
+    /// in `refresh_source_ownership_effects`.
+    fn resolve_method_call_effects(&mut self) {
+        // A span with several different targets (specializations of one
+        // generic body) stays opaque.
+        let mut targets: HashMap<(usize, usize), Option<String>> = HashMap::new();
+        for annotation in &self.annotated_exprs {
+            let Some(target) = annotation.resolved_fn.as_ref() else {
+                continue;
+            };
+            let base = target.split('<').next().unwrap_or(target).to_string();
+            targets
+                .entry((annotation.span.start, annotation.span.end))
+                .and_modify(|known| {
+                    if known.as_ref() != Some(&base) {
+                        *known = None;
+                    }
+                })
+                .or_insert(Some(base));
+        }
+        for (caller, index, span) in std::mem::take(&mut self.method_call_effects) {
+            if let Some(Some(target)) = targets.get(&(span.start, span.end))
+                && let Some(effect) = self
+                    .source_call_effects
+                    .get_mut(&caller)
+                    .and_then(|effects| effects.get_mut(index))
+            {
+                *effect = OwnershipCallEffect::Direct(target.clone());
+            }
+        }
     }
 
     pub(super) fn record_source_call_effect(&mut self, effect: OwnershipCallEffect) {
@@ -9699,6 +9770,28 @@ fn main() void {
                 report.errors
             );
         }
+    }
+
+    /// D-031: temporary loans of arguments end after calls whose effects are
+    /// fully described, including through statically dispatched methods and
+    /// module paths; a returned reference still keeps its source borrowed.
+    #[test]
+    fn effect_driven_loans_cover_methods() {
+        let accepted = analyze(
+            "struct Acc { n: i32 } impl Acc { fn add(self: &Acc!, v: i32) void { self.n = self.n + v; } } \
+             fn helper(v: &i32!, acc: &Acc!) void { acc.add(*v); *v = *v + 1; } \
+             fn main() i32 { var x: i32 = 5; var acc = Acc { n: 0 }; helper(&x!, &acc!); x = x + 10; acc.n = acc.n + 1; ret x; }",
+        );
+        assert!(accepted.errors.is_empty(), "{:?}", accepted.errors);
+        let returned = analyze(
+            "struct S { n: i32 } impl S { fn pick(self: &S, v: &i32) &i32 { ret v; } } \
+             fn main() i32 { var x: i32 = 5; const s = S { n: 1 }; const r = s.pick(&x); x = 6; ret *r; }",
+        );
+        assert!(
+            returned.errors.iter().any(|error| error.code == "S10" && error.message.contains("cannot mutate `x`")),
+            "{:?}",
+            returned.errors
+        );
     }
 
     /// Format specs the runtime does not implement are errors, not

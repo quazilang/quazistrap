@@ -1826,6 +1826,42 @@ impl Analyzer {
     }
 
     /// Resolve a span to a human-readable `file:line:col` label using source_files.
+    /// Where a conflicting loan was taken, with a rebuild hint when it was
+    /// kept only because a QZI dependency has no ownership certificate.
+    fn loan_label(&self, span: Span) -> String {
+        let label = self.span_label(span);
+        match self.uncertified_loans.get(&(span.start, span.end)) {
+            Some(callee) => format!(
+                "{label}; the loan lasts past the call because `{callee}` comes from a QZI artifact \
+                 without an ownership certificate: rebuild that dependency with this compiler"
+            ),
+            None => label,
+        }
+    }
+
+    /// D-031: a call into a QZI function whose artifact carries no ownership
+    /// certificate keeps its reference arguments borrowed; remember them for
+    /// `loan_label`.
+    fn bc_note_uncertified_call(&mut self, call: &Expr, arguments: &[&Expr]) {
+        let Some(callee) = self.bc_resolved_call_name(call).map(str::to_string) else {
+            return;
+        };
+        let uncertified = !self.source_function_symbols.contains(&callee)
+            && self
+                .certified_effects
+                .get(&callee)
+                .is_some_and(|record| *record == crate::bytecode::QziOwnershipRecord::unverified(usize::from(record.param_count)));
+        if !uncertified {
+            return;
+        }
+        for argument in arguments {
+            if matches!(argument.node, ExprKind::Unary { op: UnaryOpKind::Ref | UnaryOpKind::RefMut, .. }) {
+                self.uncertified_loans
+                    .insert((argument.span.start, argument.span.end), callee.clone());
+            }
+        }
+    }
+
     fn span_label(&self, span: Span) -> String {
         self.source_files
             .iter()
@@ -1932,7 +1968,7 @@ impl Analyzer {
                         "S10",
                         format!(
                             "cannot use `{name}` while it is exclusively borrowed (borrowed at {})",
-                            self.span_label(borrowed_at)
+                            self.loan_label(borrowed_at)
                         ),
                     );
                     return;
@@ -1982,7 +2018,7 @@ impl Analyzer {
                     if let Some(loan) = var.pending_storage {
                         self.push_error(expr.span, "S10", format!(
                             "cannot move `{name}` while an evaluated operand needs its storage (observed at {})",
-                            self.span_label(loan.at)));
+                            self.loan_label(loan.at)));
                         return;
                     }
                     if matches!(
@@ -2005,7 +2041,7 @@ impl Analyzer {
                             "S10",
                             format!(
                                 "cannot move `{name}` while it is shared-borrowed (borrowed at {})",
-                                self.span_label(borrowed_at)
+                                self.loan_label(borrowed_at)
                             ),
                         );
                         return;
@@ -2016,7 +2052,7 @@ impl Analyzer {
                             "S10",
                             format!(
                                 "cannot move `{name}` while it is exclusively borrowed (borrowed at {})",
-                                self.span_label(borrowed_at)
+                                self.loan_label(borrowed_at)
                             ),
                         );
                         return;
@@ -2184,6 +2220,9 @@ impl Analyzer {
                 }
                 let all_arguments: Vec<&Expr> =
                     args.iter().chain(named_args.iter().map(|(_, arg)| arg)).collect();
+                if !direct_call {
+                    self.bc_note_uncertified_call(expr, &all_arguments);
+                }
                 let argument_origins: Vec<BTreeSet<ViewOrigin>> = all_arguments
                     .iter()
                     .map(|argument| self.bc_view_origins(argument, env))
@@ -2201,7 +2240,7 @@ impl Analyzer {
                 // An exclusive address argument (`add(&items!, v)`) can
                 // receive the other arguments' views.
                 for (position, argument) in all_arguments.iter().enumerate() {
-                    if let ExprKind::Unary { op: UnaryOpKind::RefMut, expr: target } = &argument.node {
+                    if let Some(target) = self.bc_exclusive_address_argument(argument) {
                         let others: BTreeSet<ViewOrigin> = argument_origins
                             .iter()
                             .enumerate()
@@ -2253,17 +2292,36 @@ impl Analyzer {
                 } else {
                     BTreeSet::new()
                 };
+                // An exclusive address argument (`keep(&h!, &o)`) can receive
+                // the receiver's and the other arguments' views, as in calls.
+                let method_arguments: Vec<&Expr> =
+                    args.iter().chain(named_args.iter().map(|(_, arg)| arg)).collect();
+                let method_argument_origins: Vec<BTreeSet<ViewOrigin>> = method_arguments
+                    .iter()
+                    .map(|argument| self.bc_view_origins(argument, env))
+                    .collect();
+                let receiver_origins = self.bc_view_origins(object, env);
                 self.bc_expr(object, env, consuming_receiver);
                 let pending_receiver = !consuming_receiver
                     && !exclusive_receiver
                     && self.bc_receiver_is_move_type(object);
+                // D-031: a statically dispatched method or module function
+                // whose effects are fully described ends its arguments'
+                // temporary loans after the call, like a direct source call.
+                let direct_call = !self.bc_is_dynamic_receiver(object) && self.bc_resolved_direct_call(expr);
+                if !direct_call {
+                    let arguments: Vec<&Expr> =
+                        args.iter().chain(named_args.iter().map(|(_, arg)| arg)).collect();
+                    self.bc_note_uncertified_call(expr, &arguments);
+                }
                 if shared_receiver
                     || exclusive_receiver
                     || view_receiver
                     || view_arguments
                     || pending_receiver
+                    || direct_call
                 {
-                    if shared_receiver || exclusive_receiver || view_receiver || view_arguments {
+                    if shared_receiver || exclusive_receiver || view_receiver || view_arguments || direct_call {
                         env.enter_scope();
                     } else {
                         env.enter_observation_scope();
@@ -2279,7 +2337,7 @@ impl Analyzer {
                     }
                 }
                 for (index, name, arg) in self.bc_argument_schedule(expr) {
-                    if self.bc_is_display_variadic_call(expr) {
+                    if direct_call || self.bc_is_display_variadic_call(expr) {
                         self.bc_call_argument(
                             arg,
                             self.bc_call_argument_effect(expr, index, name),
@@ -2295,10 +2353,23 @@ impl Analyzer {
                     || view_receiver
                     || view_arguments
                     || pending_receiver
+                    || direct_call
                 {
                     env.exit_scope();
                 }
                 self.bc_record_stored_views(object, stored_origins, env);
+                for (position, argument) in method_arguments.iter().enumerate() {
+                    if let Some(target) = self.bc_exclusive_address_argument(argument) {
+                        let others: BTreeSet<ViewOrigin> = method_argument_origins
+                            .iter()
+                            .enumerate()
+                            .filter(|(other, _)| *other != position)
+                            .flat_map(|(_, origins)| origins.iter().cloned())
+                            .chain(receiver_origins.iter().cloned())
+                            .collect();
+                        self.bc_record_stored_views(target, others, env);
+                    }
+                }
             }
 
             ExprKind::Binary { left, op, right } => {
@@ -2350,7 +2421,7 @@ impl Analyzer {
                             self.push_error(
                                 expr.span,
                                 "S10",
-                                format!("cannot shared-borrow `{name}` while it is exclusively borrowed (borrowed at {})", self.span_label(borrowed_at)),
+                                format!("cannot shared-borrow `{name}` while it is exclusively borrowed (borrowed at {})", self.loan_label(borrowed_at)),
                             );
                         }
                         UnaryOpKind::RefMut
@@ -2387,7 +2458,7 @@ impl Analyzer {
                             self.push_error(
                                 expr.span,
                                 "S10",
-                                format!("cannot exclusively borrow `{name}` while it is already borrowed (borrowed at {})", self.span_label(borrowed_at)),
+                                format!("cannot exclusively borrow `{name}` while it is already borrowed (borrowed at {})", self.loan_label(borrowed_at)),
                             );
                         }
                         UnaryOpKind::Ref => env.mark_reference_borrowed(name, expr.span, false),
@@ -2837,6 +2908,17 @@ impl Analyzer {
     /// Views stored through `target` (a mutated receiver or exclusive address
     /// argument) make its root local depend on their owners: `items`,
     /// `h.items`, `self.items` and `*slot` all store into their root.
+    /// The place a call can store views through: `&place!`, or an existing
+    /// exclusive reference (`h` of type `&Array[str]!`).
+    fn bc_exclusive_address_argument<'a>(&self, argument: &'a Expr) -> Option<&'a Expr> {
+        if let ExprKind::Unary { op: UnaryOpKind::RefMut, expr: target } = &argument.node {
+            return Some(target);
+        }
+        self.bc_annotated_type(argument)
+            .is_some_and(|ty| matches!(self.resolve_type_aliases(&ty), TypeKind::MutRef { .. }))
+            .then_some(argument)
+    }
+
     fn bc_record_stored_views(
         &mut self,
         target: &Expr,
@@ -3476,7 +3558,7 @@ impl Analyzer {
         {
             self.push_error(target.span, "S10", format!(
                 "cannot replace `{name}` while an evaluated operand needs its storage (observed at {})",
-                self.span_label(loan.at)));
+                self.loan_label(loan.at)));
         }
         if let Some(borrowed_at) = env
             .lookup(name)
@@ -3488,7 +3570,7 @@ impl Analyzer {
                 "S10",
                 format!(
                     "cannot mutate `{name}` while it is shared-borrowed (borrowed at {})",
-                    self.span_label(borrowed_at)
+                    self.loan_label(borrowed_at)
                 ),
             );
         }
@@ -3502,7 +3584,7 @@ impl Analyzer {
                 "S10",
                 format!(
                     "cannot mutate `{name}` while it is exclusively borrowed (borrowed at {})",
-                    self.span_label(borrowed_at)
+                    self.loan_label(borrowed_at)
                 ),
             );
         }
