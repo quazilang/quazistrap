@@ -187,8 +187,10 @@ match and returns the value it saw). `Mutex.new()` is a non-reentrant,
 non-fair spin lock that yields the processor while waiting: `lock`,
 `try_lock` (true on success) and `unlock` (panics if the lock is not held).
 
-Both free their cell when the owner goes out of scope. Moving owned values
-into threads waits for D-014, so share them by passing `unsafe as_ptr()` to a
+Both free their cell when the owner goes out of scope. Owned
+[`Transfer`](../language/expressions.md#values-that-cross-threads) values move
+into `thread.spawn` closures, but a shared cell is used from several threads
+at once, so share it by passing `unsafe as_ptr()` to a
 thread (for example with `thread_spawn_arg`) and opening it there with
 `unsafe AtomicI64.at(ptr)` / `Mutex.at(ptr)`, which return non-owning views
 with the same operations. Join every thread that uses a view before the owner

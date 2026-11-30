@@ -16,8 +16,8 @@ items.push(&x);          // `x` stays borrowed while `items` is used
 ```
 
 Before, any reference nested in another type was rejected. References to
-references, slices and fixed arrays of references, and functions returning
-references are still rejected.
+references, slices and fixed arrays of references, and function types
+returning references (`fn(&i32) &i32` values) are still rejected.
 
 ## Nested braces in string placeholders (bug fix)
 

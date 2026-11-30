@@ -181,12 +181,15 @@ and borrowed `CStr` never gain ownership automatically.
 `&T` is a shared safe reference with conservative restrictions:
 
 - `&value` accepts a local variable or parameter, or a field reached from one
-  (`&point.y`); a field borrow borrows the whole root.
+  (`&point.y`); a field borrow borrows only that field of the root
+  (field-level loans, below).
 - A value never converts into a reference. Pointee types are invariant:
   `&i32` is not `&u64`.
-- A shared-reference binding cannot be rebound, stored in an owned aggregate,
-  or captured by a closure. A function may return `&T` only when it derives
-  from a reference parameter (see [types and memory](../TYPES_AND_MEMORY.md)).
+- A shared-reference binding cannot be rebound or captured by a closure. It
+  may be stored in a struct field, enum payload or holder such as
+  `Option[&T]` (described below).
+  A function may return `&T` only when it derives from a reference parameter
+  (see [types and memory](../TYPES_AND_MEMORY.md)).
 - The referenced owner cannot be mutated or moved while the borrow exists.
   A read-only method declared with `self: &T` is permitted.
 - Indexes, dereferences, calls, and temporaries are not valid address-of
@@ -200,8 +203,8 @@ and borrowed `CStr` never gain ownership automatically.
   Generic trait bounds such as `S: AsRef[Array[T]]` are matched against
   implementations with their type parameters substituted.
 
-`&T!` is an exclusive safe reference. It may currently target only a mutable
-local variable or parameter through `&value!`, and assignment through
+`&T!` is an exclusive safe reference. It may target a mutable local variable
+or parameter, or a field of one, through `&value!`, and assignment through
 `*reference` is allowed.
 The conservative local checker rejects owner reads, moves, mutation, and any
 overlapping shared or exclusive borrow while the loan is live.
@@ -271,18 +274,19 @@ again or moved by any other path. Storing a `&T!` variable or field in a
 holder (`W { r: p }`, `v.r = w.r`, `E.Has(p)`) reborrows it: the source stays
 exclusively borrowed while the holder lives. A holder of an exclusive
 reference is never `Copy`, and a call cannot pass an exclusive reference
-together with another use of its root (`both(w.r, &w)`). Loans are still
-lexical: a holder mentioned later in a loop body keeps its referent
-borrowed for the whole iteration.
+together with another use of its root (`both(w.r, &w)`). Inside a loop, a
+holder that the body mentions again keeps its referent borrowed for the
+whole iteration.
 
-References may also sit inside other types (D-037 item 2, in progress):
+References may also sit inside other types (D-037 item 2):
 `Option[&T]`, `Array[&T]`, generic arguments such as `Holder[&i32]`, and
 fields of those types. Such a value is checked like a struct with a
 reference field: `items.push(&x)` keeps `x` borrowed while `items` is used,
 and an `Option[&T]` assigned in an inner scope cannot outlive its referent.
 Not yet supported (rejected with S10): references to references
 (`Option[&&T]`, `&Option[&T]`), slices of references, fixed arrays of
-references, and functions returning references. Values returned by QZI
+references, and function *types* returning references (`fn(&i32) &i32` as
+a value). Values returned by QZI
 dependencies are checked through their verified ownership certificates; a
 value holding borrows returned by an artifact without one is rejected with
 a rebuild hint.
@@ -310,10 +314,11 @@ owner, or assigning it beyond that owner's scope, is also rejected. A source
 helper that copies its input into a fresh owned allocation does not retain the
 input loan. Static-only results and synchronous observation remain supported.
 
-The compiler composes conservative parameter dependencies through source
-helpers. It does not yet derive exact field regions, last-use lifetimes, or
-verified QZI ownership effects. See [source result
-retention](../internals/source-result-retention.md) for the current boundary.
+The compiler composes parameter dependencies through source helpers, QZI
+callees (verified certificates) and calls with known targets; loans end
+after their last use and are tracked per field. See [source result
+retention](../internals/source-result-retention.md) and
+[QZI certificates](../internals/ownership-certificates.md).
 
 ## Raw pointers
 

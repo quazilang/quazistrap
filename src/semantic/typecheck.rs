@@ -8613,7 +8613,7 @@ impl Analyzer {
                 iterable.span,
                 "S10",
                 format!(
-                    "cannot iterate over borrowed `Array[{element}]`: its elements own resources; iterate the array by value (consuming it) or by index"
+                    "cannot iterate over borrowed `Array[{element}]`: its elements are not `Copy`, so they cannot be copied out of a borrowed array; iterate by index with `get_ref(i)`, iterate the array by value (consuming it), or make `{element}` `Copy` when its fields are"
                 ),
             );
         }
@@ -9226,6 +9226,25 @@ impl Analyzer {
             .iter()
             .filter_map(|annotation| annotation.ty.clone().map(|ty| (ty, annotation.span)))
             .collect();
+        // Field types are checked where they are declared, even if the
+        // struct is never used (`struct S { c: Channel[str] }`); a field
+        // mentioning the struct's own parameters is checked per use.
+        let mut structs: Vec<(&String, &Vec<(String, TypeKind)>)> = self.struct_defs.iter().collect();
+        structs.sort_by(|left, right| left.0.cmp(right.0));
+        for (name, fields) in structs {
+            let Some(span) = self.resolve_symbol(name).map(|symbol| symbol.span) else {
+                continue;
+            };
+            if self.is_library_span(span) {
+                continue;
+            }
+            let params = self.declared_type_parameters(name).cloned().unwrap_or_default();
+            for (_, field) in fields {
+                if !type_mentions_params(field, &params) {
+                    pending.push((field.clone(), span));
+                }
+            }
+        }
         while let Some((ty, span)) = pending.pop() {
             match ty {
                 TypeKind::Named { name, type_args } if !type_args.is_empty() => {

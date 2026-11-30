@@ -58,25 +58,28 @@ dangling, misaligned, or point to invalid storage. Dereferencing it is unsafe.
 Integer zero is the raw null-pointer constant. Raw pointer types interoperate at
 FFI boundaries, but typed wrappers remain preferred.
 
-Until lifetime parameters and mutable references are designed, safe references
-are deliberately lexical and restrictive. Address-of accepts a named local or
+Safe references have no lifetime syntax: their regions are inferred
+([D-014](decisions/whole-program-ownership.md), [D-037](decisions/d014-completion.md))
+and whatever cannot be proven safe is rejected. Address-of accepts a named local or
 parameter or a field of one (`&point.y`, `&self.inner.label`), pointee types
 are invariant, and a reference binding cannot be rebound. Shared aggregate references cannot be dereferenced into owned-looking
 values because current aggregate storage is address-based and that would create
 a mutable alias. Scalar and representation-identical string reads remain
 available.
-Borrowed enums are the narrow aggregate exception: a match may read a variant
-tag using unit or wildcard payload patterns (for example `Some(_)`), but it
-cannot bind a payload. This supports read-only status queries without creating
-an aggregate alias or a payload reference with unknown provenance.
+A match on a borrowed enum (`&Enum`) may read the variant tag and bind
+payloads that are `Copy` (numbers, `bool`, `str`, references, raw pointers);
+an owning payload cannot be bound through the reference.
 A function may return a plain `&T` only when every `ret` is a reference
 parameter, a field reached through one (`ret &self.name;`), or a call returning
 `&T` whose reference arguments and borrowed receiver are such
 (`ret self.inner_ref().label();`); the caller then
 keeps each reference argument's root (and a borrowed receiver) borrowed while
-the result, or anything derived from it, is still used (D-014). Other returned references (`Option[&T]`,
-references to by-value parameters or locals) are errors. Non-string references
-cannot be stored in owned aggregates or captured by closures. While a reference or view derived from a local is still used later in its
+the result, or anything derived from it, is still used (D-014). A value
+holding references (`Option[&T]`, a struct with a `&T` field) may be
+returned the same way; a reference to a by-value parameter or a local
+cannot escape. References may be stored in struct fields, enum payloads
+and holders such as `Option[&T]` and `Array[&T]`
+([safety](language/safety.md)) but not captured by closures. While a reference or view derived from a local is still used later in its
 block, safe code cannot mutate, move, or invoke mutating methods on that
 local; after its last use the loan ends. `str`/`&str` is the
 representation-identical string-view exception. See the

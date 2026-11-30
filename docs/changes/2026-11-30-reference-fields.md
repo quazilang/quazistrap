@@ -31,7 +31,9 @@ in a holder reborrows it.
 struct Cursor { buf: &String!, n: i32 }
 ```
 
-Still rejected: references inside other types (`Option[&T]`, `Array[&T]`,
-`Holder[&i32]`). Before, every reference field was rejected.
+Still rejected at the time of this entry: references inside other types
+(`Option[&T]`, `Array[&T]`, `Holder[&i32]`) — supported since
+[references inside other types](2026-11-30-nested-references-and-placeholders.md).
+Before, every reference field was rejected.
 
 Regressions: `scripts/check_aggregate_views.py`.

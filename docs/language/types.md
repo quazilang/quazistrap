@@ -140,14 +140,14 @@ model:
 - Dereferencing a shared reference works for scalar pointees. Aggregate
   pointees require immutable receiver semantics.
 - `str`/`&str` are the representation-identical string-view exception.
-- A match on `&Enum` or `&Enum!` may inspect variant discriminants with unit
-  and wildcard payload patterns such as `Some(_)`. It cannot bind a payload
-  until aggregate-projection ownership and provenance are implemented.
+- A match on `&Enum` or `&Enum!` may inspect variant discriminants and bind
+  payloads that are `Copy` (numbers, `bool`, `str`, references, raw
+  pointers); an owning payload cannot be bound through the reference.
 
 ### Exclusive references
 
-`&T!` is an exclusive safe reference. This first implementation accepts
-`&value!` only for a mutable local variable or parameter, and permits
+`&T!` is an exclusive safe reference. It accepts `&value!` for a mutable
+local variable or parameter, or a field of one, and permits
 assignment through `*reference`. While the conservative local borrow checker
 tracks that exclusive loan, the owner cannot be read, moved, mutated, or
 borrowed again; a shared loan and an exclusive loan cannot overlap.
