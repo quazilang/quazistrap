@@ -285,6 +285,14 @@ Not yet supported (rejected with S10): references to references
 references, functions returning references, and reference-holding values
 returned by QZI dependencies without source result-retention facts.
 
+Calls through `fn` values and `dyn` trait objects are checked with the
+borrow effects of every function or implementation they can reach (when
+that set is known): a result keeps what any target's result borrows, and
+what a target stores through a reference parameter keeps its owner
+borrowed. A trait object can hold views and references like a struct, and
+a value pointing into it keeps it borrowed. Closures cannot take, capture or
+return borrowed values.
+
 These restrictions keep references sound while whole-program ownership is
 implemented. See
 [reference migration](../migrations/references.md).

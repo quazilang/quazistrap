@@ -282,16 +282,22 @@ impl MoveEnv {
         before: &BTreeMap<(BindingId, bool), (String, Span, Option<u64>)>,
         depth: usize,
         receiver_may_store: &dyn Fn(&Expr) -> bool,
+        closed_function_value: &dyn Fn(&TypeKind) -> bool,
     ) {
         // Only locals a statement can store a reference or view into become
         // holders: those it declares or assigns, method receivers that may
         // store an argument, and `&x!` operands. Plain reads cannot.
         let mut read_names = Vec::new();
         collect_stmt_identifiers(stmt, &mut read_names);
-        // A call through a function value is an opaque boundary (D-014).
+        // A call through a function value is an opaque boundary (D-014),
+        // unless its closed named targets' summaries describe it (D-037).
         let opaque = read_names.iter().any(|name| {
             self.lookup(name).is_some_and(|var| {
-                var.ty.as_ref().is_some_and(|ty| matches!(ty, TypeKind::Fn { .. } | TypeKind::CFn { .. }))
+                var.ty.as_ref().is_some_and(|ty| match ty {
+                    TypeKind::Fn { .. } => !closed_function_value(ty),
+                    TypeKind::CFn { .. } => true,
+                    _ => false,
+                })
             })
         });
         let read: BTreeSet<BindingId> = read_names
@@ -784,12 +790,17 @@ impl Analyzer {
             self.bc_stmt(stmt, env);
             // A shared receiver cannot store arguments through itself.
             let receiver_may_store = |call: &Expr| !self.bc_has_explicit_shared_receiver(call);
+            let closed_function_value = |ty: &TypeKind| {
+                self.closed_function_value_targets(ty)
+                    .is_some_and(|targets| targets.closures.is_empty() && !targets.callees.is_empty())
+            };
             env.track_loan_holders(
                 stmt,
                 &block.stmts[index + 1..],
                 &before,
                 depth,
                 &receiver_may_store,
+                &closed_function_value,
             );
         }
         env.exit_scope();
@@ -995,6 +1006,9 @@ impl Analyzer {
                 TypeKind::Named { .. } | TypeKind::Array { .. } | TypeKind::Slice { .. } => {
                     self.retention_type_may_contain_views(ty)
                 }
+                // A trait object may hold whatever its concrete value holds
+                // (D-037 item 4: `d.put(&x)` stores into `d`).
+                TypeKind::Dyn { .. } => true,
                 _ => false,
             }
     }
@@ -1094,6 +1108,23 @@ impl Analyzer {
                 .is_some_and(|ty| !self.bc_may_hold_borrowed_views(ty))
         {
             return BTreeSet::new();
+        }
+        // An indirect call retains what any of its closed targets retains.
+        if let Some((callees, slots)) = self.bc_indirect_targets(expr)
+            && let Some(retained) = self.bc_indirect_result_retention(&callees)
+        {
+            let mut roots = BTreeSet::new();
+            for slot in retained {
+                for argument in slots.get(slot).into_iter().flatten() {
+                    roots.extend(self.bc_borrowed_argument_origins(argument, env));
+                    roots.extend(self.bc_referent_view_origins(argument, env));
+                    // A result may point into a `dyn` receiver's own storage.
+                    if slot == 0 && matches!(expr.node, ExprKind::MethodCall { .. }) {
+                        roots.extend(self.bc_owner_origins(argument, env));
+                    }
+                }
+            }
+            return roots;
         }
         if let Some(slots) = self.retention_call_slots(expr)
             && let Some(name) = self.retention_call_name(expr)
@@ -1366,9 +1397,11 @@ impl Analyzer {
                         }
                         return roots;
                     }
+                    // A struct or trait object owns storage a result may point
+                    // into (`d.get()` returning `&self.n`).
                     if var.ty.as_ref().is_some_and(|ty| {
                         let resolved = self.resolve_type_aliases(ty);
-                        matches!(resolved, TypeKind::Named { .. })
+                        matches!(resolved, TypeKind::Named { .. } | TypeKind::Dyn { .. })
                             && self.bc_is_move_type(&resolved)
                     }) {
                         return BTreeSet::from([ViewOrigin::Owner(
@@ -2509,8 +2542,12 @@ impl Analyzer {
                 ..
             } => {
                 self.bc_check_contiguous_element_value_read(expr, object);
-                let shared_receiver = self.bc_has_explicit_shared_receiver(expr);
-                let exclusive_receiver = self.bc_has_explicit_exclusive_receiver(expr);
+                // A `dyn` call's receiver mode comes from the trait method's
+                // declared `self` (there is no resolved callee to ask).
+                let shared_receiver = self.bc_has_explicit_shared_receiver(expr)
+                    || self.bc_dynamic_receiver_is(object, method, false);
+                let exclusive_receiver = self.bc_has_explicit_exclusive_receiver(expr)
+                    || self.bc_dynamic_receiver_is(object, method, true);
                 let view_receiver = !self.bc_view_origins(object, env).is_empty();
                 let view_arguments = args
                     .iter()
@@ -3223,13 +3260,27 @@ impl Analyzer {
     /// from a source argument (for `&owner`, the owner itself) are stored
     /// through the target argument.
     fn bc_apply_param_view_stores(&mut self, call: &Expr, env: &mut MoveEnv) {
-        let Some(callee) = self.bc_resolved_call_name(call).map(str::to_string) else {
-            return;
+        // An indirect call applies every closed target's summaries (D-037
+        // item 4); a direct call its callee's.
+        let (callees, slots) = match self.bc_indirect_targets(call) {
+            Some((callees, slots)) => (callees, slots),
+            None => {
+                let Some(callee) = self.bc_resolved_call_name(call).map(str::to_string) else {
+                    return;
+                };
+                let Some(slots) = self.ownership_call_argument_slots(call, &callee) else {
+                    return;
+                };
+                (vec![callee], slots)
+            }
         };
-        let Some(stores) = self.param_view_stores.get(&callee).cloned() else {
-            return;
-        };
-        let Some(slots) = self.ownership_call_argument_slots(call, &callee) else {
+        for callee in callees {
+            self.bc_apply_view_store_summary(call, &callee, &slots, env);
+        }
+    }
+
+    fn bc_apply_view_store_summary(&mut self, call: &Expr, callee: &str, slots: &[Vec<&Expr>], env: &mut MoveEnv) {
+        let Some(stores) = self.param_view_stores.get(callee).cloned() else {
             return;
         };
         for (target_slot, source_slot) in stores {
@@ -3248,7 +3299,7 @@ impl Analyzer {
                 self.bc_record_stored_views(place, origins.clone(), sources, env);
                 // The callee keeps the source's exclusive capability in the
                 // target (`steal(&w!, &v!)` storing `w.r` into `v`).
-                if self.param_exclusive_captures.get(&callee).is_some_and(|captured| captured.contains(&source_slot))
+                if self.param_exclusive_captures.get(callee).is_some_and(|captured| captured.contains(&source_slot))
                     && let Some(target_root) = projection_root_ident(place)
                 {
                     let depth = env.binding_depth(target_root).unwrap_or(0);
@@ -3384,17 +3435,79 @@ impl Analyzer {
         roots
     }
 
+    /// The closed set of named functions an indirect call can reach, and the
+    /// argument expressions of each parameter slot (D-037 item 4): a call
+    /// through a `fn` value (slots are the arguments) or a `dyn Trait` method
+    /// (slot 0 is the receiver). `None` when the set is open or contains a
+    /// closure literal (closure bodies have no per-closure borrow summaries).
+    fn bc_indirect_targets<'e>(&self, call: &'e Expr) -> Option<(Vec<String>, Vec<Vec<&'e Expr>>)> {
+        match &call.node {
+            ExprKind::Call { callee, args, named_args, .. } if named_args.is_empty() => {
+                let ty = self.bc_annotated_type(callee)?;
+                if !matches!(self.resolve_type_aliases(&ty), TypeKind::Fn { .. }) {
+                    return None;
+                }
+                let targets = self.closed_function_value_targets(&ty)?;
+                if !targets.closures.is_empty() || targets.callees.is_empty() {
+                    return None;
+                }
+                Some((targets.callees, args.iter().map(|argument| vec![argument]).collect()))
+            }
+            ExprKind::MethodCall { object, method, args, named_args, .. } if named_args.is_empty() => {
+                let trait_name = match self.resolve_type_aliases(&self.bc_annotated_type(object)?) {
+                    TypeKind::Dyn { trait_name } => trait_name,
+                    TypeKind::Ref { inner } | TypeKind::MutRef { inner } => match self.resolve_type_aliases(&inner.node) {
+                        TypeKind::Dyn { trait_name } => trait_name,
+                        _ => return None,
+                    },
+                    _ => return None,
+                };
+                let callees = self.closed_dynamic_targets(&trait_name, method)?;
+                if callees.is_empty() {
+                    return None;
+                }
+                let slots = std::iter::once(vec![object.as_ref()])
+                    .chain(args.iter().map(|argument| vec![argument]))
+                    .collect();
+                Some((callees, slots))
+            }
+            _ => None,
+        }
+    }
+
+    /// The parameter slots whose views or references an indirect call's
+    /// result may retain: the union over its closed targets, or `None` when
+    /// a target has no retention summary.
+    fn bc_indirect_result_retention(&self, callees: &[String]) -> Option<BTreeSet<usize>> {
+        let mut retained = BTreeSet::new();
+        for callee in callees {
+            retained.extend(self.result_retention.get(callee)?.iter().copied());
+        }
+        Some(retained)
+    }
+
     /// Arguments of `call` in the slots whose exclusive capability the callee
     /// keeps (`param_exclusive_captures`), with `&place!` unwrapped.
     fn bc_capturing_arguments<'e>(&self, call: &'e Expr) -> Vec<&'e Expr> {
-        let Some(callee) = self.bc_resolved_call_name(call) else {
-            return Vec::new();
-        };
-        let Some(captured) = self.param_exclusive_captures.get(callee) else {
-            return Vec::new();
-        };
-        let Some(slots) = self.ownership_call_argument_slots(call, callee) else {
-            return Vec::new();
+        let (captured, slots) = if let Some((callees, slots)) = self.bc_indirect_targets(call) {
+            let captured: BTreeSet<usize> = callees
+                .iter()
+                .filter_map(|callee| self.param_exclusive_captures.get(callee))
+                .flatten()
+                .copied()
+                .collect();
+            (captured, slots)
+        } else {
+            let Some(callee) = self.bc_resolved_call_name(call) else {
+                return Vec::new();
+            };
+            let Some(captured) = self.param_exclusive_captures.get(callee).cloned() else {
+                return Vec::new();
+            };
+            let Some(slots) = self.ownership_call_argument_slots(call, callee) else {
+                return Vec::new();
+            };
+            (captured, slots)
         };
         captured
             .iter()
@@ -4002,6 +4115,28 @@ impl Analyzer {
             })
     }
 
+    /// Whether `object.method()` on a `dyn Trait` takes `self: &Self!`
+    /// (`exclusive`) or `self: &Self`.
+    fn bc_dynamic_receiver_is(&self, object: &Expr, method: &str, exclusive: bool) -> bool {
+        let Some(TypeKind::Dyn { trait_name }) = self
+            .bc_annotated_type(object)
+            .map(|ty| self.resolve_type_aliases(&ty))
+        else {
+            return false;
+        };
+        self.trait_method_signatures
+            .get(&trait_name)
+            .and_then(|methods| methods.get(method))
+            .is_some_and(|signature| {
+                signature.has_explicit_receiver
+                    && signature.params.first().is_some_and(|ty| match self.resolve_type_aliases(ty) {
+                        TypeKind::MutRef { .. } => exclusive,
+                        TypeKind::Ref { .. } => !exclusive,
+                        _ => false,
+                    })
+            })
+    }
+
     fn bc_is_dynamic_receiver(&self, expr: &Expr) -> bool {
         self.bc_annotated_type(expr)
             .as_ref()
@@ -4471,20 +4606,16 @@ fn borrowed(owner: &Owner) str { ret owner.view(); }
     }
 
     #[test]
-    fn pending_storage_regions_do_not_shorten_opaque_reference_loans() {
+    fn closed_function_value_calls_end_their_reference_loans() {
+        // D-037 item 4: a call through a `fn` value whose closed targets
+        // (here only `observe`) retain and store nothing ends its temporary
+        // loan like a direct call; pending storage regions do not extend it.
         for body in [
-            "fn opaque(value:&Owner)i32{ret 0;} fn main()void{var owner=make();var f:fn(&Owner)i32=opaque;f(&owner);owner.free();}",
-            "fn opaque(value:&Owner)i32{ret 0;} fn main()void{var owner=make();var f:fn(&Owner)i32=opaque;var n=1+f(&owner);owner.free();}",
+            "fn observe(value:&Owner)i32{ret 0;} fn main()void{var owner=make();var f:fn(&Owner)i32=observe;f(&owner);owner.free();}",
+            "fn observe(value:&Owner)i32{ret 0;} fn main()void{var owner=make();var f:fn(&Owner)i32=observe;var n=1+f(&owner);owner.free();}",
         ] {
             let report = analyze(body);
-            assert!(
-                report
-                    .errors
-                    .iter()
-                    .any(|error| error.code == "S10" && error.message.contains("shared-borrow")),
-                "{body}: {:?}",
-                report.errors
-            );
+            assert!(report.errors.is_empty(), "{body}: {:?}", report.errors);
         }
     }
 

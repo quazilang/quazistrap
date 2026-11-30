@@ -477,7 +477,11 @@ Evidence: [docs/decisions/whole-program-ownership.md](../decisions/whole-program
   aggregates holding borrows (2026-11-30: `scripts/check_aggregate_transfers.py`,
   74 transfers of 5 holder kinds each rejected when the owner is touched
   and accepted otherwise, plus temporary scrutinee/receiver cases).
-- [ ] Effects and borrows through `dyn`, closures and function values.
+- [x] Effects and borrows through `dyn`, closures and function values
+  (2026-11-30: `bc_indirect_targets` composes closed named targets' borrow
+  summaries; `dyn` receivers are owners/view holders with receiver modes
+  from the trait; closures cannot take or capture borrows, so nothing
+  borrowed crosses them; `scripts/check_indirect_borrows.py`).
 - [ ] QZI certificates covering the four items above, composed transitively.
 - [x] Complete structural destruction including generic/enum/scalar shells
   (2026-11-17: enum payload drop glue, recursive enums and structs through

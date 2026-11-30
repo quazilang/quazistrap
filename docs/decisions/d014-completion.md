@@ -85,7 +85,16 @@ Rules:
   inner scope). Fixes: exclusive capabilities in `if`/`match` arms, in
   temporary scrutinees and in consumed receivers; `if`/`match` may produce
   holders; payload bindings that are only borrows borrow what the
-  scrutinee borrowed. Regressions: `scripts/check_aggregate_transfers.py`. Exclusive capabilities kept by a callee (`self.r` moved
+  scrutinee borrowed. Regressions: `scripts/check_aggregate_transfers.py`.
+- **Item 4 (2026-11-30): indirect calls.** A `fn`-value or `dyn` call with
+  a closed set of named targets applies their result retention, parameter
+  store and exclusive-capture summaries and ends its temporary loans like a
+  direct call. Trait objects are owners and may hold views; `dyn` receiver
+  modes come from the trait's declared `self`. Closures cannot take, capture
+  or return borrows (rejected), and a closure in the target set or a QZI
+  dependency keeps the conservative rules. `is_closed_program` recognizes
+  re-exported prelude names, so programs using std are closed.
+  Regressions: `scripts/check_indirect_borrows.py`. Exclusive capabilities kept by a callee (`self.r` moved
   into a returned or stored holder) are summarized per parameter slot
   (`param_exclusive_captures`) so callers freeze the argument; a call may
   not pass an exclusive reference together with another use of its root.

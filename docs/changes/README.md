@@ -251,3 +251,4 @@ tests or examples establishing behavior.
 - [2026-11-30: references inside other types; nested braces in placeholders](2026-11-30-nested-references-and-placeholders.md)
 - [2026-11-30: field-level loans (D-037 item 2)](2026-11-30-field-loans.md)
 - [2026-11-30: moving and returning values that hold borrows (D-037 item 3)](2026-11-30-aggregate-transfers.md)
+- [2026-11-30: borrows through `fn` values and `dyn` calls (D-037 item 4)](2026-11-30-indirect-borrows.md)

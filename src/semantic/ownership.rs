@@ -388,10 +388,21 @@ impl Analyzer {
                 })
             })
         };
+        // A re-exported name (`format`, `prelude.format` for `fmt.format`) is
+        // indexed without a body of its own; it is closed when it imports a
+        // source function that has one, or a foreign one.
+        let source_alias = |name: &str| {
+            self.resolve_symbol(name).is_some_and(|symbol| {
+                symbol.is_import
+                    && symbol.import_path.as_deref().is_some_and(|target| {
+                        self.source_function_symbols.contains(target) || foreign(target)
+                    })
+            })
+        };
         !self
             .ownership_signature_index
             .iter()
-            .any(|(name, signature)| !signature.has_body && !foreign(name))
+            .any(|(name, signature)| !signature.has_body && !foreign(name) && !source_alias(name))
     }
 
     /// The implementations a `dyn trait_name` call of `method` can reach, when

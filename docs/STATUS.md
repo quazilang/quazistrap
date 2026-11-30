@@ -6,16 +6,16 @@ port reports that used to live there.
 
 ## Plan completion and checkpoint notes
 
-**Plan completion: 99.4%.**
+**Plan completion: 99.5%.**
 
-**Remaining work: 0.6%.**
+**Remaining work: 0.5%.**
 
 Completion of unfinished plan items:
 
 | Plan item | Implemented requirements | Complete | Remaining |
 | --- | --- | --- | --- |
 | Built-in linker | 8/9 | 88.9% | 11.1% |
-| Ownership / RAII bytecode | 19/21 | 90.5% | 9.5% |
+| Ownership / RAII bytecode | 20/21 | 95.2% | 4.8% |
 
 Revalidated on 2026-10-25 for the
 [declaration-type context prerequisite](changes/2026-10-24-declaration-type-context.md) and
@@ -76,6 +76,11 @@ D-037 item 3 (aggregates holding borrows moved, assigned, stored and
 returned) is credited after a 74-transfer audit matrix and review fixes
 (`if`/`match` arms, temporary scrutinees and consumed receivers carry
 exclusive capabilities): Ownership 19/21, plan 99.4% (remaining 0.6%).
+D-037 item 4 (borrows through `dyn`, closures and `fn` values) is credited:
+closed `fn`-value and `dyn` calls compose their targets' retention, store
+and exclusive-capture summaries; trait objects are owners and view holders;
+closures cannot carry borrows (rejected). Programs using std are now
+recognized as closed. Ownership 20/21, plan 99.5% (remaining 0.5%).
 The [source ownership graph](internals/source-control-flow.md) records
 ordinary direct invocation after evaluating arguments in declaration order.
 Propagation can skip later arguments and the invocation.
