@@ -264,3 +264,7 @@ Decided 2026-11-30: [transferability is inferred structurally and transitively; 
 
 Decided 2026-11-30: [borrowed values in structs and enums, field-level provenance, aggregate moves/returns, indirect calls and QZI certificates must be done before self-hosting](d014-completion.md).
 
+
+## D-038: no known borrow-checker limitations before self-hosting
+
+Decided 2026-12-01: [closures with borrows, nested references, slices and arrays of references, `fn` types with borrows, disjoint fields, holder field overwrite, returning field references, full tracking and QZI certificates for all, plus a full audit](borrow-checker-completion.md).
