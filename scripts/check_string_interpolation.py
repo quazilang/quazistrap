@@ -22,6 +22,8 @@ fn main() i32 {
     io.println(raw);
     io.println("template {} and {x} and {{lit}}", x + 1);
     io.println("len {}", braces.len());
+    io.println("nested {if x > 3 { 1 } else { 2 }} {match x { 5 => 50, _ => 0 }}");
+    io.println("alt {x:#x} {x:#b} {:#o}", x + 3);
     0
 }
 """
@@ -31,6 +33,8 @@ json {"a": 1}
 raw {x} {{y}}
 template 6 and 5 and {lit}
 len 13
+nested 1 50
+alt 0x5 0b101 0o10
 """
 
 INVALID = r"""fn main() i32 {

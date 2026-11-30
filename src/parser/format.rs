@@ -4,6 +4,53 @@
 
 use crate::parser::ast::*;
 
+/// Index of the `}` closing the placeholder opened by the `{` at `open`.
+/// Braces inside the placeholder nest (`{match o { Some(v) => v, None => 0 }}`,
+/// `{if c { 1 } else { 2 }}`), so only the brace that returns to depth zero
+/// closes it.
+pub fn placeholder_close<T: Copy + PartialEq>(text: &[T], open: usize, left: T, right: T) -> Option<usize> {
+    let mut depth = 0usize;
+    for (index, item) in text.iter().enumerate().skip(open) {
+        if *item == left {
+            depth += 1;
+        } else if *item == right {
+            depth -= 1;
+            if depth == 0 {
+                return Some(index);
+            }
+        }
+    }
+    None
+}
+
+/// The literal prefix an alternate-form integer spec prints, and the spec
+/// without its `#`: `#x`/`#X` -> `0x`, `#o` -> `0o`, `#b` -> `0b`. Other
+/// specs are unchanged (the type checker validates them).
+pub fn alternate_radix_prefix(spec: &str) -> (&'static str, &str) {
+    match spec {
+        "#x" | "#X" => ("0x", &spec[1..]),
+        "#o" => ("0o", &spec[1..]),
+        "#b" => ("0b", &spec[1..]),
+        _ => ("", spec),
+    }
+}
+
+/// Split a placeholder body into its expression and format spec at the first
+/// `:` outside nested braces, brackets and parentheses (`{x:>8}`,
+/// `{S { a: 1 }.a}`).
+pub fn split_placeholder_spec(field: &str) -> (&str, Option<&str>) {
+    let mut depth = 0i32;
+    for (index, ch) in field.char_indices() {
+        match ch {
+            '{' | '(' | '[' => depth += 1,
+            '}' | ')' | ']' => depth -= 1,
+            ':' if depth == 0 => return (&field[..index], Some(&field[index + 1..])),
+            _ => {}
+        }
+    }
+    (field, None)
+}
+
 #[derive(Debug, Clone)]
 pub struct ExpandedFormatArgs {
     pub clean_template: String,
@@ -86,18 +133,16 @@ pub fn expand_format_call_args(args: &[Expr]) -> Option<ExpandedFormatArgs> {
         }
         // Placeholder `{...}`
         if bytes[i] == b'{' {
-            let mut end = i + 1;
-            while end < bytes.len() && bytes[end] != b'}' {
-                end += 1;
-            }
+            let end = placeholder_close(bytes, i, b'{', b'}').unwrap_or(bytes.len());
             if end < bytes.len() {
                 let field = &s[i + 1..end];
-                let (name_part, spec_part) = if let Some((n, sp)) = field.split_once(':') {
-                    (n.trim(), sp.trim())
-                } else {
-                    (field.trim(), "")
-                };
+                let (name_raw, spec_raw) = split_placeholder_spec(field);
+                let (name_part, spec_part) = (name_raw.trim(), spec_raw.unwrap_or("").trim());
 
+                // `#` asks for the radix prefix (`{x:#x}` -> `0xff`, as in
+                // Rust): it is literal text before the placeholder.
+                let (prefix, spec_part) = alternate_radix_prefix(spec_part);
+                clean_template_bytes.extend_from_slice(prefix.as_bytes());
                 if name_part.is_empty() {
                     // Positional placeholder `{}` or `{:spec}` — consume next explicit arg.
                     if pos_arg_idx < explicit_args.len() {
@@ -112,14 +157,7 @@ pub fn expand_format_call_args(args: &[Expr]) -> Option<ExpandedFormatArgs> {
                     // lookups from semantic analysis use the same key. Spans
                     // count Unicode scalar values, not bytes.
                     let name_start_in_s = s[..i + 1].chars().count();
-                    let leading_spaces =
-                        field.split_once(':').map(|(n, _)| n).unwrap_or(field).len()
-                            - field
-                                .split_once(':')
-                                .map(|(n, _)| n)
-                                .unwrap_or(field)
-                                .trim_start()
-                                .len();
+                    let leading_spaces = name_raw.len() - name_raw.trim_start().len();
                     let real_start = file_base + name_start_in_s + leading_spaces;
                     let real_end = real_start + name_part.chars().count();
                     // Lines and columns follow literal line breaks. With
@@ -235,6 +273,13 @@ mod tests {
         assert_eq!(classify_string_literal("a {{b}} c"), StringLiteralForm::Plain("a {b} c".into()));
         assert_eq!(classify_string_literal("v = {x}"), StringLiteralForm::Interpolated);
         assert_eq!(classify_string_literal("{x:X} {{"), StringLiteralForm::Interpolated);
+        // Braces nest inside a placeholder; the spec colon is the top-level one.
+        assert_eq!(classify_string_literal("{if c { 1 } else { 2 }}"), StringLiteralForm::Interpolated);
+        assert_eq!(placeholder_close(b"{match o { A => 1 }}x", 0, b'{', b'}'), Some(19));
+        assert_eq!(split_placeholder_spec("S { a: 1 }.a:x"), ("S { a: 1 }.a", Some("x")));
+        assert_eq!(split_placeholder_spec("n"), ("n", None));
+        assert_eq!(alternate_radix_prefix("#X"), ("0x", "X"));
+        assert_eq!(alternate_radix_prefix(".2"), ("", ".2"));
         for invalid in ["{", "}", "a {} b", "{:X}", "x}"] {
             assert!(
                 matches!(classify_string_literal(invalid), StringLiteralForm::Invalid(_)),
@@ -357,13 +402,14 @@ pub fn classify_string_literal(text: &str) -> StringLiteralForm {
                 index += 2;
             }
             b'{' => {
-                let Some(length) = bytes[index + 1..].iter().position(|byte| *byte == b'}') else {
+                let Some(close) = placeholder_close(bytes, index, b'{', b'}') else {
                     return StringLiteralForm::Invalid(
                         "unmatched `{` in string literal; write `{{` for a literal brace".into(),
                     );
                 };
+                let length = close - index - 1;
                 let field = &text[index + 1..index + 1 + length];
-                let name = field.split_once(':').map_or(field, |(name, _)| name).trim();
+                let name = split_placeholder_spec(field).0.trim();
                 if name.is_empty() {
                     return StringLiteralForm::Invalid(format!(
                         "`{{{field}}}` has no argument outside a format call; name a value (`{{x}}`) or write `{{{{` and `}}}}` for literal braces"

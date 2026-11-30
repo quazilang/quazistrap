@@ -110,11 +110,11 @@ fn string_pieces(
             '\\' => index += 2,
             '{' | '}' if chars.get(index + 1) == Some(&chars[index]) => index += 2,
             '{' => {
-                let Some(close) = (index + 1..stop).find(|position| chars[*position] == '}') else {
+                let Some(close) = crate::parser::format::placeholder_close(&chars[..stop], index, '{', '}') else {
                     break;
                 };
                 let inner: String = chars[index + 1..close].iter().collect();
-                let expression = inner.split(':').next().unwrap_or_default();
+                let expression = crate::parser::format::split_placeholder_spec(&inner).0;
                 if expression.trim().is_empty() {
                     index = close + 1;
                     continue;

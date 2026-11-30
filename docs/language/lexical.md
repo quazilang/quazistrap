@@ -90,8 +90,12 @@ const path: str = "C:\\data\\file.txt";
 Every quoted string is a format string ([D-020](../decisions/string-interpolation.md)):
 `{expr}` interpolates a value (with an optional `:spec` such as `{x:X}`) and
 the literal becomes an owned `String`; `{{` and `}}` write single braces. A
-literal without placeholders stays a `str`. An unmatched brace, or an empty
-`{}` outside a format call's template, is an error.
+literal without placeholders stays a `str`. Braces inside a placeholder nest,
+so a placeholder may hold any expression (`"{if ok { 1 } else { 2 }}"`,
+`"{match o { Some(v) => v, None => 0 }}"`); its `:spec` is the first `:`
+outside nested brackets. An unmatched brace, or an empty `{}` outside a
+format call's template, is an error. Integer specs are `x`, `X`, `o` and `b`; with
+`#` they print the radix prefix (`{n:#x}` is `0xff`). Float specs are `.N`.
 
 ```quazi
 const name: str = "quazi";
