@@ -224,8 +224,9 @@ or the root makes its other non-scalar locals holders too), so
 `const r = &p.y; use(r); p.y = 2;` is accepted. Loans are per field of a
 local (D-037 item 2): while `const r = &p.a` is live, `p.b = 5` is accepted
 and `p.a = 5` or `p = ...` is not; `&p.a!` still allows reading and
-borrowing `p.b`. Two loans of different fields of one local, or a view of a
-field stored in an aggregate, cover the whole local. A loan created next to a
+borrowing `p.b`. A reference to a field stored in an aggregate
+(`H { r: &p.a }`, `items.push(&p.a)`) also borrows only that field. Two
+loans of different fields of one local cover the whole local. A loan created next to a
 call through a function value stays until the end of its scope, and a loan
 that a loop body leaves to an outer `str` variable is checked against the next
 iteration as well. Reborrowing and the remaining cross-call effects

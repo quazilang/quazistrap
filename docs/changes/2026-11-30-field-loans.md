@@ -16,7 +16,8 @@ p.a = 5;          // S10 while `r` is used
 The same holds for exclusive references (`&p.a!` allows reading `p.b`) and
 for two exclusive references to different fields. Writing or moving the
 whole value, calling a method on it, or borrowing it whole still conflicts.
-Two loans of different fields of one local, or a view of a field stored in
-an aggregate, still cover the whole local.
+A reference to a field kept in an aggregate (`H { r: &p.a }`) also borrows
+only that field. Two loans of different fields of one local still cover the
+whole local.
 
 Regressions: `scripts/check_aggregate_views.py` (`*_field_*` programs).

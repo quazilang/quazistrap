@@ -71,9 +71,11 @@ Rules:
   with reference fields (b3a7f1e).
 - **Item 2, part 2 (2026-11-30): field-level loans.** `&p.a` and `&p.a!`
   borrow only the first field below the root; writes, reads and further
-  borrows of other fields do not conflict. Loans of different fields of one
-  root join to a whole-root loan, and views stored in aggregates still
-  borrow the whole root (their origins are per root). Exclusive capabilities kept by a callee (`self.r` moved
+  borrows of other fields do not conflict, also when the reference is kept
+  in an aggregate (origins carry the field, `OwnerRoot::field`). Loans of
+  different fields of one root join to a whole-root loan; loop back edges
+  recheck widened loans. Open: overwriting a holder field does not release
+  its old loan; `str` views of a field (`p.name.as_str()`) borrow the root. Exclusive capabilities kept by a callee (`self.r` moved
   into a returned or stored holder) are summarized per parameter slot
   (`param_exclusive_captures`) so callers freeze the argument; a call may
   not pass an exclusive reference together with another use of its root.

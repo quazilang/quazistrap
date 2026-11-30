@@ -58,6 +58,9 @@ struct OwnerRoot {
     binding: BindingId,
     name: String,
     scope_depth: usize,
+    /// The first field of the root a view or reference reaches (`&p.a`),
+    /// as in `Loan::field`; `None` is the whole root.
+    field: Option<u64>,
 }
 
 impl ViewOrigin {
@@ -250,15 +253,17 @@ impl MoveEnv {
     }
 
     /// Every live shared/exclusive loan: (root, exclusive) → (name, start).
-    fn loan_snapshot(&self) -> BTreeMap<(BindingId, bool), (String, Span)> {
+    /// Every live loan, including the field it covers: widening a field loan
+    /// to the whole root is a change (loop back edges recheck on it).
+    fn loan_snapshot(&self) -> BTreeMap<(BindingId, bool), (String, Span, Option<u64>)> {
         let mut loans = BTreeMap::new();
         for scope in &self.scopes {
             for (name, var) in scope {
                 if let Some(loan) = var.shared_borrow {
-                    loans.insert((var.binding, false), (name.clone(), loan.at));
+                    loans.insert((var.binding, false), (name.clone(), loan.at, loan.field));
                 }
                 if let Some(loan) = var.exclusive_borrow {
-                    loans.insert((var.binding, true), (name.clone(), loan.at));
+                    loans.insert((var.binding, true), (name.clone(), loan.at, loan.field));
                 }
             }
         }
@@ -274,7 +279,7 @@ impl MoveEnv {
         &mut self,
         stmt: &Stmt,
         rest: &[Stmt],
-        before: &BTreeMap<(BindingId, bool), (String, Span)>,
+        before: &BTreeMap<(BindingId, bool), (String, Span, Option<u64>)>,
         depth: usize,
         receiver_may_store: &dyn Fn(&Expr) -> bool,
     ) {
@@ -328,7 +333,7 @@ impl MoveEnv {
         // too, until no new root appears.
         loop {
             let mut added = false;
-            for (key, (root, _)) in &now {
+            for (key, (root, _, _)) in &now {
                 let reached = self.loan_holders.get(key).is_some_and(|holders| {
                     holders.iter().any(|(holder, _)| reference_sinks.contains(holder))
                 });
@@ -340,8 +345,12 @@ impl MoveEnv {
                 break;
             }
         }
-        for (key, (_, at)) in &now {
-            let fresh = before.get(key).is_none_or(|(_, previous)| previous != at);
+        for (key, (_, at, field)) in &now {
+            // A loan widened to more fields is fresh too: this statement's
+            // locals now hold part of it.
+            let fresh = before
+                .get(key)
+                .is_none_or(|(_, previous, previous_field)| previous != at || previous_field != field);
             // A call through a function value is an opaque boundary (D-014):
             // its new loans stay lexical.
             if fresh && opaque {
@@ -473,6 +482,7 @@ impl MoveEnv {
             binding: self.scopes[scope_depth].get(name)?.binding,
             name: name.to_string(),
             scope_depth,
+            field: None,
         })
     }
 
@@ -524,9 +534,9 @@ impl MoveEnv {
             match loan {
                 Some(loan) => {
                     loan.scope_depth = loan.scope_depth.min(depth);
-                    loan.join_field(None);
+                    loan.join_field(root.field);
                 }
-                None => *loan = Some(Loan::whole(at, depth)),
+                None => *loan = Some(Loan { field: root.field, ..Loan::whole(at, depth) }),
             }
         }
     }
@@ -579,6 +589,7 @@ impl MoveEnv {
                     binding: var.binding,
                     name: name.clone(),
                     scope_depth: depth,
+                    field: None,
                 };
                 let Some(current) = self.root_mut(&root) else {
                     continue;
@@ -1484,7 +1495,7 @@ impl Analyzer {
                         ),
                     );
                 }
-                env.extend_holder_loan(root, exclusive.contains(root), value.span, binding_depth);
+                env.extend_holder_loan(root, exclusive.iter().any(|candidate| candidate.binding == root.binding), value.span, binding_depth);
             }
         }
         // An exclusive parameter capability moves to the new binding. Its
@@ -3290,7 +3301,7 @@ impl Analyzer {
                     if let ExprKind::Ident(name) = &projection_base(place).node
                         && let Some(owner) = env.owner_root(name)
                     {
-                        roots.insert(owner);
+                        roots.insert(OwnerRoot { field: root_field(place), ..owner });
                     }
                 }
                 ExprKind::Ident(_) | ExprKind::Field { .. } | ExprKind::Index { .. }
@@ -3412,7 +3423,8 @@ impl Analyzer {
                 if through_reference && !referent.is_empty() {
                     origins.extend(referent);
                 } else if let Some(owner) = env.owner_root(name) {
-                    origins.insert(ViewOrigin::Owner(owner));
+                    // `&p.a` reaches only `p.a` (field-level origins).
+                    origins.insert(ViewOrigin::Owner(OwnerRoot { field: root_field(place), ..owner }));
                 }
             }
         }
@@ -3621,7 +3633,7 @@ impl Analyzer {
         let depth = env.binding_depth(name).unwrap_or(0);
         for origin in &origins {
             if let Some(root) = origin.storage_root() {
-                env.extend_holder_loan(root, exclusive.contains(root), target.span, depth);
+                env.extend_holder_loan(root, exclusive.iter().any(|candidate| candidate.binding == root.binding), target.span, depth);
             }
         }
         // A capability moved in from another holder (`v.r = w.r`) freezes it.
