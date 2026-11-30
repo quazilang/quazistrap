@@ -36,3 +36,4 @@ are treated as stable.
 - [QZI v8](qzi-v8.md)
 - [QZI v10 ownership-artifact envelope](qzi-v10.md)
 - [Owned text concatenation (D-035)](text-concatenation.md)
+- [Zero-copy slices (D-034)](zero-copy-slices.md)

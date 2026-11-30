@@ -250,7 +250,7 @@ Implemented 2026-11-30: [`[T; N]` accepts any constant expression, including con
 
 ## D-034: zero-copy `str` slices
 
-Decided 2026-11-30: [`text[a:b]` returns a `str` view without copying (В40А)](zero-copy-slices.md).
+Decided and implemented 2026-11-30: [`text[a:b]` returns a `str` view without copying (В40А)](zero-copy-slices.md).
 
 ## D-035: text concatenation and operator traits
 

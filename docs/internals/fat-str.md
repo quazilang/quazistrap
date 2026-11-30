@@ -143,3 +143,16 @@ terminator:
 
 What remains for stage 7 is the slicing surface itself (asks В40) and the
 ownership of `str + str` results (asks В41).
+
+## Stage 7 (2026-11-30, D-034)
+
+`text[a:b]` lowers to `str.__view` / `String.__view`, which return
+`{ptr + from, to - from}` built by the `quazi.str.from_parts` intrinsic: the
+first view that does not end with a NUL. The transitional "every `str` the
+implementation creates is NUL-terminated" invariant is therefore gone;
+consumers already use lengths, and C/OS boundaries copy unterminated views
+(stage 7 preparation above). `String.from_raw` also builds its view with
+`from_parts` instead of measuring to a NUL. Regression:
+`scripts/check_str_views.py` (pointer identity of a slice, a slice passed to
+`getenv`).
+

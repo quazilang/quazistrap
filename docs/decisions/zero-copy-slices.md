@@ -19,3 +19,5 @@ obvious syntax as the slow path.
 
 With D-034 the transitional "every str ends with NUL" invariant ends: C and OS
 boundaries already copy unterminated views (D-030 stage 7 preparation).
+
+Implemented 2026-11-30 (`str.__view`, `quazi.str.from_parts`; std and examples migrated).

@@ -192,6 +192,33 @@ impl str {
     }
 
     // Compiler target for Python-style `text[start:end:step]` syntax.
+    // D-034: `text[a:b]` (rune indices, negative from the end, clamped) as a
+    // view of the same bytes: no allocation, no copy.
+    pub fn __view(self: str, start_value: isize, end_value: isize,
+        start_omitted: bool, end_omitted: bool) str {
+        const rune_count: isize = self.rune_len() as isize;
+        var start: isize = start_value;
+        var end: isize = end_value;
+        if (start_omitted) { start = 0; }
+        else {
+            if (start < 0) { start = start + rune_count; }
+            if (start < 0) { start = 0; }
+            if (start > rune_count) { start = rune_count; }
+        }
+        if (end_omitted) { end = rune_count; }
+        else {
+            if (end < 0) { end = end + rune_count; }
+            if (end < 0) { end = 0; }
+            if (end > rune_count) { end = rune_count; }
+        }
+        if (start >= end) { end = start; }
+        const from: usize = __rune_byte_offset(self, start as usize);
+        const to: usize = __rune_byte_offset(self, end as usize);
+        var view: str = "";
+        unsafe { view = __string_from_parts(__string_as_ptr(self) + from, to - from); }
+        ret view;
+    }
+
     pub fn __slice(self: str, start_value: isize, end_value: isize, step: isize,
         start_omitted: bool, end_omitted: bool) String {
         if (step == 0) { panic("string slice step cannot be zero"); }
@@ -776,6 +803,11 @@ impl String {
     // The rune at `index` (negative counts from the end), or `None` when out
     // of range.
     pub fn get(self: &String, index: isize) Option[Rune] { ret self.data.get(index); }
+    // D-034: a view into the String's bytes; it borrows the String.
+    pub fn __view(self: &String, start: isize, end: isize,
+        start_omitted: bool, end_omitted: bool) str {
+        ret self.data.__view(start, end, start_omitted, end_omitted);
+    }
     pub fn __slice(self: &String, start: isize, end: isize, step: isize,
         start_omitted: bool, end_omitted: bool) String {
         ret self.data.__slice(start, end, step, start_omitted, end_omitted);

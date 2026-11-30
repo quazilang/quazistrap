@@ -175,7 +175,7 @@ io.println("Bytes: {}", text.bytes_len());
 const first = text[0]; // 'H'
 
 // Slicing
-const hello: String = text[0:5]; // "Hello"
+const hello: str = text[0:5];    // "Hello", no copy
 
 // Search
 if (text.contains("Quazi")) {

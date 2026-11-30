@@ -129,7 +129,7 @@ Python-style slicing:
 
 ```quazi
 // tutorial: fragment — requires the surrounding chapter context.
-const slice: String = text[1:];    // "λ🙂"
+const slice: str = text[1:];       // "λ🙂", a view of `text`
 const rev: String = text[::-1];    // "🙂λA"
 ```
 

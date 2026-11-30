@@ -48,10 +48,17 @@ fn main() i32 {
     const s2 = String.from("a\\0c");
     const v1 = s1.as_str();
     io.println("{s1.len()} {v1.bytes_len()} {s1 == s2} {v1 == s2.as_str()}");
+    // D-034: `[a:b]` is a view of the same bytes (no copy, no NUL after it).
+    const outer: str = "xHOMEx";
+    const inner = outer[1:5];
+    var shared = false;
+    unsafe { shared = core.str_as_ptr(inner) == core.str_as_ptr(outer) + 1; }
+    const inner_len = inner.bytes_len();
+    io.println("{os.env_present(inner)} {shared} {inner_len} {inner}");
     ret 0;
 }
 """
-EXPECTED = "12 5 false true true\ntrue true 3 true abc!\n3 3 false false\n"
+EXPECTED = "12 5 false true true\ntrue true 3 true abc!\n3 3 false false\ntrue true 4 HOME\n"
 
 # `str + str` results are unowned today (asks В41), so the leak check runs on
 # the views without concatenation; memory errors are checked on PROGRAM too.

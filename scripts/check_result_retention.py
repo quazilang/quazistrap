@@ -214,7 +214,7 @@ fn main() i32 {
 }
 
 POSITIVE_CASES = {
-    "owned_range_copy": """fn copy(value: str) String { ret value[1:4]; }
+    "owned_range_copy": """fn copy(value: str) String { ret value[1:4:1]; }
 fn main() i32 {
     var owner = "abcdef".to_string();
     const copied = copy(owner.as_str());

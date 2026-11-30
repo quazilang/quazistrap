@@ -1591,6 +1591,26 @@ impl Parser {
                     let end = end.map(as_isize);
                     let step = step.map(as_isize);
                     let span = Span::merge(expr.span, to_ast_span(rbracket));
+                    // D-034: without a step the slice is a zero-copy `str`
+                    // view of the same bytes; with one it builds a `String`.
+                    if step.is_none() {
+                        expr = Spanned::new(
+                            ExprKind::MethodCall {
+                                object: Box::new(expr),
+                                method: "__view".to_string(),
+                                type_args: Vec::new(),
+                                args: vec![
+                                    first.unwrap_or_else(default_bound),
+                                    end.unwrap_or_else(default_bound),
+                                    Spanned::new(ExprKind::Literal(Literal::Bool(start_omitted)), arg_span),
+                                    Spanned::new(ExprKind::Literal(Literal::Bool(end_omitted)), arg_span),
+                                ],
+                                named_args: Vec::new(),
+                            },
+                            span,
+                        );
+                        continue;
+                    }
                     expr = Spanned::new(
                         ExprKind::MethodCall {
                             object: Box::new(expr),

@@ -577,10 +577,17 @@ String expressions support content comparison, slicing, and search:
 
 ```quazi
 const equal: bool = name == "Quazi";
-const slice: String = text[1:5];
-const reversed: String = text[::-1];
+const slice: str = text[1:5];          // a view of the same bytes, no copy
+const reversed: String = text[::-1];   // a step builds a new String
 const found: bool = text.contains("hello");
 ```
+
+`text[a:b]` (rune indices, either bound may be omitted, negative indices
+count from the end, out-of-range bounds are clamped) returns a `str` view
+into `text` without copying ([D-034](../decisions/zero-copy-slices.md)). A
+view taken from a `String` borrows it: the `String` cannot change or be
+dropped while the view is used. With a step, `text[a:b:step]`, the result is
+a new owned `String`; call `.to_string()` on a view to get one as well.
 
 See [primitive APIs](../PRIMITIVE_APIS.md) for the complete string method
 reference.

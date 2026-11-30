@@ -9,7 +9,7 @@ pub enum IniError { EmptySection(usize), InvalidSection(usize), MissingSeparator
 fn section_name(line: str) String {
     const text = line.trim();
     if text.len() < 2 || !text.starts_with("[") || !text.ends_with("]") { ret String.new(); }
-    const middle: String = text[1:-1];
+    const middle: String = text[1:-1].to_string();
     const normalized: String = middle.trim();
     ret String.from(normalized.as_str());
 }
@@ -38,7 +38,7 @@ fn validate(content: str) Result[bool, IniError] {
                     if text.len() == 2 {
                         ret Err(IniError.EmptySection(line_number));
                     }
-                    const middle: String = text.as_str()[1:-1];
+                    const middle: String = text.as_str()[1:-1].to_string();
                     const name: String = middle.trim();
                     if name.is_empty() { ret Err(IniError.EmptySection(line_number)); }
                 } else {
