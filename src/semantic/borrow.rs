@@ -1358,6 +1358,10 @@ impl Analyzer {
             .is_some_and(|ty| self.bc_is_view_value(ty))
             || (!roots.is_empty() && !is_reference);
         let binding_depth = env.binding_depth(name).expect("view binding declared");
+        if is_view {
+            let binding_ty = env.lookup(name).and_then(|variable| variable.ty.clone());
+            self.bc_reject_views_in_drop_hook_value(binding_ty.as_ref(), &roots, value.span);
+        }
         for origin in roots.iter().filter(|_| is_view) {
             if matches!(origin, ViewOrigin::UnverifiedCall) {
                 self.push_error(value.span, "S10", "cannot store an aggregate containing string views without source result-retention facts; rebuild the dependency from source before using this result".to_string());
@@ -2155,6 +2159,30 @@ impl Analyzer {
                     } else {
                         self.bc_reject_view_escape(value, env, "store");
                     }
+                } else if let Some(root) = self.bc_local_container_root(target, env) {
+                    // D-037: a view stored in a field or element of a local
+                    // aggregate keeps its owner borrowed while the aggregate
+                    // lives; an owner in a deeper scope would not outlive it.
+                    let origins = self.bc_view_origins(value, env);
+                    let depth = env.binding_depth(&root).unwrap_or(0);
+                    for origin in &origins {
+                        match origin {
+                            ViewOrigin::Temporary | ViewOrigin::UnverifiedCall => {
+                                self.bc_reject_view_escape(value, env, "store");
+                                break;
+                            }
+                            ViewOrigin::Owner(owner) if owner.scope_depth > depth => self.push_error(
+                                value.span,
+                                "S10",
+                                format!("`{root}` would outlive `{}`, whose view is stored in it", owner.name),
+                            ),
+                            _ => {}
+                        }
+                    }
+                    self.bc_record_stored_views(target, origins, env);
+                    if consumed && self.bc_receiver_is_move_type(target) {
+                        self.bc_reject_partial_move(target);
+                    }
                 } else {
                     self.bc_reject_view_escape(value, env, "store");
                     // A parameter's view stored through a place (`h.v = o.as_str()`,
@@ -2204,13 +2232,6 @@ impl Analyzer {
                 ..
             } => {
                 self.bc_expr(callee, env, false);
-                if let ExprKind::Ident(variant) = &callee.node
-                    && self.bc_is_enum_constructor(expr, variant)
-                {
-                    for argument in args.iter().chain(named_args.iter().map(|(_, arg)| arg)) {
-                        self.bc_reject_view_escape(argument, env, "store in an enum");
-                    }
-                }
                 // A resolved safe source function cannot currently return,
                 // store, or capture a non-string reference. Give its
                 // direct-call arguments a synthetic lexical scope so an
@@ -2282,11 +2303,6 @@ impl Analyzer {
                 named_args,
                 ..
             } => {
-                if self.bc_is_enum_constructor(expr, method) {
-                    for argument in args.iter().chain(named_args.iter().map(|(_, arg)| arg)) {
-                        self.bc_reject_view_escape(argument, env, "store in an enum");
-                    }
-                }
                 self.bc_check_contiguous_element_value_read(expr, object);
                 let shared_receiver = self.bc_has_explicit_shared_receiver(expr);
                 let exclusive_receiver = self.bc_has_explicit_exclusive_receiver(expr);
@@ -2700,8 +2716,10 @@ impl Analyzer {
                             .unwrap_or(usize::MAX)
                     });
                 }
+                // D-037: a view in a field makes the aggregate a view value
+                // (`bc_view_origins` unions the fields); where it is bound,
+                // returned or stored decides, like for a `str`.
                 for (_, fval) in schedule {
-                    self.bc_reject_view_escape(fval, env, "store in an aggregate");
                     self.bc_expr(fval, env, true);
                 }
             }
@@ -2995,6 +3013,99 @@ impl Analyzer {
         origins
     }
 
+    /// Whether destroying a `ty` value runs a user `free` hook (on the value,
+    /// a field, a payload or an element). Such a hook can read views the value
+    /// holds after their owner changed, so it cannot hold a local's view
+    /// (D-037). Library hooks (`String`, `Array`, ...) only release storage.
+    fn bc_has_user_drop_hook(&self, ty: &TypeKind, visiting: &mut HashSet<String>) -> bool {
+        let TypeKind::Named { name, type_args } = self.resolve_type_aliases(ty) else {
+            return match self.resolve_type_aliases(ty) {
+                TypeKind::Array { elem_ty, .. } | TypeKind::Slice { elem_ty } => {
+                    self.bc_has_user_drop_hook(&elem_ty.node, visiting)
+                }
+                _ => false,
+            };
+        };
+        if !visiting.insert(name.clone()) {
+            return false;
+        }
+        let release = format!("{name}.free");
+        if self.consuming_receiver_methods.contains(&release)
+            && self
+                .resolve_symbol(&release)
+                .is_some_and(|symbol| !self.is_library_span(symbol.span))
+        {
+            return true;
+        }
+        let fields: Vec<TypeKind> = self
+            .struct_defs
+            .get(&name)
+            .map(|fields| fields.iter().map(|(_, ty)| ty.clone()).collect())
+            .or_else(|| {
+                self.enums
+                    .get(&name)
+                    .map(|info| info.variant_fields.values().flatten().cloned().collect())
+            })
+            .unwrap_or_default();
+        fields
+            .iter()
+            .chain(type_args.iter().map(|argument| &argument.node))
+            .any(|field| self.bc_has_user_drop_hook(field, visiting))
+    }
+
+    /// Reject a local owner's view held by a value with a user drop hook.
+    fn bc_reject_views_in_drop_hook_value(
+        &mut self,
+        ty: Option<&TypeKind>,
+        origins: &BTreeSet<ViewOrigin>,
+        span: Span,
+    ) {
+        let Some(ty) = ty else { return };
+        if !self.bc_has_user_drop_hook(ty, &mut HashSet::new()) {
+            return;
+        }
+        if let Some(owner) = origins.iter().find_map(|origin| match origin {
+            ViewOrigin::Owner(root) => Some(root.name.clone()),
+            ViewOrigin::Temporary => Some("a temporary".to_string()),
+            _ => None,
+        }) {
+            self.push_error(
+                span,
+                "S10",
+                format!(
+                    "a value of `{ty}` runs a `free` hook when destroyed, so it cannot hold a view of `{owner}`; store an owned copy (`.to_string()`)"
+                ),
+            );
+        }
+    }
+
+    /// The local variable owning the place `target` (`n.first`, `items[0]`),
+    /// when it is an aggregate value rather than a reference or parameter.
+    fn bc_local_container_root(&self, target: &Expr, env: &MoveEnv) -> Option<String> {
+        let mut root = target;
+        loop {
+            match &root.node {
+                ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => root = object,
+                ExprKind::Group(inner) => root = inner,
+                _ => break,
+            }
+        }
+        let ExprKind::Ident(name) = &root.node else {
+            return None;
+        };
+        if std::ptr::eq(root, target) {
+            return None;
+        }
+        let variable = env.lookup(name)?;
+        let ty = variable.ty.as_ref()?;
+        let local = !matches!(self.resolve_type_aliases(ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+            && !variable
+                .view_origins
+                .iter()
+                .any(|origin| matches!(origin, ViewOrigin::Parameter { .. }));
+        local.then(|| name.clone())
+    }
+
     /// The place a call can store views through: `&place!`, or an existing
     /// exclusive reference (`h` of type `&Array[str]!`).
     fn bc_exclusive_address_argument<'a>(&self, argument: &'a Expr) -> Option<&'a Expr> {
@@ -3087,6 +3198,8 @@ impl Analyzer {
             );
             return;
         }
+        let container_ty = env.lookup(name).and_then(|variable| variable.ty.clone());
+        self.bc_reject_views_in_drop_hook_value(container_ty.as_ref(), &origins, target.span);
         // The owners stay borrowed as long as the container is in scope, like
         // a `const view = owner.as_str()` binding.
         let depth = env.binding_depth(name).unwrap_or(0);
@@ -4066,10 +4179,18 @@ fn borrowed(owner: &Owner) str { ret owner.view(); }
 
     #[test]
     fn owner_rooted_views_cannot_escape_into_aggregates_arrays_or_closures() {
+        // D-037: a local aggregate may hold a local owner's view; the owner
+        // stays borrowed while the aggregate is used.
         for body in [
             "struct Holder { text: str } fn main() void { var owner = make(); var holder = Holder { text: owner.view() }; }",
-            "fn main() void { var owner = make(); var array = [owner.view()]; }",
             "fn main() void { var owner = make(); var value = Some(owner.view()); }",
+        ] {
+            let report = analyze(body);
+            assert!(report.errors.is_empty(), "{body}: {:?}", report.errors);
+        }
+        for body in [
+            "struct Holder { text: str } fn main() void { var owner = make(); var holder = Holder { text: owner.view() }; owner.free(); var t = holder.text; }",
+            "fn main() void { var owner = make(); var array = [owner.view()]; }",
             "fn main() void { var owner = make(); var view = owner.view(); var closure: fn() str = || view; }",
             "fn main() void { var closure: fn() str = || make().view(); }",
             "struct Holder { text: str } fn main() void { var holder = Holder { text: \"\" }; holder.text = make().view(); }",

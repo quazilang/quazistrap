@@ -28,3 +28,18 @@ Rules:
   compile-time error; guarantees are never weakened.
 - Every item gets positive and negative regression tests, and the model and
   its guarantees are documented in `docs/internals/` and `docs/language/`.
+
+## Progress
+
+- **Stage 1 (2026-11-30): `str` views in structs, enums, generic structs and
+  arrays.** An aggregate holding a view is itself a view value whose origins
+  are its fields' origins; binding, moving, returning and storing it are
+  checked like a `str` (owner borrowed while the aggregate is used, no escape
+  past the owner, interprocedural view-store summaries for callees). A view
+  stored into a field or element of a local aggregate borrows its owner for
+  the aggregate's life. A value whose type runs a user `free` hook cannot
+  hold a local's view: the hook runs after the owner may have changed.
+  Regressions: `scripts/check_aggregate_views.py` (28 programs). Granularity
+  is still the whole aggregate (item 2), references (`&T`) in fields are
+  still rejected, and array literals of views are rejected.
+

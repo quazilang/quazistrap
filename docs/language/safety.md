@@ -227,6 +227,13 @@ that a loop body leaves to an outer `str` variable is checked against the next
 iteration as well. Reborrowing and the remaining cross-call effects
 remain D-014 implementation work.
 
+A struct, enum or generic value may hold `str` views
+([D-037](../decisions/d014-completion.md) stage 1): the owners of those views
+stay borrowed while the value is used, and the value cannot be returned or
+stored where it would outlive them. Its regions are inferred; there is no
+lifetime syntax. A type with a user `free` hook cannot hold a local's view,
+and references (`&T`) are not yet allowed in fields.
+
 These restrictions keep references sound while whole-program ownership is
 implemented. See
 [reference migration](../migrations/references.md).
