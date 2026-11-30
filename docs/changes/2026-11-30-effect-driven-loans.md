@@ -28,5 +28,9 @@ A call that receives an exclusive reference (`h: &Array[str]!` passed on as
 views through it. Storing a view of a local through a parameter this way is
 now rejected like `h.push(view)` in place: "cannot store a view of `o`
 through `h`: it would outlive this call". Before, such a call was accepted
-and could leave a dangling view. A view obtained inside the callee from a
-`&String` argument is not yet tracked across the call (open D-014 work).
+and could leave a dangling view. A view the callee derives from another argument
+(`fn keep(h: &Array[str]!, o: &String) { h.push(o.as_str()); }`) is tracked
+too: each function records which parameter's views it stores through which
+other parameter, transitively through calls, and callers apply that to their
+arguments (`keep(h, &o)` is rejected when `o` is a local; with a local
+container, `o` stays borrowed while the container is used).

@@ -573,7 +573,22 @@ fn projection_root_ident(expr: &Expr) -> Option<&str> {
 // ── Borrow-check pass ─────────────────────────────────────────────────────────
 
 impl Analyzer {
+    /// Check every body until the parameter view-store summaries
+    /// (`param_view_stores`) stop changing; only the last round's errors are
+    /// kept. Summaries only grow, so this terminates.
     pub(super) fn run_borrow_check_pass(&mut self, program: &Program) {
+        loop {
+            let before = self.param_view_stores.clone();
+            let errors = self.errors.len();
+            self.run_borrow_check_round(program);
+            if self.param_view_stores == before {
+                break;
+            }
+            self.errors.truncate(errors);
+        }
+    }
+
+    fn run_borrow_check_round(&mut self, program: &Program) {
         for item in &program.items {
             // Skip @cfg-disabled items.
             let attrs = match &item.node {
@@ -2250,6 +2265,7 @@ impl Analyzer {
                         self.bc_record_stored_views(target, others, env);
                     }
                 }
+                self.bc_apply_param_view_stores(expr, env);
             }
 
             ExprKind::MethodCall {
@@ -2370,6 +2386,7 @@ impl Analyzer {
                         self.bc_record_stored_views(target, others, env);
                     }
                 }
+                self.bc_apply_param_view_stores(expr, env);
             }
 
             ExprKind::Binary { left, op, right } => {
@@ -2908,6 +2925,69 @@ impl Analyzer {
     /// Views stored through `target` (a mutated receiver or exclusive address
     /// argument) make its root local depend on their owners: `items`,
     /// `h.items`, `self.items` and `*slot` all store into their root.
+    /// Apply the callee's `param_view_stores` summary: the views reachable
+    /// from a source argument (for `&owner`, the owner itself) are stored
+    /// through the target argument.
+    fn bc_apply_param_view_stores(&mut self, call: &Expr, env: &mut MoveEnv) {
+        let Some(callee) = self.bc_resolved_call_name(call).map(str::to_string) else {
+            return;
+        };
+        let Some(stores) = self.param_view_stores.get(&callee).cloned() else {
+            return;
+        };
+        let Some(slots) = self.ownership_call_argument_slots(call, &callee) else {
+            return;
+        };
+        for (target_slot, source_slot) in stores {
+            let (Some(targets), Some(sources)) = (slots.get(target_slot), slots.get(source_slot)) else {
+                continue;
+            };
+            let origins: BTreeSet<ViewOrigin> = sources
+                .iter()
+                .flat_map(|source| self.bc_referent_view_origins(source, env))
+                .collect();
+            for target in targets {
+                let place = match &target.node {
+                    ExprKind::Unary { op: UnaryOpKind::RefMut | UnaryOpKind::Ref, expr: place } => place,
+                    _ => *target,
+                };
+                self.bc_record_stored_views(place, origins.clone(), env);
+            }
+        }
+    }
+
+    /// Views a callee can derive from an argument: those of the value, and
+    /// for `&place` / `&place!` the owner `place` itself.
+    fn bc_referent_view_origins(&self, argument: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
+        let mut origins = self.bc_view_origins(argument, env);
+        // A reference parameter passed on (`keep(h, o)` with `o: &String`).
+        if let ExprKind::Ident(name) = &argument.node
+            && self.bc_annotated_type(argument).is_some_and(|ty| {
+                matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+            })
+            && let Some(variable) = env.lookup(name)
+        {
+            origins.extend(variable.view_origins.iter().cloned());
+        }
+        if let ExprKind::Unary { op: UnaryOpKind::Ref | UnaryOpKind::RefMut, expr: place } = &argument.node {
+            origins.extend(self.bc_view_origins(place, env));
+            let mut root = place.as_ref();
+            loop {
+                match &root.node {
+                    ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => root = object,
+                    ExprKind::Group(inner) => root = inner,
+                    _ => break,
+                }
+            }
+            if let ExprKind::Ident(name) = &root.node
+                && let Some(owner) = env.owner_root(name)
+            {
+                origins.insert(ViewOrigin::Owner(owner));
+            }
+        }
+        origins
+    }
+
     /// The place a call can store views through: `&place!`, or an existing
     /// exclusive reference (`h` of type `&Array[str]!`).
     fn bc_exclusive_address_argument<'a>(&self, argument: &'a Expr) -> Option<&'a Expr> {
@@ -2966,6 +3046,24 @@ impl Analyzer {
         let parameter_root = current
             .iter()
             .any(|origin| matches!(origin, ViewOrigin::Parameter { .. }));
+        if let Some(callable) = self.current_function.last().cloned() {
+            for target_slot in current.iter().filter_map(|origin| match origin {
+                ViewOrigin::Parameter { slot, .. } => Some(*slot),
+                _ => None,
+            }) {
+                for source_slot in origins.iter().filter_map(|origin| match origin {
+                    ViewOrigin::Parameter { slot, .. } => Some(*slot),
+                    _ => None,
+                }) {
+                    if source_slot != target_slot {
+                        self.param_view_stores
+                            .entry(callable.clone())
+                            .or_default()
+                            .insert((target_slot, source_slot));
+                    }
+                }
+            }
+        }
         if parameter_root
             && let Some(local) = origins.iter().find_map(|origin| match origin {
                 ViewOrigin::Owner(root) => Some(root.name.clone()),

@@ -37,4 +37,9 @@ Rejected alternative (Б): complete the summaries and certificates first.
 
 Tests: `effect_driven_loans_cover_methods`,
 `qzi_certificate_decides_temporary_loans`, `scripts/check_effect_loans.py`.
+- Views stored through arguments: the borrow pass records, per function,
+  `(target, source)` parameter slots whose views the body stores through
+  `target` (`param_view_stores`); call sites apply them to the matching
+  arguments (`bc_apply_param_view_stores`). The pass repeats until the
+  summaries stop growing, keeping only the last round's errors.
 

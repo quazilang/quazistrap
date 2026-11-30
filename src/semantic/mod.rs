@@ -255,6 +255,12 @@ pub struct Analyzer {
     /// has no ownership certificate (D-031): the dependency they name, for a
     /// rebuild hint on borrow errors.
     pub(super) uncertified_loans: HashMap<(usize, usize), String>,
+    /// Per source callable, `(target, source)` parameter slots: the body
+    /// stores a view derived from parameter `source` through parameter
+    /// `target` (`h.push(o.as_str())` with `h: &Array[str]!, o: &String`).
+    /// Callers apply it to their arguments; computed to a fixed point by
+    /// `run_borrow_check_pass`.
+    pub(super) param_view_stores: HashMap<String, BTreeSet<(usize, usize)>>,
     /// Function names that live in library (dependency) files.
     /// Set once from LoadResult; not reset between analyses.
     pub(super) library_fn_names: std::collections::HashSet<String>,
@@ -2776,6 +2782,7 @@ impl Analyzer {
             namespaced_paths: std::collections::HashSet::new(),
             certified_effects: Default::default(),
             uncertified_loans: HashMap::new(),
+            param_view_stores: HashMap::new(),
             library_fn_names: std::collections::HashSet::new(),
             library_symbols: Vec::new(),
             explicitly_imported_fns: std::collections::HashMap::new(),
@@ -3730,6 +3737,7 @@ impl Analyzer {
         self.source_call_effects.clear();
         self.method_call_effects.clear();
         self.uncertified_loans.clear();
+        self.param_view_stores.clear();
         self.ownership_call_sites.clear();
         self.ownership_target_places.clear();
         self.ownership_read_places.clear();

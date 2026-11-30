@@ -214,7 +214,10 @@ call, or a QZI dependency function whose ownership certificate is complete
 and returns none of its arguments. Safe references cannot escape such a
 callee except through its result, which keeps the loan as usual. A QZI
 artifact without a certificate keeps the loan, and the error asks to rebuild
-that dependency.
+that dependency. A view stored by a callee through one of its exclusive
+reference parameters keeps the corresponding argument's owner borrowed
+while the target lives; storing a view of a local through a parameter this
+way is rejected, as is doing it in place.
 A loan ends after the last statement of its block that mentions a binding
 holding a reference or view derived from it (a statement mentioning a holder
 or the root makes its other non-scalar locals holders too), so

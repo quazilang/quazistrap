@@ -65,6 +65,35 @@ fn main() i32 {
 }
 """
 
+# The same through a `&String` argument the callee derives the view from,
+# passed on through a relay: the caller applies the callee's summary.
+STORED_THROUGH_RELAY = """fn keep(h: &Array[str]!, o: &String) void { h.push(o.as_str()); }
+fn relay(h: &Array[str]!, o: &String) void { keep(h, o); }
+fn fill(h: &Array[str]!) void {
+    const o = String.from("hello-world-dangling");
+    relay(h, &o);
+}
+fn main() i32 {
+    var h: Array[str] = Array.new();
+    fill(&h!);
+    ret 0;
+}
+"""
+
+# A local container may keep views of a longer-lived local owner; mutating
+# the owner while the container lives is rejected.
+LOCAL_OWNER = """import std.io;
+fn keep(h: &Array[str]!, o: &String) void { h.push(o.as_str()); }
+fn main() i32 {
+    var o = String.from("hello");
+    var h: Array[str] = Array.new();
+    keep(&h!, &o);
+    o.push_str("!");
+    io.println("{}", h[0]);
+    ret 0;
+}
+"""
+
 
 def run(command, cwd, ok=True):
     result = subprocess.run(command, cwd=cwd, text=True, capture_output=True, timeout=600)
@@ -85,7 +114,8 @@ def main():
         (library / "src/lib.qz").write_text(LIBRARY)
         artifact = root / "counters.qzi"
         run([qz, "build", "--silent", "--no-incremental", "-o", str(artifact)], library)
-        for name, source, mode in [("source", ACCEPTED, "source"), ("qzi", ACCEPTED, "qzi"), ("returned", RETURNED, "qzi"), ("stored", STORED_VIEW, "source")]:
+        for name, source, mode in [("source", ACCEPTED, "source"), ("qzi", ACCEPTED, "qzi"), ("returned", RETURNED, "qzi"), ("stored", STORED_VIEW, "source"),
+                                   ("relay", STORED_THROUGH_RELAY, "source"), ("local", LOCAL_OWNER, "source")]:
             app = root / name
             (app / "src").mkdir(parents=True)
             dependency = (f'counters = {{ path = "{artifact}", type = "qzi" }}' if mode == "qzi"
@@ -93,7 +123,13 @@ def main():
             (app / "quazi.toml").write_text(
                 f'[package]\nname="{name}"\n\n[dependencies]\n{dependency}\n\n[build]\nentry="src/main.qz"\n')
             (app / "src/main.qz").write_text(source)
-            if name in ("returned", "stored"):
+            if name == "local":
+                result = run([qz, "check"], app, ok=False)
+                text = result.stdout + result.stderr
+                assert result.returncode != 0 and "cannot mutate `o` while it is shared-borrowed" in text, text
+                (app / "src/main.qz").write_text(source.replace('    o.push_str("!");\n', ""))
+                assert run([qz, "run", "--silent", "--no-incremental"], app).stdout == "hello\n"
+            elif name in ("returned", "stored", "relay"):
                 result = run([qz, "check"], app, ok=False)
                 text = result.stdout + result.stderr
                 expected = ("cannot mutate `x` while it is shared-borrowed" if name == "returned"
