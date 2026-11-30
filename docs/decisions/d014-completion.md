@@ -65,7 +65,15 @@ Rules:
   values in structs and enums) is complete for plain fields and payloads;
   references nested in other types or generic arguments remain rejected
   and belong to item 2. Regressions: `scripts/check_aggregate_views.py`
-  (104 programs). Exclusive capabilities kept by a callee (`self.r` moved
+  (104 programs).
+- **Item 2, part 1 (2026-11-30): references inside other types.**
+  `Option[&T]`, `Array[&T]` and generic holders are checked like structs
+  with reference fields (b3a7f1e).
+- **Item 2, part 2 (2026-11-30): field-level loans.** `&p.a` and `&p.a!`
+  borrow only the first field below the root; writes, reads and further
+  borrows of other fields do not conflict. Loans of different fields of one
+  root join to a whole-root loan, and views stored in aggregates still
+  borrow the whole root (their origins are per root). Exclusive capabilities kept by a callee (`self.r` moved
   into a returned or stored holder) are summarized per parameter slot
   (`param_exclusive_captures`) so callers freeze the argument; a call may
   not pass an exclusive reference together with another use of its root.

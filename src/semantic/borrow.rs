@@ -77,6 +77,43 @@ impl ViewOrigin {
 struct Loan {
     at: Span,
     scope_depth: usize,
+    /// The root's first field this loan covers (`&p.a` -> `a`), keyed by
+    /// `field_key`; `None` covers the whole root. Loans of one root on
+    /// different fields join to `None` (D-037 item 2: field-level loans).
+    field: Option<u64>,
+}
+
+impl Loan {
+    fn whole(at: Span, scope_depth: usize) -> Self {
+        Self { at, scope_depth, field: None }
+    }
+
+    /// Widen this loan to also cover `field`.
+    fn join_field(&mut self, field: Option<u64>) {
+        if self.field != field {
+            self.field = None;
+        }
+    }
+
+    /// Whether this loan covers an access to `field` of its root
+    /// (`None`: the whole root).
+    fn overlaps(&self, field: Option<u64>) -> bool {
+        self.field.is_none() || field.is_none() || self.field == field
+    }
+}
+
+fn field_key(name: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    name.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The first field of a `root.a.b` place (`a`), or `None` when the place is
+/// the root itself or reaches it through an index or dereference.
+fn root_field(place: &Expr) -> Option<u64> {
+    let (_, path) = field_place(strip_groups(place))?;
+    Some(field_key(path.split('.').next().unwrap_or(&path)))
 }
 
 /// The capability a resolved direct call requires for one explicit argument.
@@ -125,6 +162,9 @@ struct MoveEnv {
     /// with an entry ends after the last statement that mentions any holder;
     /// a loan without one stays lexical.
     loan_holders: BTreeMap<(BindingId, bool), BTreeSet<(BindingId, String)>>,
+    /// While a field projection's root is evaluated (`p` in `p.b`), the
+    /// accessed first field: a loan of another field does not conflict.
+    field_access: Option<u64>,
 }
 
 impl MoveEnv {
@@ -141,6 +181,7 @@ impl MoveEnv {
             capture_boundary: None,
             capture_once: false,
             loan_holders: BTreeMap::new(),
+            field_access: None,
         }
     }
 
@@ -184,15 +225,15 @@ impl MoveEnv {
             .insert(self.scopes.len().saturating_sub(1));
     }
 
-    fn mark_reference_borrowed(&mut self, name: &str, at: Span, exclusive: bool) {
+    fn mark_reference_borrowed(&mut self, name: &str, at: Span, exclusive: bool, field: Option<u64>) {
         let mut depth = self.scopes.len().saturating_sub(1);
         while self.observation_scopes.contains(&depth) {
             depth = depth.saturating_sub(1);
         }
         if exclusive {
-            self.mark_exclusive_borrowed(name, at);
+            self.mark_exclusive_borrowed_field(name, at, field);
         } else {
-            self.mark_shared_borrowed(name, at);
+            self.mark_shared_borrowed_field(name, at, field);
         }
         if let Some(root) = self.owner_root(name)
             && let Some(variable) = self.root_mut(&root)
@@ -481,32 +522,39 @@ impl MoveEnv {
                 &mut variable.shared_borrow
             };
             match loan {
-                Some(loan) => loan.scope_depth = loan.scope_depth.min(depth),
-                None => *loan = Some(Loan { at, scope_depth: depth }),
+                Some(loan) => {
+                    loan.scope_depth = loan.scope_depth.min(depth);
+                    loan.join_field(None);
+                }
+                None => *loan = Some(Loan::whole(at, depth)),
             }
         }
     }
 
     fn mark_shared_borrowed(&mut self, name: &str, at: Span) {
+        self.mark_shared_borrowed_field(name, at, None);
+    }
+
+    fn mark_exclusive_borrowed(&mut self, name: &str, at: Span) {
+        self.mark_exclusive_borrowed_field(name, at, None);
+    }
+
+    fn mark_shared_borrowed_field(&mut self, name: &str, at: Span, field: Option<u64>) {
         let scope_depth = self.scopes.len().saturating_sub(1);
-        for scope in self.scopes.iter_mut().rev() {
-            if let Some(variable) = scope.get_mut(name) {
-                variable
-                    .shared_borrow
-                    .get_or_insert(Loan { at, scope_depth });
-                return;
+        if let Some(variable) = self.lookup_mut(name) {
+            match &mut variable.shared_borrow {
+                Some(loan) => loan.join_field(field),
+                loan @ None => *loan = Some(Loan { field, ..Loan::whole(at, scope_depth) }),
             }
         }
     }
 
-    fn mark_exclusive_borrowed(&mut self, name: &str, at: Span) {
+    fn mark_exclusive_borrowed_field(&mut self, name: &str, at: Span, field: Option<u64>) {
         let scope_depth = self.scopes.len().saturating_sub(1);
-        for scope in self.scopes.iter_mut().rev() {
-            if let Some(variable) = scope.get_mut(name) {
-                variable
-                    .exclusive_borrow
-                    .get_or_insert(Loan { at, scope_depth });
-                return;
+        if let Some(variable) = self.lookup_mut(name) {
+            match &mut variable.exclusive_borrow {
+                Some(loan) => loan.join_field(field),
+                loan @ None => *loan = Some(Loan { field, ..Loan::whole(at, scope_depth) }),
             }
         }
     }
@@ -551,8 +599,15 @@ impl MoveEnv {
                 ] {
                     if let Some(loan) = branch_loan {
                         match current_loan {
-                            Some(existing) if existing.scope_depth <= loan.scope_depth => {}
-                            _ => *current_loan = Some(loan),
+                            Some(existing) if existing.scope_depth <= loan.scope_depth => {
+                                existing.join_field(loan.field);
+                            }
+                            Some(existing) => {
+                                let field = existing.field;
+                                *existing = loan;
+                                existing.join_field(field);
+                            }
+                            None => *current_loan = Some(loan),
                         }
                     }
                 }
@@ -1513,11 +1568,9 @@ impl Analyzer {
             {
                 if let Some(loan) = &mut var.shared_borrow {
                     loan.scope_depth = loan.scope_depth.min(depth);
+                    loan.join_field(None);
                 } else {
-                    var.shared_borrow = Some(Loan {
-                        at: value.span,
-                        scope_depth: depth,
-                    });
+                    var.shared_borrow = Some(Loan::whole(value.span, depth));
                 }
             }
         }
@@ -1578,12 +1631,12 @@ impl Analyzer {
                     &mut var.pending_storage
                 };
                 match pending {
-                    Some(loan) => loan.scope_depth = loan.scope_depth.min(depth),
+                    Some(loan) => {
+                        loan.scope_depth = loan.scope_depth.min(depth);
+                        loan.join_field(None);
+                    }
                     loan @ None => {
-                        *loan = Some(Loan {
-                            at: value.span,
-                            scope_depth: depth,
-                        })
+                        *loan = Some(Loan::whole(value.span, depth))
                     }
                 }
             }
@@ -1607,12 +1660,21 @@ impl Analyzer {
     /// Evaluate destination operands in source order without reading its old
     /// value. A fixed-array slot remains real storage; only heap-dependent
     /// bases/views are loaned, so scalar updates within that array stay valid.
+    /// Evaluate the object of `object.field`; when it is a root variable the
+    /// access concerns only `field` (field-level loans).
+    fn bc_expr_with_field_access(&mut self, object: &Expr, field: &str, env: &mut MoveEnv) {
+        let saved = env.field_access;
+        env.field_access = matches!(strip_groups(object).node, ExprKind::Ident(_)).then(|| field_key(field));
+        self.bc_expr(object, env, false);
+        env.field_access = saved;
+    }
+
     fn bc_place_observation(&mut self, target: &Expr, env: &mut MoveEnv) {
         match &target.node {
             ExprKind::Group(inner) => self.bc_place_observation(inner, env),
             ExprKind::Ident(_) => {}
-            ExprKind::Field { object, .. } => {
-                self.bc_expr(object, env, false);
+            ExprKind::Field { object, name } => {
+                self.bc_expr_with_field_access(object, name, env);
                 self.bc_loan_observation(object, env);
             }
             ExprKind::Index { object, indices } => {
@@ -1984,7 +2046,11 @@ impl Analyzer {
             if let ExprKind::Ident(name) = &place.node
                 && env.lookup(name).is_some()
             {
-                env.mark_reference_borrowed(name, expr.span, exclusive);
+                let field = match &strip_groups(argument).node {
+                    ExprKind::Unary { op: UnaryOpKind::Ref | UnaryOpKind::RefMut, expr: inner } => root_field(inner),
+                    _ => None,
+                };
+                env.mark_reference_borrowed(name, expr.span, exclusive, field);
             }
         }
     }
@@ -2024,7 +2090,11 @@ impl Analyzer {
                         }
                     }
                 }
-                if let Some(borrowed_at) = var.exclusive_borrow.map(|loan| loan.at) {
+                if let Some(borrowed_at) = var
+                    .exclusive_borrow
+                    .filter(|loan| loan.overlaps(env.field_access))
+                    .map(|loan| loan.at)
+                {
                     self.push_error(
                         expr.span,
                         "S10",
@@ -2562,7 +2632,15 @@ impl Analyzer {
                     }
                 }
                 if let ExprKind::Ident(name) = &place.node {
-                    let existing = env.lookup(name).cloned();
+                    // `&p.a` borrows only `p.a` (D-037 item 2); loans of other
+                    // fields of `p` do not conflict with it.
+                    let field = root_field(inner);
+                    let existing = env.lookup(name).cloned().map(|mut value| {
+                        value.exclusive_borrow = value.exclusive_borrow.filter(|loan| loan.overlaps(field));
+                        value.shared_borrow = value.shared_borrow.filter(|loan| loan.overlaps(field));
+                        value.pending_storage = value.pending_storage.filter(|loan| loan.overlaps(field));
+                        value
+                    });
                     match op {
                         UnaryOpKind::Ref
                             if existing
@@ -2617,8 +2695,8 @@ impl Analyzer {
                                 format!("cannot exclusively borrow `{name}` while it is already borrowed (borrowed at {})", self.loan_label(borrowed_at)),
                             );
                         }
-                        UnaryOpKind::Ref => env.mark_reference_borrowed(name, expr.span, false),
-                        UnaryOpKind::RefMut => env.mark_reference_borrowed(name, expr.span, true),
+                        UnaryOpKind::Ref => env.mark_reference_borrowed(name, expr.span, false, field),
+                        UnaryOpKind::RefMut => env.mark_reference_borrowed(name, expr.span, true, field),
                         _ => unreachable!("borrow expression has a reference operator"),
                     }
                 }
@@ -2758,7 +2836,7 @@ impl Analyzer {
                     // Reading another field of a partially moved local.
                     return;
                 }
-                self.bc_expr(object, env, false);
+                self.bc_expr_with_field_access(object, name, env);
             }
 
             ExprKind::Index { object, indices } => {
@@ -2976,6 +3054,30 @@ impl Analyzer {
     }
 
     fn bc_call_argument(&mut self, argument: &Expr, effect: CallArgumentEffect, env: &mut MoveEnv) {
+        // Reborrowing an exclusive reference variable (`wr(q)` with
+        // `q: &P!`) for an exclusive parameter conflicts with live loans of
+        // `q` itself (`const r = &q.a;`), like `&q!` would.
+        if effect == CallArgumentEffect::ExclusiveBorrow
+            && self.bc_is_exclusive_capability(argument)
+            && let ExprKind::Ident(name) = &projection_base(argument).node
+            && let Some(variable) = env.lookup(name)
+        {
+            let field = root_field(argument);
+            if let Some(loan) = variable
+                .shared_borrow
+                .or(variable.exclusive_borrow)
+                .filter(|loan| loan.overlaps(field))
+            {
+                self.push_error(
+                    argument.span,
+                    "S10",
+                    format!(
+                        "cannot pass `{name}` as an exclusive reference while it is borrowed (borrowed at {})",
+                        self.loan_label(loan.at)
+                    ),
+                );
+            }
+        }
         match effect {
             CallArgumentEffect::Consume => self.bc_expr(argument, env, true),
             // Explicit `&value` / `&value!` expressions already create the
@@ -4071,10 +4173,16 @@ impl Analyzer {
         });
         if let Some(variable) = env.lookup(name).filter(|_| !holds_views_by_value) {
             for origin in &variable.view_origins {
+                // An exclusive reference into one field (`&p.a!`) writes only
+                // that field: a shared loan of another field (`&p.b`) is
+                // unaffected (field-level loans).
                 if let Some(root) = origin.storage_root()
-                    && env
-                        .root(root)
-                        .is_some_and(|var| var.shared_borrow.is_some())
+                    && env.root(root).is_some_and(|var| {
+                        var.shared_borrow.is_some_and(|shared| {
+                            var.exclusive_borrow
+                                .is_none_or(|exclusive| exclusive.field.is_none() || shared.overlaps(exclusive.field))
+                        })
+                    })
                 {
                     self.push_error(
                         target.span,
@@ -4098,9 +4206,12 @@ impl Analyzer {
                 "cannot replace `{name}` while an evaluated operand needs its storage (observed at {})",
                 self.loan_label(loan.at)));
         }
+        // Writing `p.b` does not touch a loan of `p.a` (field-level loans).
+        let written = root_field(target);
         if let Some(borrowed_at) = env
             .lookup(name)
             .and_then(|variable| variable.shared_borrow)
+            .filter(|loan| loan.overlaps(written))
             .map(|loan| loan.at)
         {
             self.push_error(
@@ -4115,6 +4226,7 @@ impl Analyzer {
         if let Some(borrowed_at) = env
             .lookup(name)
             .and_then(|variable| variable.exclusive_borrow)
+            .filter(|loan| loan.overlaps(written))
             .map(|loan| loan.at)
         {
             self.push_error(

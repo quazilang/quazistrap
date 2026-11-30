@@ -221,7 +221,11 @@ way is rejected, as is doing it in place.
 A loan ends after the last statement of its block that mentions a binding
 holding a reference or view derived from it (a statement mentioning a holder
 or the root makes its other non-scalar locals holders too), so
-`const r = &p.y; use(r); p.y = 2;` is accepted. A loan created next to a
+`const r = &p.y; use(r); p.y = 2;` is accepted. Loans are per field of a
+local (D-037 item 2): while `const r = &p.a` is live, `p.b = 5` is accepted
+and `p.a = 5` or `p = ...` is not; `&p.a!` still allows reading and
+borrowing `p.b`. Two loans of different fields of one local, or a view of a
+field stored in an aggregate, cover the whole local. A loan created next to a
 call through a function value stays until the end of its scope, and a loan
 that a loop body leaves to an outer `str` variable is checked against the next
 iteration as well. Reborrowing and the remaining cross-call effects
