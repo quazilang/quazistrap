@@ -710,8 +710,11 @@ and [remaining findings](docs/audits/2026-10-23-string-followups.md).
 ## Source type context: required follow-up (2026-10-24)
 
 Current source builds use QZC40 and emit QZI17. The bytecode module layout is
-v14 with ownership schema 2: a certificate of per-body bytecode effects that
-readers recompute and compare (`bytecode::effects`, `ownership_records`).
+v14 with ownership schema 3 (2026-11-30; schema 2 still read): a certificate
+of per-body bytecode effects that readers recompute and compare
+(`bytecode::effects`, `ownership_records`); schema 3 adds direct store/return
+subsets from which `Analyzer::certified_borrows` derives D-037 borrow
+summaries of QZI callees (docs/internals/ownership-certificates.md).
 QZI dependency records reach analysis through `ModuleResolver`/`LoadResult`
 `certified_effects` and `analyze_program_with_dependencies`, giving bodiless
 callables source parameter effects; production analysis must use that entry

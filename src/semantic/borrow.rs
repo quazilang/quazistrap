@@ -305,7 +305,24 @@ impl MoveEnv {
             .filter_map(|name| self.lookup(name).map(|var| var.binding))
             .collect();
         let mut names = Vec::new();
-        collect_stmt_sinks(stmt, &mut names, receiver_may_store);
+        let mut arguments = Vec::new();
+        collect_stmt_sinks(stmt, &mut names, &mut arguments, receiver_may_store);
+        // A variable passed to a call can be stored through when it is an
+        // exclusive reference or holds exclusive loans (D-037).
+        for name in arguments {
+            let Some(var) = self.lookup(&name) else {
+                continue;
+            };
+            let exclusive_reference = var.ty.as_ref().is_some_and(|ty| matches!(ty, TypeKind::MutRef { .. }));
+            let holds_exclusive = var.view_origins.iter().any(|origin| {
+                origin
+                    .storage_root()
+                    .is_some_and(|root| self.root(root).is_some_and(|root| root.exclusive_borrow.is_some()))
+            });
+            if exclusive_reference || holds_exclusive {
+                names.push(name);
+            }
+        }
         // Holders are identified by binding, so a shadowing declaration in a
         // nested block never stands in for them. A mention resolves to the
         // binding visible after the statement; a scalar cannot carry a
@@ -340,8 +357,14 @@ impl MoveEnv {
         loop {
             let mut added = false;
             for (key, (root, _, _)) in &now {
+                // An exclusive loan held by a mentioned holder (`w` with
+                // `w.r = &rr!`) is reached as well: a store through the
+                // holder lands in `rr` (D-037).
                 let reached = self.loan_holders.get(key).is_some_and(|holders| {
-                    holders.iter().any(|(holder, _)| reference_sinks.contains(holder))
+                    holders.iter().any(|(holder, _)| {
+                        reference_sinks.contains(holder)
+                            || (key.1 && mentioned.iter().any(|(binding, _)| binding == holder))
+                    })
                 });
                 if reached && mentioned.insert((key.0, root.clone())) {
                     added = true;
@@ -658,6 +681,27 @@ fn is_place_expr(expr: &Expr) -> bool {
     )
 }
 
+/// Integers, floats and `bool`: values that can never hold an address.
+fn is_primitive_scalar(ty: &TypeKind) -> bool {
+    matches!(
+        ty,
+        TypeKind::Bool
+            | TypeKind::Int8
+            | TypeKind::Int16
+            | TypeKind::Int32
+            | TypeKind::Int64
+            | TypeKind::Uint8
+            | TypeKind::Uint16
+            | TypeKind::Uint32
+            | TypeKind::Uint64
+            | TypeKind::Isize
+            | TypeKind::Usize
+            | TypeKind::Float16
+            | TypeKind::Float32
+            | TypeKind::Float64
+    )
+}
+
 fn strip_groups(expr: &Expr) -> &Expr {
     match &expr.node {
         ExprKind::Group(inner) => strip_groups(inner),
@@ -673,6 +717,21 @@ fn projection_base(expr: &Expr) -> &Expr {
         ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => projection_base(object),
         _ => expr,
     }
+}
+
+/// Borrow summaries of a QZI callee derived from its verified ownership
+/// certificate (D-037 item 5): the record is recomputed from the bytecode on
+/// load, so these sets are machine-checked and compose transitively through
+/// the callee's own calls. Indexed by declared parameter slot.
+#[derive(Debug, Clone, Default)]
+struct CertifiedBorrows {
+    /// Slots whose borrows the result may hold (`returned` or `stored`).
+    retained: BTreeSet<usize>,
+    /// `(target, source)`: a source slot's borrows may be stored through the
+    /// target reference slot (`writes_through` x `stored`).
+    stores: BTreeSet<(usize, usize)>,
+    /// Retained or stored slots that carry exclusive references.
+    captured: BTreeSet<usize>,
 }
 
 // ── Borrow-check pass ─────────────────────────────────────────────────────────
@@ -1126,12 +1185,21 @@ impl Analyzer {
             }
             return roots;
         }
-        if let Some(slots) = self.retention_call_slots(expr)
-            && let Some(name) = self.retention_call_name(expr)
-            && let Some(retained) = self.result_retention.get(name)
+        let certified = || {
+            let callee = self.bc_resolved_call_name(expr)?;
+            let borrows = self.certified_borrows(callee)?;
+            Some((self.ownership_call_argument_slots(expr, callee)?, borrows.retained))
+        };
+        if let Some((slots, retained)) = self
+            .retention_call_slots(expr)
+            .and_then(|slots| {
+                let name = self.retention_call_name(expr)?;
+                Some((slots, self.result_retention.get(name)?.clone()))
+            })
+            .or_else(certified)
         {
             let mut roots = BTreeSet::new();
-            for slot in retained {
+            for slot in &retained {
                 if let Some(arguments) = slots.get(*slot) {
                     for argument in arguments {
                         roots.extend(self.bc_borrowed_argument_origins(argument, env));
@@ -3280,7 +3348,12 @@ impl Analyzer {
     }
 
     fn bc_apply_view_store_summary(&mut self, call: &Expr, callee: &str, slots: &[Vec<&Expr>], env: &mut MoveEnv) {
-        let Some(stores) = self.param_view_stores.get(callee).cloned() else {
+        let Some(stores) = self
+            .param_view_stores
+            .get(callee)
+            .cloned()
+            .or_else(|| self.certified_borrows(callee).map(|borrows| borrows.stores))
+        else {
             return;
         };
         for (target_slot, source_slot) in stores {
@@ -3299,7 +3372,12 @@ impl Analyzer {
                 self.bc_record_stored_views(place, origins.clone(), sources, env);
                 // The callee keeps the source's exclusive capability in the
                 // target (`steal(&w!, &v!)` storing `w.r` into `v`).
-                if self.param_exclusive_captures.get(callee).is_some_and(|captured| captured.contains(&source_slot))
+                if self
+                    .param_exclusive_captures
+                    .get(callee)
+                    .cloned()
+                    .or_else(|| self.certified_borrows(callee).map(|borrows| borrows.captured))
+                    .is_some_and(|captured| captured.contains(&source_slot))
                     && let Some(target_root) = projection_root_ident(place)
                 {
                     let depth = env.binding_depth(target_root).unwrap_or(0);
@@ -3486,6 +3564,121 @@ impl Analyzer {
         Some(retained)
     }
 
+    /// The borrow summaries of a bodiless (QZI) callee, from its verified
+    /// and complete ownership record. `None` for source callees, unverified
+    /// or incomplete records, variadic or generic callees and slot-layout
+    /// mismatches; those keep the conservative rules.
+    fn certified_borrows(&self, callee: &str) -> Option<CertifiedBorrows> {
+        use crate::bytecode::effects::slot_bit;
+        if self.source_function_symbols.contains(callee) {
+            return None;
+        }
+        let record = self.certified_effects.get(callee)?;
+        if !self.generic_params_for_function(callee).is_empty()
+            || *record == crate::bytecode::QziOwnershipRecord::unverified(usize::from(record.param_count))
+        {
+            return None;
+        }
+        let layout = self.fn_value_layouts.get(callee)?;
+        if layout.variadic_element.is_some() {
+            return None;
+        }
+        let mut slots = Vec::new();
+        if layout.result.layout.slot_count().unwrap_or(1) > 1 {
+            slots.push(None);
+        }
+        for (index, parameter) in layout.params.iter().enumerate() {
+            for _ in 0..parameter.layout.slot_count().unwrap_or(1) {
+                slots.push(Some(index));
+            }
+        }
+        if slots.len() != usize::from(record.param_count) {
+            return None;
+        }
+        let parameters = |set: u64| -> BTreeSet<usize> {
+            slots
+                .iter()
+                .enumerate()
+                .filter(|(slot, _)| set & slot_bit(*slot) != 0)
+                .filter_map(|(_, parameter)| *parameter)
+                .collect()
+        };
+        let symbol = self.resolve_symbol(callee)?;
+        // A value loaded through a parameter carries a borrow unless the
+        // parameter only reaches primitive scalars (`&i32`, `i32`): then it
+        // is a plain number. Direct uses (the parameter's value or an
+        // address computed from it) always count.
+        let scalar_only = |slot: &usize| {
+            symbol.params.get(*slot).is_some_and(|ty| match self.resolve_type_aliases(ty) {
+                TypeKind::Ref { inner } | TypeKind::MutRef { inner } => is_primitive_scalar(&self.resolve_type_aliases(&inner.node)),
+                other => is_primitive_scalar(&other),
+            })
+        };
+        let borrowing = |all: u64, direct: u64| -> BTreeSet<usize> {
+            let direct = parameters(direct);
+            parameters(all)
+                .into_iter()
+                .filter(|slot| direct.contains(slot) || !scalar_only(slot))
+                .collect()
+        };
+        // Slots reaching code the record cannot see (an incomplete record)
+        // may be retained or stored anywhere: count them in every set.
+        let unknown = record.unknown;
+        let stored = borrowing(record.stored | unknown, record.stored_direct | unknown);
+        let retained: BTreeSet<usize> = borrowing(record.returned | unknown, record.returned_direct | unknown)
+            .union(&stored)
+            .copied()
+            .collect();
+        // Only an exclusive reference parameter is a place the caller still
+        // sees after the call; a value parameter was moved or copied in.
+        let stores = parameters(record.writes_through | unknown)
+            .into_iter()
+            .filter(|target| {
+                symbol
+                    .params
+                    .get(*target)
+                    .is_some_and(|ty| self.bc_may_hold_exclusive_reference(ty, &mut HashSet::new()))
+            })
+            .flat_map(|target| stored.iter().filter(move |source| **source != target).map(move |source| (target, *source)))
+            .collect();
+        let captured = retained
+            .iter()
+            .copied()
+            .filter(|slot| symbol.params.get(*slot).is_some_and(|ty| self.bc_may_hold_exclusive_reference(ty, &mut HashSet::new())))
+            .collect();
+        Some(CertifiedBorrows { retained, stores, captured })
+    }
+
+    /// Whether a value of `ty` may hold an exclusive reference (`&T!`),
+    /// through fields, payloads and type arguments.
+    fn bc_may_hold_exclusive_reference(&self, ty: &TypeKind, visiting: &mut HashSet<String>) -> bool {
+        match self.resolve_type_aliases(ty) {
+            TypeKind::MutRef { .. } | TypeKind::Dyn { .. } => true,
+            TypeKind::Ref { inner } => self.bc_may_hold_exclusive_reference(&inner.node, visiting),
+            TypeKind::Array { elem_ty, .. } | TypeKind::Slice { elem_ty } => {
+                self.bc_may_hold_exclusive_reference(&elem_ty.node, visiting)
+            }
+            TypeKind::Named { name, type_args } => {
+                if type_args.iter().any(|argument| self.bc_may_hold_exclusive_reference(&argument.node, visiting)) {
+                    return true;
+                }
+                if !visiting.insert(name.clone()) {
+                    return false;
+                }
+                let fields: Vec<TypeKind> = self
+                    .struct_defs
+                    .get(&name)
+                    .map(|fields| fields.iter().map(|(_, ty)| ty.clone()).collect())
+                    .or_else(|| {
+                        self.enums.get(&name).map(|info| info.variant_fields.values().flatten().cloned().collect())
+                    })
+                    .unwrap_or_default();
+                fields.iter().any(|field| self.bc_may_hold_exclusive_reference(field, visiting))
+            }
+            _ => false,
+        }
+    }
+
     /// Arguments of `call` in the slots whose exclusive capability the callee
     /// keeps (`param_exclusive_captures`), with `&place!` unwrapped.
     fn bc_capturing_arguments<'e>(&self, call: &'e Expr) -> Vec<&'e Expr> {
@@ -3501,7 +3694,12 @@ impl Analyzer {
             let Some(callee) = self.bc_resolved_call_name(call) else {
                 return Vec::new();
             };
-            let Some(captured) = self.param_exclusive_captures.get(callee).cloned() else {
+            let Some(captured) = self
+                .param_exclusive_captures
+                .get(callee)
+                .cloned()
+                .or_else(|| self.certified_borrows(callee).map(|borrows| borrows.captured))
+            else {
                 return Vec::new();
             };
             let Some(slots) = self.ownership_call_argument_slots(call, callee) else {
@@ -3734,6 +3932,16 @@ impl Analyzer {
             }
         }
         let ExprKind::Ident(name) = &root.node else {
+            // A temporary holder (`keep(wrap(&rr!), &x)`): the store lands in
+            // what its exclusive references reach.
+            let owners: Vec<OwnerRoot> = self
+                .bc_exclusive_roots(&[target], env)
+                .into_iter()
+                .filter(|owner| env.root(owner).and_then(|var| var.ty.clone()).is_some_and(&holds))
+                .collect();
+            for owner in owners {
+                self.bc_record_stored_views_at(&owner.name, target.span, origins.clone(), &exclusive, env);
+            }
             return;
         };
         if !env
@@ -3743,6 +3951,19 @@ impl Analyzer {
         {
             return;
         }
+        self.bc_record_stored_views_at(name, target.span, origins, &exclusive, env);
+    }
+
+    /// Record `origins` stored into the local `name` (see
+    /// `bc_record_stored_views`).
+    fn bc_record_stored_views_at(
+        &mut self,
+        name: &str,
+        at: Span,
+        origins: BTreeSet<ViewOrigin>,
+        exclusive: &BTreeSet<OwnerRoot>,
+        env: &mut MoveEnv,
+    ) {
         let mut current = env
             .lookup(name)
             .map(|var| var.view_origins.clone())
@@ -3778,7 +3999,7 @@ impl Analyzer {
             })
         {
             self.push_error(
-                target.span,
+                at,
                 "S10",
                 format!(
                     "cannot store a view of `{local}` through `{name}`: it would outlive this call"
@@ -3787,21 +4008,40 @@ impl Analyzer {
             return;
         }
         let container_ty = env.lookup(name).and_then(|variable| variable.ty.clone());
-        self.bc_reject_views_in_drop_hook_value(container_ty.as_ref(), &origins, target.span);
+        self.bc_reject_views_in_drop_hook_value(container_ty.as_ref(), &origins, at);
         // The owners stay borrowed as long as the container is in scope, like
         // a `const view = owner.as_str()` binding.
         let depth = env.binding_depth(name).unwrap_or(0);
         for origin in &origins {
             if let Some(root) = origin.storage_root() {
-                env.extend_holder_loan(root, exclusive.iter().any(|candidate| candidate.binding == root.binding), target.span, depth);
+                env.extend_holder_loan(root, exclusive.iter().any(|candidate| candidate.binding == root.binding), at, depth);
             }
         }
         // A capability moved in from another holder (`v.r = w.r`) freezes it.
-        for root in &exclusive {
-            env.extend_holder_loan(root, true, target.span, depth);
+        for root in exclusive {
+            env.extend_holder_loan(root, true, at, depth);
         }
-        current.extend(origins);
+        // A holder's exclusive references reach other locals (`w.r` = `&rr!`):
+        // a store through the holder lands there too, and outlives the
+        // holder (`keep(w, &x)` moves `w` but `rr` keeps `&x`).
+        let reached: Vec<OwnerRoot> = current
+            .iter()
+            .filter_map(|origin| match origin {
+                ViewOrigin::Owner(owner) if owner.name != name => Some(owner.clone()),
+                _ => None,
+            })
+            .filter(|owner| env.root(owner).is_some_and(|var| var.exclusive_borrow.is_some()))
+            .collect();
+        current.extend(origins.iter().cloned());
         env.set_view_origins(name, current);
+        for owner in reached {
+            let already = env
+                .root(&owner)
+                .is_some_and(|var| origins.iter().all(|origin| var.view_origins.contains(origin)));
+            if !already {
+                self.bc_record_stored_views_at(&owner.name, at, origins.clone(), exclusive, env);
+            }
+        }
     }
 
     fn bc_has_explicit_exclusive_receiver(&self, expr: &Expr) -> bool {
@@ -4985,9 +5225,13 @@ fn collect_stmt_identifiers(stmt: &Stmt, names: &mut Vec<String>) {
 
 /// The locals a statement may store a value into: declared bindings,
 /// assignment targets, method receivers and `&x!` operands (roots only).
+/// The locals a statement may store into (`names`), and the plain variables
+/// it passes to calls (`arguments`): a `&T!` variable or a holder of
+/// exclusive references passed by value can be stored through too.
 fn collect_stmt_sinks(
     stmt: &Stmt,
     names: &mut Vec<String>,
+    arguments: &mut Vec<String>,
     receiver_may_store: &dyn Fn(&Expr) -> bool,
 ) {
     fn root(expr: &Expr) -> Option<&str> {
@@ -5003,6 +5247,7 @@ fn collect_stmt_sinks(
     fn expr_sinks(
         expr: &Expr,
         names: &mut Vec<String>,
+        arguments: &mut Vec<String>,
         receiver_may_store: &dyn Fn(&Expr) -> bool,
     ) {
         match &expr.node {
@@ -5010,8 +5255,8 @@ fn collect_stmt_sinks(
                 if let Some(name) = root(target) {
                     names.push(name.to_string());
                 }
-                expr_sinks(target, names, receiver_may_store);
-                expr_sinks(value, names, receiver_may_store);
+                expr_sinks(target, names, arguments, receiver_may_store);
+                expr_sinks(value, names, arguments, receiver_may_store);
             }
             ExprKind::MethodCall { object, args, named_args, .. } => {
                 // A shared receiver cannot be written through.
@@ -5020,21 +5265,27 @@ fn collect_stmt_sinks(
                 {
                     names.push(name.to_string());
                 }
-                expr_sinks(object, names, receiver_may_store);
+                expr_sinks(object, names, arguments, receiver_may_store);
                 for argument in args.iter().chain(named_args.iter().map(|(_, value)| value)) {
-                    expr_sinks(argument, names, receiver_may_store);
+                    if let ExprKind::Ident(name) = &strip_groups(argument).node {
+                        arguments.push(name.clone());
+                    }
+                    expr_sinks(argument, names, arguments, receiver_may_store);
                 }
             }
             ExprKind::Unary { op: UnaryOpKind::RefMut, expr: inner } => {
                 if let Some(name) = root(inner) {
                     names.push(name.to_string());
                 }
-                expr_sinks(inner, names, receiver_may_store);
+                expr_sinks(inner, names, arguments, receiver_may_store);
             }
             ExprKind::Call { callee, args, named_args, .. } => {
-                expr_sinks(callee, names, receiver_may_store);
+                expr_sinks(callee, names, arguments, receiver_may_store);
                 for argument in args.iter().chain(named_args.iter().map(|(_, value)| value)) {
-                    expr_sinks(argument, names, receiver_may_store);
+                    if let ExprKind::Ident(name) = &strip_groups(argument).node {
+                        arguments.push(name.clone());
+                    }
+                    expr_sinks(argument, names, arguments, receiver_may_store);
                 }
             }
             ExprKind::Group(inner)
@@ -5042,34 +5293,34 @@ fn collect_stmt_sinks(
             | ExprKind::Unary { expr: inner, .. }
             | ExprKind::Cast { expr: inner, .. }
             | ExprKind::IncDec { expr: inner, .. }
-            | ExprKind::Try { expr: inner } => expr_sinks(inner, names, receiver_may_store),
+            | ExprKind::Try { expr: inner } => expr_sinks(inner, names, arguments, receiver_may_store),
             ExprKind::Binary { left, right, .. } => {
-                expr_sinks(left, names, receiver_may_store);
-                expr_sinks(right, names, receiver_may_store);
+                expr_sinks(left, names, arguments, receiver_may_store);
+                expr_sinks(right, names, arguments, receiver_may_store);
             }
-            ExprKind::Field { object, .. } => expr_sinks(object, names, receiver_may_store),
+            ExprKind::Field { object, .. } => expr_sinks(object, names, arguments, receiver_may_store),
             ExprKind::Index { object, indices } => {
-                expr_sinks(object, names, receiver_may_store);
+                expr_sinks(object, names, arguments, receiver_may_store);
                 for index in indices {
-                    expr_sinks(index, names, receiver_may_store);
+                    expr_sinks(index, names, arguments, receiver_may_store);
                 }
             }
             ExprKind::StructInit { fields, .. } => {
                 for (_, value) in fields {
-                    expr_sinks(value, names, receiver_may_store);
+                    expr_sinks(value, names, arguments, receiver_may_store);
                 }
             }
             ExprKind::ArrayLit(elements) => {
                 for element in elements {
-                    expr_sinks(element, names, receiver_may_store);
+                    expr_sinks(element, names, arguments, receiver_may_store);
                 }
             }
             ExprKind::Match { scrutinee, arms } => {
-                expr_sinks(scrutinee, names, receiver_may_store);
+                expr_sinks(scrutinee, names, arguments, receiver_may_store);
                 for arm in arms {
-                    expr_sinks(&arm.expr, names, receiver_may_store);
+                    expr_sinks(&arm.expr, names, arguments, receiver_may_store);
                     if let Some(guard) = &arm.guard {
-                        expr_sinks(guard, names, receiver_may_store);
+                        expr_sinks(guard, names, arguments, receiver_may_store);
                     }
                 }
             }
@@ -5080,36 +5331,36 @@ fn collect_stmt_sinks(
             ExprKind::Literal(_) | ExprKind::Ident(_) => {}
         }
     }
-    let block = |block: &Block, names: &mut Vec<String>| {
+    let block = |block: &Block, names: &mut Vec<String>, arguments: &mut Vec<String>| {
         for statement in &block.stmts {
-            collect_stmt_sinks(statement, names, receiver_may_store);
+            collect_stmt_sinks(statement, names, arguments, receiver_may_store);
         }
     };
     match &stmt.node {
         StmtKind::Var { name, value, .. } => {
             names.push(name.clone());
             if let Some(value) = value {
-                expr_sinks(value, names, receiver_may_store);
+                expr_sinks(value, names, arguments, receiver_may_store);
             }
         }
         StmtKind::Const { name, value, .. } => {
             names.push(name.clone());
-            expr_sinks(value, names, receiver_may_store);
+            expr_sinks(value, names, arguments, receiver_may_store);
         }
         StmtKind::Return(value) => {
             if let Some(value) = value {
-                expr_sinks(value, names, receiver_may_store);
+                expr_sinks(value, names, arguments, receiver_may_store);
             }
         }
         StmtKind::If { condition, then_block, else_if, else_block } => {
-            expr_sinks(condition, names, receiver_may_store);
-            block(then_block, names);
+            expr_sinks(condition, names, arguments, receiver_may_store);
+            block(then_block, names, arguments);
             for (condition, body) in else_if {
-                expr_sinks(condition, names, receiver_may_store);
-                block(body, names);
+                expr_sinks(condition, names, arguments, receiver_may_store);
+                block(body, names, arguments);
             }
             if let Some(body) = else_block {
-                block(body, names);
+                block(body, names, arguments);
             }
         }
         StmtKind::For { kind, body } => {
@@ -5118,33 +5369,33 @@ fn collect_stmt_sinks(
                     names.extend(vars.iter().cloned());
                     match iter {
                         ForIter::Range { start, end, .. } => {
-                            expr_sinks(start, names, receiver_may_store);
-                            expr_sinks(end, names, receiver_may_store);
+                            expr_sinks(start, names, arguments, receiver_may_store);
+                            expr_sinks(end, names, arguments, receiver_may_store);
                         }
-                        ForIter::Iter(value) => expr_sinks(value, names, receiver_may_store),
+                        ForIter::Iter(value) => expr_sinks(value, names, arguments, receiver_may_store),
                     }
                 }
                 ForLoop::CStyle { init, condition, update } => {
                     if let Some(init) = init {
-                        collect_stmt_sinks(init, names, receiver_may_store);
+                        collect_stmt_sinks(init, names, arguments, receiver_may_store);
                     }
                     if let Some(condition) = condition {
-                        expr_sinks(condition, names, receiver_may_store);
+                        expr_sinks(condition, names, arguments, receiver_may_store);
                     }
                     if let Some(update) = update {
-                        expr_sinks(update, names, receiver_may_store);
+                        expr_sinks(update, names, arguments, receiver_may_store);
                     }
                 }
                 ForLoop::Cond { condition } => {
                     if let Some(condition) = condition {
-                        expr_sinks(condition, names, receiver_may_store);
+                        expr_sinks(condition, names, arguments, receiver_may_store);
                     }
                 }
             }
-            block(body, names);
+            block(body, names, arguments);
         }
-        StmtKind::ExprStmt(value) => expr_sinks(value, names, receiver_may_store),
-        StmtKind::CfgBlock { body, .. } | StmtKind::UnsafeBlock { body } => block(body, names),
+        StmtKind::ExprStmt(value) => expr_sinks(value, names, arguments, receiver_may_store),
+        StmtKind::CfgBlock { body, .. } | StmtKind::UnsafeBlock { body } => block(body, names, arguments),
         StmtKind::Break | StmtKind::Continue => {}
     }
 }

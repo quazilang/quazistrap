@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Check D-037 item 5: borrows through QZI dependencies. A library is built
+to a QZI without its source; consumers call it through the verified
+ownership certificate (schema 3), from which the compiler derives what each
+callee's result retains, what it stores through reference parameters and
+which exclusive capabilities it keeps. `ok_*` consumers run; `err_*`
+consumers touch an owner while a value derived through the library still
+borrows it and are rejected with S10."""
+
+import argparse
+import subprocess
+import tempfile
+from pathlib import Path
+
+LIBRARY = "pub struct R { r: &i32 }\npub struct W { r: &i32! }\npub struct H { v: str }\npub fn make(p: &i32) R { ret R { r: p }; }\npub fn make_excl(p: &i32!) W { ret W { r: p }; }\npub fn first(s: str) str { ret s[0:1]; }\npub fn keep(out: &R!, p: &i32) void { out.r = p; }\npub fn keeps(h: &H!, o: &String) void { h.v = o.as_str(); }\npub fn mk() H { ret H { v: \"init\" }; }\npub fn get(w: &R) i32 { ret *w.r; }\npub fn copy_value(dst: &R!, src: &i32) i32 { ret *src + 1; }\npub fn hlen(h: &H) i32 { ret h.v.len() as i32; }\n"
+
+CONSUMERS = {
+    "err_excl": "import refs;\nfn main() i32 { var x: i32 = 4; const w = refs.make_excl(&x!); const y = x; const w2 = w; ret y; }\n",
+    "err_first": "import std.io;\nimport refs;\nfn main() i32 { var o = String.from(\"abc\"); const v = refs.first(o.as_str()); o.push_str(\"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\"); io.println(\"{v}\"); ret 0; }\n",
+    "err_keep": "import refs;\nfn main() i32 { const z: i32 = 0; var w = refs.make(&z); var x: i32 = 7; refs.keep(&w!, &x); x = 3; ret refs.get(&w); }\n",
+    "err_keeps": "import refs;\nfn main() i32 { var h = refs.mk(); var o = String.from(\"hello\"); refs.keeps(&h!, &o); o.push_str(\"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\"); ret refs.hlen(&h); }\n",
+    "err_make": "import refs;\nfn main() i32 { var x: i32 = 4; const r = refs.make(&x); x = 5; ret refs.get(&r); }\n",
+    "ok_copy_value": "import std.io;\nimport refs;\nfn main() i32 { const z: i32 = 0; var w = refs.make(&z); var x: i32 = 7; const n = refs.copy_value(&w!, &x); x = 3; io.println(\"{n} {x}\"); ret 0; }\n",
+    "ok_excl": "import std.io;\nimport refs;\nfn main() i32 { var x: i32 = 4; const w = refs.make_excl(&x!); io.println(\"{x}\"); ret 0; }\n",
+    "ok_first": "import std.io;\nimport refs;\nfn main() i32 { const o = String.from(\"abc\"); const v = refs.first(o.as_str()); io.println(\"{v}\"); ret 0; }\n",
+    "ok_keeps": "import std.io;\nimport refs;\nfn main() i32 { var h = refs.mk(); const o = String.from(\"hello\"); refs.keeps(&h!, &o); io.println(\"{refs.hlen(&h)}\"); ret 0; }\n",
+    "ok_make": "import std.io;\nimport refs;\nfn main() i32 { const x: i32 = 4; const r = refs.make(&x); io.println(\"{refs.get(&r)}\"); ret 0; }\n",
+}
+
+
+EXTRA = {
+    "err_frame_two_levels": ("pub struct R { r: &i32 }\npub struct W { r: &R! }\npub struct W2 { w: W }\npub struct H { v: str }\npub fn make(p: &i32) R { ret R { r: p }; }\npub fn get(w: &R) i32 { ret *w.r; }\npub fn wrap(r: &R!) W { ret W { r: r }; }\npub fn wrap2(w: W) W2 { ret W2 { w: w }; }\npub fn keep(w: W, p: &i32) void { w.r.r = p; }\npub fn keep2(w: W2, p: &i32) void { w.w.r.r = p; }\nfn l2(pp: &&i32) R { ret R { r: *pp }; }\nfn l1(pp: &&i32) R { var q = pp; const qq = &q; ret l2(*qq); }\npub fn mk(p: &i32) R { ret l1(&p); }\nfn in2(out: &R!, pp: &&i32) void { out.r = *pp; }\nfn in1(out: &R!, p: &i32) void { var q = p; in2(out, &q); }\npub fn put(out: &R!, p: &i32) void { in1(out, p); }\nfn s1(s: str) str { ret s[0:1]; }\nfn s2(s: str) str { var t = s; const pt = &t; ret s1(*pt); }\npub fn first(s: str) str { ret s2(s); }\nfn v1(h: &H) str { ret h.v; }\nfn v2(h: &H) str { const s = v1(h); var t = s; const pt = &t; ret *pt; }\npub fn mkh() H { ret H { v: \"init\" }; }\npub fn viewk(dst: &H!, o: &H) void { dst.v = v2(o); }\npub fn hlen(h: &H) i32 { ret h.v.len() as i32; }\npub fn mkhs(s: str) H { ret H { v: s }; }\npub struct C { n: i32 }\npub fn mkc() C { ret C { n: 0 }; }\npub fn add(c: &C!, w: &R, n: i32) void { var t = *w.r; const pt = &t; c.n = c.n + *pt + n; }\npub fn cval(c: &C) i32 { ret c.n; }\npub fn slen(s: str) i32 { var t = s; const pt = &t; ret (*pt).len() as i32; }\npub fn total(a: &Array[str]) i32 { var n: i32 = 0; for s : a { n = n + s.len() as i32; } ret n; }\n", "import std.io;\nimport refs;\nfn main() i32 { var x: i32 = 7; const w = refs.mk(&x); x = 3; io.println(\"{refs.get(&w)}\"); ret 0; }\n"),
+    "err_holder_variable_store": ("pub struct R { r: &i32 }\npub struct W { r: &R! }\npub struct W2 { w: W }\npub struct H { v: str }\npub fn make(p: &i32) R { ret R { r: p }; }\npub fn get(w: &R) i32 { ret *w.r; }\npub fn wrap(r: &R!) W { ret W { r: r }; }\npub fn wrap2(w: W) W2 { ret W2 { w: w }; }\npub fn keep(w: W, p: &i32) void { w.r.r = p; }\npub fn keep2(w: W2, p: &i32) void { w.w.r.r = p; }\nfn l2(pp: &&i32) R { ret R { r: *pp }; }\nfn l1(pp: &&i32) R { var q = pp; const qq = &q; ret l2(*qq); }\npub fn mk(p: &i32) R { ret l1(&p); }\nfn in2(out: &R!, pp: &&i32) void { out.r = *pp; }\nfn in1(out: &R!, p: &i32) void { var q = p; in2(out, &q); }\npub fn put(out: &R!, p: &i32) void { in1(out, p); }\nfn s1(s: str) str { ret s[0:1]; }\nfn s2(s: str) str { var t = s; const pt = &t; ret s1(*pt); }\npub fn first(s: str) str { ret s2(s); }\nfn v1(h: &H) str { ret h.v; }\nfn v2(h: &H) str { const s = v1(h); var t = s; const pt = &t; ret *pt; }\npub fn mkh() H { ret H { v: \"init\" }; }\npub fn viewk(dst: &H!, o: &H) void { dst.v = v2(o); }\npub fn hlen(h: &H) i32 { ret h.v.len() as i32; }\npub fn mkhs(s: str) H { ret H { v: s }; }\npub struct C { n: i32 }\npub fn mkc() C { ret C { n: 0 }; }\npub fn add(c: &C!, w: &R, n: i32) void { var t = *w.r; const pt = &t; c.n = c.n + *pt + n; }\npub fn cval(c: &C) i32 { ret c.n; }\npub fn slen(s: str) i32 { var t = s; const pt = &t; ret (*pt).len() as i32; }\npub fn total(a: &Array[str]) i32 { var n: i32 = 0; for s : a { n = n + s.len() as i32; } ret n; }\n", "import std.io;\nimport refs;\nfn main() i32 { const z: i32 = 0; var rr = refs.make(&z); var x: i32 = 7; const w = refs.wrap(&rr!); refs.keep(w, &x); x = 3; io.println(\"{refs.get(&rr)}\"); ret 0; }\n"),
+    "err_nested_temporary_holder": ("pub struct R { r: &i32 }\npub struct W { r: &R! }\npub struct W2 { w: W }\npub struct H { v: str }\npub fn make(p: &i32) R { ret R { r: p }; }\npub fn get(w: &R) i32 { ret *w.r; }\npub fn wrap(r: &R!) W { ret W { r: r }; }\npub fn wrap2(w: W) W2 { ret W2 { w: w }; }\npub fn keep(w: W, p: &i32) void { w.r.r = p; }\npub fn keep2(w: W2, p: &i32) void { w.w.r.r = p; }\nfn l2(pp: &&i32) R { ret R { r: *pp }; }\nfn l1(pp: &&i32) R { var q = pp; const qq = &q; ret l2(*qq); }\npub fn mk(p: &i32) R { ret l1(&p); }\nfn in2(out: &R!, pp: &&i32) void { out.r = *pp; }\nfn in1(out: &R!, p: &i32) void { var q = p; in2(out, &q); }\npub fn put(out: &R!, p: &i32) void { in1(out, p); }\nfn s1(s: str) str { ret s[0:1]; }\nfn s2(s: str) str { var t = s; const pt = &t; ret s1(*pt); }\npub fn first(s: str) str { ret s2(s); }\nfn v1(h: &H) str { ret h.v; }\nfn v2(h: &H) str { const s = v1(h); var t = s; const pt = &t; ret *pt; }\npub fn mkh() H { ret H { v: \"init\" }; }\npub fn viewk(dst: &H!, o: &H) void { dst.v = v2(o); }\npub fn hlen(h: &H) i32 { ret h.v.len() as i32; }\npub fn mkhs(s: str) H { ret H { v: s }; }\npub struct C { n: i32 }\npub fn mkc() C { ret C { n: 0 }; }\npub fn add(c: &C!, w: &R, n: i32) void { var t = *w.r; const pt = &t; c.n = c.n + *pt + n; }\npub fn cval(c: &C) i32 { ret c.n; }\npub fn slen(s: str) i32 { var t = s; const pt = &t; ret (*pt).len() as i32; }\npub fn total(a: &Array[str]) i32 { var n: i32 = 0; for s : a { n = n + s.len() as i32; } ret n; }\n", "import std.io;\nimport refs;\nfn main() i32 { const z: i32 = 0; var rr = refs.make(&z); var x: i32 = 7; refs.keep2(refs.wrap2(refs.wrap(&rr!)), &x); x = 3; io.println(\"{refs.get(&rr)}\"); ret 0; }\n"),
+    "err_store_internal_calls": ("pub struct R { r: &i32 }\npub struct W { r: &R! }\npub struct W2 { w: W }\npub struct H { v: str }\npub fn make(p: &i32) R { ret R { r: p }; }\npub fn get(w: &R) i32 { ret *w.r; }\npub fn wrap(r: &R!) W { ret W { r: r }; }\npub fn wrap2(w: W) W2 { ret W2 { w: w }; }\npub fn keep(w: W, p: &i32) void { w.r.r = p; }\npub fn keep2(w: W2, p: &i32) void { w.w.r.r = p; }\nfn l2(pp: &&i32) R { ret R { r: *pp }; }\nfn l1(pp: &&i32) R { var q = pp; const qq = &q; ret l2(*qq); }\npub fn mk(p: &i32) R { ret l1(&p); }\nfn in2(out: &R!, pp: &&i32) void { out.r = *pp; }\nfn in1(out: &R!, p: &i32) void { var q = p; in2(out, &q); }\npub fn put(out: &R!, p: &i32) void { in1(out, p); }\nfn s1(s: str) str { ret s[0:1]; }\nfn s2(s: str) str { var t = s; const pt = &t; ret s1(*pt); }\npub fn first(s: str) str { ret s2(s); }\nfn v1(h: &H) str { ret h.v; }\nfn v2(h: &H) str { const s = v1(h); var t = s; const pt = &t; ret *pt; }\npub fn mkh() H { ret H { v: \"init\" }; }\npub fn viewk(dst: &H!, o: &H) void { dst.v = v2(o); }\npub fn hlen(h: &H) i32 { ret h.v.len() as i32; }\npub fn mkhs(s: str) H { ret H { v: s }; }\npub struct C { n: i32 }\npub fn mkc() C { ret C { n: 0 }; }\npub fn add(c: &C!, w: &R, n: i32) void { var t = *w.r; const pt = &t; c.n = c.n + *pt + n; }\npub fn cval(c: &C) i32 { ret c.n; }\npub fn slen(s: str) i32 { var t = s; const pt = &t; ret (*pt).len() as i32; }\npub fn total(a: &Array[str]) i32 { var n: i32 = 0; for s : a { n = n + s.len() as i32; } ret n; }\n", "import std.io;\nimport refs;\nfn main() i32 { const z: i32 = 0; var w = refs.make(&z); var x: i32 = 7; refs.put(&w!, &x); x = 3; io.println(\"{refs.get(&w)}\"); ret 0; }\n"),
+    "err_view_two_levels": ("pub struct R { r: &i32 }\npub struct W { r: &R! }\npub struct W2 { w: W }\npub struct H { v: str }\npub fn make(p: &i32) R { ret R { r: p }; }\npub fn get(w: &R) i32 { ret *w.r; }\npub fn wrap(r: &R!) W { ret W { r: r }; }\npub fn wrap2(w: W) W2 { ret W2 { w: w }; }\npub fn keep(w: W, p: &i32) void { w.r.r = p; }\npub fn keep2(w: W2, p: &i32) void { w.w.r.r = p; }\nfn l2(pp: &&i32) R { ret R { r: *pp }; }\nfn l1(pp: &&i32) R { var q = pp; const qq = &q; ret l2(*qq); }\npub fn mk(p: &i32) R { ret l1(&p); }\nfn in2(out: &R!, pp: &&i32) void { out.r = *pp; }\nfn in1(out: &R!, p: &i32) void { var q = p; in2(out, &q); }\npub fn put(out: &R!, p: &i32) void { in1(out, p); }\nfn s1(s: str) str { ret s[0:1]; }\nfn s2(s: str) str { var t = s; const pt = &t; ret s1(*pt); }\npub fn first(s: str) str { ret s2(s); }\nfn v1(h: &H) str { ret h.v; }\nfn v2(h: &H) str { const s = v1(h); var t = s; const pt = &t; ret *pt; }\npub fn mkh() H { ret H { v: \"init\" }; }\npub fn viewk(dst: &H!, o: &H) void { dst.v = v2(o); }\npub fn hlen(h: &H) i32 { ret h.v.len() as i32; }\npub fn mkhs(s: str) H { ret H { v: s }; }\npub struct C { n: i32 }\npub fn mkc() C { ret C { n: 0 }; }\npub fn add(c: &C!, w: &R, n: i32) void { var t = *w.r; const pt = &t; c.n = c.n + *pt + n; }\npub fn cval(c: &C) i32 { ret c.n; }\npub fn slen(s: str) i32 { var t = s; const pt = &t; ret (*pt).len() as i32; }\npub fn total(a: &Array[str]) i32 { var n: i32 = 0; for s : a { n = n + s.len() as i32; } ret n; }\n", "import std.io;\nimport refs;\nfn main() i32 { var o = String.from(\"abc\"); const v = refs.first(o.as_str()); o.clear(); o.push_str(\"XYZXYZXYZXYZXYZXYZXYZXYZXYZXYZXYZXYZXYZXYZXYZXYZXYZXYZ\"); io.println(\"{v}\"); ret 0; }\n"),
+    "err_frame_address_call": ("pub struct R { r: &i32 }\nfn inner(out: &R!, pp: &&i32) void { out.r = *pp; }\npub fn keep(out: &R!, p: &i32) void { inner(out, &p); }\npub fn make(p: &i32) R { ret R { r: p }; }\nfn mk_in(pp: &&i32) R { ret R { r: *pp }; }\npub fn make2(p: &i32) R { ret mk_in(&p); }\npub fn get(w: &R) i32 { ret *w.r; }\n", "import std.io;\nimport refs;\nfn main() i32 { var x: i32 = 7; const w = refs.make2(&x); x = 3; io.println(\"{refs.get(&w)}\"); ret 0; }\n"),
+    "err_frame_copy": ("pub struct R { r: &i32 }\npub fn make(p: &i32) R { var x = p; const pp = &x; ret R { r: *pp }; }\npub fn get(w: &R) i32 { ret *w.r; }\n", "import std.io;\nimport refs;\nfn main() i32 { var x: i32 = 4; const r = refs.make(&x); x = 5; io.println(\"{refs.get(&r)}\"); ret 0; }\n"),
+    "err_value_holder_store": ("pub struct R { r: &i32 }\npub struct W { r: &R! }\npub fn make(p: &i32) R { ret R { r: p }; }\npub fn wrap(r: &R!) W { ret W { r: r }; }\npub fn keep(w: W, p: &i32) void { w.r.r = p; }\npub fn get(w: &R) i32 { ret *w.r; }\n", "import std.io;\nimport refs;\nfn main() i32 { const z: i32 = 0; var rr = refs.make(&z); var x: i32 = 7; refs.keep(refs.wrap(&rr!), &x); x = 3; io.println(\"{refs.get(&rr)}\"); ret 0; }\n"),
+    "ok_scalar_through_holder": ("pub struct R { r: &i32 }\npub struct C { n: i32 }\npub fn make(p: &i32) R { ret R { r: p }; }\npub fn mkc() C { ret C { n: 0 }; }\npub fn sum(w: &R, out: &C!) void { out.n = *w.r; }\npub fn val(c: &C) i32 { ret c.n; }\npub fn deref(w: R) i32 { ret *w.r; }\n", "import std.io;\nimport refs;\n\nfn main() i32 { var x: i32 = 7; var c = refs.mkc(); const w = refs.make(&x); x = 3; io.println(\"{refs.val(&c)} {x}\"); ret 0; }\n"),
+}
+
+
+def run(command, cwd):
+    return subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=600)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--qz", type=Path, default=Path("target/release/qz"))
+    qz = str(parser.parse_args().qz.resolve())
+    failures = []
+    with tempfile.TemporaryDirectory(prefix="quazi-qzi-borrows-") as directory:
+        root = Path(directory)
+        cases = [(name, LIBRARY, source) for name, source in CONSUMERS.items()]
+        cases += [(name, library, source) for name, (library, source) in EXTRA.items()]
+        for name, library_source, source in cases:
+            check(qz, root / name, name, library_source, source, failures)
+    assert not failures, "\n".join(failures)
+    accepted = sum(name.startswith("ok_") for name in [*CONSUMERS, *EXTRA])
+    total = len(CONSUMERS) + len(EXTRA)
+    print(f"PASS QZI borrows: {accepted} consumers accepted, {total - accepted} rejected with S10 "
+          "(borrow summaries from verified certificates)")
+
+
+def check(qz, root, name, library_source, source, failures):
+    """Build `library_source` to a QZI and run `source` against it."""
+    library = root / "refs"
+    (library / "src").mkdir(parents=True)
+    (library / "quazi.toml").write_text('[package]\nname="refs"\n\n[lib]\npath="src/lib.qz"\n')
+    (library / "src/lib.qz").write_text(library_source)
+    artifact = root / "refs.qzi"
+    built = run([qz, "build", "--silent", "--no-incremental", "-o", str(artifact)], library)
+    assert built.returncode == 0, built.stdout + built.stderr
+    app = root / "app"
+    (app / "src").mkdir(parents=True)
+    (app / "quazi.toml").write_text(
+        f'[package]\nname="{name}"\n\n[dependencies]\nrefs = {{ path = "{artifact}", type = "qzi" }}\n\n'
+        '[build]\nentry="src/main.qz"\n')
+    (app / "src/main.qz").write_text(source)
+    result = run([qz, "run", "--silent", "--no-incremental"], app)
+    text = result.stdout + result.stderr
+    if name.startswith("err_") and "error[S10]" not in text:
+        failures.append(f"{name}: expected S10, got {text[-300:]}")
+    if name.startswith("ok_") and ("error[" in text or result.returncode != 0):
+        failures.append(f"{name}: expected success, got {text[-300:]}")
+
+
+if __name__ == "__main__":
+    main()

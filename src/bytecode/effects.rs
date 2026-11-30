@@ -20,6 +20,26 @@ use super::regalloc::{instr_def, instr_uses, jump_target};
 /// 64 slots. Higher slots collapse into bit 63.
 pub type Slots = u64;
 
+/// A register's provenance during the dataflow: the low 64 bits are the
+/// parameter slots the value derives from directly (the slot's value, or an
+/// address computed from it); the high 64 bits are slots the value was
+/// *loaded* through (memory reachable from the slot). D-037 item 5 needs the
+/// distinction: storing a loaded `i32` borrows nothing, storing the address
+/// does.
+type Provenance = u128;
+
+fn direct(provenance: Provenance) -> Slots {
+    provenance as Slots
+}
+
+fn full(provenance: Provenance) -> Slots {
+    provenance as Slots | (provenance >> 64) as Slots
+}
+
+fn loaded(slots: Slots) -> Provenance {
+    Provenance::from(slots) << 64
+}
+
 pub fn slot_bit(slot: usize) -> Slots {
     1 << slot.min(63)
 }
@@ -33,6 +53,9 @@ pub struct CallSite {
     pub function: u16,
     /// Per argument register in `CallArg` order, the slots it may derive from.
     pub arguments: Vec<Slots>,
+    /// Per argument register, the slots it derives from directly (not
+    /// through a load).
+    pub direct_arguments: Vec<Slots>,
 }
 
 /// Effects of one chunk on its parameter register slots.
@@ -46,6 +69,11 @@ pub struct ChunkEffects {
     pub returned: Slots,
     /// Slots whose derived values are stored into memory.
     pub stored: Slots,
+    /// Slots whose value or an address computed from it (not a value loaded
+    /// through it) is stored into memory.
+    pub stored_direct: Slots,
+    /// Slots the returned value may derive from directly.
+    pub returned_direct: Slots,
     /// Direct calls in instruction order.
     pub calls: Vec<CallSite>,
     /// Slots passed to calls with unknown targets (indirect, foreign,
@@ -91,13 +119,50 @@ fn falls_through(instruction: &crate::bytecode::instruction::Instruction) -> boo
     )
 }
 
+/// Registers of the chunk's own frame that can be reached through an
+/// address (`Lea`): from the lowest `Lea` base upwards, since an address
+/// plus an offset, or a callee writing a multi-slot result through it, can
+/// reach any later register.
+#[derive(Clone, Copy)]
+struct Frame {
+    lowest: u8,
+    /// What may have been written into those registers through addresses:
+    /// every stored value and every call's arguments (a callee may write
+    /// anything derived from them through an address argument).
+    cell: Provenance,
+}
+
 /// Recompute a chunk's parameter effects. Registers `0..param_count` start
 /// holding their own slot.
 pub fn chunk_effects(chunk: &Chunk) -> ChunkEffects {
+    let lowest = chunk
+        .code
+        .iter()
+        .filter(|instruction| instruction.opcode == Opcode::Lea as u8)
+        .map(|instruction| instruction.ops[1])
+        .min();
+    let Some(lowest) = lowest else {
+        return chunk_effects_in(chunk, None).0;
+    };
+    // The frame cell only grows; iterate until it is stable. Parameters
+    // living in addressable registers are in it from the start.
+    let seeded = (usize::from(lowest)..chunk.param_count).fold(0, |cell, slot| cell | Provenance::from(slot_bit(slot)));
+    let mut frame = Frame { lowest, cell: seeded };
+    loop {
+        let (effects, written) = chunk_effects_in(chunk, Some(frame));
+        if written | frame.cell == frame.cell {
+            return effects;
+        }
+        frame.cell |= written;
+    }
+}
+
+fn chunk_effects_in(chunk: &Chunk, frame: Option<Frame>) -> (ChunkEffects, Provenance) {
     let length = chunk.code.len();
     let mut effects = ChunkEffects::default();
+    let mut written: Provenance = 0;
     if length == 0 {
-        return effects;
+        return (effects, written);
     }
     let registers = register_count(chunk);
     // Basic-block leaders: the entry, jump targets and instructions after a
@@ -115,16 +180,16 @@ pub fn chunk_effects(chunk: &Chunk) -> ChunkEffects {
             leader[index + 1] = true;
         }
     }
-    let mut entry_state = vec![0 as Slots; registers];
+    let mut entry_state = vec![0 as Provenance; registers];
     for (slot, state) in entry_state.iter_mut().take(chunk.param_count).enumerate() {
-        *state = slot_bit(slot);
+        *state = Provenance::from(slot_bit(slot));
     }
     // In-state per block leader; `None` until reached.
-    let mut states: Vec<Option<Vec<Slots>>> = vec![None; length];
+    let mut states: Vec<Option<Vec<Provenance>>> = vec![None; length];
     states[0] = Some(entry_state);
     let mut worklist = vec![0usize];
-    // Per call site, the `CallArg` masks seen on paths reaching it.
-    let mut call_masks: std::collections::BTreeMap<usize, Vec<Slots>> = Default::default();
+    // Per call site, the `CallArg` provenances seen on paths reaching it.
+    let mut call_masks: std::collections::BTreeMap<usize, Vec<Provenance>> = Default::default();
     let mut successors = Vec::with_capacity(2);
     while let Some(start) = worklist.pop() {
         let Some(mut state) = states[start].clone() else {
@@ -134,7 +199,7 @@ pub fn chunk_effects(chunk: &Chunk) -> ChunkEffects {
         let mut index = start;
         loop {
             let instruction = &chunk.code[index];
-            let fall_through = step(chunk, index, &mut state, &mut effects, &mut call_masks);
+            let fall_through = step(chunk, index, &mut state, &mut effects, &mut call_masks, frame, &mut written);
             if let Some(target) = jump_target(instruction) {
                 successors.push(target);
             }
@@ -177,10 +242,11 @@ pub fn chunk_effects(chunk: &Chunk) -> ChunkEffects {
         effects.calls.push(CallSite {
             instruction,
             function,
-            arguments,
+            direct_arguments: arguments.iter().map(|argument| direct(*argument)).collect(),
+            arguments: arguments.iter().map(|argument| full(*argument)).collect(),
         });
     }
-    effects
+    (effects, written)
 }
 
 /// Transfer function of one instruction; returns whether control may fall
@@ -188,28 +254,43 @@ pub fn chunk_effects(chunk: &Chunk) -> ChunkEffects {
 fn step(
     chunk: &Chunk,
     index: usize,
-    state: &mut [Slots],
+    state: &mut [Provenance],
     effects: &mut ChunkEffects,
-    call_masks: &mut std::collections::BTreeMap<usize, Vec<Slots>>,
+    call_masks: &mut std::collections::BTreeMap<usize, Vec<Provenance>>,
+    frame: Option<Frame>,
+    written: &mut Provenance,
 ) -> bool {
     let instruction = &chunk.code[index];
     let Some(opcode) = Opcode::from_u8(instruction.opcode) else {
         return true;
     };
-    let at = |state: &[Slots], register: u8| state.get(register as usize).copied().unwrap_or(0);
-    let union = |state: &[Slots], uses: &[u8]| {
+    // A register reachable through a frame address may hold anything
+    // written through one.
+    let at = |state: &[Provenance], register: u8| {
+        let own = state.get(register as usize).copied().unwrap_or(0);
+        match frame {
+            Some(frame) if register >= frame.lowest => own | frame.cell,
+            _ => own,
+        }
+    };
+    let union = |state: &[Provenance], uses: &[u8]| {
         uses.iter()
             .fold(0, |all, &register| all | at(state, register))
     };
-    let define = |state: &mut [Slots], register: u8, value: Slots| {
+    // A register reachable through a frame address is part of the frame
+    // cell: what it holds may be read back through any such address.
+    let define = |state: &mut [Provenance], written: &mut Provenance, register: u8, value: Provenance| {
         if let Some(slot) = state.get_mut(register as usize) {
             *slot = value;
+        }
+        if frame.is_some_and(|frame| register >= frame.lowest) {
+            *written |= value;
         }
     };
     // Pending `CallArg` registers are recovered by scanning backwards from a
     // call to the preceding non-`CallArg` instruction (lowering emits them
     // contiguously before each call).
-    let pending_args = |state: &[Slots]| {
+    let pending_args = |state: &[Provenance]| {
         let mut masks = Vec::new();
         let mut cursor = index;
         while cursor > 0 && chunk.code[cursor - 1].opcode == Opcode::CallArg as u8 {
@@ -222,19 +303,24 @@ fn step(
     match opcode {
         Opcode::Load | Opcode::FieldLoad | Opcode::ArrayLoad => {
             let base = at(state, instruction.ops[1]);
-            effects.reads |= base;
+            effects.reads |= full(base);
             if let Some(destination) = instr_def(instruction) {
-                define(state, destination, base);
+                // The loaded value came through memory reachable from `base`,
+                // or, through a frame address, from the frame cell as stored.
+                let from_frame = frame.map_or(0, |frame| frame.cell);
+                define(state, written, destination, loaded(full(base)) | from_frame);
             }
             if opcode == Opcode::ArrayLoad && instruction.flags > 1 {
-                // A multi-slot element is copied through the sret pointer.
-                effects.writes_through |= at(state, instruction.ops[0]);
+                // A multi-slot element is copied through the sret pointer
+                // (into this frame's registers).
+                effects.writes_through |= full(at(state, instruction.ops[0]));
+                *written |= loaded(full(base));
             }
         }
         Opcode::Store | Opcode::FieldStore | Opcode::ArrayStore => {
             // ops[0] is the stored value (a slot block for a multi-slot array
             // element); ops[1] is the address base.
-            effects.writes_through |= at(state, instruction.ops[1]);
+            effects.writes_through |= full(at(state, instruction.ops[1]));
             let slots = instruction.flags.max(1);
             let values: Vec<u8> = if opcode == Opcode::ArrayStore {
                 (0..slots)
@@ -243,15 +329,19 @@ fn step(
             } else {
                 vec![instruction.ops[0]]
             };
-            effects.stored |= union(state, &values);
+            let value = union(state, &values);
+            effects.stored |= full(value);
+            effects.stored_direct |= direct(value);
+            *written |= value;
         }
         Opcode::Lea => {
             // The address of this frame's own registers: writes through it
-            // change local storage, not the caller's.
-            define(state, instruction.ops[0], 0);
+            // change local storage, not the caller's. A callee given it may
+            // read anything the frame holds, as that value itself.
+            define(state, written, instruction.ops[0], frame.map_or(0, |frame| frame.cell));
         }
         Opcode::MovI | Opcode::MovConst | Opcode::New | Opcode::NewObj => {
-            define(state, instruction.ops[0], 0);
+            define(state, written, instruction.ops[0], 0);
         }
         Opcode::CallIdx => {
             let args = pending_args(state);
@@ -264,27 +354,28 @@ fn step(
             for (slot, arg) in merged.iter_mut().zip(&args) {
                 *slot |= arg;
             }
-            // The result may derive from any argument.
-            define(
-                state,
-                instruction.ops[0],
-                args.iter().fold(0, |all, arg| all | arg),
-            );
+            // The result may derive from any argument, and so may anything
+            // the callee writes through an address argument.
+            let all = args.iter().fold(0, |all, arg| all | arg);
+            *written |= all;
+            define(state, written, instruction.ops[0], all);
         }
         Opcode::CallReg | Opcode::CallCReg | Opcode::Spawn => {
             let args = pending_args(state);
             let all = args
                 .iter()
                 .fold(at(state, instruction.ops[1]), |all, arg| all | arg);
-            effects.unknown |= all;
-            define(state, instruction.ops[0], all);
+            effects.unknown |= full(all);
+            *written |= all;
+            define(state, written, instruction.ops[0], all);
         }
         Opcode::CallExt | Opcode::Syscall | Opcode::Intrinsic => {
             let all = union(state, &instr_uses(instruction))
                 | pending_args(state).iter().fold(0, |all, arg| all | arg);
-            effects.unknown |= all;
+            effects.unknown |= full(all);
+            *written |= all;
             if let Some(destination) = instr_def(instruction) {
-                define(state, destination, all);
+                define(state, written, destination, all);
             }
         }
         Opcode::Ret => {
@@ -294,14 +385,16 @@ fn step(
             } else {
                 vec![instruction.ops[0]]
             };
-            effects.returned |= union(state, &values);
+            let value = union(state, &values);
+            effects.returned |= full(value);
+            effects.returned_direct |= direct(value);
             return false;
         }
         Opcode::Trap | Opcode::Jmp => return false,
         _ => {
             if let Some(destination) = instr_def(instruction) {
                 let value = union(state, &instr_uses(instruction));
-                define(state, destination, value);
+                define(state, written, destination, value);
             }
         }
     }
@@ -334,6 +427,9 @@ pub fn compose(
         let mut changed = false;
         for caller in 0..effects.len() {
             let mut inherited = [0 as Slots; 4];
+            // A callee storing its parameter's value stores what the caller's
+            // argument derives from directly.
+            let mut inherited_direct_store: Slots = 0;
             for (call, callees) in effects[caller].calls.iter().zip(&targets[caller]) {
                 let Some(callees) = callees else {
                     inherited[3] |= call
@@ -362,6 +458,13 @@ pub fn compose(
                                 *inherit |= argument;
                             }
                         }
+                        // Whatever a callee stores from an argument (even a
+                        // value it loads through it, which may be a value
+                        // of the caller's frame) is a direct store of what
+                        // the argument directly derives from.
+                        if callee.stored & slot_bit(slot) != 0 {
+                            inherited_direct_store |= call.direct_arguments.get(slot).copied().unwrap_or(*argument);
+                        }
                     }
                 }
             }
@@ -371,9 +474,10 @@ pub fn compose(
                 &mut chunk.writes_through,
                 &mut chunk.stored,
                 &mut chunk.unknown,
+                &mut chunk.stored_direct,
             ]
             .into_iter()
-            .zip(inherited)
+            .zip(inherited.into_iter().chain(std::iter::once(inherited_direct_store)))
             {
                 let joined = *field | inherit;
                 changed |= joined != *field;
@@ -499,6 +603,45 @@ fn main() i32 {
         assert!(
             compared >= 4,
             "{compared} callables with source effects compared"
+        );
+    }
+
+    /// D-037 item 5: a value loaded through a parameter is not a direct use
+    /// of it, while storing the parameter (or a view returned through a
+    /// frame `sret` block) is.
+    #[test]
+    fn direct_stores_are_separated_from_loaded_values() {
+        let (report, chunks) = build(
+            r#"
+struct Pair { left: i32, right: i32 }
+struct H { v: str }
+fn put(value: &i32!, pair: &Pair!) void { pair.left = *value; }
+fn view(source: &H) str { ret source.v; }
+fn keep(h: &H!, o: &H) void { h.v = view(o); }
+fn main() i32 {
+    var x: i32 = 1;
+    var pair = Pair { left: 0, right: 0 };
+    put(&x!, &pair!);
+    var h = H { v: "a" };
+    const o = H { v: "b" };
+    keep(&h!, &o);
+    ret pair.left;
+}
+"#,
+        );
+        let mut effects: Vec<ChunkEffects> = chunks.iter().map(chunk_effects).collect();
+        compose_by_function_index(&mut effects);
+        let of = |name: &str| {
+            let index = chunks.iter().position(|chunk| chunk.name == name).expect("chunk");
+            effects[index].clone()
+        };
+        let put = of("put");
+        assert!(parameters(&report, "put", put.stored).contains(&0), "the loaded value is stored");
+        assert!(!parameters(&report, "put", put.stored_direct).contains(&0), "but not `value` itself");
+        let keep = of("keep");
+        assert!(
+            parameters(&report, "keep", keep.stored_direct).contains(&1),
+            "a view from `o` returned through the frame is stored: {keep:?}"
         );
     }
 

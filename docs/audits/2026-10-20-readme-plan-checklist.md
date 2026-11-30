@@ -482,7 +482,10 @@ Evidence: [docs/decisions/whole-program-ownership.md](../decisions/whole-program
   summaries; `dyn` receivers are owners/view holders with receiver modes
   from the trait; closures cannot take or capture borrows, so nothing
   borrowed crosses them; `scripts/check_indirect_borrows.py`).
-- [ ] QZI certificates covering the four items above, composed transitively.
+- [x] QZI certificates covering the four items above, composed transitively
+  (2026-11-30: ownership schema 3 `stored_direct`/`returned_direct`, frame
+  cell for `Lea`-reached registers, `Analyzer::certified_borrows`;
+  `scripts/check_qzi_borrows.py`, 19 library/consumer pairs).
 - [x] Complete structural destruction including generic/enum/scalar shells
   (2026-11-17: enum payload drop glue, recursive enums and structs through
   generated drop functions, concrete generic structs, struct shells, Option

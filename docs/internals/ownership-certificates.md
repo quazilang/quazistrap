@@ -2,7 +2,9 @@
 
 Audience: compiler developers.
 
-Status: stages 1 and 2 are implemented (QZI format 17, ownership schema 2).
+Status: stages 1 and 2 are implemented (QZI format 17, ownership schema 2;
+schema 3 since 2026-11-30 adds the direct subsets used for borrow summaries,
+see [Borrow summaries (schema 3)](#borrow-summaries-schema-3)).
 Stage 3 has started: verified records of QZI dependencies compose into source
 parameter effects ([consumption](#consumption)). Rejection at safe ownership
 boundaries and the remaining D-014 gaps below are open; see
@@ -95,6 +97,44 @@ suites, the bytecode summary must be no smaller than `parameter_effects`.
 
 Public generics stay source dependencies (D-014) until templates gain an
 equally complete specialization/effect contract.
+
+## Borrow summaries (schema 3)
+
+D-037 item 5 requires the certificate to cover borrows held in aggregates
+(items 1-4), not only parameter effects. Records gain two sets, written in
+ownership schema 3 after the five schema-2 sets:
+
+- `stored_direct` ⊆ `stored`: slots whose value, or an address computed from
+  it, is stored (not merely a value *loaded* through the slot);
+- `returned_direct` ⊆ `returned`: slots the result derives from directly.
+
+The dataflow (`bytecode::effects`) tracks two provenances per register: the
+low 64 bits of a `u128` are direct derivations, the high 64 bits values
+loaded through a slot. A *frame cell* covers the chunk's own registers
+reachable through `Lea` (from the lowest `Lea` base up): every stored value
+and every call's arguments may be written there (a callee writes a
+multi-slot result through an `sret` address), and reading such a register
+includes the cell; the chunk is re-analyzed until the cell is stable.
+`compose` maps a callee's `stored_direct` through the caller's direct
+argument masks.
+
+Verification accepts a record when its five legacy sets equal the
+recomputed ones and its direct sets contain the recomputed direct sets and
+stay within their full sets (`QziOwnershipRecord::covers`); schema 2
+records decode with `direct = full`, which is conservative.
+
+The consumer derives, for a bodiless non-generic callee with a verified
+record (`Analyzer::certified_borrows`):
+
+- *retained* slots (result retention): `returned ∪ stored`, plus `unknown`;
+- *stores* `(target, source)`: `writes_through` targets that are `&T!`
+  parameters (a value parameter was moved or copied in) × stored sources;
+- *captures*: retained slots whose type may hold `&T!`.
+
+A slot reached only through loads counts unless the parameter reaches only
+primitive scalars (`&i32`, `i32`): a loaded `String` field may be its buffer
+address. These summaries are as machine-checked as the record they come
+from and compose transitively through the library's own calls.
 
 ## Encoding (schema 2)
 

@@ -252,3 +252,4 @@ tests or examples establishing behavior.
 - [2026-11-30: field-level loans (D-037 item 2)](2026-11-30-field-loans.md)
 - [2026-11-30: moving and returning values that hold borrows (D-037 item 3)](2026-11-30-aggregate-transfers.md)
 - [2026-11-30: borrows through `fn` values and `dyn` calls (D-037 item 4)](2026-11-30-indirect-borrows.md)
+- [2026-11-30: borrows through QZI dependencies (D-037 item 5)](2026-11-30-qzi-borrows.md)

@@ -6,16 +6,15 @@ port reports that used to live there.
 
 ## Plan completion and checkpoint notes
 
-**Plan completion: 99.5%.**
+**Plan completion: 99.7%.**
 
-**Remaining work: 0.5%.**
+**Remaining work: 0.3%.**
 
 Completion of unfinished plan items:
 
 | Plan item | Implemented requirements | Complete | Remaining |
 | --- | --- | --- | --- |
 | Built-in linker | 8/9 | 88.9% | 11.1% |
-| Ownership / RAII bytecode | 20/21 | 95.2% | 4.8% |
 
 Revalidated on 2026-10-25 for the
 [declaration-type context prerequisite](changes/2026-10-24-declaration-type-context.md) and
@@ -81,6 +80,12 @@ closed `fn`-value and `dyn` calls compose their targets' retention, store
 and exclusive-capture summaries; trait objects are owners and view holders;
 closures cannot carry borrows (rejected). Programs using std are now
 recognized as closed. Ownership 20/21, plan 99.5% (remaining 0.5%).
+D-037 item 5 (QZI certificates covering items 1-4) is credited: ownership
+schema 3 adds direct store/return subsets, the bytecode verifier models
+frame registers reached through `Lea`, and QZI callees get borrow summaries
+(retention, stores into `&T!` holders, exclusive captures) derived from
+their verified records. D-037 is complete: Ownership 21/21, plan 99.7%
+(remaining 0.3%: the built-in linker's native Windows matrix).
 The [source ownership graph](internals/source-control-flow.md) records
 ordinary direct invocation after evaluating arguments in declaration order.
 Propagation can skip later arguments and the invocation.

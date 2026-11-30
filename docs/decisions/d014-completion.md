@@ -94,7 +94,20 @@ Rules:
   or return borrows (rejected), and a closure in the target set or a QZI
   dependency keeps the conservative rules. `is_closed_program` recognizes
   re-exported prelude names, so programs using std are closed.
-  Regressions: `scripts/check_indirect_borrows.py`. Exclusive capabilities kept by a callee (`self.r` moved
+  Regressions: `scripts/check_indirect_borrows.py`.
+- **Item 5 (2026-11-30): QZI certificates.** Ownership schema 3 records
+  direct store/return subsets; the bytecode verifier tracks direct and
+  loaded provenance and models the chunk's own registers reached through
+  `Lea` (sret results, frame copies, frame addresses passed to calls) as one
+  frame cell. A QZI callee's verified record yields its result retention,
+  stores into parameters that may hold `&T!` and exclusive captures; an
+  incomplete record counts its unknown slots everywhere. Stores through a
+  holder of exclusive references also land in their referents, which stay
+  borrowed (also for source callees). Known precision limit: a scalar read
+  through a frame copy of a non-scalar parameter keeps that parameter's
+  owner borrowed. Regressions: `scripts/check_qzi_borrows.py`.
+
+**D-037 is complete (2026-11-30).** Exclusive capabilities kept by a callee (`self.r` moved
   into a returned or stored holder) are summarized per parameter slot
   (`param_exclusive_captures`) so callers freeze the argument; a call may
   not pass an exclusive reference together with another use of its root.

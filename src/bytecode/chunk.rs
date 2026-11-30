@@ -41,7 +41,8 @@ pub struct QziContentBinding {
 }
 
 /// Ownership-artifact state carried by a QZI module. The current compiler
-/// emits `Certified` (schema 2); `Unverified` (schema 1) modules still decode
+/// emits `Certified` (schema 3; schema 2 still decodes); `Unverified`
+/// (schema 1) modules still decode
 /// but carry no effects, so consumers must treat them as opaque.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QziOwnershipArtifact {
@@ -52,9 +53,10 @@ pub enum QziOwnershipArtifact {
         schema_version: u16,
         binding: QziContentBinding,
     },
-    /// Ownership schema 2 (QZI format 17): the envelope plus one effect
+    /// Ownership schema 2/3 (QZI format 17+): the envelope plus one effect
     /// record per function body. Decoding recomputes every record from the
-    /// retained bytecode and accepts the artifact only when they match.
+    /// retained bytecode and accepts the artifact only when the record
+    /// covers it (`QziOwnershipRecord::covers`).
     Certified {
         binding: QziContentBinding,
         records: Vec<QziOwnershipRecord>,
@@ -74,10 +76,17 @@ pub struct QziOwnershipRecord {
     /// Slots that reach code the analysis cannot see (indirect, foreign,
     /// intrinsic, or unresolved calls). Empty means the record is complete.
     pub unknown: u64,
+    /// Subset of `stored`: slots whose value or an address computed from it
+    /// is stored (not only values loaded through it). Schema 3, D-037 item 5.
+    pub stored_direct: u64,
+    /// Subset of `returned`: slots the result derives from directly.
+    pub returned_direct: u64,
 }
 
 impl QziOwnershipRecord {
-    const SET_COUNT: usize = 5;
+    const SET_COUNT: usize = 7;
+    /// Sets written by schema 2 (no direct subsets).
+    const LEGACY_SET_COUNT: usize = 5;
 
     pub fn is_complete(&self) -> bool {
         self.unknown == 0
@@ -93,7 +102,22 @@ impl QziOwnershipRecord {
             returned: u64::MAX,
             stored: u64::MAX,
             unknown: u64::MAX,
+            stored_direct: u64::MAX,
+            returned_direct: u64::MAX,
         }
+    }
+
+    /// Whether this (decoded) record covers the recomputed one: the legacy
+    /// sets match exactly and the direct subsets claim at least what the
+    /// bytecode shows. Schema 2 records carry no direct subsets and decode
+    /// with the conservative `direct = full`.
+    fn covers(&self, recomputed: &Self) -> bool {
+        self.sets()[..Self::LEGACY_SET_COUNT] == recomputed.sets()[..Self::LEGACY_SET_COUNT]
+            && self.param_count == recomputed.param_count
+            && recomputed.stored_direct & !self.stored_direct == 0
+            && recomputed.returned_direct & !self.returned_direct == 0
+            && self.stored_direct & !self.stored == 0
+            && self.returned_direct & !self.returned == 0
     }
 
     /// The slot sets in their canonical encoding order.
@@ -104,6 +128,8 @@ impl QziOwnershipRecord {
             self.returned,
             self.stored,
             self.unknown,
+            self.stored_direct,
+            self.returned_direct,
         ]
     }
 }
@@ -157,6 +183,8 @@ pub fn merge_certified_effect(
             known.returned |= record.returned;
             known.stored |= record.stored;
             known.unknown |= record.unknown;
+            known.stored_direct |= record.stored_direct;
+            known.returned_direct |= record.returned_direct;
         })
         .or_insert(record);
 }
@@ -208,6 +236,8 @@ pub fn ownership_records(
             returned: effects.returned,
             stored: effects.stored,
             unknown: effects.unknown,
+            stored_direct: effects.stored_direct,
+            returned_direct: effects.returned_direct,
         })
         .collect()
 }
@@ -1124,6 +1154,10 @@ const QZI_FIRST_SECTIONED_VERSION: u8 = 6;
 const QZI_OWNERSHIP_SCHEMA_VERSION: u16 = 1;
 /// Schema 2: envelope plus per-body effect records (state 1, certified).
 const QZI_OWNERSHIP_CERTIFIED_SCHEMA_VERSION: u16 = 2;
+/// Schema 3 (D-037 item 5): records add the direct subsets `stored_direct`
+/// and `returned_direct`. Schema 2 certificates still decode, with
+/// `direct = full`.
+const QZI_OWNERSHIP_DIRECT_SCHEMA_VERSION: u16 = 3;
 
 fn chunks_use_preownership_function_values(chunks: &[Chunk]) -> bool {
     chunks.iter().any(|chunk| {
@@ -1252,7 +1286,7 @@ fn encode_ownership_artifact(
     let count =
         u32::try_from(records.len()).map_err(|_| "too many QZI ownership records".to_string())?;
     let mut bytes = Vec::with_capacity(2 + 1 + 4 * 32 + 4 + records.len() * 3);
-    bytes.extend_from_slice(&QZI_OWNERSHIP_CERTIFIED_SCHEMA_VERSION.to_le_bytes());
+    bytes.extend_from_slice(&QZI_OWNERSHIP_DIRECT_SCHEMA_VERSION.to_le_bytes());
     bytes.push(1);
     for digest in [
         binding.metadata,
@@ -1293,7 +1327,7 @@ fn decode_ownership_artifact(
     let schema_version = u16::from_le_bytes(bytes[..2].try_into().unwrap());
     let expected_state = match schema_version {
         QZI_OWNERSHIP_SCHEMA_VERSION => 0,
-        QZI_OWNERSHIP_CERTIFIED_SCHEMA_VERSION => 1,
+        QZI_OWNERSHIP_CERTIFIED_SCHEMA_VERSION | QZI_OWNERSHIP_DIRECT_SCHEMA_VERSION => 1,
         _ => {
             return Err(format!(
                 "unsupported QZI ownership schema version {schema_version}"
@@ -1348,7 +1382,12 @@ fn decode_ownership_artifact(
     for _ in 0..count {
         let (header, rest) = body.split_at_checked(3).ok_or_else(invalid)?;
         let present = header[2];
-        if present >> QziOwnershipRecord::SET_COUNT != 0 {
+        let set_count = if schema_version == QZI_OWNERSHIP_DIRECT_SCHEMA_VERSION {
+            QziOwnershipRecord::SET_COUNT
+        } else {
+            QziOwnershipRecord::LEGACY_SET_COUNT
+        };
+        if present >> set_count != 0 {
             return Err("invalid QZI ownership record".to_string());
         }
         let mut sets = [0u64; QziOwnershipRecord::SET_COUNT];
@@ -1364,7 +1403,8 @@ fn decode_ownership_artifact(
             }
             rest = tail;
         }
-        let [reads, writes_through, returned, stored, unknown] = sets;
+        let [reads, writes_through, returned, stored, unknown, stored_direct, returned_direct] = sets;
+        let legacy = schema_version != QZI_OWNERSHIP_DIRECT_SCHEMA_VERSION;
         records.push(QziOwnershipRecord {
             param_count: u16::from_le_bytes(header[..2].try_into().unwrap()),
             reads,
@@ -1372,6 +1412,8 @@ fn decode_ownership_artifact(
             returned,
             stored,
             unknown,
+            stored_direct: if legacy { stored } else { stored_direct },
+            returned_direct: if legacy { returned } else { returned_direct },
         });
         body = rest;
     }
@@ -1467,7 +1509,7 @@ fn verify_ownership_certificate(
         }
     }
     let recomputed = ownership_records(chunks, relocations);
-    if let Some(index) = (0..records.len()).find(|&index| records[index] != recomputed[index]) {
+    if let Some(index) = (0..records.len()).find(|&index| !records[index].covers(&recomputed[index])) {
         return Err(format!(
             "QZI ownership certificate for `{}` does not match its bytecode; rebuild the artifact from source",
             chunks[index].name
@@ -1754,7 +1796,7 @@ const QZI_UNCERTIFIED_VERSION: u8 = 16;
 /// Layout: magic, 19, u8 target count and u8-length target names; a u32-length
 /// module in the format 14 sectioned layout holding every distinct function
 /// body (metadata, interface, call relocations, ownership certificate in
-/// schema 2, bytecode);
+/// schema 3 (schema 2 is still read), bytecode);
 /// a u32 count and one target-mask byte per function body; a u8 count of
 /// interface overrides, each a target mask and a u32-length interface; then a
 /// SHA-256 of all preceding bytes.
@@ -3496,6 +3538,32 @@ fn main() i32 {
     }
 
     #[test]
+    fn certificate_direct_sets_may_only_overclaim() {
+        // D-037 item 5: a record must match the recomputed legacy sets
+        // exactly; its direct subsets may claim more (schema 2 records decode
+        // with `direct = full`) but never less than the bytecode shows.
+        let recomputed = QziOwnershipRecord {
+            param_count: 2,
+            reads: 0b11,
+            writes_through: 0b01,
+            returned: 0b10,
+            stored: 0b10,
+            unknown: 0,
+            stored_direct: 0b10,
+            returned_direct: 0,
+        };
+        assert!(recomputed.covers(&recomputed));
+        let legacy = QziOwnershipRecord { stored_direct: 0b10, returned_direct: 0b10, ..recomputed.clone() };
+        assert!(legacy.covers(&recomputed));
+        let understated = QziOwnershipRecord { stored_direct: 0, ..recomputed.clone() };
+        assert!(!understated.covers(&recomputed));
+        let outside = QziOwnershipRecord { returned_direct: 0b01, ..recomputed.clone() };
+        assert!(!outside.covers(&recomputed), "a direct set must stay within its full set");
+        let changed = QziOwnershipRecord { stored: 0b11, stored_direct: 0b11, ..recomputed.clone() };
+        assert!(!changed.covers(&recomputed));
+    }
+
+    #[test]
     fn ownership_certificate_must_match_recomputed_effects() {
         let encoded = serialize_qzi_module(&certified_library()).unwrap();
         let section = ownership_section(&encoded);
@@ -3622,6 +3690,8 @@ fn main() i32 {
             returned: 0,
             stored: 0,
             unknown: 0,
+            stored_direct: 0,
+            returned_direct: 0,
         };
         let mut effects = CertifiedEffects::new();
         merge_certified_effect(&mut effects, "dep.f".into(), record(0b01, 2));
