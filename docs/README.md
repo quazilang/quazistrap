@@ -2,6 +2,7 @@
 
 Canonical documentation is organized by audience and purpose:
 
+- [Quick tour](QUICK_TOUR.md): the language in ten minutes
 - [Language specification](language/README.md)
 - [Standard-library API reference](api/README.md)
 - [Progressive tutorial](tutorial/README.md)

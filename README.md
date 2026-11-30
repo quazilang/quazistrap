@@ -1,11 +1,19 @@
-# Quazi
+# Quazi Bootstrap
 
-**A small, strict systems language that compiles straight to native code.**
+**A small, strict systems language that compiles straight to native code,
+built around one portable format: QZI.**
 
-Quazi (`qz`) turns your code into native x86-64 executables with its own
-backend and linker: no LLVM, no GCC, and on Linux no libc. You write a
-C-like language with generics, traits, enums with pattern matching, closures
-and automatic cleanup, and you get small, fast binaries.
+Quazi Bootstrap (`qz`) is the Quazi compiler. It turns your code into native
+x86-64 executables with its own backend and linker: no LLVM, no GCC, and on
+Linux no libc. You write a C-like language with generics, traits, enums with
+pattern matching, closures and automatic cleanup, and you get small, fast
+binaries.
+
+Underneath, every Quazi program and library compiles to **QZI**, the
+language's universal portable format. A `.qzi` file is at once a program you
+can run, a library others depend on without its source, a module with a
+typed interface, and the compiler's intermediate representation, from which
+`qz` produces native code for each target.
 
 ```quazi
 import std.io;
@@ -27,6 +35,11 @@ fn main() i32 {
 
 ## Why Quazi
 
+- **One portable format.** QZI is the foundation of Quazi's portability:
+  build once, then run the same `.qzi` directly, link it as a dependency, or
+  turn it into a native Linux, Windows or NetBSD executable. A QZI library
+  carries a machine-checked ownership certificate, so the safety checks
+  still hold without its source.
 - **Native and self-contained.** A plain Linux program is one static
   executable built by `qz` alone; Windows (PE) and NetBSD are supported
   targets too.
@@ -78,43 +91,12 @@ qz run
 
 Or compile a single file: `qz build main.qz -o hello && ./hello`.
 
-## A quick tour
+## Learn the language
 
-```quazi
-// Generics with a bound
-fn largest[T: Ord](a: T, b: T) T {
-    if a > b { ret a; }
-    ret b;
-}
-
-// Enums with payloads and pattern matching
-enum Shape { Circle(f64), Rect(f64, f64) }
-
-fn area(shape: Shape) f64 {
-    ret match shape {
-        Circle(r) => 3.14159 * r * r,
-        Rect(w, h) => w * h,
-    };
-}
-
-// Errors are values: `?` returns early on Err
-fn parse_port(text: str) Result[u16, ParseError] {
-    const port = text.parse[u16]()?;
-    Ok(port)
-}
-
-// Closures
-fn apply_twice(f: fn(i32) i32, x: i32) i32 {
-    ret f(f(x));
-}
-
-fn twelve() i32 {
-    ret apply_twice(|x| x * 2, 3);
-}
-```
-
-The [tutorial](docs/tutorial/README.md) walks through the language step by
-step, and the [language reference](docs/language/README.md) covers every rule.
+New to Quazi? The [quick tour](docs/QUICK_TOUR.md) shows the language in
+ten minutes with small complete programs. The [tutorial](docs/tutorial/README.md)
+walks through it step by step, and the [language reference](docs/language/README.md)
+covers every rule.
 
 ## Everyday tools
 
@@ -199,7 +181,7 @@ Complete reference: [docs/README.md](docs/README.md). Full curriculum:
 ## Learn more
 
 - [Documentation index](docs/README.md)
-- [Tutorial](docs/tutorial/README.md) and [language reference](docs/language/README.md)
+- [Quick tour](docs/QUICK_TOUR.md), [tutorial](docs/tutorial/README.md) and [language reference](docs/language/README.md)
 - [C interop](docs/FFI.md), [built-in linker](docs/LINKER.md), [bare metal](docs/BARE_METAL.md)
 - [Design decisions](docs/decisions/README.md) and [change log](docs/changes/README.md)
 - Compiler internals for contributors: [AGENTS.md](AGENTS.md) and [docs/internals](docs/internals/)
