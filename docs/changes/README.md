@@ -248,3 +248,4 @@ tests or examples establishing behavior.
 - [2026-11-30: zero-copy string slices (D-034)](2026-11-30-zero-copy-slices.md)
 - [2026-11-30: `str` views inside structs and enums (D-037 stage 1)](2026-11-30-aggregate-views.md)
 - [2026-11-30: references in struct fields and enum payloads (D-037 stages 2a and 2b)](2026-11-30-reference-fields.md)
+- [2026-11-30: references inside other types; nested braces in placeholders](2026-11-30-nested-references-and-placeholders.md)

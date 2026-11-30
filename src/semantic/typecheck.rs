@@ -279,7 +279,12 @@ impl Analyzer {
                 // from a reference parameter (checked at each `ret`, D-014).
                 let parameter_reference = matches!(&returned, TypeKind::Ref { inner }
                     if !contains_non_string_reference(&inner.node));
-                if contains_non_string_reference(&returned) && !parameter_reference {
+                // An aggregate holding references (`Option[&T]`, `Holder[&T]`,
+                // `Array[&T]`) is checked by the borrow checker's escape and
+                // result-retention rules, like a struct with a `&T` field.
+                let reference_aggregate = matches!(&returned, TypeKind::Named { .. } | TypeKind::Array { .. })
+                    && !contains_untracked_reference(&returned);
+                if contains_non_string_reference(&returned) && !parameter_reference && !reference_aggregate {
                     self.push_error(
                         return_ty.span,
                         "S10",
@@ -5071,7 +5076,9 @@ impl Analyzer {
                                 TypeKind::MutRef { .. } => {
                                     shared_receiver_is_explicit || exclusive_receiver_is_explicit
                                 }
-                                other => !contains_non_string_reference(&other),
+                                // A value holding references (`Array[&T]`) is
+                                // an ordinary receiver (D-037).
+                                _ => true,
                             }
                         });
                     if !reference_receiver_is_compatible
@@ -10505,8 +10512,12 @@ impl Analyzer {
                         self.push_error(target.span, "S07", format!("cannot assign to '{}'", name));
                     }
                     SymbolKind::Parameter | SymbolKind::Variable { mutable: true } => {
-                        if sym.ty.as_ref().is_some_and(|ty| {
-                            contains_non_string_reference(&self.resolve_type_aliases(ty))
+                        // A reference binding cannot be rebound; a value that
+                        // holds references (`Option[&T]`) can (D-037).
+                        if sym.ty.as_ref().is_some_and(|ty| match self.resolve_type_aliases(ty) {
+                            TypeKind::Ref { inner } => !matches!(inner.node, TypeKind::Str),
+                            TypeKind::MutRef { .. } => true,
+                            _ => false,
                         }) {
                             self.push_error(
                                 target.span,
@@ -11688,8 +11699,8 @@ fn reference_field_restriction(ty: &TypeKind) -> Option<&'static str> {
             contains_non_string_reference(&inner.node)
                 .then_some("cannot store a reference to a reference yet")
         }
-        _ => contains_non_string_reference(ty)
-            .then_some("cannot store a reference inside another type yet; a plain `&T` field is supported"),
+        _ => contains_untracked_reference(ty)
+            .then_some("cannot store a reference to a reference, a slice of references or a reference-returning function yet"),
     }
 }
 
@@ -11711,15 +11722,31 @@ fn contains_non_string_reference(ty: &TypeKind) -> bool {
     }
 }
 
+/// D-037 item 2: references nested in generic arguments, `Option`, `Array`
+/// and fixed arrays are tracked like plain reference fields. Still
+/// rejected inside such a type: references to references (`Option[&&T]`,
+/// `&Option[&T]`), slices and C flexible arrays of references, and
+/// functions returning references (closures: item 4). A top-level reference
+/// follows the plain reference rules instead.
 fn contains_nested_non_string_reference(ty: &TypeKind) -> bool {
     match ty {
         TypeKind::Ref { .. } | TypeKind::MutRef { .. } => false,
+        other => contains_untracked_reference(other),
+    }
+}
+
+fn contains_untracked_reference(ty: &TypeKind) -> bool {
+    match ty {
+        TypeKind::Ref { inner } | TypeKind::MutRef { inner } => {
+            !matches!(inner.node, TypeKind::Str) && contains_non_string_reference(&inner.node)
+        }
         TypeKind::Named { type_args, .. } => type_args
             .iter()
-            .any(|argument| contains_non_string_reference(&argument.node)),
-        TypeKind::Array { elem_ty, .. }
-        | TypeKind::Slice { elem_ty }
-        | TypeKind::FlexibleArray { elem_ty } => contains_non_string_reference(&elem_ty.node),
+            .any(|argument| contains_untracked_reference(&argument.node)),
+        TypeKind::Array { elem_ty, .. } => contains_untracked_reference(&elem_ty.node),
+        TypeKind::Slice { elem_ty } | TypeKind::FlexibleArray { elem_ty } => {
+            contains_non_string_reference(&elem_ty.node)
+        }
         TypeKind::Fn { return_ty, .. } | TypeKind::CFn { return_ty, .. } => {
             contains_non_string_reference(&return_ty.node)
         }

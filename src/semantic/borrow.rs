@@ -2357,7 +2357,7 @@ impl Analyzer {
                 self.bc_reject_aliased_exclusive_arguments(&all_arguments, &exclusive_slots);
                 let argument_origins: Vec<BTreeSet<ViewOrigin>> = all_arguments
                     .iter()
-                    .map(|argument| self.bc_view_origins(argument, env))
+                    .map(|argument| self.bc_referent_view_origins(argument, env))
                     .collect();
                 for (index, name, arg) in self.bc_argument_schedule(expr) {
                     self.bc_call_argument(
@@ -2421,7 +2421,9 @@ impl Analyzer {
                 let stored_origins: BTreeSet<ViewOrigin> = if exclusive_receiver {
                     args.iter()
                         .chain(named_args.iter().map(|(_, arg)| arg))
-                        .flat_map(|argument| self.bc_view_origins(argument, env))
+                        // `items.push(&x)`: a reference argument borrows its
+                        // referent's root (D-037).
+                        .flat_map(|argument| self.bc_referent_view_origins(argument, env))
                         .collect()
                 } else {
                     BTreeSet::new()
@@ -2439,7 +2441,7 @@ impl Analyzer {
                 }
                 let method_argument_origins: Vec<BTreeSet<ViewOrigin>> = method_arguments
                     .iter()
-                    .map(|argument| self.bc_view_origins(argument, env))
+                    .map(|argument| self.bc_referent_view_origins(argument, env))
                     .collect();
                 let receiver_origins = self.bc_view_origins(object, env);
                 self.bc_expr(object, env, consuming_receiver);
@@ -3267,6 +3269,15 @@ impl Analyzer {
     /// for `&place` / `&place!` the owner `place` itself.
     fn bc_referent_view_origins(&self, argument: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
         let mut origins = self.bc_view_origins(argument, env);
+        // A reference returned by a call (`items.push(b.get_ref(0))`,
+        // `items.push(pick(&x))`) borrows what that call's result retains.
+        if matches!(strip_groups(argument).node, ExprKind::Call { .. } | ExprKind::MethodCall { .. })
+            && self.bc_annotated_type(argument).is_some_and(|ty| {
+                matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+            })
+        {
+            origins.extend(self.bc_borrowed_argument_origins(argument, env));
+        }
         // A reference parameter passed on (`keep(h, o)` with `o: &String`).
         if let ExprKind::Ident(name) = &argument.node
             && self.bc_annotated_type(argument).is_some_and(|ty| {

@@ -111,7 +111,7 @@ INVALID = [
      "fn take(p: P) void {}\n"
      "fn main() i32 { const p = P { y: String.from(\"a\") }; const r = p.r(); take(p); ret r.len() as i32; }",
      "cannot move `p` while it is shared-borrowed"),
-    ("fn f() Option[&i32] { ret None; } fn main() void {}",
+    ("fn f() Option[&Option[&i32]] { ret None; } fn main() void {}",
      "may return only a plain shared reference"),
     # A returned call result must derive from the caller's own reference parameters.
     ("struct I { s: String } impl I { fn r(self: &I) &String { ret &self.s; } }\n"

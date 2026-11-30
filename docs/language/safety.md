@@ -268,11 +268,17 @@ exclusively borrowed while the holder lives. A holder of an exclusive
 reference is never `Copy`, and a call cannot pass an exclusive reference
 together with another use of its root (`both(w.r, &w)`). Loans are still
 lexical: a holder mentioned later in a loop body keeps its referent
-borrowed for the whole iteration. Not yet supported (rejected with S10):
-references nested inside other types
-(`Option[&T]`, `Array[&T]`, generic arguments such as `Holder[&i32]`), and
-reference-holding values returned by QZI dependencies without source
-result-retention facts.
+borrowed for the whole iteration.
+
+References may also sit inside other types (D-037 item 2, in progress):
+`Option[&T]`, `Array[&T]`, generic arguments such as `Holder[&i32]`, and
+fields of those types. Such a value is checked like a struct with a
+reference field: `items.push(&x)` keeps `x` borrowed while `items` is used,
+and an `Option[&T]` assigned in an inner scope cannot outlive its referent.
+Not yet supported (rejected with S10): references to references
+(`Option[&&T]`, `&Option[&T]`), slices of references, fixed arrays of
+references, functions returning references, and reference-holding values
+returned by QZI dependencies without source result-retention facts.
 
 These restrictions keep references sound while whole-program ownership is
 implemented. See
