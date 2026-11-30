@@ -8785,9 +8785,40 @@ impl Analyzer {
                     .cloned()
             };
             if first_visit {
-                let span = self
-                    .resolve_symbol(&mono.fn_name)
-                    .map(|symbol| symbol.span)
+                // Report a violated bound at a call in user code when there is
+                // one (`Channel.new` called with `T = str`), not at the
+                // library declaration.
+                let call_site = self
+                    .annotated_exprs
+                    .iter()
+                    .filter(|annotation| {
+                        annotation.resolved_fn.as_deref().is_some_and(|resolved| {
+                            resolved == mono.mangled_name || resolved == mono.fn_name
+                        }) && !self.is_library_span(annotation.span)
+                    })
+                    .map(|annotation| annotation.span)
+                    .min_by_key(|span| span.start)
+                    .or_else(|| {
+                        // A static constructor (`Channel.new`) of a generic
+                        // type: the first user expression of that instance.
+                        let (owner, _) = mono.fn_name.rsplit_once('.')?;
+                        let owner = owner.rsplit('.').next().unwrap_or(owner);
+                        self.annotated_exprs
+                            .iter()
+                            .filter(|annotation| !self.is_library_span(annotation.span))
+                            .filter(|annotation| match &annotation.ty {
+                                Some(TypeKind::Named { name, type_args }) => {
+                                    name.rsplit('.').next() == Some(owner)
+                                        && type_args.len() == mono.type_args.len()
+                                        && type_args.iter().zip(&mono.type_args).all(|(left, right)| left.node.to_string() == right.to_string())
+                                }
+                                _ => false,
+                            })
+                            .map(|annotation| annotation.span)
+                            .min_by_key(|span| span.start)
+                    });
+                let span = call_site
+                    .or_else(|| self.resolve_symbol(&mono.fn_name).map(|symbol| symbol.span))
                     .unwrap_or(Span::new(0, 0, 0, 0));
                 let substitution: std::collections::HashMap<String, TypeKind> = params
                     .iter()
