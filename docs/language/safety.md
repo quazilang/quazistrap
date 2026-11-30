@@ -231,8 +231,30 @@ A struct, enum or generic value may hold `str` views
 ([D-037](../decisions/d014-completion.md) stage 1): the owners of those views
 stay borrowed while the value is used, and the value cannot be returned or
 stored where it would outlive them. Its regions are inferred; there is no
-lifetime syntax. A type with a user `free` hook cannot hold a local's view,
-and references (`&T`) are not yet allowed in fields.
+lifetime syntax. A type with a user `free` hook cannot hold a local's view.
+
+Shared references (`&T`) may be fields and enum payloads as well (stage 2a):
+
+```quazi
+struct Cursor { text: &String, at: usize }
+const owner = String.from("abc");
+const c = Cursor { text: &owner, at: 0 };   // `owner` stays shared-borrowed
+```
+
+The referent stays shared-borrowed while the value is used: mutating, moving
+or dropping it is an S10 error, as is returning the value past the referent,
+keeping it in an outer scope, or storing a local's reference through a
+parameter (`out.r = &x`, `out.r = r`, `out.r = t.r`). A reference read back
+out of a field (`t.r`) borrows what `t` borrows. A value cannot hold a view
+of or reference to itself (`s.r = &s.a` is an S10 error). A
+callee that stores a reference parameter into a field (`out.r = p`) makes its
+callers keep the argument borrowed. Replacing a field (`c.text = &other`)
+adds the new referent's loan; the old loan currently lasts as long as the
+value (whole-value granularity). Not yet supported (rejected with S10):
+exclusive reference fields (`&T!`), references nested inside other types
+(`Option[&T]`, `Array[&T]`, generic arguments such as `Holder[&i32]`), and
+reference-holding values returned by QZI dependencies without source
+result-retention facts.
 
 These restrictions keep references sound while whole-program ownership is
 implemented. See

@@ -42,4 +42,17 @@ Rules:
   Regressions: `scripts/check_aggregate_views.py` (28 programs). Granularity
   is still the whole aggregate (item 2), references (`&T`) in fields are
   still rejected, and array literals of views are rejected.
-
+- **Stage 2a (2026-11-30): shared references `&T` in struct fields and enum
+  payloads.** `&place` stored in an aggregate borrows the place's root
+  owner exactly like a view; the same escape, scope and interprocedural
+  store checks apply (`out.r = p` through a parameter is summarized in
+  `param_view_stores`; storing a local's reference through a parameter,
+  directly, via a reference variable or read back from another holder's
+  field, is rejected). A reference read out of a field borrows what its
+  holder borrows. A value cannot hold a view of or reference to itself
+  (`s.r = &s.a`), also through `s: &S!` or `self`. Writing a field of a
+  value aggregate that holds views is no longer mistaken for a write through
+  the view. Still rejected: `&T!` fields (they need exclusive loans, stage
+  2b), references nested in other types or generic arguments, and
+  reference-holding results of uncertified QZI callees. Regressions:
+  `scripts/check_aggregate_views.py` (66 programs).

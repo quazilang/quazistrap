@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Check D-037 stage 1: `str` views (and aggregates holding them) inside
-structs, enums, generic structs and arrays, with regions inferred from the
+"""Check D-037 stages 1 and 2a: `str` views and shared references (`&T`)
+(and aggregates holding them) inside structs, enums, generic structs and
+arrays, with regions inferred from the
 owners (no lifetime syntax). `ok_*` programs run, `err_*` programs are
 rejected with S10: the owner is mutated, moved or dropped while an
 aggregate holding its view lives, or the aggregate escapes (return, store
@@ -41,7 +42,45 @@ CASES = {
     "err_dropmoveowner": "import std.io;\nstruct D { first: str }\nimpl D { fn free(self: D) void { io.println(\"drop {self.first}\"); } }\nfn consume(s: String) void {}\nfn main() i32 { const owner = String.from(\"abcabcabcabcabcabcabcabc\"); const n = D { first: owner.as_str() }; consume(owner); ret 0; }\n",
     "err_dropfield": "import std.io;\nstruct D { first: str }\nimpl D { fn free(self: D) void { io.println(\"drop {self.first}\"); } }\nfn main() i32 { var n = D { first: \"x\" }; const owner = String.from(\"abcabcabcabcabcabcabcabc\"); n.first = owner.as_str(); ret 0; }\n",
     "err_dropopt": "import std.io;\nstruct D { first: str }\nimpl D { fn free(self: D) void { io.println(\"drop {self.first}\"); } }\nfn main() i32 { var o: Option[D] = None; const owner = String.from(\"abcabcabcabcabcabcabcabc\"); o = Some(D { first: owner.as_str() }); ret 0; }\n",
-    "err_droparr": "import std.io;\nstruct D { first: str }\nimpl D { fn free(self: D) void { io.println(\"drop {self.first}\"); } }\nfn main() i32 { var all: Array[D] = Array.new(); const owner = String.from(\"abcabcabcabcabcabcabcabc\"); all.push(D { first: owner.as_str() }); ret 0; }\n"
+    "err_droparr": "import std.io;\nstruct D { first: str }\nimpl D { fn free(self: D) void { io.println(\"drop {self.first}\"); } }\nfn main() i32 { var all: Array[D] = Array.new(); const owner = String.from(\"abcabcabcabcabcabcabcabc\"); all.push(D { first: owner.as_str() }); ret 0; }\n",
+    "err_ref_callee_stores_local": "struct R { r: &i32 }\nfn fill(out: &R!) void { const x: i32 = 5; out.r = &x; }\nfn main() i32 { const y: i32 = 0; var w = R { r: &y }; fill(&w!); ret *w.r; }\n",
+    "err_ref_callee_stores_shared": "struct R { r: &i32 }\nfn keep(out: &R!, p: &i32) void { out.r = p; }\nfn main() i32 { const y: i32 = 0; var w = R { r: &y }; var x: i32 = 7; keep(&w!, &x); x = 3; ret *w.r; }\n",
+    "err_ref_exclusive_field": "struct W { r: &i32! }\nfn main() i32 { ret 0; }\n",
+    "err_ref_free_hook_ref_ref": "import std.io;\nstruct D { r: &i32 }\nimpl D { fn free(self: D) void { io.println(\"{*self.r}\"); } }\nfn main() i32 { var x: i32 = 1; const d = D { r: &x }; ret 0; }\n",
+    "err_ref_moved_holder": "struct R { r: &i32 }\nfn main() i32 { var x: i32 = 7; const v = R { r: &x }; const m = v; x = 1; ret *m.r; }\n",
+    "err_ref_nested_ref_field": "struct W { r: Option[&i32] }\nfn main() i32 { ret 0; }\n",
+    "err_ref_return_local_ref": "struct R { r: &i32 }\nfn make() R { const x: i32 = 5; ret R { r: &x }; }\nfn main() i32 { const v = make(); ret *v.r; }\n",
+    "err_ref_return_param_ref_mutate": "import std.io;\nstruct R { r: &i32 }\nfn wrap(p: &i32) R { ret R { r: p }; }\nfn main() i32 { var x: i32 = 7; const v = wrap(&x); x = 1; io.println(\"{*v.r}\"); ret 0; }\n",
+    "err_ref_scope_field": "struct R { r: &i32 }\nfn main() i32 { const z: i32 = 0; var v = R { r: &z }; if true { const x: i32 = 5; v.r = &x; } ret *v.r; }\n",
+    "err_ref_scope_ref": "struct R { r: &i32 }\nfn main() i32 { const z: i32 = 0; var v = R { r: &z }; if true { const x: i32 = 5; v = R { r: &x }; } ret *v.r; }\n",
+    "err_ref_shared_ref_mutate": "import std.io;\nstruct R { r: &i32 }\nfn main() i32 { var x: i32 = 5; const v = R { r: &x }; x = 6; io.println(\"{*v.r}\"); ret 0; }\n",
+    "ok_ref_enum_ref": "import std.io;\nenum Slot { Has(&i32), Empty }\nfn main() i32 { const x: i32 = 4; const s = Slot.Has(&x); const n = match s { Has(r) => *r, Empty => 0 }; io.println(\"{n}\"); ret 0; }\n",
+    "ok_ref_nested_holder": "import std.io;\nstruct R { r: &i32 }\nstruct Outer { inner: R, tag: i32 }\nfn main() i32 { const x: i32 = 3; const o = Outer { inner: R { r: &x }, tag: 1 }; io.println(\"{*o.inner.r}\"); ret 0; }\n",
+    "ok_ref_return_param_ref": "import std.io;\nstruct R { r: &i32 }\nfn wrap(p: &i32) R { ret R { r: p }; }\nfn main() i32 { const x: i32 = 7; const v = wrap(&x); io.println(\"{*v.r}\"); ret 0; }\n",
+    "err_ref_reassign_new_owner": "struct R { r: &i32 }\nfn main() i32 { const a: i32 = 1; var b: i32 = 2; var v = R { r: &a }; v.r = &b; b = 3; ret *v.r; }\n",
+    "ok_ref_reassign_field": "import std.io;\nstruct R { r: &i32 }\nfn main() i32 { const a: i32 = 1; const b: i32 = 2; var v = R { r: &a }; v.r = &b; io.println(\"{*v.r}\"); v = R { r: &a }; io.println(\"{*v.r}\"); ret 0; }\n",
+    "ok_view_reassign_field": "import std.io;\nstruct S { s: str }\nfn main() i32 { const a = String.from(\"a\"); const b = String.from(\"bb\"); var v = S { s: a.as_str() }; v.s = b.as_str(); io.println(\"{v.s}\"); ret 0; }\n",
+    "err_ref_field_read_literal_scope": "struct R { r: &i32 }\nfn main() i32 { const z: i32 = 0; var v = R { r: &z }; if true { const x: i32 = 41; const t = R { r: &x }; v = R { r: t.r }; } ret *v.r; }\n",
+    "err_ref_field_read_param_store": "import std.io;\nstruct R { r: &i32 }\nfn bad(out: &R!) void { const x: i32 = 41; const t = R { r: &x }; out.r = t.r; }\nfn main() i32 { const z: i32 = 0; var v = R { r: &z }; bad(&v!); io.println(\"{*v.r}\"); ret 0; }\n",
+    "err_ref_field_read_scope": "struct R { r: &i32 }\nfn main() i32 { const z: i32 = 0; var v = R { r: &z }; if true { const x: i32 = 41; const t = R { r: &x }; v.r = t.r; } ret *v.r; }\n",
+    "err_ref_field_read_self_store": "struct R { r: &i32 }\nimpl R { fn bad(self: &R!) void { const x: i32 = 41; const u = R { r: &x }; self.r = u.r; } }\nfn main() i32 { const z: i32 = 0; var v = R { r: &z }; v.bad(); ret *v.r; }\n",
+    "err_ref_local_ref_param_store": "struct R { r: &i32 }\nfn bad(out: &R!) void { const x: i32 = 41; const r: &i32 = &x; out.r = r; }\nfn main() i32 { const z: i32 = 0; var v = R { r: &z }; bad(&v!); ret *v.r; }\n",
+    "err_ref_param_field_mutate": "struct P { a: i32 }\nstruct R { r: &i32 }\nfn point(out: &R!, p: &P) void { out.r = &p.a; }\nfn main() i32 { const z: i32 = 0; var p = P { a: 9 }; var v = R { r: &z }; point(&v!, &p); p.a = 1; ret *v.r; }\n",
+    "err_ref_self_reference": "struct S { a: i32, r: &i32 }\nfn main() i32 { const z: i32 = 0; var s = S { a: 1, r: &z }; s.r = &s.a; s.a = 5; ret *s.r; }\n",
+    "err_ref_self_reference_move": "import std.io;\nstruct T { s: String, r: &String }\nfn eat(s: String) void {}\nfn main() i32 { const z = String.from(\"z\"); var t = T { s: String.from(\"abc\"), r: &z }; t.r = &t.s; eat(t.s); io.println(\"{t.r.len()}\"); ret 0; }\n",
+    "err_view_self_reference": "import std.io;\nstruct T { s: String, v: str }\nfn main() i32 { var t = T { s: String.from(\"abc\"), v: \"x\" }; t.v = t.s.as_str(); t.s = String.from(\"other\"); io.println(\"{t.v}\"); ret 0; }\n",
+    "ok_ref_field_copy": "import std.io;\nstruct R { r: &i32 }\nfn main() i32 { const a: i32 = 1; const b: i32 = 2; var v = R { r: &a }; const t = R { r: &b }; v.r = t.r; io.println(\"{*v.r}\"); ret 0; }\n",
+    "ok_ref_param_field": "import std.io;\nstruct P { a: i32 }\nstruct R { r: &i32 }\nfn point(out: &R!, p: &P) void { out.r = &p.a; }\nfn main() i32 { const z: i32 = 0; const p = P { a: 9 }; var v = R { r: &z }; point(&v!, &p); io.println(\"{*v.r}\"); ret 0; }\n",
+    "ok_ref_relay_field": "import std.io;\nstruct R { r: &i32 }\nfn relay(out: &R!, src: &R) void { out.r = src.r; }\nfn main() i32 { const a: i32 = 1; const b: i32 = 2; var v = R { r: &a }; const t = R { r: &b }; relay(&v!, &t); io.println(\"{*v.r}\"); ret 0; }\n",
+    "err_ref_self_reference_method": "struct S { a: i32, r: &i32 }\nimpl S { fn me(self: &S!) void { self.r = &self.a; } }\nfn main() i32 { const z: i32 = 0; var s = S { a: 1, r: &z }; s.me(); s.a = 5; ret *s.r; }\n",
+    "err_ref_self_reference_nested_param": "struct I { a: i32, r: &i32 }\nstruct H { inner: I }\nfn set(h: &H!) void { h.inner.r = &h.inner.a; }\nfn main() i32 { const z: i32 = 0; var h = H { inner: I { a: 1, r: &z } }; set(&h!); ret *h.inner.r; }\n",
+    "err_ref_self_reference_param": "struct S { a: i32, r: &i32 }\nfn set(s: &S!) void { s.r = &s.a; }\nfn main() i32 { const z: i32 = 0; var s = S { a: 1, r: &z }; set(&s!); s.a = 5; ret *s.r; }\n",
+    "err_ref_self_reference_param_move": "import std.io;\nstruct T { s: String, r: &String }\nfn tie(t: &T!) void { t.r = &t.s; }\nfn eat(s: String) void {}\nfn main() i32 { const z = String.from(\"z\"); var t = T { s: String.from(\"abc\"), r: &z }; tie(&t!); eat(t.s); io.println(\"{t.r.len()}\"); ret 0; }\n",
+    "err_ref_self_reference_two_step": "struct S { a: i32, r: &i32 }\nfn set(s: &S!) void { const p = &s.a; s.r = p; }\nfn main() i32 { const z: i32 = 0; var s = S { a: 1, r: &z }; set(&s!); ret *s.r; }\n",
+    "err_view_self_reference_param": "struct H { name: String, v: str }\nfn set(h: &H!) void { h.v = h.name.as_str(); }\nfn main() i32 { var h = H { name: String.from(\"abc\"), v: \"x\" }; set(&h!); ret 0; }\n",
+    "ok_ref_alias_param": "import std.io;\nstruct S { r: &i32, q: &i32 }\nfn alias(s: &S!) void { s.r = s.q; }\nfn main() i32 { const a: i32 = 1; const b: i32 = 2; var s = S { r: &a, q: &b }; alias(&s!); io.println(\"{*s.r}\"); ret 0; }\n",
+    "ok_view_copy_param": "import std.io;\nstruct H { v: str, w: str }\nfn set(h: &H!) void { h.v = h.w; }\nfn main() i32 { var h = H { v: \"a\", w: \"b\" }; set(&h!); io.println(\"{h.v}\"); ret 0; }\n",
+    "ok_ref_shared_ref": "import std.io;\nstruct R { r: &i32 }\nfn main() i32 { const x: i32 = 5; const v = R { r: &x }; io.println(\"{*v.r}\"); ret 0; }\n"
 }
 
 

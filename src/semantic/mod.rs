@@ -9167,8 +9167,11 @@ fn main() i32 {
     fn references_cannot_escape_or_be_rebound() {
         for source in [
             "fn leak() &i32 { var value: i32 = 1; ret &value; }",
-            "struct Holder { value: &i32, } fn main() void {}",
-            "enum Holder { Value(&i32), } fn main() void {}",
+            // D-037 stage 2a: shared `&T` fields are allowed, but they
+            // cannot carry a local's reference out of its scope.
+            "struct Holder { value: &i32, } fn leak() Holder { var value: i32 = 1; ret Holder { value: &value }; } fn main() void {}",
+            "enum Holder { Value(&i32), } fn leak() Holder { var value: i32 = 1; ret Holder.Value(&value); } fn main() void {}",
+            "struct Holder { value: &i32!, } fn main() void {}",
             "fn main() void { var value: i32 = 1; var items = [&value]; }",
             "fn main() void { var items: Array[&i32]; }",
             "fn main() void { var first: i32 = 1; var second: i32 = 2; var reference: &i32 = &first; reference = &second; }",
@@ -10708,12 +10711,29 @@ fn main() i32 {
 
     #[test]
     fn safe_code_cannot_store_references_beyond_a_call() {
-        // D-014 parameter summaries track `ret` and captures but not stores:
-        // they rely on safe code having no other place a reference can go.
+        // D-031 temporary loans rely on every place a reference can go being
+        // tracked: `ret`, captures, and (D-037 stage 2a) shared `&T` fields,
+        // whose stores through parameters feed `param_view_stores`. Exclusive
+        // and nested references stay unavailable.
+        for source in [
+            r#"struct Holder { r: &i32 } fn main() void {}"#,
+            r#"enum Slot { Some(&i32), None } fn main() void {}"#,
+        ] {
+            let report = analyze(source);
+            assert!(report.errors.is_empty(), "{source}: {:?}", report.errors);
+        }
+        let stored = analyze(
+            r#"struct R { r: &i32 } fn keep(out: &R!, p: &i32) void { out.r = p; }
+               fn main() i32 { const y: i32 = 0; var w = R { r: &y }; var x: i32 = 7; keep(&w!, &x); x = 3; ret *w.r; }"#,
+        );
+        assert!(
+            stored.errors.iter().any(|error| error.code == "S10" && error.message.contains("cannot mutate `x`")),
+            "{:?}",
+            stored.errors
+        );
         for (source, message) in [
-            (r#"struct Holder { r: &i32 } fn main() void {}"#, "cannot store a shared reference"),
-            (r#"struct Holder { r: &i32! } fn main() void {}"#, "cannot store a shared reference"),
-            (r#"enum Slot { Some(&i32), None } fn main() void {}"#, "cannot store a shared reference"),
+            (r#"struct Holder { r: &i32! } fn main() void {}"#, "cannot store an exclusive reference"),
+            (r#"struct Holder { r: Option[&i32] } fn main() void {}"#, "inside another type"),
             (r#"fn keep(v: &i32) void { var items: Array[&i32] = Array.new(); } fn main() void {}"#, "cannot own a value containing shared references"),
         ] {
             let report = analyze(source);

@@ -570,6 +570,23 @@ fn projection_root_ident(expr: &Expr) -> Option<&str> {
     }
 }
 
+fn strip_groups(expr: &Expr) -> &Expr {
+    match &expr.node {
+        ExprKind::Group(inner) => strip_groups(inner),
+        _ => expr,
+    }
+}
+
+/// The expression a field/index projection chain starts from (`t` for
+/// `(t.a)[0].r`), without looking through dereferences.
+fn projection_base(expr: &Expr) -> &Expr {
+    match &expr.node {
+        ExprKind::Group(inner) => projection_base(inner),
+        ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => projection_base(object),
+        _ => expr,
+    }
+}
+
 // ── Borrow-check pass ─────────────────────────────────────────────────────────
 
 impl Analyzer {
@@ -1135,6 +1152,11 @@ impl Analyzer {
     }
 
     fn bc_borrowed_argument_origins(&self, expr: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
+        // `&place` borrows the place's root owner (D-037: a reference stored
+        // in an aggregate or passed to a retaining call).
+        if matches!(expr.node, ExprKind::Unary { op: UnaryOpKind::Ref | UnaryOpKind::RefMut, .. }) {
+            return self.bc_referent_view_origins(expr, env);
+        }
         if self.bc_annotated_type(expr).is_none() {
             return self.bc_view_origins(expr, env);
         }
@@ -1364,7 +1386,7 @@ impl Analyzer {
         }
         for origin in roots.iter().filter(|_| is_view) {
             if matches!(origin, ViewOrigin::UnverifiedCall) {
-                self.push_error(value.span, "S10", "cannot store an aggregate containing string views without source result-retention facts; rebuild the dependency from source before using this result".to_string());
+                self.push_error(value.span, "S10", "cannot store an aggregate containing string views or references without source result-retention facts; rebuild the dependency from source before using this result".to_string());
             }
             if matches!(origin, ViewOrigin::Temporary) {
                 self.push_error(value.span, "S10", "cannot store a string view borrowed from a temporary owner; keep the owner in a local binding".to_string());
@@ -1604,7 +1626,7 @@ impl Analyzer {
             .any(|origin| !matches!(origin, ViewOrigin::Parameter { .. }))
         {
             self.push_error(value.span, "S10", format!(
-                "cannot {destination} a borrowed string view before escape analysis proves its lifetime"));
+                "cannot {destination} a borrowed value (string view or reference) before escape analysis proves its lifetime"));
         }
     }
 
@@ -1964,7 +1986,7 @@ impl Analyzer {
                             .is_some_and(|depth| depth < boundary)
                     }) {
                         self.push_error(expr.span, "S10", format!(
-                            "cannot capture owner-rooted string view `{name}` before escape analysis proves its lifetime"));
+                            "cannot capture `{name}`, which holds an owner-rooted string view or reference, before escape analysis proves its lifetime"));
                     }
                     for origin in &var.view_origins {
                         if let Some(root) = origin.storage_root()
@@ -2163,10 +2185,18 @@ impl Analyzer {
                     // D-037: a view stored in a field or element of a local
                     // aggregate keeps its owner borrowed while the aggregate
                     // lives; an owner in a deeper scope would not outlive it.
-                    let origins = self.bc_view_origins(value, env);
+                    let origins = self.bc_referent_view_origins(value, env);
                     let depth = env.binding_depth(&root).unwrap_or(0);
+                    let container = env.owner_root(&root).map(|owner| owner.binding);
                     for origin in &origins {
                         match origin {
+                            // `s.r = &s.a`: writing `s.a` (or moving `s`) later
+                            // would change or free what `s.r` points to.
+                            ViewOrigin::Owner(owner) if Some(owner.binding) == container => self.push_error(
+                                value.span,
+                                "S10",
+                                format!("cannot store a view of or reference to `{root}` inside `{root}` itself"),
+                            ),
                             ViewOrigin::Temporary | ViewOrigin::UnverifiedCall => {
                                 self.bc_reject_view_escape(value, env, "store");
                                 break;
@@ -2184,11 +2214,45 @@ impl Analyzer {
                         self.bc_reject_partial_move(target);
                     }
                 } else {
-                    self.bc_reject_view_escape(value, env, "store");
+                    // Through a parameter only the caller's borrows may be
+                    // stored: a local's view or reference (`out.r = &x`,
+                    // `out.r = r`, `out.r = t.r`) would outlive the call.
+                    let origins = self.bc_referent_view_origins(value, env);
+                    match origins.iter().find(|origin| !matches!(origin, ViewOrigin::Parameter { .. })) {
+                        Some(ViewOrigin::Owner(owner)) => self.push_error(
+                            value.span,
+                            "S10",
+                            format!(
+                                "cannot store a view of or reference to `{0}` here: it would outlive `{0}`",
+                                owner.name
+                            ),
+                        ),
+                        Some(_) => self.bc_reject_view_escape(value, env, "store"),
+                        None => {}
+                    }
+                    // `s.r = &s.a` through `s: &S!` (or `self`): the value would
+                    // point into itself. Only a view or reference read back out
+                    // of the parameter (`s.r = s.other_r`) carries what it
+                    // borrows rather than its own storage.
+                    if let Some(name) = projection_root_ident(target)
+                        && let Some(own) = env.lookup(name).map(|variable| variable.view_origins.clone())
+                        && origins.iter().any(|origin| matches!(origin, ViewOrigin::Parameter { .. }) && own.contains(origin))
+                    {
+                        let stored_borrow = matches!(strip_groups(value).node, ExprKind::Field { .. } | ExprKind::Index { .. })
+                            && self.bc_annotated_type(value).is_some_and(|ty| {
+                                matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. } | TypeKind::Str)
+                            });
+                        if !stored_borrow {
+                            self.push_error(
+                                value.span,
+                                "S10",
+                                format!("cannot store a view of or reference to `{name}` inside `{name}` itself"),
+                            );
+                        }
+                    }
                     // A parameter's view stored through a place (`h.v = o.as_str()`,
                     // `*h = view`, `h[0] = view`): record it so callers keep the
                     // argument's owner borrowed (`param_view_stores`).
-                    let origins = self.bc_view_origins(value, env);
                     if origins.iter().all(|origin| matches!(origin, ViewOrigin::Parameter { .. })) {
                         self.bc_record_stored_views(target, origins, env);
                     }
@@ -2994,20 +3058,31 @@ impl Analyzer {
         {
             origins.extend(variable.view_origins.iter().cloned());
         }
+        // A reference read back out of a holder (`t.r`, `self.r`, `items[0].r`)
+        // borrows whatever the holder borrows (D-037).
+        if matches!(strip_groups(argument).node, ExprKind::Field { .. } | ExprKind::Index { .. })
+            && self.bc_annotated_type(argument).is_some_and(|ty| {
+                matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+            })
+            && let ExprKind::Ident(name) = &projection_base(argument).node
+            && let Some(variable) = env.lookup(name)
+        {
+            origins.extend(variable.view_origins.iter().cloned());
+        }
         if let ExprKind::Unary { op: UnaryOpKind::Ref | UnaryOpKind::RefMut, expr: place } = &argument.node {
             origins.extend(self.bc_view_origins(place, env));
-            let mut root = place.as_ref();
-            loop {
-                match &root.node {
-                    ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => root = object,
-                    ExprKind::Group(inner) => root = inner,
-                    _ => break,
+            if let ExprKind::Ident(name) = &projection_base(place).node {
+                // Through a reference variable (`&p.a` with `p: &P`) the place
+                // lives in `p`'s referent, not in `p` itself.
+                let through_reference = self
+                    .bc_annotated_type(projection_base(place))
+                    .is_some_and(|ty| matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. }));
+                let referent = env.lookup(name).map(|variable| variable.view_origins.clone()).unwrap_or_default();
+                if through_reference && !referent.is_empty() {
+                    origins.extend(referent);
+                } else if let Some(owner) = env.owner_root(name) {
+                    origins.insert(ViewOrigin::Owner(owner));
                 }
-            }
-            if let ExprKind::Ident(name) = &root.node
-                && let Some(owner) = env.owner_root(name)
-            {
-                origins.insert(ViewOrigin::Owner(owner));
             }
         }
         origins
@@ -3134,7 +3209,14 @@ impl Analyzer {
             }
             other => self.bc_may_hold_borrowed_views(&other),
         };
-        if self.bc_annotated_type(target).is_some_and(|ty| !holds(ty)) {
+        // A field or element of reference type (`out.r`) is itself a borrow
+        // (D-037); through a reference variable the referent decides.
+        let projected = matches!(target.node, ExprKind::Field { .. } | ExprKind::Index { .. });
+        let reference_place = projected
+            && self.bc_annotated_type(target).is_some_and(|ty| {
+                matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+            });
+        if !reference_place && self.bc_annotated_type(target).is_some_and(|ty| !holds(ty)) {
             return;
         }
         let mut root = target;
@@ -3749,7 +3831,18 @@ impl Analyzer {
         let Some(name) = projection_root_ident(target) else {
             return;
         };
-        if let Some(variable) = env.lookup(name) {
+        // Writing a field of an aggregate that merely holds views or shared
+        // references (D-037) replaces those borrows; it does not write into
+        // their owners. Only a write through a reference variable does.
+        let holds_views_by_value = env.lookup(name).is_some_and(|variable| {
+            variable.ty.as_ref().is_some_and(|ty| {
+                !matches!(
+                    self.resolve_type_aliases(ty),
+                    TypeKind::Ref { .. } | TypeKind::MutRef { .. } | TypeKind::RawPtr { .. }
+                )
+            })
+        });
+        if let Some(variable) = env.lookup(name).filter(|_| !holds_views_by_value) {
             for origin in &variable.view_origins {
                 if let Some(root) = origin.storage_root()
                     && env
@@ -3760,7 +3853,7 @@ impl Analyzer {
                         target.span,
                         "S10",
                         format!(
-                            "cannot mutate through `{name}` while a string view borrows owner `{}`",
+                            "cannot mutate through `{name}` while a string view or reference borrows owner `{}`",
                             root.name
                         ),
                     );

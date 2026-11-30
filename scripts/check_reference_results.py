@@ -164,9 +164,11 @@ INVALID = [
     ("fn make() Array[String] { var a: Array[String] = Array.new(); a.push(String.from(\"x\")); ret a; }\n"
      "fn main() i32 { const r = make().get_ref(0); ret r.len() as i32; }",
      "must be initialized directly from a local, parameter, or existing reference"),
+    # D-037 stage 2a: a holder may keep an element reference; the container
+    # stays borrowed while the holder is used.
     ("struct Holder { r: &String }\nfn main() i32 { var a: Array[String] = Array.new();\n"
-     "a.push(String.from(\"x\")); const h = Holder { r: a.get_ref(0) }; ret 0; }",
-     "cannot store a shared reference"),
+     "a.push(String.from(\"x\")); const h = Holder { r: a.get_ref(0) }; a.push(String.from(\"y\")); ret h.r.len() as i32; }",
+     "cannot mutate `a` while it is shared-borrowed"),
     ("fn main() i32 { var a: Array[String] = Array.new(); a.push(String.from(\"x\"));\n"
      "const r = a.get_ref(0); const f = || r.len(); ret f() as i32; }",
      "closure cannot capture `r`"),

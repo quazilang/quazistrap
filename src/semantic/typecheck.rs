@@ -581,13 +581,11 @@ impl Analyzer {
                             ),
                         );
                     }
-                    if contains_non_string_reference(&self.resolve_type_aliases(&field_ty.node)) {
+                    if let Some(message) = reference_field_restriction(&self.resolve_type_aliases(&field_ty.node)) {
                         self.push_error(
                             field_ty.span,
                             "S10",
-                            format!(
-                                "field `{field_name}` in `{name}` cannot store a shared reference before Quazi has lifetime parameters"
-                            ),
+                            format!("field `{field_name}` in `{name}` {message}"),
                         );
                     }
                     if contains_owned_function_value(&self.resolve_type_aliases(&field_ty.node)) {
@@ -830,15 +828,11 @@ impl Analyzer {
                                 ),
                             );
                         }
-                        if contains_non_string_reference(&self.resolve_type_aliases(&payload.node))
-                        {
+                        if let Some(message) = reference_field_restriction(&self.resolve_type_aliases(&payload.node)) {
                             self.push_error(
                                 payload.span,
                                 "S10",
-                                format!(
-                                    "payload `{name}.{}` cannot store a shared reference before Quazi has lifetime parameters",
-                                    variant.name
-                                ),
+                                format!("payload `{name}.{}` {message}", variant.name),
                             );
                         }
                         if contains_owned_function_value(&self.resolve_type_aliases(&payload.node))
@@ -11677,6 +11671,24 @@ fn address_of_ident(expr: &Expr) -> Option<&str> {
             expr: inner,
         } => addressable_ident(inner),
         _ => None,
+    }
+}
+
+/// D-037 stage 2a: a field or payload may be a shared reference `&T`, whose
+/// region the borrow checker infers. Exclusive references (`&T!`) and
+/// references nested in other types (`Option[&T]`, arrays) are not yet
+/// supported.
+fn reference_field_restriction(ty: &TypeKind) -> Option<&'static str> {
+    match ty {
+        TypeKind::Ref { inner } if !matches!(inner.node, TypeKind::Str) => {
+            contains_non_string_reference(&inner.node)
+                .then_some("cannot store a reference to a reference yet")
+        }
+        TypeKind::MutRef { inner } if !matches!(inner.node, TypeKind::Str) => {
+            Some("cannot store an exclusive reference (`&T!`) yet; a shared `&T` field is supported")
+        }
+        _ => contains_non_string_reference(ty)
+            .then_some("cannot store a reference inside another type yet; a plain `&T` field is supported"),
     }
 }
 

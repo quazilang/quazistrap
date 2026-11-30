@@ -64,6 +64,9 @@ required D-014 to be completed before self-hosting
 (borrowed values in structs and enums, field-level provenance, aggregate
 moves and returns, borrows through indirect calls, certificates for them),
 so Ownership is 16/21 and the plan 98.9% (remaining 1.1%).
+D-037 progress: stage 1 (`str` views in aggregates) and stage 2a (shared
+`&T` fields and payloads) are done; the first requirement stays open until
+exclusive `&T!` fields (stage 2b) are supported, so the count is unchanged.
 The [source ownership graph](internals/source-control-flow.md) records
 ordinary direct invocation after evaluating arguments in declaration order.
 Propagation can skip later arguments and the invocation.
