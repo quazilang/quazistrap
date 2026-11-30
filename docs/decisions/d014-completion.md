@@ -1,0 +1,30 @@
+# D-037: D-014 must be completed before self-hosting
+
+Decided 2026-11-30 by the maintainer.
+
+[D-014](whole-program-ownership.md) (whole-program ownership without lifetime
+annotations) is **not complete** until all of the following are implemented
+and verified, and the compiler does not move on to self-hosting before that:
+
+1. **Borrowed values inside structs and enums.** References (`&T`, `&T!`),
+   `str` and other borrowed views may be fields and payloads. Their regions
+   are inferred automatically; there is no lifetime syntax.
+2. **Field-level provenance.** The origin and region of each borrow are
+   tracked per field, including nested aggregates and generic arguments.
+3. **Aggregates moved, assigned and returned.** Borrow analysis stays correct
+   when an aggregate holding borrows is moved, assigned, stored, or returned
+   from a function (the caller keeps every source borrowed).
+4. **Indirect calls.** Effects *and borrows* are analyzed through `dyn`
+   dispatch, closures and function values (closed target sets), not only
+   effects.
+5. **QZI certificates** record all of the above, are machine-checked on
+   load, and compose into the consumer's analysis transitively.
+
+Rules:
+
+- No manual lifetime annotations and no new user syntax: every contract is
+  inferred by the compiler and propagated through the call graph.
+- When safety cannot be proven the program is rejected with a clear
+  compile-time error; guarantees are never weakened.
+- Every item gets positive and negative regression tests, and the model and
+  its guarantees are documented in `docs/internals/` and `docs/language/`.

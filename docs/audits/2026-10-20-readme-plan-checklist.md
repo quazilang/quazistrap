@@ -462,6 +462,13 @@ Evidence: [docs/decisions/whole-program-ownership.md](../decisions/whole-program
   certificates make QZI calls eligible for the D-031 loan rule; calls into
   artifacts without one keep their loans and the error asks for a rebuild;
   `qzi_certificate_decides_temporary_loans`, `scripts/check_effect_loans.py`).
+- [ ] Inferred regions for references, `str` and borrowed views inside
+  structs and enums, without lifetime syntax ([D-037](../decisions/d014-completion.md)).
+- [ ] Field-level borrow provenance, including nested aggregates and generics.
+- [ ] Borrow analysis across moves, assignments, stores and returns of
+  aggregates holding borrows.
+- [ ] Effects and borrows through `dyn`, closures and function values.
+- [ ] QZI certificates covering the four items above, composed transitively.
 - [x] Complete structural destruction including generic/enum/scalar shells
   (2026-11-17: enum payload drop glue, recursive enums and structs through
   generated drop functions, concrete generic structs, struct shells, Option

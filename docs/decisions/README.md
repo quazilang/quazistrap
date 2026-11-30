@@ -256,3 +256,11 @@ Decided 2026-11-30: [`text[a:b]` returns a `str` view without copying (В40А)](
 
 Decided and implemented 2026-11-30: [`+` on text returns an owned `String`; `Add`/`Sub`/`Mul`/`Div`/`Rem` overload operators for user types (В41А)](concatenation-and-operator-traits.md).
 
+## D-036: what crosses a thread boundary
+
+Decided 2026-11-30: [transferability is inferred structurally and transitively; verified contracts for safe abstractions; `@thread_local`; no `Arc` in the core (В42А)](thread-transfer.md).
+
+## D-037: D-014 completion before self-hosting
+
+Decided 2026-11-30: [borrowed values in structs and enums, field-level provenance, aggregate moves/returns, indirect calls and QZI certificates must be done before self-hosting](d014-completion.md).
+

@@ -6,15 +6,16 @@ port reports that used to live there.
 
 ## Plan completion and checkpoint notes
 
-**Plan completion: 99.7%.**
+**Plan completion: 98.9%.**
 
-**Remaining work: 0.3%.**
+**Remaining work: 1.1%.**
 
 Completion of unfinished plan items:
 
 | Plan item | Implemented requirements | Complete | Remaining |
 | --- | --- | --- | --- |
 | Built-in linker | 8/9 | 88.9% | 11.1% |
+| Ownership / RAII bytecode | 16/21 | 76.2% | 23.8% |
 
 Revalidated on 2026-10-25 for the
 [declaration-type context prerequisite](changes/2026-10-24-declaration-type-context.md) and
@@ -56,8 +57,13 @@ statically dispatched methods, module-path calls and certified QZI functions,
 and checks views stored through exclusive reference arguments. With a
 safety rule now driven by them, the remaining Ownership requirements
 "Transitive fixed-point call-effect solver" and "Verified QZI-only ownership
-certificates" are credited (Ownership 16/16; plan 99.7%, remaining 0.3%:
-the built-in linker's native Windows matrix).
+certificates" are credited (Ownership 16/16; plan 98.9%, remaining 0.3%:
+the built-in linker's native Windows matrix). The same day the maintainer
+required D-014 to be completed before self-hosting
+([D-037](decisions/d014-completion.md)): five requirements were added
+(borrowed values in structs and enums, field-level provenance, aggregate
+moves and returns, borrows through indirect calls, certificates for them),
+so Ownership is 16/21 and the plan 98.9% (remaining 1.1%).
 The [source ownership graph](internals/source-control-flow.md) records
 ordinary direct invocation after evaluating arguments in declaration order.
 Propagation can skip later arguments and the invocation.
