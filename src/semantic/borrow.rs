@@ -541,14 +541,6 @@ impl MoveEnv {
         }
     }
 
-    fn mark_shared_borrowed(&mut self, name: &str, at: Span) {
-        self.mark_shared_borrowed_field(name, at, None);
-    }
-
-    fn mark_exclusive_borrowed(&mut self, name: &str, at: Span) {
-        self.mark_exclusive_borrowed_field(name, at, None);
-    }
-
     fn mark_shared_borrowed_field(&mut self, name: &str, at: Span, field: Option<u64>) {
         let scope_depth = self.scopes.len().saturating_sub(1);
         if let Some(variable) = self.lookup_mut(name) {
@@ -1124,9 +1116,9 @@ impl Analyzer {
             | ExprKind::Cast { expr: inner, .. }
             | ExprKind::Unary { expr: inner, .. }
             | ExprKind::Try { expr: inner } => self.bc_view_origins(inner, env),
-            ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => {
-                self.bc_owner_origins(object, env)
-            }
+            // `p.name` narrows the origin to that field of `p`.
+            ExprKind::Field { .. } => self.bc_owner_origins(expr, env),
+            ExprKind::Index { object, .. } => self.bc_owner_origins(object, env),
             ExprKind::MethodCall {
                 object,
                 args,
@@ -1368,7 +1360,26 @@ impl Analyzer {
                 }
                 return BTreeSet::new();
             }
-            ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => {
+            ExprKind::Field { object, .. } => {
+                // A view of `p.name` borrows only that field of `p` itself
+                // (field-level origins); what `p` borrows stays as it is.
+                let field = root_field(expr);
+                let root = match &projection_base(expr).node {
+                    ExprKind::Ident(name) => env.owner_root(name).map(|owner| owner.binding),
+                    _ => None,
+                };
+                return self
+                    .bc_owner_origins(object, env)
+                    .into_iter()
+                    .map(|origin| match origin {
+                        ViewOrigin::Owner(owner) if Some(owner.binding) == root && owner.field.is_none() => {
+                            ViewOrigin::Owner(OwnerRoot { field, ..owner })
+                        }
+                        other => other,
+                    })
+                    .collect();
+            }
+            ExprKind::Index { object, .. } => {
                 return self.bc_owner_origins(object, env);
             }
             // Qualified enum constructors can still lack a result annotation.
@@ -1579,9 +1590,9 @@ impl Analyzer {
             {
                 if let Some(loan) = &mut var.shared_borrow {
                     loan.scope_depth = loan.scope_depth.min(depth);
-                    loan.join_field(None);
+                    loan.join_field(root.field);
                 } else {
-                    var.shared_borrow = Some(Loan::whole(value.span, depth));
+                    var.shared_borrow = Some(Loan { field: root.field, ..Loan::whole(value.span, depth) });
                 }
             }
         }
@@ -1644,10 +1655,10 @@ impl Analyzer {
                 match pending {
                     Some(loan) => {
                         loan.scope_depth = loan.scope_depth.min(depth);
-                        loan.join_field(None);
+                        loan.join_field(root.field);
                     }
                     loan @ None => {
-                        *loan = Some(Loan::whole(value.span, depth))
+                        *loan = Some(Loan { field: root.field, ..Loan::whole(value.span, depth) })
                     }
                 }
             }
@@ -3918,9 +3929,10 @@ impl Analyzer {
         }
     }
 
+    /// A method on `p.name` borrows only that field of `p`.
     fn bc_mark_shared_receiver_loan(&mut self, object: &Expr, env: &mut MoveEnv, at: Span) {
         if let Some(name) = assignment_root_ident(object) {
-            env.mark_shared_borrowed(name, at);
+            env.mark_shared_borrowed_field(name, at, root_field(object));
         }
     }
 
@@ -4164,7 +4176,7 @@ impl Analyzer {
 
     fn bc_mark_exclusive_receiver_loan(&mut self, object: &Expr, env: &mut MoveEnv, at: Span) {
         if let Some(name) = assignment_root_ident(object) {
-            env.mark_exclusive_borrowed(name, at);
+            env.mark_exclusive_borrowed_field(name, at, root_field(object));
         }
     }
 

@@ -74,8 +74,10 @@ Rules:
   borrows of other fields do not conflict, also when the reference is kept
   in an aggregate (origins carry the field, `OwnerRoot::field`). Loans of
   different fields of one root join to a whole-root loan; loop back edges
-  recheck widened loans. Open: overwriting a holder field does not release
-  its old loan; `str` views of a field (`p.name.as_str()`) borrow the root. Exclusive capabilities kept by a callee (`self.r` moved
+  recheck widened loans. `str` views of a field (`p.name.as_str()`) and
+  method receivers on a field borrow only that field. Item 2 is complete;
+  precision limits: two fields of one root join to the whole root, and an
+  overwritten holder field keeps its old loan. Exclusive capabilities kept by a callee (`self.r` moved
   into a returned or stored holder) are summarized per parameter slot
   (`param_exclusive_captures`) so callers freeze the argument; a call may
   not pass an exclusive reference together with another use of its root.

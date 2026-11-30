@@ -467,7 +467,12 @@ Evidence: [docs/decisions/whole-program-ownership.md](../decisions/whole-program
   2026-11-30: stages 1, 2a, 2b; `scripts/check_aggregate_views.py`, 104
   programs; references nested in other types or generic arguments belong
   to the field-level provenance item below).
-- [ ] Field-level borrow provenance, including nested aggregates and generics.
+- [x] Field-level borrow provenance, including nested aggregates and generics
+  (2026-11-30: references inside `Option`/`Array`/generic holders; loans and
+  origins carry the first field below the root for references, `str` views
+  and receivers; `scripts/check_aggregate_views.py`, 164 programs. Precision
+  limits: loans of two fields of one root join to the whole root; an
+  overwritten holder field keeps its old loan).
 - [ ] Borrow analysis across moves, assignments, stores and returns of
   aggregates holding borrows.
 - [ ] Effects and borrows through `dyn`, closures and function values.
