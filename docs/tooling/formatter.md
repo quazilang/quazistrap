@@ -24,7 +24,7 @@ Layout rules:
 - Blank lines you write are kept, at most one in a row; none at the start
   or end of the file, right after `{` or right before `}`. One final newline; no trailing
   whitespace.
-- One space around binary operators (`=`, `==`, `+`, `&&`, `=>`, `+=`, `as`
+- One space around binary operators (`=`, `==`, `+`, `&&`, `:`, `+=`, `as`
   and the rest), after `,`, `;` and `:` (and on both sides of the `:` of a
   `for` header), between words, before `{` and inside a one-line `{ ... }`.
 - No space inside `(...)` and `[...]`, before `,` `;` `)` `]` `.` `?` and a

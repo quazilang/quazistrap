@@ -18,7 +18,7 @@ New in this change:
   reference in any arm keeps its owner exclusively borrowed (before, an
   `&x!` inside an `if` arm was tracked only as a shared loan).
 - A match binding whose payload is itself only borrows
-  (`match m { Some(v) => v, None => ... }` on `m: Option[H]`) borrows what
+  (`match m { Some(v): v, None: ... }` on `m: Option[H]`) borrows what
   `m` borrowed, not `m`'s storage, so it may outlive `m`.
 
 Regressions: `scripts/check_aggregate_transfers.py` (74 transfers, each with

@@ -83,7 +83,7 @@ import std.fs;
 pub enum Shape { Circle(i64), Square(i64), Empty, }
 
 fn area(s: Shape) i64 {
-    match s { Shape.Circle(r) => 3 * r * r, Shape.Square(a) => a * a, Shape.Empty => 0, }
+    match s { Shape.Circle(r): 3 * r * r, Shape.Square(a): a * a, Shape.Empty: 0, }
 }
 
 fn maybe(n: i64) Option[i64] { if (n % 2 == 0) { ret Some(n); } None }

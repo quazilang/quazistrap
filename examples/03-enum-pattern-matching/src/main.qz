@@ -13,9 +13,9 @@ enum Shape {
 
 fn print_shape(s: Shape) void {
     match s {
-        Shape.Circle(r) => println("circle: area = {}", r * r * 3.14159),
-        Shape.Rect(w, h) => println("rectangle: area = {}", w * h),
-        Shape.Triangle(b, h) => println("triangle: area = {}", b * h * 0.5),
+        Shape.Circle(r): println("circle: area = {}", r * r * 3.14159),
+        Shape.Rect(w, h): println("rectangle: area = {}", w * h),
+        Shape.Triangle(b, h): println("triangle: area = {}", b * h * 0.5),
     };
 }
 

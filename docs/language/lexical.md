@@ -33,7 +33,7 @@ The following identifiers are reserved keywords:
 
 `as`, `break`, `const`, `continue`, `else`, `enum`, `false`, `fn`, `for`,
 `if`, `impl`, `import`, `match`, `platform`, `pub`, `qo`, `ret`, `struct`,
-`trait`, `true`, `type`, `union`, `unsafe`, `var`, `while`.
+`trait`, `true`, `type`, `union`, `unsafe`, `var`.
 
 The built-in type names `bool`, `str`, `bytes`, `void`, `isize`, `usize`,
 `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `f16`, `f32` and `f64`
@@ -92,7 +92,7 @@ Every quoted string is a format string ([D-020](../decisions/string-interpolatio
 the literal becomes an owned `String`; `{{` and `}}` write single braces. A
 literal without placeholders stays a `str`. Braces inside a placeholder nest,
 so a placeholder may hold any expression (`"{if ok { 1 } else { 2 }}"`,
-`"{match o { Some(v) => v, None => 0 }}"`); its `:spec` is the first `:`
+`"{match o { Some(v): v, None: 0 }}"`); its `:spec` is the first `:`
 outside nested brackets. A placeholder must be exactly one expression:
 `"{x +}"` or `"{x y}"` is an error (S01), also in a format call's template. An unmatched brace, or an empty `{}` outside a
 format call's template, is an error. Integer specs are `x`, `X`, `o` and `b`; with
@@ -169,7 +169,7 @@ Statements end with `;`. Braces `{}` delimit blocks. Parentheses `()` group
 expressions and parameter lists. Brackets `[]` delimit generic arguments,
 array types, and index expressions. Commas `,` separate items in lists.
 Colons `:` separate identifiers from types, loop variables from iterables, and
-match arms from results. The arrow `=>` separates match patterns from bodies.
+match arms from results. The arrow `:` separates match patterns from bodies.
 The double-dot `..` and `..=` form range expressions.
 
 ## Operator tokens

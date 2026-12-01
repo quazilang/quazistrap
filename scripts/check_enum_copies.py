@@ -12,17 +12,17 @@ from pathlib import Path
 PROGRAM = """import std.io;
 enum Shape { Circle(i64), Rect(i64, i64), Named(str), Empty }
 fn area(s: &Shape) i64 {
-    ret match s { Circle(r) => r * r * 3, Rect(w, 0) => 0 - w, Rect(w, h) => w * h, Named(_) => 1, Empty => 0 };
+    ret match s { Circle(r): r * r * 3, Rect(w, 0): 0 - w, Rect(w, h): w * h, Named(_): 1, Empty: 0 };
 }
-fn label(s: &Shape) str { ret match s { Named(n) => n, _ => "?" }; }
+fn label(s: &Shape) str { ret match s { Named(n): n, _: "?" }; }
 @derive(Copy)
 enum Dir { Up, Down(i32), Pair(i64, i64) }
 @derive(Copy)
 struct Point { x: i64, y: i64 }
 @derive(Copy)
 enum Step { Move(Point), Stay }
-fn value(d: Dir) i64 { ret match d { Up => 0, Down(n) => n as i64, Pair(a, b) => a + b }; }
-fn reach(s: Step) i64 { ret match s { Move(p) => p.x + p.y, Stay => 0 }; }
+fn value(d: Dir) i64 { ret match d { Up: 0, Down(n): n as i64, Pair(a, b): a + b }; }
+fn reach(s: Step) i64 { ret match s { Move(p): p.x + p.y, Stay: 0 }; }
 fn main() i32 {
     const a = Shape.Rect(2, 5);
     const z = Shape.Rect(4, 0);
@@ -43,7 +43,7 @@ fn main() i32 {
 EXPECTED = "10 -4 tri 10000\n3 3 9 9 0 3 3\n"
 
 INVALID = {
-    "owned_payload": ("enum S { Owned(String), Num(i32) }\nfn g(s: &S) i32 { ret match s { Owned(t) => 1, Num(n) => n }; }\nfn main() i32 { ret 0; }\n",
+    "owned_payload": ("enum S { Owned(String), Num(i32) }\nfn g(s: &S) i32 { ret match s { Owned(t): 1, Num(n): n }; }\nfn main() i32 { ret 0; }\n",
                       "a borrowed enum's payload can be bound only when it is a plain `Copy` value"),
     "copy_owned": ("@derive(Copy)\nenum Bad { A(String) }\nfn main() i32 { ret 0; }\n",
                    "`Bad` cannot be `Copy`: payload `A.0` has type `String`"),

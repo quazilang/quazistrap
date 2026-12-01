@@ -22,7 +22,7 @@ fn main() i32 {
     io.println(raw);
     io.println("template {} and {x} and {{lit}}", x + 1);
     io.println("len {}", braces.len());
-    io.println("nested {if x > 3 { 1 } else { 2 }} {match x { 5 => 50, _ => 0 }}");
+    io.println("nested {if x > 3 { 1 } else { 2 }} {match x { 5: 50, _: 0 }}");
     io.println("alt {x:#x} {x:#b} {:#o}", x + 3);
     0
 }

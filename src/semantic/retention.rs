@@ -1555,7 +1555,7 @@ enum Choice { Text(str), Empty }
 impl Owner { fn view(self: &Owner, unused: str) View { ret View { text: self.text }; } }
 fn via_method(owner: &Owner, unused: str) View { ret owner.view(unused); }
 fn nested(a: str, unused: str) Choice { ret Choice.Text(View { text: a }.text); }
-fn matched(value: Choice, unused: str) str { ret match value { Choice.Text(text) => text, Choice.Empty => "empty" }; }
+fn matched(value: Choice, unused: str) str { ret match value { Choice.Text(text): text, Choice.Empty: "empty" }; }
 fn static_view(unused: str) View { ret View { text: "static" }; }
 "#,
         );

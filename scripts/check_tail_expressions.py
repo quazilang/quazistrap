@@ -44,9 +44,9 @@ fn clamp(x: i32, low: i32, high: i32) i32 {
 fn sign(x: i32) i32 { if (x < 0) { -1 } else if (x == 0) { 0 } else { 1 } }
 fn classify(x: i32) i32 {
     match x {
-        0 => 10,
-        _ if x > 0 => 20,
-        _ => 30,
+        0: 10,
+        _ if x > 0: 20,
+        _: 30,
     }
 }
 fn nested(a: bool, b: bool) i32 {

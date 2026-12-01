@@ -54,8 +54,8 @@ fn main() i32 {
 
     // Pattern matching
     match safe_divide(10, 2) {
-        Some(v) => io.println("Got: {}", v),
-        None => io.println("Division failed"),
+        Some(v): io.println("Got: {}", v),
+        None: io.println("Division failed"),
     };
 
     ret 0;
@@ -89,8 +89,8 @@ fn main() i32 {
     }
 
     match parse_port("not_a_number") {
-        Ok(port) => io.println("Port: {}", port),
-        Err(e) => io.println("Error: {}", e.message()),
+        Ok(port): io.println("Port: {}", port),
+        Err(e): io.println("Error: {}", e.message()),
     };
 
     ret 0;

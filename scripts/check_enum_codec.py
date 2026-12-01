@@ -34,7 +34,7 @@ fn round_trip(source: str) void {
 
 fn invalid(source: str) void {
     const error: codec.DecodeError = Message.from_json(source).unwrap_err();
-    const exact = match error { InvalidValue => true, _ => false };
+    const exact = match error { InvalidValue: true, _: false };
     println("{}", exact);
 }
 
@@ -136,7 +136,7 @@ fn main() void {}
 import answers;
 fn main() i32 {
     const a = answers.Answer.from_json("\\"No\\"").unwrap();
-    ret match a { Yes => 0, No => 1, Text(_) => 2 };
+    ret match a { Yes: 0, No: 1, Text(_): 2 };
 }
 """)
         with (consumer / "quazi.toml").open("a") as manifest:

@@ -21,7 +21,7 @@ deferred. Implementation: [change record](../changes/2026-11-08-tail-and-if-expr
   `!` arms as compatible with any type, and checks exhaustiveness. Boolean
   literal patterns use the same zero/nonzero truthiness as `if`. Codegen,
   initialization, control-flow, retention and borrow passes all handle match
-  results, including owned values (`match flag { true => String.from("a"), _ => ... }`
+  results, including owned values (`match flag { true: String.from("a"), _: ... }`
   returns an owned `String` correctly today).
 - `ret` is `StmtKind::Return`; every analysis pass and the backend understand
   it, including scope-exit cleanup of owners on early returns.
@@ -69,7 +69,7 @@ parser can produce the existing AST directly:
   `!` function. Tail `if`/`else` branches and tail `unsafe` blocks are
   processed recursively, so their branch tails become returns.
 - A value-position `if (c) { a } else { b }` becomes
-  `match c { true => a, _ => b }`; `else if` nests another match. The condition
+  `match c { true: a, _: b }`; `else if` nests another match. The condition
   keeps `if` truthiness because boolean literal patterns share it.
 
 No AST, semantic, QZI or codegen change is required, and QZI/QZC formats are

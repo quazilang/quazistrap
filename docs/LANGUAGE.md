@@ -170,9 +170,9 @@ const origin = Point { x: 0.0, y: 0.0 };
 
 enum Message[T] { Data(T), Closed, }
 const label = match message {
-    Data(value) if value > 0 => "positive",
-    Data(_) => "other data",
-    Message.Closed => "closed",
+    Data(value) if value > 0: "positive",
+    Data(_): "other data",
+    Message.Closed: "closed",
 };
 ```
 

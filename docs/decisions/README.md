@@ -268,3 +268,13 @@ Decided 2026-11-30: [borrowed values in structs and enums, field-level provenanc
 ## D-038: no known borrow-checker limitations before self-hosting
 
 Decided 2026-12-01: [closures with borrows, nested references, slices and arrays of references, `fn` types with borrows, disjoint fields, holder field overwrite, returning field references, full tracking and QZI certificates for all, plus a full audit](borrow-checker-completion.md).
+
+
+## D-039: match arms use `:`
+
+Decided 2026-12-01: [`pattern: expression` replaces `=>`, which no longer exists; the `while` keyword is removed](match-arm-colon.md).
+
+
+## D-040: Wine completes the linker matrix
+
+Decided 2026-12-01: [the Windows column of the linker matrix runs under Wine; native Windows is not required](linker-wine-matrix.md).

@@ -357,9 +357,10 @@ Evidence: [docs/LINKER.md](../LINKER.md).
 - [x] No implicit libc/CRT dependency.
 - [x] Unsupported-input diagnostics and focused linker regressions.
 - [x] Archive member extraction in the built-in path ([scripts/check_static_archives.py](../../scripts/check_static_archives.py)).
-- [ ] Final target-native Linux/Windows linker validation matrix (Linux native,
+- [x] Final target-native Linux/Windows linker validation matrix (Linux native,
   Windows-under-Wine and, since 2026-11-26, NetBSD 11.1 columns pass:
-  `scripts/check_linker_matrix.py --wine ... --netbsd-run ...`; native Windows open).
+  `scripts/check_linker_matrix.py --wine ... --netbsd-run ...`; Wine is the
+  Windows column, [D-040](../decisions/linker-wine-matrix.md)).
 
 ### qz test runner
 

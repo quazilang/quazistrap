@@ -152,12 +152,12 @@ for i : 51..100 {
 // tutorial: fragment — requires the surrounding chapter context.
 const day: i32 = 3;
 const name: str = match day {
-    1 => "Monday",
-    2 => "Tuesday",
-    3 => "Wednesday",
-    4 => "Thursday",
-    5 => "Friday",
-    _ => "Weekend",
+    1: "Monday",
+    2: "Tuesday",
+    3: "Wednesday",
+    4: "Thursday",
+    5: "Friday",
+    _: "Weekend",
 };
 io.println("Day: {}", name);
 ```
@@ -173,8 +173,8 @@ enum Shape {
 
 fn area(s: Shape) f64 {
     ret match s {
-        Shape.Circle(r) => r * r * 3.14159,
-        Shape.Rect(w, h) => w * h,
+        Shape.Circle(r): r * r * 3.14159,
+        Shape.Rect(w, h): w * h,
     };
 }
 ```
@@ -187,9 +187,9 @@ Patterns can include `if` conditions:
 // tutorial: fragment — requires the surrounding chapter context.
 fn describe(value: i32) str {
     ret match value {
-        0 => "zero",
-        n if n > 0 => "positive",
-        _ => "negative",
+        0: "zero",
+        n if n > 0: "positive",
+        _: "negative",
     };
 }
 ```
@@ -208,8 +208,8 @@ fn safe_divide(a: i32, b: i32) Option[i32] {
 fn main() i32 {
     const result = safe_divide(10, 3);
     match result {
-        Some(value) => io.println("Result: {}", value),
-        None => io.println("Cannot divide by zero"),
+        Some(value): io.println("Result: {}", value),
+        None: io.println("Cannot divide by zero"),
     };
     ret 0;
 }

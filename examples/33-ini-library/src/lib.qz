@@ -200,20 +200,20 @@ fn rejects_invalid_input_without_replacing_the_document() void {
 fn reports_each_invalid_form_with_its_line() void {
     var config = IniDocument.new();
     const empty_section_line: usize = match config.parse_string("\n[]\n") {
-        Err(error) => match error { IniError.EmptySection(line) => line, _ => 0, },
-        _ => 0,
+        Err(error): match error { IniError.EmptySection(line): line, _: 0, },
+        _: 0,
     };
     const missing_separator_line: usize = match config.parse_string("[app]\nvalue\n") {
-        Err(error) => match error { IniError.MissingSeparator(line) => line, _ => 0, },
-        _ => 0,
+        Err(error): match error { IniError.MissingSeparator(line): line, _: 0, },
+        _: 0,
     };
     const empty_key_line: usize = match config.parse_string("[app]\n = value\n") {
-        Err(error) => match error { IniError.EmptyKey(line) => line, _ => 0, },
-        _ => 0,
+        Err(error): match error { IniError.EmptyKey(line): line, _: 0, },
+        _: 0,
     };
     const stray_bracket_line: usize = match config.parse_string("[app]\nvalue]\n") {
-        Err(error) => match error { IniError.InvalidSection(line) => line, _ => 0, },
-        _ => 0,
+        Err(error): match error { IniError.InvalidSection(line): line, _: 0, },
+        _: 0,
     };
     if empty_section_line != 2 { panic("empty section error or line was wrong"); }
     if missing_separator_line != 2 { panic("missing separator error or line was wrong"); }

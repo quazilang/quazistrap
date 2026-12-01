@@ -17,16 +17,16 @@ pub struct Line { from: Point, to: Point, tag: i64, }
 
 fn describe(p: Point) i64 {
     match p {
-        Point { x: 0, y: 0 } => 1000,
-        Point { x: 0, y } => 2000 + y,
-        Point { x, y: 0 } => 3000 + x,
-        Point { x, y } => x * 10 + y,
+        Point { x: 0, y: 0 }: 1000,
+        Point { x: 0, y }: 2000 + y,
+        Point { x, y: 0 }: 3000 + x,
+        Point { x, y }: x * 10 + y,
     }
 }
 
 fn length(line: Line) i64 {
     match line {
-        Line { from: Point { x: a, y: b }, to: Point { x: c, .. }, .. } => a + b + c,
+        Line { from: Point { x: a, y: b }, to: Point { x: c, .. }, .. }: a + b + c,
     }
 }
 
@@ -43,13 +43,13 @@ pub struct Point { x: i64, y: i64, }
 pub struct Pair[T] { left: T, right: T, }
 
 fn sum(p: Pair[i64]) i64 {
-    match p { Pair { left, right } => left + right, }
+    match p { Pair { left, right }: left + right, }
 }
 
 fn first(value: Option[Point]) i64 {
     match value {
-        Some(Point { x, y }) => x + y,
-        None => -1,
+        Some(Point { x, y }): x + y,
+        None: -1,
     }
 }
 
@@ -63,11 +63,11 @@ fn main() i32 {
 pub struct Job { id: i64, label: String, }
 
 fn size(job: Job) i64 {
-    match job { Job { id, label } => id + label.len() as i64, }
+    match job { Job { id, label }: id + label.len() as i64, }
 }
 
 fn borrowed(job: &Job) i64 {
-    match job { Job { id, .. } => id, }
+    match job { Job { id, .. }: id, }
 }
 
 fn main() i32 {
@@ -90,7 +90,7 @@ impl Owned {
 }
 
 fn size(item: Owned) i64 {
-    match item { Owned { id, label } => id + label.len() as i64, }
+    match item { Owned { id, label }: id + label.len() as i64, }
 }
 
 fn main() i32 {
@@ -108,13 +108,13 @@ fn main() i32 {
 ERRORS = r"""pub struct Point { x: i64, y: i64, }
 pub struct Other { x: i64, }
 fn f(p: Point) i64 {
-    match p { Point { x } => x, }
+    match p { Point { x }: x, }
 }
 fn g(p: Point) i64 {
-    match p { Point { z, .. } => z, }
+    match p { Point { z, .. }: z, }
 }
 fn h(p: Point) i64 {
-    match p { Other { x } => x, }
+    match p { Other { x }: x, }
 }
 fn main() i32 { 0 }
 """

@@ -9,32 +9,32 @@ impl Result[T, E] {
     // Whether this is `Ok(value)`.
     pub fn is_ok(self: &Result[T, E]) bool {
         ret match self {
-            Ok(_) => true,
-            Err(_) => false,
+            Ok(_): true,
+            Err(_): false,
         };
     }
 
     // Whether this is `Err(error)`.
     pub fn is_err(self: &Result[T, E]) bool {
         ret match self {
-            Ok(_) => false,
-            Err(_) => true,
+            Ok(_): false,
+            Err(_): true,
         };
     }
 
     // Returns true if Ok, false if Err.
     pub fn ok(self: &Result[T, E]) bool {
         ret match self {
-            Ok(_) => true,
-            Err(_) => false,
+            Ok(_): true,
+            Err(_): false,
         };
     }
 
     // The value inside `Ok`; panics on `Err`.
     pub fn unwrap(self: Result[T, E]) T {
         ret match self {
-            Ok(v) => v,
-            Err(_) => panic("called unwrap() on an Err value"),
+            Ok(v): v,
+            Err(_): panic("called unwrap() on an Err value"),
         };
     }
 
@@ -42,24 +42,24 @@ impl Result[T, E] {
     pub fn unwrap_err(self: Result[T, E]) E {
         // Evaluate the payload-producing branch before the diverging panic arm.
         ret match self {
-            Err(e) => e,
-            Ok(_) => panic("called unwrap_err() on an Ok value"),
+            Err(e): e,
+            Ok(_): panic("called unwrap_err() on an Ok value"),
         };
     }
 
     // The value inside `Ok`, or `default` for `Err`.
     pub fn unwrap_or(self: Result[T, E], default: T) T {
         ret match self {
-            Ok(v) => v,
-            Err(_) => default,
+            Ok(v): v,
+            Err(_): default,
         };
     }
 
     // The error inside `Err`, or `default` for `Ok`.
     pub fn unwrap_err_or(self: Result[T, E], default: E) E {
         ret match self {
-            Ok(_) => default,
-            Err(e) => e,
+            Ok(_): default,
+            Err(e): e,
         };
     }
 }

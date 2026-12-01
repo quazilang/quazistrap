@@ -62,11 +62,10 @@ fn main() i32 {
 Quazi is young and experimental: it is fit for experiments and tools, not
 yet for production systems.
 
-**Plan completion: 98.6%.** **Remaining work: 1.4%.**
+**Plan completion: 98.9%.** **Remaining work: 1.1%.**
 
 | Plan item | Implemented requirements | Complete | Remaining |
 | --- | --- | --- | --- |
-| Built-in linker | 8/9 | 88.9% | 11.1% |
 | Borrow checker without known limitations ([D-038](docs/decisions/borrow-checker-completion.md)) | 7/11 | 63.6% | 36.4% |
 
 Each plan item weighs the same; the figures measure checklist coverage, not

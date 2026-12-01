@@ -12,7 +12,7 @@ Audience: Quazi users.
   1); a length that cannot be evaluated is an error, and the reason a
   constant it reads failed (a panic, the call depth limit) is reported.
 - Constant patterns: a private constant of another module is rejected
-  (`limits.HIDDEN =>`); an integer constant must be a value of the
+  (`limits.HIDDEN:`); an integer constant must be a value of the
   scrutinee's type (`BIG: i64 = 5000000000` cannot match an `i32`); an
   upper-case local name shadows a constant of that name and binds, as
   documented.

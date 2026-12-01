@@ -14432,7 +14432,7 @@ fn main() i32 { unsafe { bump(0); } ret 0; }
         // `Color.Red.name()` once lowered as a module call `Color.name()`
         // without its receiver and panicked while emitting arguments.
         let chunks = compile(
-            "enum Color { Red, Green(i32) } impl Color { fn name(self: Color) i32 { ret match self { Color.Red => 1, Color.Green(_) => 2 }; } } fn main() i32 { ret Color.Red.name(); }",
+            "enum Color { Red, Green(i32) } impl Color { fn name(self: Color) i32 { ret match self { Color.Red: 1, Color.Green(_): 2 }; } } fn main() i32 { ret Color.Red.name(); }",
         );
         let main = chunks.iter().find(|chunk| chunk.name == "main").unwrap();
         assert!(
@@ -14692,7 +14692,7 @@ impl Token {
 }
 fn probe(flag: bool) i32 {
     if (flag && Token { value: 7 }.get() == 7) { ret 1; }
-    ret (match flag { true => Token { value: 2 }, _ => Token { value: 3 } }).get();
+    ret (match flag { true: Token { value: 2 }, _: Token { value: 3 } }).get();
 }
 fn main() i32 { ret probe(false); }
 "#,
@@ -17556,11 +17556,11 @@ fn main() i32 {
             r#"enum Maybe { Some(i32), None, }
                impl Maybe {
                    fn is_some(self: &Maybe) bool {
-                       ret match self { Some(_) => true, None => false, };
+                       ret match self { Some(_): true, None: false, };
                    }
                }
                fn inspect(value: &Maybe) bool {
-                   ret match value { Some(_) => true, None => false, };
+                   ret match value { Some(_): true, None: false, };
                }
                fn main() void {
                    var value: Maybe = Maybe.Some(1);

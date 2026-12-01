@@ -19,7 +19,7 @@ See [statements](../language/statements.md#tail-values) and
 ## Implementation
 
 The parser produces existing AST forms: a value tail becomes `ret expr;` and a
-value `if` becomes `match cond { true => a, _ => b }`. No semantic, QZI or
+value `if` becomes `match cond { true: a, _: b }`. No semantic, QZI or
 codegen change is needed, so ownership, cleanup, typing and lowering are those
 already implemented for `ret` and `match`. QZI14 and QZC32 are unchanged; the
 parse result of every previously valid program is unchanged, because a missing

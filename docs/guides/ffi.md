@@ -190,10 +190,10 @@ import std.ffi.CString;
 
 const result = CString.try_from(b"hello");
 match result {
-    Ok(cstr) => {
+    Ok(cstr): {
         // Use cstr.as_ptr() for C calls
     },
-    Err(e) => { /* embedded NUL or allocation failure */ },
+    Err(e): { /* embedded NUL or allocation failure */ },
 };
 ```
 

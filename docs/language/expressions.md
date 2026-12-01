@@ -121,7 +121,7 @@ including through generic helpers; mixed integer/float ordering is rejected.
 Use explicit comparison methods for other structured values. Struct and enum
 values (including `Option` and `Result`) are heap handles, so `==` and `!=` on
 them are rejected with `S06`; test a variant with `match`
-(`match kind { Kind.A => true, _ => false }`). Earlier compilers accepted the
+(`match kind { Kind.A: true, _: false }`). Earlier compilers accepted the
 operators and compared addresses, so even `Kind.A == Kind.A` was false. Runtime String
 identity validation remains incomplete; see [the implementation boundary](../internals/operator-requirements.md).
 
@@ -422,9 +422,9 @@ const ch: Channel[String] = Channel.new(4);   // ok
 
 ```quazi
 const label: str = match message {
-    Data(value) if value > 0 => "positive",
-    Data(_) => "other data",
-    Message.Closed => "closed",
+    Data(value) if value > 0: "positive",
+    Data(_): "other data",
+    Message.Closed: "closed",
 };
 ```
 
@@ -470,8 +470,8 @@ payload becomes the result and a failure payload moves into the returned value.
 ```quazi
 fn take(slot: Option[String]) usize {
     ret match slot {
-        Some(text) => text.len(),   // `text` is destroyed after the arm
-        None => 0,
+        Some(text): text.len(),   // `text` is destroyed after the arm
+        None: 0,
     };
 }
 ```
@@ -486,7 +486,7 @@ These rules do not establish canonical Boolean storage or change equality and
 bitwise operations. See [the migration guide](../migrations/source-initialization.md).
 
 A borrowed enum may be matched to inspect its variant, for example
-`match view { Some(_) => true, None => false }` where `view: &Option[T]`.
+`match view { Some(_): true, None: false }` where `view: &Option[T]`.
 Its payloads may be tested against literals and bound when their type is a
 plain `Copy` value (a number, `bool`, `str`, reference or raw pointer): the
 binding is a copy and the enum stays untouched.
@@ -496,10 +496,10 @@ enum Shape { Circle(i64), Rect(i64, i64), Empty }
 
 fn area(shape: &Shape) i64 {
     ret match shape {
-        Circle(r) => r * r * 3,
-        Rect(w, 0) => 0,
-        Rect(w, h) => w * h,
-        Empty => 0,
+        Circle(r): r * r * 3,
+        Rect(w, 0): 0,
+        Rect(w, h): w * h,
+        Empty: 0,
     };
 }
 
@@ -514,8 +514,8 @@ Owned payloads (`String`, structs, other enums) cannot be bound through a
 borrowed enum (S10); match the owned value to move them out.
 
 A pattern that names a module-level constant compares the value with the
-constant instead of binding a new name: `LIMIT => ...`, `limits.MAX => ...`
-or an imported `MIN => ...`. The constant may be computed at compile time
+constant instead of binding a new name: `LIMIT: ...`, `limits.MAX: ...`
+or an imported `MIN: ...`. The constant may be computed at compile time
 ([constants](declarations.md#constants)) and must have the scrutinee's kind
 (integer, float, `bool` or `str`). A local binding with the same name
 shadows the constant, so the name binds there.
@@ -526,9 +526,9 @@ const NONE: i32 = 0 - 1;
 
 fn describe(value: i32) i32 {
     ret match value {
-        LIMIT => 1,
-        NONE => 2,
-        _ => 0,
+        LIMIT: 1,
+        NONE: 2,
+        _: 0,
     };
 }
 
@@ -564,7 +564,7 @@ fn sign(x: i32) i32 {
 - Only the selected branch is evaluated, and its value (including an owned
   value) is moved out of it exactly once.
 
-An `if` expression is equivalent to `match condition { true => then, _ => else }`,
+An `if` expression is equivalent to `match condition { true: then, _: else }`,
 so its diagnostics report match arm mismatches. Design and alternatives:
 [D-017](../decisions/expression-oriented-blocks.md).
 

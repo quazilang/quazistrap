@@ -284,7 +284,7 @@ mod tests {
         assert_eq!(classify_string_literal("{x:X} {{"), StringLiteralForm::Interpolated);
         // Braces nest inside a placeholder; the spec colon is the top-level one.
         assert_eq!(classify_string_literal("{if c { 1 } else { 2 }}"), StringLiteralForm::Interpolated);
-        assert_eq!(placeholder_close(b"{match o { A => 1 }}x", 0, b'{', b'}'), Some(19));
+        assert_eq!(placeholder_close(b"{match o { A: 1 }}x", 0, b'{', b'}'), Some(17));
         assert_eq!(split_placeholder_spec("S { a: 1 }.a:x"), ("S { a: 1 }.a", Some("x")));
         assert_eq!(split_placeholder_spec("n"), ("n", None));
         assert_eq!(alternate_radix_prefix("#X"), ("0x", "X"));

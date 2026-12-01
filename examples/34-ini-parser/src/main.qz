@@ -15,10 +15,10 @@ fn main(args: Array[str]) i32 {
     const parsed = config.parse_string(input.as_str());
     if parsed.is_err() {
         match parsed.unwrap_err() {
-            IniError.EmptySection(line) => io.errln("{}:{}: empty section name", input_path, line),
-            IniError.InvalidSection(line) => io.errln("{}:{}: invalid section header", input_path, line),
-            IniError.MissingSeparator(line) => io.errln("{}:{}: expected '=' in key/value pair", input_path, line),
-            IniError.EmptyKey(line) => io.errln("{}:{}: empty key", input_path, line),
+            IniError.EmptySection(line): io.errln("{}:{}: empty section name", input_path, line),
+            IniError.InvalidSection(line): io.errln("{}:{}: invalid section header", input_path, line),
+            IniError.MissingSeparator(line): io.errln("{}:{}: expected '=' in key/value pair", input_path, line),
+            IniError.EmptyKey(line): io.errln("{}:{}: empty key", input_path, line),
         };
         ret 1;
     }

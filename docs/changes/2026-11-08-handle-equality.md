@@ -12,7 +12,7 @@ Equality on struct and enum values (including `Option` and `Result`) is now
 `bool`, strings, references, raw pointers and generic parameters are unchanged.
 
 Migration: replace `value == Enum.Variant` with
-`match value { Enum.Variant => true, _ => false }`, or add an explicit method.
+`match value { Enum.Variant: true, _: false }`, or add an explicit method.
 
 Verification: semantic regression for enums, structs, scalars and generics; the
 std `tcp_shutdown_read_keeps_the_sending_half_open` test fails when `Read` maps

@@ -5,7 +5,7 @@ Date: 2026-11-30
 Audience: Quazi users.
 
 - A `match` pattern naming a module-level constant compares with its value
-  (`LIMIT =>`, `limits.MAX =>`, an imported `MIN =>`); a local binding of
+  (`LIMIT:`, `limits.MAX:`, an imported `MIN:`); a local binding of
   the same name shadows it. Computed constants (D-032) work too.
 - A borrowed enum's payloads can be tested against literals and bound when
   they are plain `Copy` values (numbers, `bool`, `str`, references, raw

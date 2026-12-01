@@ -118,8 +118,8 @@ enum Value {
 
 fn unwrap_or(v: Value, default: i32) i32 {
     ret match v {
-        Value.Num(n) => n,
-        Value.Empty => default,
+        Value.Num(n): n,
+        Value.Empty: default,
     };
 }
 

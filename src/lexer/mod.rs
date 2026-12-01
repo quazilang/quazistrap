@@ -448,7 +448,6 @@ impl Lexer {
             "ret" => TokenKind::Return,
             "if" => TokenKind::If,
             "else" => TokenKind::Else,
-            "while" => TokenKind::While,
             "import" => TokenKind::Import,
             "impl" => TokenKind::Impl,
             "struct" => TokenKind::Struct,
@@ -622,9 +621,6 @@ impl Lexer {
                         if self.peek() == Some('=') {
                             self.advance();
                             TokenKind::EqEq
-                        } else if self.peek() == Some('>') {
-                            self.advance();
-                            TokenKind::FatArrow
                         } else {
                             TokenKind::Eq
                         }

@@ -1445,9 +1445,9 @@ fn produce(value: Option[i32]) Option[i32] { ret value; }
 fn later() i32 { ret 2; }
 fn choose(value: Option[i32]) Option[i32] {
     const picked = match value {
-        Some(inner) if check(inner) => produce(Some(inner))?,
-        Some(inner) => later(),
-        None => 0,
+        Some(inner) if check(inner): produce(Some(inner))?,
+        Some(inner): later(),
+        None: 0,
     };
     ret Some(picked);
 }

@@ -23,8 +23,8 @@ fn main(args: Array[str]) i32 {
             continue;
         }
         const ok: bool = match status.unwrap() {
-            ExitStatus.Code(0) => true,
-            _ => false,
+            ExitStatus.Code(0): true,
+            _: false,
         };
         const label: str = if (ok) { "ok" } else { "not a repository" };
         io.println("{}: {}", entry.name(), label);

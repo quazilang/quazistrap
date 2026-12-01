@@ -51,9 +51,9 @@ impl ParseError {
     // A short description of the failure.
     pub fn message(self: &ParseError) str {
         ret match self {
-            ParseError.Empty => "cannot parse a number from empty text",
-            ParseError.InvalidDigit(_) => "invalid digit in number",
-            ParseError.Overflow => "number is out of range for its type",
+            ParseError.Empty: "cannot parse a number from empty text",
+            ParseError.InvalidDigit(_): "invalid digit in number",
+            ParseError.Overflow: "number is out of range for its type",
         };
     }
 }

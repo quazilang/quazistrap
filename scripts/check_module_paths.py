@@ -14,7 +14,7 @@ import tempfile
 from pathlib import Path
 
 LIB = """pub enum Shape { Empty, Circle(i32), }
-pub fn area(shape: Shape) i32 { ret match shape { Empty => 0, Circle(r) => r * 3 }; }
+pub fn area(shape: Shape) i32 { ret match shape { Empty: 0, Circle(r): r * 3 }; }
 pub struct Cell[T] { value: T, }
 impl Cell[T] {
     pub fn new(value: T) Cell[T] { ret Cell.with(value); }
@@ -31,7 +31,7 @@ fn main() i32 {
     const empty: lib.Shape = Shape.Empty;
     const circle: Shape = Shape.Circle(4);
     const cell = lib.Cell.new(30);
-    const seen: i32 = match &empty { Shape.Empty => 1, Shape.Circle(_) => 0 };
+    const seen: i32 = match &empty { Shape.Empty: 1, Shape.Circle(_): 0 };
     ret lib.area(circle) + lib.area(empty) + *cell.get() + seen + lib.shown();
 }
 """

@@ -191,7 +191,7 @@ and borrowed `CStr` never gain ownership automatically.
   A function may return `&T` only when it derives from a parameter: a
   reference parameter, a field of one, a reference stored in a parameter's
   field (`ret self.r`), or a payload bound from a parameter
-  (`ret match e { Has(r) => r, No => d }`); see
+  (`ret match e { Has(r): r, No: d }`); see
   [types and memory](../TYPES_AND_MEMORY.md). A local may likewise be bound
   to a reference read from a holder's field (`const p: &i32 = h.r`) or
   produced by an `if`/`match` whose arms yield such references; the

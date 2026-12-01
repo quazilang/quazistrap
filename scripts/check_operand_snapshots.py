@@ -12,7 +12,7 @@ CASES = {
     "compound": ("fn compound()i32{var value=1;value+=(value=2);ret value;}", "compound()==3"),
     "array_place": ("fn array_place()i32{var values=[1,2];var index=0;values[index]=(index=1);ret values[0]*10+values[1];}", "array_place()==12"),
     "struct": ("struct Pair{first:i32,second:i32,}fn structure()i32{var value=1;var pair=Pair{first:value,second:(value=2)};ret pair.first;}", "structure()==1"),
-    "enum": ("enum Values{Pair(i32,i32),}fn enumeration()i32{var value=1;var pair:Values=Values.Pair(value,(value=2));ret match pair{Pair(first,_)=>first,};}", "enumeration()==1"),
+    "enum": ("enum Values{Pair(i32,i32),}fn enumeration()i32{var value=1;var pair:Values=Values.Pair(value,(value=2));ret match pair{Pair(first,_): first,};}", "enumeration()==1"),
     "range_start": ("fn range_start()i32{var start=1;for index:start..(start=3){ret index;}ret 0;}", "range_start()==1"),
     "range_end": ("fn range_end()i32{var end=3;var count=0;for index:0..end{end=0;count+=1;}ret count;}", "range_end()==3"),
     "array_literal": ("fn array_literal()i32{var value=1;var values=[value,(value=2)];ret values[0];}", "array_literal()==1"),
@@ -23,9 +23,9 @@ CASES = {
     "method": ("struct Receiver{value:i32,}impl Receiver{fn choose(self:&Receiver,a:i32,b:i32)i32{ret a;}}fn method_call()i32{var r=Receiver{value:0};var x=1;ret r.choose(x,(x=2));}", "method_call()==1"),
     "floating": ("fn floating()bool{var x:f64=1.0;ret x+(x=2.0)==3.0;}", "floating()"),
     "string_view": ('fn view_first(a:str,b:str)str{ret a;}fn string_view()bool{var s="a";ret view_first(s,(s="b"))=="a";}', "string_view()"),
-    "array_match": ("fn array_match(flag:bool)i32{var values=match flag{true=>[1,2],false=>[3,4],};ret values[1];}", "array_match(true)==2&&array_match(false)==4"),
+    "array_match": ("fn array_match(flag:bool)i32{var values=match flag{true: [1,2],false: [3,4],};ret values[1];}", "array_match(true)==2&&array_match(false)==4"),
     "slice_alias": ("fn slice_alias(...values:i32)i32{var alias=values;ret (alias).len() as i32*10+alias[1];}", "slice_alias(1,2,3)==32"),
-    "untyped_enum": ("enum Wrap{Value(i32),Empty,}fn wrapped_value(value:Wrap)i32{ret match value{Value(x)=>x,_=>0,};}fn untyped_enum()i32{var value=Wrap.Value(7);ret wrapped_value(value)+wrapped_value(Wrap.Empty);}", "untyped_enum()==7"),
+    "untyped_enum": ("enum Wrap{Value(i32),Empty,}fn wrapped_value(value:Wrap)i32{ret match value{Value(x): x,_: 0,};}fn untyped_enum()i32{var value=Wrap.Value(7);ret wrapped_value(value)+wrapped_value(Wrap.Empty);}", "untyped_enum()==7"),
     "compound_field": ("struct Number{value:i32,}fn compound_field()i32{var n=Number{value:1};n.value+=(n.value=2);ret n.value;}", "compound_field()==3"),
     "compound_index": ("fn compound_index()i32{var a=[1,2];var i=0;a[i]+=(i=1);ret a[0]*10+a[1];}", "compound_index()==22"),
     "raw_place": ("unsafe fn raw_write(p:*i32!,q:*i32!)void{*p=*(p=q);}fn raw_place()i32{var left:i32=1;var right:i32=2;unsafe{raw_write(&left!,&right!);}ret left*10+right;}", "raw_place()==22"),
@@ -41,7 +41,7 @@ INVALID = {
     "pending_string_compare": 'fn main()void{var s=String.from("a");var equal=s.as_str()==(s=String.from("b")).as_str();}',
     "pending_string_concat": 'fn main()void{var s=String.from("a");var text=s.as_str()+(s=String.from("b")).as_str();}',
     "pending_string_index": 'fn main()i32{var s=String.from("a");ret s.as_str()[(s=String.from("b")).len()-1] as i32;}',
-    "pending_match_owner": "enum E{Value(i32),Other,}fn main()i32{var e:E=E.Value(1);ret match e{Value(x) if((e=E.Value(2))==E.Other)=>x,Value(y)=>y,_=>0,};}",
+    "pending_match_owner": "enum E{Value(i32),Other,}fn main()i32{var e:E=E.Value(1);ret match e{Value(x) if((e=E.Value(2))==E.Other): x,Value(y): y,_: 0,};}",
 }
 
 

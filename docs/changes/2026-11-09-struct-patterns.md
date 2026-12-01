@@ -6,9 +6,9 @@ Audience: language users and compiler developers.
 
 ```quazi
 match p {
-    Point { x: 0, y: 0 } => "origin",
-    Point { x: 0, y } => "on the y axis",
-    Point { x, .. } => "elsewhere",
+    Point { x: 0, y: 0 }: "origin",
+    Point { x: 0, y }: "on the y axis",
+    Point { x, .. }: "elsewhere",
 }
 ```
 

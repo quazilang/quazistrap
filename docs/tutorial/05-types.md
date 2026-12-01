@@ -117,9 +117,9 @@ Enum matches must cover every variant:
 // tutorial: fragment — requires the surrounding chapter context.
 fn area(s: Shape) f64 {
     ret match s {
-        Shape.Circle(r) => r * r * 3.14159,
-        Shape.Rect(w, h) => w * h,
-        Shape.Triangle(b, h) => 0.5 * b * h,
+        Shape.Circle(r): r * r * 3.14159,
+        Shape.Rect(w, h): w * h,
+        Shape.Triangle(b, h): 0.5 * b * h,
     };
 }
 ```

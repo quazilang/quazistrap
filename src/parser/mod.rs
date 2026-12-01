@@ -66,6 +66,10 @@ pub struct Parser {
     /// Inside an `if`/`for`/`match` head, `Name {}` is the body that follows,
     /// not an empty struct literal (parentheses lift the restriction).
     in_condition: bool,
+    /// Inside a `match` scrutinee no `Name { ... }` is a struct literal: the
+    /// brace opens the arms (`match c { Red: 1 }`). Parentheses, call
+    /// arguments and blocks lift the restriction.
+    in_scrutinee: bool,
 }
 
 impl Parser {
@@ -80,6 +84,7 @@ impl Parser {
             array_length_items: Vec::new(),
             expr_folds: 0,
             in_condition: false,
+            in_scrutinee: false,
             pending_bounds: Vec::new(),
         }
     }
@@ -95,6 +100,7 @@ impl Parser {
             array_length_items: Vec::new(),
             expr_folds: 0,
             in_condition: false,
+            in_scrutinee: false,
             pending_bounds: Vec::new(),
         }
     }
@@ -114,6 +120,7 @@ impl Parser {
             array_length_items: Vec::new(),
             expr_folds: 0,
             in_condition: false,
+            in_scrutinee: false,
             pending_bounds: Vec::new(),
         }
     }
@@ -335,8 +342,10 @@ impl Parser {
     pub fn parse_block(&mut self) -> Result<Block, String> {
         // Statements inside the body are not part of an enclosing head.
         let outer = std::mem::replace(&mut self.in_condition, false);
+        let scrutinee = std::mem::replace(&mut self.in_scrutinee, false);
         let block = self.parse_block_contents();
         self.in_condition = outer;
+        self.in_scrutinee = scrutinee;
         block
     }
 
@@ -1785,6 +1794,15 @@ impl Parser {
     }
 
     fn parse_call_args(&mut self) -> Result<(Vec<Expr>, Vec<(String, Expr)>), String> {
+        let outer = std::mem::replace(&mut self.in_condition, false);
+        let scrutinee = std::mem::replace(&mut self.in_scrutinee, false);
+        let args = self.parse_call_args_inner();
+        self.in_condition = outer;
+        self.in_scrutinee = scrutinee;
+        args
+    }
+
+    fn parse_call_args_inner(&mut self) -> Result<(Vec<Expr>, Vec<(String, Expr)>), String> {
         self.expect(TokenKind::LParen)?;
         let mut args = Vec::new();
         let mut named_args: Vec<(String, Expr)> = Vec::new();
@@ -1915,7 +1933,10 @@ impl Parser {
     }
 
     fn parse_match_expr(&mut self, match_span: crate::lexer::token::Span) -> Result<Expr, String> {
-        let scrutinee = self.parse_condition()?;
+        let outer = std::mem::replace(&mut self.in_scrutinee, true);
+        let scrutinee = self.parse_condition();
+        self.in_scrutinee = outer;
+        let scrutinee = scrutinee?;
         self.expect(TokenKind::LBrace)?;
 
         let mut arms = Vec::new();
@@ -1929,19 +1950,19 @@ impl Parser {
             }
 
             let pattern = self.parse_pattern()?;
-            // Optional guard clause: `pattern if guard_expr => expr`
+            // Optional guard clause: `pattern if guard_expr: expr`
             let guard = if self.at(TokenKind::If) {
                 self.advance();
                 Some(self.parse_expr()?)
             } else {
                 None
             };
-            self.expect(TokenKind::FatArrow)?;
+            self.expect(TokenKind::Colon)?;
             if self.at(TokenKind::LBrace) {
                 return Err(self.err_here_with_code(
                     "E02",
                     "a match arm takes a single expression, not a `{ ... }` block; \
-                     write `Pattern => expression,` (for several statements call a \
+                     write `Pattern: expression,` (for several statements call a \
                      function or use `if`/`else`)"
                         .to_string(),
                 ));
@@ -1950,7 +1971,7 @@ impl Parser {
 
             // A guarded arm extends through its result expression, not merely
             // its guard. Semantic diagnostics use this span for the complete
-            // `pattern [if guard] => expression` construct.
+            // `pattern [if guard]: expression` construct.
             let arm_span = Span::merge(pattern.span, arm_expr.span);
             arms.push(MatchArm {
                 pattern,
@@ -2177,9 +2198,10 @@ impl Parser {
                     // Disambiguate: { } or { ident : ... } is a struct literal
                     let is_struct_init = {
                         let p0 = self.peek_n(1); // token after {
-                        (matches!(p0.kind, TokenKind::RBrace) && !self.in_condition)
-                            || (matches!(p0.kind, TokenKind::Ident(_))
-                                && matches!(self.peek_n(2).kind, TokenKind::Colon))
+                        !self.in_scrutinee
+                            && ((matches!(p0.kind, TokenKind::RBrace) && !self.in_condition)
+                                || (matches!(p0.kind, TokenKind::Ident(_))
+                                    && matches!(self.peek_n(2).kind, TokenKind::Colon)))
                     };
                     if is_struct_init {
                         self.advance(); // consume {
@@ -2204,8 +2226,10 @@ impl Parser {
             }
             TokenKind::LParen => {
                 let outer = std::mem::replace(&mut self.in_condition, false);
+                let scrutinee = std::mem::replace(&mut self.in_scrutinee, false);
                 let expr = self.parse_expr();
                 self.in_condition = outer;
+                self.in_scrutinee = scrutinee;
                 let expr = expr?;
                 let r = self.expect(TokenKind::RParen)?.span;
                 let span = Span::merge(to_ast_span(tok.span), to_ast_span(r));
@@ -2672,7 +2696,7 @@ mod tests {
     #[test]
     fn struct_patterns_parse_shorthand_nested_and_rest_fields() {
         let program = parse_program(
-            "fn f(l: Line) i64 { match l { Line { from: Point { x, y: 0 }, tag, .. } => x, } }",
+            "fn f(l: Line) i64 { match l { Line { from: Point { x, y: 0 }, tag, .. }: x, } }",
         );
         let StmtKind::Return(Some(value)) = &body(&program, 0).stmts[0].node else {
             panic!("expected the tail match as a return");
@@ -2793,7 +2817,7 @@ mod tests {
             ("fn f(x: i32) i32 { ret if (x > 0) { 1 }; }", "requires an `else` branch"),
             ("fn f(x: i32) i32 { ret if (x > 0) { var y = 1; y } else { 0 }; }", "exactly one expression"),
             ("fn f(x: i32) i32 { ret if (x > 0) { 1; } else { 0 }; }", "exactly one expression"),
-            ("fn f(x: i32) i32 { ret match x { 1 => { 2 }, _ => 3 }; }", "not a `{ ... }` block"),
+            ("fn f(x: i32) i32 { ret match x { 1: { 2 }, _: 3 }; }", "not a `{ ... }` block"),
         ] {
             let error = parse_program_err(source);
             assert!(error.contains(message), "{source}: {error}");
@@ -3498,8 +3522,8 @@ enum Option[T] {
 
 fn unwrap_or_zero(x: Option[i32]) i32 {
     ret match x {
-        Some(v) => v,
-        Option.None => 0,
+        Some(v): v,
+        Option.None: 0,
     };
 }
 "#,
@@ -3563,6 +3587,20 @@ fn unwrap_or_zero(x: Option[i32]) i32 {
         assert!(sub_patterns.is_empty());
     }
 
+    /// D-039: match arms are `pattern: expression`; `=>` is not Quazi
+    /// syntax, and `while` is an ordinary identifier.
+    #[test]
+    fn match_arms_use_a_colon_and_arrows_are_gone() {
+        let program = parse_program(
+            "enum C { Red, Blue }\nstruct P { x: i32 }\n\
+             fn f(c: C, o: Option[i32]) i32 { const while = 1; ret match c { Red: while, _: match o { Some(v) if v > 0: v, _: 0 } }; }\n\
+             fn g() i32 { ret match (P { x: 2 }) { P { x }: x }; }\n",
+        );
+        assert_eq!(program.items.len(), 4);
+        let error = parse_program_err("fn f(c: i32) i32 { ret match c { 1 => 2, _ => 3 }; }");
+        assert!(error.contains("expected :"), "{error}");
+    }
+
     #[test]
     fn parses_match_with_wildcard_pattern() {
         let program = parse_program(
@@ -3574,8 +3612,8 @@ enum Color {
 
 fn value(c: Color) i32 {
     ret match c {
-        Red => 1,
-        _ => 0,
+        Red: 1,
+        _: 0,
     };
 }
 "#,
@@ -3603,8 +3641,8 @@ fn value(c: Color) i32 {
 enum Choice { First, Second, }
 fn value(choice: Choice) i32 {
     ret match choice {
-        First => 1,
-        Second if true => 2,
+        First: 1,
+        Second if true: 2,
     };
 }
 "#,

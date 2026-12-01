@@ -178,8 +178,8 @@ fn main() i32 {
     const choice = boxed(owner.as_str());
     owner.free();
     ret match choice {
-        Some(view) => view.value.len() as i32,
-        None => 0,
+        Some(view): view.value.len() as i32,
+        None: 0,
     };
 }
 """,

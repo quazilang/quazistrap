@@ -52,7 +52,7 @@ trait Text { fn text(self: Self) String; }
 impl Text for Point { fn text(self: Point) String { ret String.from(self.label()); } }
 fn first[T: Text](value: Option[T]) String {
     const none: String = String.from("none");
-    ret match value { Some(inner) => inner.text(), None => none };
+    ret match value { Some(inner): inner.text(), None: none };
 }
 fn joined[T: Text](values: Array[T]) String {
     var out = String.new();
@@ -104,7 +104,7 @@ INVALID = [
      "fn main() i32 { const o: Only[i32] = Only { item: 1 }; ret o.item; }\n",
      "`i32` does not implement `Named`, required by `T` of `Only`"),
     ("enum Maybe[T: Named] { Some(T), Nothing }\n"
-     "fn main() i32 { const m: Maybe[i32] = Maybe.Some(1); ret match &m { Maybe.Some(_) => 1, Maybe.Nothing => 0 }; }\n",
+     "fn main() i32 { const m: Maybe[i32] = Maybe.Some(1); ret match &m { Maybe.Some(_): 1, Maybe.Nothing: 0 }; }\n",
      "`i32` does not implement `Named`, required by `T` of `Maybe`"),
     ("fn code[T: Missing](x: &T) u64 { ret 1; }\nfn main() i32 { ret 0; }\n",
      "bound `T: Missing` of `code` does not name a trait"),

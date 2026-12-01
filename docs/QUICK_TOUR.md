@@ -127,8 +127,8 @@ enum Shape {
 
 fn area(shape: Shape) f64 {
     ret match shape {
-        Circle(r) => 3.14 * r * r,
-        Rect(w, h) => w * h,
+        Circle(r): 3.14 * r * r,
+        Rect(w, h): w * h,
     };
 }
 
@@ -154,8 +154,8 @@ fn parse_port(text: str) Result[u16, ParseError] {
 
 fn describe(text: str) str {
     ret match parse_port(text) {
-        Ok(_) => "a port",
-        Err(_) => "not a port",
+        Ok(_): "a port",
+        Err(_): "not a port",
     };
 }
 

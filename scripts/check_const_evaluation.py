@@ -24,7 +24,7 @@ fn skip_odd(n: i32) i32 { var c: i32 = 0; for i : 0..n { i = i + 1; c++; } ret c
 fn add_small(x: u8) u8 { var y: u8 = x; y += 5; ret y; }
 fn wide(x: i64) i64 { ret x + (1 << 40); }
 fn scale64(x: f64) f64 { ret x / 3.0 - 0.25; }
-fn label(n: i32) str { ret match n { 0 => "zero", 1 => "one", _ => "many" }; }
+fn label(n: i32) str { ret match n { 0: "zero", 1: "one", _: "many" }; }
 fn greet(name: str) str { if name == "bob" { ret "hi bob!"; } ret name; }
 fn runes(text: str) usize { ret text.len() * 100 + text.bytes_len(); }
 fn classify(x: i32) i32 {
@@ -219,9 +219,9 @@ const NEG: i32 = 0 - 5;
 const NAME: str = "bob";
 const BIG: u64 = squared(LIMIT);
 fn squared(x: i32) u64 { ret (x * x) as u64; }
-fn classify(x: i32) i32 { ret match x { LIMIT => 1, NEG => 2, limits.MAX => 3, MIN => 4, _ => 0 }; }
-fn greet(n: str) i32 { ret match n { NAME => 7, _ => 0 }; }
-fn big(v: u64) bool { ret match v { BIG => true, _ => false }; }
+fn classify(x: i32) i32 { ret match x { LIMIT: 1, NEG: 2, limits.MAX: 3, MIN: 4, _: 0 }; }
+fn greet(n: str) i32 { ret match n { NAME: 7, _: 0 }; }
+fn big(v: u64) bool { ret match v { BIG: true, _: false }; }
 fn main() i32 {
     const folded = classify(-5);
     var values: [i32; 5] = [10, -5, 9, 1, 3];
@@ -240,26 +240,26 @@ def const_patterns(qz, root):
     (app / "src/limits.qz").write_text("pub const MAX: i32 = 9;\npub const MIN: i32 = 1;\n")
     output = run([qz, "run", "--silent", "--no-incremental"], app).stdout
     assert output == "1 2 3 4 0 2 7 true\n", output
-    bad = project(root, "const_pattern_type", 'const NAME: str = "x";\nfn f(x: i32) i32 { ret match x { NAME => 1, _ => 0 }; }\nfn main() i32 { ret f(1); }\n')
+    bad = project(root, "const_pattern_type", 'const NAME: str = "x";\nfn f(x: i32) i32 { ret match x { NAME: 1, _: 0 }; }\nfn main() i32 { ret f(1); }\n')
     result = run([qz, "check"], bad, ok=False)
     assert result.returncode != 0 and "incompatible with the scrutinee type" in result.stdout + result.stderr, result.stdout
     # An integer constant must be a value of the scrutinee's type.
     narrow = project(root, "const_pattern_range", "const BIG: i64 = 5000000000;\nconst P: u8 = 200;\n"
-                     "fn f(x: i32) i32 { ret match x { BIG => 1, _ => 0 }; }\n"
-                     "fn g(x: i8) i32 { ret match x { P => 1, _ => 0 }; }\nfn main() i32 { ret f(1) + g(1); }\n")
+                     "fn f(x: i32) i32 { ret match x { BIG: 1, _: 0 }; }\n"
+                     "fn g(x: i8) i32 { ret match x { P: 1, _: 0 }; }\nfn main() i32 { ret f(1) + g(1); }\n")
     result = run([qz, "check"], narrow, ok=False)
     text = result.stdout + result.stderr
     assert "`BIG` = 5000000000 is out of range for `i32`" in text and "`P` = 200 is out of range for `i8`" in text, text
     # A private constant of another module cannot be named by a pattern.
     private = project(root, "const_pattern_private", "import limits;\n"
-                      "fn f(x: usize) i32 { ret match x { limits.HIDDEN => 1, _ => 0 }; }\nfn main() i32 { ret f(3); }\n")
+                      "fn f(x: usize) i32 { ret match x { limits.HIDDEN: 1, _: 0 }; }\nfn main() i32 { ret f(3); }\n")
     (private / "src/limits.qz").write_text("const HIDDEN: usize = 3;\n")
     result = run([qz, "check"], private, ok=False)
     assert "const `HIDDEN` is private to its module" in result.stdout + result.stderr, result.stdout
     # A local binding shadows a constant also with an upper-case name.
     shadow = project(root, "const_pattern_shadow", "import std.io;\nconst A: i32 = 1;\n"
-                     "fn f(x: i32, A: i32) i32 { ret match x { A => A * 100, _ => 0 }; }\n"
-                     "fn g(x: i32) i32 { ret match x { A => 7, _ => 0 }; }\n"
+                     "fn f(x: i32, A: i32) i32 { ret match x { A: A * 100, _: 0 }; }\n"
+                     "fn g(x: i32) i32 { ret match x { A: 7, _: 0 }; }\n"
                      'fn main() i32 { io.println("{f(5, 9)} {g(1)} {g(2)}"); ret 0; }\n')
     output = run([qz, "run", "--silent", "--no-incremental"], shadow).stdout
     assert output == "500 7 0\n", output

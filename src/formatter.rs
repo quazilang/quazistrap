@@ -144,7 +144,6 @@ fn is_word(kind: &TokenKind) -> bool {
             | DotDotDot
             | Percent
             | Eq
-            | FatArrow
             | Plus
             | Minus
             | Star
@@ -190,8 +189,7 @@ fn starts_operand(previous: Option<&TokenKind>) -> bool {
                 | Caret
                 | Percent
                 | Eq
-                | FatArrow
-                | Plus
+                    | Plus
                 | Minus
                 | Star
                 | StarStar
@@ -233,14 +231,14 @@ fn ends_operand(kind: &TokenKind) -> bool {
 /// Keywords written with a space before a following `(` or `[`.
 fn is_keyword_before_group(kind: &TokenKind) -> bool {
     use TokenKind::*;
-    matches!(kind, If | For | While | Match | Return | Else | Qo | As | Pub | Unsafe)
+    matches!(kind, If | For | Match | Return | Else | Qo | As | Pub | Unsafe)
 }
 
 fn is_binary_operator(kind: &TokenKind) -> bool {
     use TokenKind::*;
     matches!(
         kind,
-        Eq | FatArrow
+        Eq
             | Plus
             | Minus
             | Star
@@ -661,9 +659,9 @@ fn required_breaks(elements: &[Element]) -> Vec<usize> {
             match kind {
                 RParen | RBracket if partner[cursor] != usize::MAX => cursor = partner[cursor],
                 Semicolon => crossed_semicolon = true,
-                LBrace | RBrace | LParen | LBracket | Comma | FatArrow => return None,
+                LBrace | RBrace | LParen | LBracket | Comma => return None,
                 For => return Some(kind),
-                Fn | If | Else | While | Match | Impl | Struct | Enum | Union | Trait | Unsafe => {
+                Fn | If | Else | Match | Impl | Struct | Enum | Union | Trait | Unsafe => {
                     return (!crossed_semicolon).then_some(kind);
                 }
                 _ => {}
@@ -682,8 +680,8 @@ fn required_breaks(elements: &[Element]) -> Vec<usize> {
         let previous = position.checked_sub(1).and_then(kind_at);
         let kind = if matches!(previous, Some(Dot)) {
             BraceKind::Inline
-        } else if matches!(previous, Some(Pipe | FatArrow)) {
-            // A closure body or a match arm's block.
+        } else if matches!(previous, Some(Pipe)) {
+            // A closure body.
             BraceKind::Block
         } else if matches!(previous, Some(RParen))
             && partner[position - 1] != usize::MAX
@@ -978,16 +976,16 @@ mod tests {
     #[test]
     fn match_arms_and_strings_are_kept() {
         assert_eq!(
-            format("fn f(x:i32)str{ret match x{0=>\"a  b\",_=>`raw\n  text`,};}"),
-            "fn f(x: i32) str {\n    ret match x {\n        0 => \"a  b\",\n        _ => `raw\n  text`,\n    };\n}\n"
+            format("fn f(x:i32)str{ret match x{0:\"a  b\",_:`raw\n  text`,};}"),
+            "fn f(x: i32) str {\n    ret match x {\n        0: \"a  b\",\n        _: `raw\n  text`,\n    };\n}\n"
         );
     }
 
     #[test]
     fn imports_slices_result_types_and_nested_blocks() {
         assert_eq!(
-            format("import std.ffi.{ CString, c_int };\nfn f(v:&T) &K {\nret g(match x {\n0 => v[a:b],\n_ => v[::-1],\n});\n}\nfn p() *u8 { ret 0; }"),
-            "import std.ffi.{CString, c_int};\n\nfn f(v: &T) &K {\n    ret g(match x {\n        0 => v[a:b],\n        _ => v[::-1],\n    });\n}\n\nfn p() *u8 {\n    ret 0;\n}\n"
+            format("import std.ffi.{ CString, c_int };\nfn f(v:&T) &K {\nret g(match x {\n0: v[a:b],\n_: v[::-1],\n});\n}\nfn p() *u8 { ret 0; }"),
+            "import std.ffi.{CString, c_int};\n\nfn f(v: &T) &K {\n    ret g(match x {\n        0: v[a:b],\n        _: v[::-1],\n    });\n}\n\nfn p() *u8 {\n    ret 0;\n}\n"
         );
         assert_eq!(
             format("fn f() bool {\nif (a &&\nb) { ret x[(1 + 2) as isize:n]; }\nret c\n|| d;\n}"),

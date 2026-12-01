@@ -5,8 +5,8 @@ fn divide(numerator: i32, denominator: i32) Result[i32, str] {
 
 fn main() i32 {
     const status = match divide(8, 2) {
-        Ok(value) => value - 4,
-        Err(_) => 1,
+        Ok(value): value - 4,
+        Err(_): 1,
     };
     ret status;
 }

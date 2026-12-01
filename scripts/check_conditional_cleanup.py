@@ -35,12 +35,12 @@ unsafe fn replace(trace: *i32!, enter: bool) void {
 unsafe fn choose(trace: *i32!, first: bool) Owner {
     var left = mark(trace, 1);
     var right = mark(trace, 2);
-    ret match first { true => left, false => right, };
+    ret match first { true: left, false: right, };
 }
 unsafe fn pending(trace: *i32!, first: bool) Result[i32, i32] {
     var left = mark(trace, 1);
     var right = mark(trace, 2);
-    take(match first { true => left, false => right, }, fail()?);
+    take(match first { true: left, false: right, }, fail()?);
     ret Ok(0);
 }
 unsafe fn grouped(trace: *i32!) Result[i32, i32] {
@@ -57,7 +57,7 @@ unsafe fn cast_producer(trace: *i32!) Result[i32, i32] {
     ret Ok(0);
 }
 unsafe fn pending_producers(trace: *i32!, first: bool) Result[i32, i32] {
-    take(match first { true => mark(trace, 1), false => mark(trace, 2), }, fail()?);
+    take(match first { true: mark(trace, 1), false: mark(trace, 2), }, fail()?);
     ret Ok(0);
 }
 unsafe fn method_pending(trace: *i32!) Result[i32, i32] {
@@ -112,20 +112,20 @@ CASES = {
     "match_binding": ("""
         var left = mark(trace, 1);
         var right = mark(trace, 2);
-        var result = match *trace == 0 { true => left, false => right, };
+        var result = match *trace == 0 { true: left, false: right, };
     """, 12),
     "match_call": ("""
         var left = mark(trace, 1);
         var right = mark(trace, 2);
-        consume(match *trace != 0 { true => left, false => right, });
+        consume(match *trace != 0 { true: left, false: right, });
     """, 21),
     "match_self_replacement": ("""
         var item = mark(trace, 1);
-        item = match *trace != 0 { true => item, false => mark(trace, 2), };
+        item = match *trace != 0 { true: item, false: mark(trace, 2), };
     """, 12),
     "match_self_retained": ("""
         var item = mark(trace, 1);
-        item = match *trace == 0 { true => item, false => mark(trace, 2), };
+        item = match *trace == 0 { true: item, false: mark(trace, 2), };
     """, 1),
     "pending_match_first": ("var result = pending(trace, true);", 12),
     "pending_match_second": ("var result = pending(trace, false);", 21),

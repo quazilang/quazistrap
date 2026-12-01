@@ -280,7 +280,7 @@ fn next_power_of_two(n: i64) i64 {
 }
 
 fn describe(size: i64) str {
-    ret match size { 1024 => "1 KiB", _ => "other" };
+    ret match size { 1024: "1 KiB", _: "other" };
 }
 
 fn main() i32 {

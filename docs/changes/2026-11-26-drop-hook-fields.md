@@ -32,7 +32,7 @@ affected structs without hooks):
 - `expr?` on its failure path built the returned `Err`/`None` in register 0
   before scope cleanup, overwriting the first parameter: an owned first
   parameter was destroyed as the wrong value (garbage `drop`, double free).
-- A field moved out in one `match` arm (`match k { 0 => p.a, _ => ... }`)
+- A field moved out in one `match` arm (`match k { 0: p.a, _: ... }`)
   was treated as moved on every arm, so the other arms leaked it (and, for
   a hooked receiver, skipped the hook). The moved bit is now set only when
   the arm that ran produced that field.

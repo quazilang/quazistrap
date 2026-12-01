@@ -22,10 +22,10 @@ KINDS = {
                  make=lambda o: f"H {{ r: &{o}! }}", touch="const t = o;", use=lambda h: f"*{h}.r", ty="H"),
     "opt": dict(decl="", owner="var o: i32 = 1; var z: i32 = 0;",
                 make=lambda o: f"Some(&{o})", touch="o = 2;",
-                use=lambda h: f"match {h} {{ Some(r) => *r, None => 0 }}", ty="Option[&i32]"),
+                use=lambda h: f"match {h} {{ Some(r): *r, None: 0 }}", ty="Option[&i32]"),
     "enum": dict(decl="enum H { Has(&i32), No }", owner="var o: i32 = 1; var z: i32 = 0;",
                  make=lambda o: f"H.Has(&{o})", touch="o = 2;",
-                 use=lambda h: f"match {h} {{ Has(r) => *r, No => 0 }}", ty="H"),
+                 use=lambda h: f"match {h} {{ Has(r): *r, No: 0 }}", ty="H"),
 }
 
 def ops(k):
@@ -45,7 +45,7 @@ def ops(k):
                           f"const h = unwrap(W {{ h: {make('o')} }}); TOUCH ret {use('h')};"),
         "generic_id": (f"fn id[T](v: T) T {{ ret v; }}", f"const h2 = id({make('o')}); TOUCH ret {use('h2')};"),
         "if_expr": ("", f"const c = true; const h2 = if c {{ {make('o')} }} else {{ {make('z')} }}; TOUCH ret {use('h2')};"),
-        "match_move": ("", f"const m: Option[{ty}] = Some({make('o')}); const h2 = match m {{ Some(v) => v, None => {make('z')} }}; TOUCH ret {use('h2')};"),
+        "match_move": ("", f"const m: Option[{ty}] = Some({make('o')}); const h2 = match m {{ Some(v): v, None: {make('z')} }}; TOUCH ret {use('h2')};"),
         "swap": ("", f"var a1: {ty} = {make('z')}; var a2: {ty} = {make('o')}; const t = a1; a1 = a2; a2 = t; TOUCH ret {use('a1')};"),
         "method_take": (f"struct W {{ h: {ty} }}\nimpl W {{ fn take(self: W) {ty} {{ ret self.h; }} }}",
                         f"const w = W {{ h: {make('o')} }}; const h2 = w.take(); TOUCH ret {use('h2')};"),
@@ -55,10 +55,10 @@ def ops(k):
 
 
 EXTRA = {
-    "err_match_temporary_rewrap": "struct H { r: &i32! }\nfn main() i32 { var o: i32 = 1; var z: i32 = 0; const h = match Some(H { r: &o! }) { Some(x) => H { r: x.r }, None => H { r: &z! } }; const t = o; *h.r = 5; ret t; }\n",
-    "err_match_temporary_scrutinee": "struct H { r: &i32! }\nfn main() i32 { var o: i32 = 1; var z: i32 = 0; const h = match Some(H { r: &o! }) { Some(x) => x, None => H { r: &z! } }; const t = o; *h.r = 5; ret t; }\n",
-    "err_match_temporary_string": "struct H { r: &String! }\nfn main() i32 { var s = String.from(\"abc\"); var u = String.from(\"u\"); const h = match Some(H { r: &s! }) { Some(x) => x, None => H { r: &u! } }; const v = s.as_str(); h.r.push_str(\"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\"); const w = String.from(\"QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ\"); ret if v == \"abc\" { 0 } else { 42 }; }\n",
-    "err_receiver_temporary_chain": "enum E { A(&i32!), B }\nfn main() i32 { var o: i32 = 1; const h = Some(E.A(&o!)).unwrap(); const t = o; ret t + match h { A(r) => *r, B => 0 }; }\n",
+    "err_match_temporary_rewrap": "struct H { r: &i32! }\nfn main() i32 { var o: i32 = 1; var z: i32 = 0; const h = match Some(H { r: &o! }) { Some(x): H { r: x.r }, None: H { r: &z! } }; const t = o; *h.r = 5; ret t; }\n",
+    "err_match_temporary_scrutinee": "struct H { r: &i32! }\nfn main() i32 { var o: i32 = 1; var z: i32 = 0; const h = match Some(H { r: &o! }) { Some(x): x, None: H { r: &z! } }; const t = o; *h.r = 5; ret t; }\n",
+    "err_match_temporary_string": "struct H { r: &String! }\nfn main() i32 { var s = String.from(\"abc\"); var u = String.from(\"u\"); const h = match Some(H { r: &s! }) { Some(x): x, None: H { r: &u! } }; const v = s.as_str(); h.r.push_str(\"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\"); const w = String.from(\"QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ\"); ret if v == \"abc\" { 0 } else { 42 }; }\n",
+    "err_receiver_temporary_chain": "enum E { A(&i32!), B }\nfn main() i32 { var o: i32 = 1; const h = Some(E.A(&o!)).unwrap(); const t = o; ret t + match h { A(r): *r, B: 0 }; }\n",
     "err_receiver_temporary_take": "struct H { r: &i32! }\nstruct W { h: H }\nimpl W { fn take(self: W) H { ret self.h; } }\nfn mk(p: &i32!) W { ret W { h: H { r: p } }; }\nfn main() i32 { var o: i32 = 1; const h = mk(&o!).take(); const t = o; *h.r = 5; ret t; }\n",
     "err_receiver_temporary_unwrap": "struct H { r: &String! }\nfn main() i32 { var s = String.from(\"abc\"); const h = Some(H { r: &s! }).unwrap(); const v = s.as_str(); h.r.push_str(\"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\"); const w = String.from(\"QQQ\"); ret v.len() as i32 + (s.len() as i32); }\n",
     "err_receiver_temporary_unwrap_int": "struct H { r: &i32! }\nfn main() i32 { var o: i32 = 1; const h = Some(H { r: &o! }).unwrap(); const t = o; *h.r = 5; ret t; }\n",

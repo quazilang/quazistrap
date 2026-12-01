@@ -5423,7 +5423,7 @@ fn borrowed(owner: &Owner) str { ret owner.view(); }
             "fn main() i32 { var owner=make(); ret owner.view()[(owner=make()).view().len()-1]; }",
             "fn main() void { var owner=make(); owner.text=(owner=make()).text; }",
             "fn one(x:i32)i32{ret 1;} fn two(x:i32)i32{ret 2;} fn main()i32{var f:fn(i32)i32=one;ret f((f=two)(0));}",
-            "enum E{Value(i32),Other,} fn main()i32{var e:E=E.Value(1);ret match e{Value(x) if((e=E.Value(2))==E.Other)=>x,Value(y)=>y,_=>0,};}",
+            "enum E{Value(i32),Other,} fn main()i32{var e:E=E.Value(1);ret match e{Value(x) if((e=E.Value(2))==E.Other):x,Value(y):y,_:0,};}",
         ] {
             let report = analyze(body);
             assert!(
@@ -5555,9 +5555,9 @@ fn borrowed(owner: &Owner) str { ret owner.view(); }
     #[test]
     fn match_bindings_cannot_hide_borrowed_view_origins() {
         for body in [
-            "enum Wrap { Item(Owner) } fn leak(w: Wrap) str { ret match w { Wrap.Item(owner) => owner.view(), }; }",
-            "enum Wrap { Item(Owner) } struct Holder { text: str } fn stash(w: Wrap) Holder { ret Holder { text: match w { Wrap.Item(owner) => owner.view(), } }; }",
-            "enum Wrap { Item(Owner) } fn main() void { const wrapped: Wrap = Wrap.Item(make()); const text = match wrapped { Wrap.Item(owner) => owner.view(), }; sink(text); }",
+            "enum Wrap { Item(Owner) } fn leak(w: Wrap) str { ret match w { Wrap.Item(owner): owner.view(), }; }",
+            "enum Wrap { Item(Owner) } struct Holder { text: str } fn stash(w: Wrap) Holder { ret Holder { text: match w { Wrap.Item(owner): owner.view(), } }; }",
+            "enum Wrap { Item(Owner) } fn main() void { const wrapped: Wrap = Wrap.Item(make()); const text = match wrapped { Wrap.Item(owner): owner.view(), }; sink(text); }",
         ] {
             rejects_view(body);
         }
@@ -5566,11 +5566,11 @@ fn borrowed(owner: &Owner) str { ret owner.view(); }
     #[test]
     fn owned_match_payloads_transfer_storage_and_keep_external_roots() {
         let report = analyze(
-            "enum Wrap { Item(Owner) } fn take(value: Wrap) Owner { ret match value { Wrap.Item(owner) => owner, }; } fn main() void { var owner = take(Wrap.Item(make())); sink(owner.view()); }",
+            "enum Wrap { Item(Owner) } fn take(value: Wrap) Owner { ret match value { Wrap.Item(owner): owner, }; } fn main() void { var owner = take(Wrap.Item(make())); sink(owner.view()); }",
         );
         assert!(report.errors.is_empty(), "{:?}", report.errors);
         rejects_view(
-            "struct View { text: str } fn wrap(text: str) View { ret View { text: text }; } enum Wrap { Item(View) } fn make_wrap(text: str) Wrap { ret Wrap.Item(wrap(text)); } fn main() void { var owner = make(); var value = make_wrap(owner.view()); owner.free(); match value { Wrap.Item(view) => sink(view.text), }; }",
+            "struct View { text: str } fn wrap(text: str) View { ret View { text: text }; } enum Wrap { Item(View) } fn make_wrap(text: str) Wrap { ret Wrap.Item(wrap(text)); } fn main() void { var owner = make(); var value = make_wrap(owner.view()); owner.free(); match value { Wrap.Item(view): sink(view.text), }; }",
         );
     }
 

@@ -39,7 +39,6 @@ pub enum TokenKind {
     Return,
     If,
     Else,
-    While,
     Import,
     Impl,
     Struct,
@@ -101,7 +100,6 @@ pub enum TokenKind {
 
     // operators
     Eq,       // =
-    FatArrow, // =>
     Plus,     // +
     Minus,    // -
     Star,     // *
@@ -175,7 +173,6 @@ impl std::fmt::Display for TokenKind {
             TokenKind::Return => write!(f, "ret"),
             TokenKind::If => write!(f, "if"),
             TokenKind::Else => write!(f, "else"),
-            TokenKind::While => write!(f, "while"),
             TokenKind::Import => write!(f, "import"),
             TokenKind::Impl => write!(f, "impl"),
             TokenKind::Struct => write!(f, "struct"),
@@ -233,7 +230,6 @@ impl std::fmt::Display for TokenKind {
             TokenKind::Percent => write!(f, "%"),
 
             TokenKind::Eq => write!(f, "="),
-            TokenKind::FatArrow => write!(f, "=>"),
             TokenKind::Plus => write!(f, "+"),
             TokenKind::Minus => write!(f, "-"),
             TokenKind::Star => write!(f, "*"),

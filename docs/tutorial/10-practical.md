@@ -33,8 +33,8 @@ fn main(args: Array[str]) i32 {
     }
 
     const indexed: i32 = match fs.read_to_string(args[1]) {
-        Ok(content) => index_positions(content.as_str()).len() as i32,
-        Err(_) => -1,
+        Ok(content): index_positions(content.as_str()).len() as i32,
+        Err(_): -1,
     };
     if (indexed < 0) {
         io.errln("Cannot read input file");

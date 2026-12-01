@@ -166,7 +166,6 @@ fn classify(kind: &TokenKind, report: &SemanticReport) -> Option<u32> {
         | TokenKind::Return
         | TokenKind::If
         | TokenKind::Else
-        | TokenKind::While
         | TokenKind::Import
         | TokenKind::Impl
         | TokenKind::Struct
@@ -184,7 +183,6 @@ fn classify(kind: &TokenKind, report: &SemanticReport) -> Option<u32> {
         | TokenKind::Type
         | TokenKind::Platform => Some(KEYWORD),
         TokenKind::Eq
-        | TokenKind::FatArrow
         | TokenKind::Plus
         | TokenKind::Minus
         | TokenKind::Star

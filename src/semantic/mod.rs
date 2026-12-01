@@ -5291,9 +5291,9 @@ mod tests {
     #[test]
     fn match_resolves_wrapper_aliases_and_preserves_borrowed_enum_gates() {
         for source in [
-            "type Wrapped = Result[i32, i32]; fn test(value: Wrapped) i32 { ret match value { Ok(item) => item, Err(code) => code, }; } fn main() void {}",
-            "type Maybe[T] = Option[T]; fn test(value: Maybe[bool]) bool { ret match value { Some(item) => item, None => false, }; } fn main() void {}",
-            "type Shared = &Option[i32]; fn test(value: Shared) bool { ret match value { Some(_) => true, None => false, }; } fn main() void {}",
+            "type Wrapped = Result[i32, i32]; fn test(value: Wrapped) i32 { ret match value { Ok(item): item, Err(code): code, }; } fn main() void {}",
+            "type Maybe[T] = Option[T]; fn test(value: Maybe[bool]) bool { ret match value { Some(item): item, None: false, }; } fn main() void {}",
+            "type Shared = &Option[i32]; fn test(value: Shared) bool { ret match value { Some(_): true, None: false, }; } fn main() void {}",
         ] {
             let report = analyze(source);
             assert!(
@@ -5303,7 +5303,7 @@ mod tests {
             );
         }
         let report = analyze(
-            "type Shared = &Option[String]; fn test(value: Shared) i32 { ret match value { Some(item) => 1, None => 0, }; } fn main() void {}",
+            "type Shared = &Option[String]; fn test(value: Shared) i32 { ret match value { Some(item): 1, None: 0, }; } fn main() void {}",
         );
         assert!(
             report
@@ -5574,8 +5574,8 @@ mod tests {
 enum Choice { First, Second, }
 fn value(choice: Choice) i32 {
     ret match choice {
-        First => 1,
-        Second if true => "wrong",
+        First: 1,
+        Second if true: "wrong",
     };
 }
 "#;
@@ -5596,9 +5596,9 @@ fn value(choice: Choice) i32 {
 enum Choice { First, Second, }
 fn value(choice: Choice) i32 {
     ret match choice {
-        First => 1,
-        First => 2,
-        Second => 3,
+        First: 1,
+        First: 2,
+        Second: 3,
     };
 }
 "#;
@@ -5608,7 +5608,7 @@ fn value(choice: Choice) i32 {
             .iter()
             .find(|warning| warning.message.contains("already covered"))
             .expect("unreachable duplicate match arm warning");
-        let result_end = source.find("First => 2").unwrap() + "First => 2".len();
+        let result_end = source.find("First: 2").unwrap() + "First: 2".len();
 
         assert_eq!(unreachable.span.end, result_end);
     }
@@ -7252,7 +7252,7 @@ enum Option[T] {
 
 fn unwrap_or_fail(x: Option[i32]) i32 {
     ret match x {
-        Some(v) => v,
+        Some(v): v,
     };
 }
 "#,
@@ -7279,8 +7279,8 @@ enum Option[T] {
 
 fn unwrap_or_zero(x: Option[i32]) i32 {
     ret match x {
-        Some(v) => v,
-        None => 0,
+        Some(v): v,
+        None: 0,
     };
 }
 "#,
@@ -7306,9 +7306,9 @@ enum Color {
 
 fn color_value(c: Color) i32 {
     ret match c {
-        Red => 1,
-        Red => 2,
-        Blue => 3,
+        Red: 1,
+        Red: 2,
+        Blue: 3,
     };
 }
 "#,
@@ -7559,8 +7559,8 @@ fn fail(msg: str) Result[i32, str] {
             r#"
 fn unwrap_or_zero(x: Option[i32]) i32 {
     ret match x {
-        Some(v) => v,
-        None => 0,
+        Some(v): v,
+        None: 0,
     };
 }
 "#,
@@ -7579,7 +7579,7 @@ fn unwrap_or_zero(x: Option[i32]) i32 {
             r#"
 fn bad_match(x: Option[i32]) i32 {
     ret match x {
-        Some(v) => v,
+        Some(v): v,
     };
 }
 "#,
@@ -7599,8 +7599,8 @@ fn bad_match(x: Option[i32]) i32 {
             r#"
 fn handle(x: Result[i32, str]) i32 {
     ret match x {
-        Ok(v) => v,
-        Err(e) => 0,
+        Ok(v): v,
+        Err(e): 0,
     };
 }
 "#,
@@ -7789,10 +7789,10 @@ enum E { A(i32), B }
 fn get() Option[Option[i32]] { Some(None) }
 fn e() E { E.A(5) }
 fn main() void {
-    const full: i32 = match get() { Some(Some(x)) => x, Some(None) => 1, None => 0 };
-    const gap: i32 = match get() { Some(Some(x)) => x, None => 0 };
-    const literal: i32 = match e() { E.A(1) => 1, E.B => 2 };
-    const covered: i32 = match e() { E.A(1) => 1, E.A(n) => n, E.B => 2 };
+    const full: i32 = match get() { Some(Some(x)): x, Some(None): 1, None: 0 };
+    const gap: i32 = match get() { Some(Some(x)): x, None: 0 };
+    const literal: i32 = match e() { E.A(1): 1, E.B: 2 };
+    const covered: i32 = match e() { E.A(1): 1, E.A(n): n, E.B: 2 };
 }
 "#,
         );
@@ -7814,8 +7814,8 @@ fn main() void {
             r#"
 fn get() i32 { ret 12; }
 fn main() void {
-    const a: i32 = match get() { x if x > 10 => x, _ => 0 };
-    const b: i32 = match get() + 1 { y => y * 2 };
+    const a: i32 = match get() { x if x > 10: x, _: 0 };
+    const b: i32 = match get() + 1 { y: y * 2 };
 }
 "#,
         );
@@ -9324,7 +9324,7 @@ fn main() i32 {
 enum Maybe { Some(i32), None, }
 
 fn is_some(value: &Maybe) bool {
-    ret match value { Some(_) => true, None => false, };
+    ret match value { Some(_): true, None: false, };
 }
 
 fn main() void {}
@@ -9341,7 +9341,7 @@ fn main() void {}
 enum Maybe { Some(i32), None, }
 
 fn read(value: &Maybe) i32 {
-    ret match value { Some(payload) => payload, None => 0, };
+    ret match value { Some(payload): payload, None: 0, };
 }
 
 fn main() void {}
@@ -9350,7 +9350,7 @@ fn main() void {}
 enum Maybe { Some(i32), None, }
 
 fn is_one(value: &Maybe) bool {
-    ret match value { Some(1) => true, Some(_) => false, None => false, };
+    ret match value { Some(1): true, Some(_): false, None: false, };
 }
 
 fn main() void {}
@@ -9369,7 +9369,7 @@ fn main() void {}
 enum Named { Some(String), None, }
 
 fn read(value: &Named) i32 {
-    ret match value { Some(text) => 1, None => 0, };
+    ret match value { Some(text): 1, None: 0, };
 }
 
 fn main() void {}
@@ -9385,7 +9385,7 @@ fn main() void {}
 
         let scalar_binding = analyze(
             r#"
-fn observe(value: &i32) i32 { ret match value { observed => 1, }; }
+fn observe(value: &i32) i32 { ret match value { observed: 1, }; }
 fn main() void {}
 "#,
         );
@@ -9424,7 +9424,7 @@ fn main() void {}
         );
 
         let branch_escape = analyze(
-            r#"enum Maybe { Left(i32), Right(i32), } fn main() void { var item = Maybe.Left(1); var escaped = match item { Left(value) => &value, Right(value) => &value, }; }"#,
+            r#"enum Maybe { Left(i32), Right(i32), } fn main() void { var item = Maybe.Left(1); var escaped = match item { Left(value): &value, Right(value): &value, }; }"#,
         );
         assert!(
             branch_escape.errors.iter().any(|error| {
@@ -9932,7 +9932,7 @@ fn main() void {
         let report = analyze(
             "fn fib(n: i32) i32 { if n < 2 { ret n; } ret fib(n - 1) + fib(n - 2); } \
              fn sum(n: i64) i64 { var total: i64 = 0; for i : 0..n { total += i; } ret total; } \
-             fn label(flag: bool) str { ret match flag { true => \"on\", false => \"off\" }; } \
+             fn label(flag: bool) str { ret match flag { true: \"on\", false: \"off\" }; } \
              const F: i32 = fib(15); const S: i64 = sum(10) * 2; const L: str = label(F > 600); \
              const LATER: i32 = EARLY + 1; const EARLY: i32 = fib(3); \
              fn main() i32 { ret F; }",
@@ -10057,7 +10057,7 @@ fn main() void {
     fn nested_variant_pattern_bindings_have_their_payload_type() {
         // `code` was untyped (S14) because only direct payload bindings were typed.
         let report = analyze(
-            "enum Status { Code(i32), Signal(i32) } fn code_of(status: Option[Status]) i32 { ret match status { Some(Status.Code(code)) => code, _ => 0 }; } fn main() i32 { ret code_of(None); }",
+            "enum Status { Code(i32), Signal(i32) } fn code_of(status: Option[Status]) i32 { ret match status { Some(Status.Code(code)): code, _: 0 }; } fn main() i32 { ret code_of(None); }",
         );
         assert!(report.errors.is_empty(), "{:?}", report.errors);
     }
@@ -10067,7 +10067,7 @@ fn main() void {
         // `const c = C.B;` was untyped: the match skipped exhaustiveness and
         // trapped at run time, and `const d: bool = c;` was accepted.
         let report = analyze(
-            "enum C { A, B, R } fn main() i32 { const c = C.B; const d: bool = c; const v = match c { C.A => 1, C.R => 3 }; ret v; }",
+            "enum C { A, B, R } fn main() i32 { const c = C.B; const d: bool = c; const v = match c { C.A: 1, C.R: 3 }; ret v; }",
         );
         assert!(
             report.errors.iter().any(|error| error.code == "S09" && error.message.contains("missing [C.B]")),
@@ -10080,7 +10080,7 @@ fn main() void {
             report.errors
         );
         let report = analyze(
-            "enum C { A, B } fn main() i32 { const c = C.B; ret match c { C.A => 1, C.B => 2 }; }",
+            "enum C { A, B } fn main() i32 { const c = C.B; ret match c { C.A: 1, C.B: 2 }; }",
         );
         assert!(report.errors.is_empty(), "{:?}", report.errors);
     }

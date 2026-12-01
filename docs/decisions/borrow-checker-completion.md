@@ -58,8 +58,8 @@ modules and for QZI libraries without sources)
   (`MoveEnv::release_holder`). Unknown attribution (after branch merges,
   method or call stores) keeps the conservative loan. Regressions:
   `check_aggregate_views.py` (`*_holder_*`).
-- Item 7 (2026-12-01): `ret self.r`, `ret holder.r`, `ret match e { Has(r)
-  => r, .. }` from parameters; locals bound to `h.r` or to an `if`/`match`
+- Item 7 (2026-12-01): `ret self.r`, `ret holder.r`, `ret match e { Has(r):
+  r, .. }` from parameters; locals bound to `h.r` or to an `if`/`match`
   of references (arms' loans extended to the binding; an arm's own pattern
   binding cannot be addressed). QZI callees returning a field reference
   are covered by the certificate. Regressions: `check_aggregate_views.py`

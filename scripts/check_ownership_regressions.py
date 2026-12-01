@@ -2,7 +2,7 @@
 """Ownership regressions found by the memory-safety audit, checked through
 `free` hooks that print: each value is destroyed exactly once.
 
-- `match h.e { Some(r) => keep(r), ... }` on a field of a local struct moves
+- `match h.e { Some(r): keep(r), ... }` on a field of a local struct moves
   the field out; the struct's cleanup used to destroy it again (double free).
 - A `@derive(Copy)` generic struct holding a non-Copy `T` moves: codegen
   used to copy `P[Res]` and destroy the payload twice.
@@ -23,16 +23,16 @@ impl Res { fn free(self: Res) void { io.println("drop {self.id}"); } }
 struct H { e: Option[Res], other: Res }
 struct W { h: H }
 fn keep(r: Res) i32 { ret r.id; }
-fn by_param(h: H) i32 { ret match h.e { Some(r) => keep(r), None => 0 }; }
+fn by_param(h: H) i32 { ret match h.e { Some(r): keep(r), None: 0 }; }
 fn main() i32 {
     const a = H { e: Some(Res { id: 1 }), other: Res { id: 2 } };
-    const x: i32 = match a.e { Some(r) => r.id, None => 0 };
+    const x: i32 = match a.e { Some(r): r.id, None: 0 };
     io.println("x {x}");
     const b = H { e: Some(Res { id: 3 }), other: Res { id: 4 } };
-    const y: i32 = match b.e { Some(r) => keep(r), None => 0 };
+    const y: i32 = match b.e { Some(r): keep(r), None: 0 };
     io.println("y {y}");
     const w = W { h: H { e: Some(Res { id: 5 }), other: Res { id: 6 } } };
-    const z: i32 = match w.h.e { Some(r) => keep(r), None => 0 };
+    const z: i32 = match w.h.e { Some(r): keep(r), None: 0 };
     io.println("z {z}");
     io.println("p {}", by_param(H { e: Some(Res { id: 7 }), other: Res { id: 8 } }));
     0
@@ -128,9 +128,9 @@ fn main() i32 {
     r = Res { id: 8, name: String.from("h") };
     io.println("temp {}", pick(true).show());
     const o: Option[dyn Show] = Option.Some(Res { id: 11, name: String.from("o") });
-    match (o) { Option.Some(x) => io.println("some {}", x.show()), Option.None => io.println("none") };
+    match (o) { Option.Some(x): io.println("some {}", x.show()), Option.None: io.println("none") };
     const s = Slot.Full(Res { id: 12, name: String.from("s") });
-    match (s) { Slot.Full(x) => io.println("full {}", x.show()), Slot.Empty => io.println("empty") };
+    match (s) { Slot.Full(x): io.println("full {}", x.show()), Slot.Empty: io.println("empty") };
     const c: dyn Show = if (q.show() == 5) { Res { id: 13, name: String.from("i") } } else { Res { id: 14, name: String.from("j") } };
     io.println("end {} {}", r.show(), c.show());
     0
@@ -146,8 +146,8 @@ fn main() i32 {
     const e = E.A(a);
     const f = E.A(Array.new());
     const d: Option[Array[i64]] = Option.Some(Array.new());
-    match (e) { E.A(x) => io.println("{}", x.len()), E.B => io.println("b") };
-    match (d) { Option.Some(x) => io.println("d {}", x.len()), Option.None => io.println("n") };
+    match (e) { E.A(x): io.println("{}", x.len()), E.B: io.println("b") };
+    match (d) { Option.Some(x): io.println("d {}", x.len()), Option.None: io.println("n") };
     0
 }
 """

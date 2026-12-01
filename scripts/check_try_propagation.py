@@ -28,7 +28,7 @@ type Output = Result[bool, i32];
 type Maybe[T] = Option[T];
 type Shared = &Option[i32];
 fn present(value: Shared) bool {
-    ret match value { Some(_) => true, None => false, };
+    ret match value { Some(_): true, None: false, };
 }
 fn result(succeed: bool) Input {
     if succeed { ret Ok(5); }
@@ -68,21 +68,21 @@ fn many(fail: i32) Result[i32, i32] {
 ) + """    ret Ok(value47);
 }
 fn main() i32 {
-    if match many(-1) { Ok(value) => value != 47, Err(error) => true, } { ret 9; }
-    if match many(40) { Ok(value) => true, Err(error) => error != 40, } { ret 10; }
+    if match many(-1) { Ok(value): value != 47, Err(error): true, } { ret 9; }
+    if match many(40) { Ok(value): true, Err(error): error != 40, } { ret 10; }
     var success = mapped(true);
-    if match success { Ok(value) => !value, Err(error) => true, } { ret 1; }
+    if match success { Ok(value): !value, Err(error): true, } { ret 1; }
     var failure = mapped(false);
-    if match failure { Ok(value) => true, Err(error) => error != 7, } { ret 2; }
+    if match failure { Ok(value): true, Err(error): error != 7, } { ret 2; }
     var some = option_map(true);
-    if match some { Some(value) => !value, None => true, } { ret 3; }
+    if match some { Some(value): !value, None: true, } { ret 3; }
     var none = option_map(false);
-    if match none { Some(value) => true, None => false, } { ret 4; }
+    if match none { Some(value): true, None: false, } { ret 4; }
     var mapper = Mapper {};
     var method_success = mapper.map(true);
-    if match method_success { Ok(value) => !value, Err(error) => true, } { ret 5; }
+    if match method_success { Ok(value): !value, Err(error): true, } { ret 5; }
     var method_failure = mapper.map(false);
-    if match method_failure { Ok(value) => true, Err(error) => error != 7, } { ret 6; }
+    if match method_failure { Ok(value): true, Err(error): error != 7, } { ret 6; }
     var borrowed_some: Option[i32] = Some(1);
     if !present(&borrowed_some) { ret 7; }
     var borrowed_none: Option[i32] = None;

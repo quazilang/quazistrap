@@ -21,22 +21,22 @@ VALID = PRELUDE + """struct Holder { label: i32, slot: Option[Res] }
 enum Pair { Both(Res, Res), Nothing }
 fn ok(n: i32) Result[Res, Res] { if n > 0 { ret Ok(Res { id: n }); } ret Err(Res { id: 0 - n }); }
 fn keep(r: Res) i32 { const id = r.id; r.free(); ret id; }
-fn early(o: Option[Res]) i32 { const v = match o { Some(r) => r.id > 0, None => false }; if v { ret 1; } ret 0; }
+fn early(o: Option[Res]) i32 { const v = match o { Some(r): r.id > 0, None: false }; if v { ret 1; } ret 0; }
 fn tried(n: i32) Result[i32, Res] { const r = ok(n)?; ret Ok(keep(r)); }
 fn main() i32 {
-    println("moved"); const a = match some(1) { Some(r) => keep(r), None => 0 };
-    println("wildcard"); match some(2) { Some(_) => println("wild"), None => println("none") };
-    println("whole"); match some(3) { other => println("bound") };
-    println("guard"); match some(4) { Some(r) if r.id > 100 => println("big"), Some(r) => println("small {r.id}"), None => println("none") };
+    println("moved"); const a = match some(1) { Some(r): keep(r), None: 0 };
+    println("wildcard"); match some(2) { Some(_): println("wild"), None: println("none") };
+    println("whole"); match some(3) { other: println("bound") };
+    println("guard"); match some(4) { Some(r) if r.id > 100: println("big"), Some(r): println("small {r.id}"), None: println("none") };
     println("parameter"); const n = early(some(5));
     println("try ok"); const t = tried(6);
     println("try err"); const e = tried(0 - 7);
-    match e { Ok(_) => println("ok"), Err(r) => println("err {r.id}") };
+    match e { Ok(_): println("ok"), Err(r): println("err {r.id}") };
     println("unwrap"); const u = some(8).unwrap(); println("unwrapped {u.id}");
     println("nested"); const nested: Option[Option[Res]] = Some(some(9));
     println("field"); const h = Holder { label: 1, slot: some(10) };
-    println("pair"); const pair = Pair.Both(Res { id: 11 }, Res { id: 12 }); match pair { Pair.Both(x, _) => println("first {x.id}"), Pair.Nothing => println("nothing") };
-    println("borrowed"); const c = some(13); const flag = match &c { Some(_) => 1, None => 0 };
+    println("pair"); const pair = Pair.Both(Res { id: 11 }, Res { id: 12 }); match pair { Pair.Both(x, _): println("first {x.id}"), Pair.Nothing: println("nothing") };
+    println("borrowed"); const c = some(13); const flag = match &c { Some(_): 1, None: 0 };
     println("end {a} {n} {flag} {h.label}");
     ret 0;
 }
@@ -78,8 +78,8 @@ drop 8
 
 INVALID = PRELUDE + """fn main() i32 {
     const a = some(1);
-    match a { Some(r) => println("{r.id}"), None => println("none") };
-    ret match a { Some(_) => 1, None => 0 };
+    match a { Some(r): println("{r.id}"), None: println("none") };
+    ret match a { Some(_): 1, None: 0 };
 }
 """
 

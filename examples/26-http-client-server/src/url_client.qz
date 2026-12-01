@@ -32,8 +32,8 @@ fn check_https_rejected() i32 {
     const rejected: Result[HttpResponse, NetError] = secure_request.send_url(secure_url);
     if (rejected.is_ok()) { ret 3; }
     ret match rejected.unwrap_err() {
-        NetError.TlsUnavailable => 0,
-        _ => 4,
+        NetError.TlsUnavailable: 0,
+        _: 4,
     };
 }
 

@@ -24,7 +24,7 @@ constructor leaves the value untyped, annotate the binding:
 
 ```quazi
 var value: Option[i32] = Option.Some(1);
-ret match value { Some(1) => 7, _ => 0 };
+ret match value { Some(1): 7, _: 0 };
 ```
 
 When different enums share a variant spelling, annotate the scrutinee or qualify

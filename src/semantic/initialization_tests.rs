@@ -120,10 +120,10 @@ fn loop_exit_and_continue_inputs_follow_execution_order() {
 #[test]
 fn match_arms_and_guard_mismatches_do_not_share_initialization() {
     for body in [
-        "match flag { true=>value=1, false=>0, }; ret value;",
-        "ret match flag { true=>value=1, false=>value, };",
-        "ret match flag { true if (value=1)>0=>0, false=>value, _=>0, };",
-        "match flag { value=>0, }; ret value;",
+        "match flag { true:value=1, false:0, }; ret value;",
+        "ret match flag { true:value=1, false:value, };",
+        "ret match flag { true if (value=1)>0:0, false:value, _:0, };",
+        "match flag { value:0, }; ret value;",
     ] {
         uninitialized(
             &format!("fn test(flag:bool)i32 {{ var value:i32; {body} }}"),
@@ -131,7 +131,7 @@ fn match_arms_and_guard_mismatches_do_not_share_initialization() {
         );
     }
     uninitialized(
-        r#"fn test()i32 {var value:i32;match "a\0b" {"a"=>0,_=>value=7,};ret value;}"#,
+        r#"fn test()i32 {var value:i32;match "a\0b" {"a":0,_:value=7,};ret value;}"#,
         "value",
     );
 }
@@ -139,19 +139,19 @@ fn match_arms_and_guard_mismatches_do_not_share_initialization() {
 #[test]
 fn exhaustive_matches_scrutinees_and_guard_paths_keep_initialization() {
     for body in [
-        "match flag { true=>value=1, false=>value=2, }; ret value;",
-        "match (value=5) { 5=>0, _=>1, }; ret value;",
-        "ret match flag { _ if (value=5)=>value, _=>value, };",
-        "ret match flag { true if (value=1)>0=>0, true=>value, false=>0, };",
+        "match flag { true:value=1, false:value=2, }; ret value;",
+        "match (value=5) { 5:0, _:1, }; ret value;",
+        "ret match flag { _ if (value=5):value, _:value, };",
+        "ret match flag { true if (value=1)>0:0, true:value, false:0, };",
     ] {
         valid(&format!(
             "fn test(flag:bool)i32 {{ var value:i32; {body} }}"
         ));
     }
     valid(
-        "enum Choice { First, Second } fn test(choice:Choice)i32 { var value:i32; match choice { First=>value=1, Second=>value=2, }; ret value; }",
+        "enum Choice { First, Second } fn test(choice:Choice)i32 { var value:i32; match choice { First:value=1, Second:value=2, }; ret value; }",
     );
-    valid(r#"fn test()i32 {var value:i32;match "a\0b" {"a"=>value=7,_=>0,};ret value;}"#);
+    valid(r#"fn test()i32 {var value:i32;match "a\0b" {"a":value=7,_:0,};ret value;}"#);
 }
 
 #[test]
@@ -181,10 +181,10 @@ fn callable_values_require_initialized_storage() {
 #[test]
 fn value_matches_require_a_result_on_every_path() {
     for source in [
-        "fn test(flag:bool)i32 { ret match flag { true=>1, }; }",
-        "fn test(value:i32)i32 { ret match value { 1=>1, }; }",
-        "fn test(value:f64)i32 { ret match value { 1.0=>1, }; }",
-        "fn test(value:str)i32 { ret match value { \"one\"=>1, }; }",
+        "fn test(flag:bool)i32 { ret match flag { true:1, }; }",
+        "fn test(value:i32)i32 { ret match value { 1:1, }; }",
+        "fn test(value:f64)i32 { ret match value { 1.0:1, }; }",
+        "fn test(value:str)i32 { ret match value { \"one\":1, }; }",
     ] {
         let report = analyze(source);
         assert!(
@@ -193,17 +193,17 @@ fn value_matches_require_a_result_on_every_path() {
             report.errors
         );
     }
-    valid("fn observe()void {} fn test(value:i32)void { match value { 1=>observe(), }; }");
-    valid("fn test()i32 { ret match -0.0 { 0.0=>1, }; }");
-    valid("fn test()i32 { ret match 1 { true=>7, }; }");
+    valid("fn observe()void {} fn test(value:i32)void { match value { 1:observe(), }; }");
+    valid("fn test()i32 { ret match -0.0 { 0.0:1, }; }");
+    valid("fn test()i32 { ret match 1 { true:7, }; }");
 }
 
 #[test]
 fn literal_patterns_require_matching_runtime_representations() {
     for source in [
-        r#"fn test()i32 {ret match 1 {"one"=>0,_=>1,};}"#,
-        "fn test()i32 {ret match 0 {0.0=>0,_=>1,};}",
-        "fn test()i32 {ret match 0.0 {0=>0,_=>1,};}",
+        r#"fn test()i32 {ret match 1 {"one":0,_:1,};}"#,
+        "fn test()i32 {ret match 0 {0.0:0,_:1,};}",
+        "fn test()i32 {ret match 0.0 {0:0,_:1,};}",
     ] {
         let report = analyze(source);
         assert!(
@@ -262,27 +262,27 @@ fn declaration_identity_and_analyzer_reset_preserve_independent_facts() {
 #[test]
 fn boolean_match_coverage_uses_truth_classes_not_canonical_bits() {
     valid(
-        "fn test(flag:bool)i32 {var value:i32;match flag{true=>value=1,false=>value=2,};ret value;}",
+        "fn test(flag:bool)i32 {var value:i32;match flag{true:value=1,false:value=2,};ret value;}",
     );
     uninitialized(
-        "fn test(flag:bool)i32 {var value:i32;ret match flag{1=>0,0=>value=7,_=>value,};}",
+        "fn test(flag:bool)i32 {var value:i32;ret match flag{1:0,0:value=7,_:value,};}",
         "value",
     );
     uninitialized(
-        "fn test(flag:bool)i32 {var value:i32;match flag{false=>value=7,_=>0,};ret value;}",
+        "fn test(flag:bool)i32 {var value:i32;match flag{false:value=7,_:0,};ret value;}",
         "value",
     );
     valid(
-        "fn test()i32 {const flag:bool=true;var value:i32;match flag{true=>value=7,_=>0,};ret value;}",
+        "fn test()i32 {const flag:bool=true;var value:i32;match flag{true:value=7,_:0,};ret value;}",
     );
 }
 
 #[test]
 fn nested_refutable_patterns_require_actual_payload_representation() {
     for source in [
-        "enum Wrap{Some(i32),None,}fn test()i32{var value:Wrap=Wrap.Some(1);ret match value{Some(\"one\")=>0,_=>1,};}",
-        "enum Wrap{Some(i32),None,}fn test()i32{var value=Wrap.Some(1);ret match value{Some(\"one\")=>0,_=>1,};}",
-        "enum Wrap[T]{Some(T),None,}fn test()i32{var value:Wrap[i32]=Wrap.Some(1);ret match value{Some(\"one\")=>0,_=>1,};}",
+        "enum Wrap{Some(i32),None,}fn test()i32{var value:Wrap=Wrap.Some(1);ret match value{Some(\"one\"):0,_:1,};}",
+        "enum Wrap{Some(i32),None,}fn test()i32{var value=Wrap.Some(1);ret match value{Some(\"one\"):0,_:1,};}",
+        "enum Wrap[T]{Some(T),None,}fn test()i32{var value:Wrap[i32]=Wrap.Some(1);ret match value{Some(\"one\"):0,_:1,};}",
     ] {
         let report = analyze(source);
         assert!(
@@ -295,28 +295,28 @@ fn nested_refutable_patterns_require_actual_payload_representation() {
         );
     }
     valid(
-        "enum Wrap[T]{Some(T),None,}fn test(value:Wrap[i32])i32{ret match value{Some(1)=>7,_=>0,};}",
+        "enum Wrap[T]{Some(T),None,}fn test(value:Wrap[i32])i32{ret match value{Some(1):7,_:0,};}",
     );
     valid(
-        "enum Pair[T]{Both(i32,T),}fn test(value:Pair[i32])i32{ret match value{Both(_,second)=>second,};}",
+        "enum Pair[T]{Both(i32,T),}fn test(value:Pair[i32])i32{ret match value{Both(_,second):second,};}",
     );
 }
 
 #[test]
 fn enum_pattern_discriminants_follow_the_scrutinee_declaration() {
     let report = analyze(
-        "enum First{Some(i32),None,}enum Second{None,Some(i32),}fn first(value:First)i32{ret match value{Some(1)=>7,_=>0,};}fn second(value:Second)i32{ret match value{Some(1)=>7,_=>0,};}",
+        "enum First{Some(i32),None,}enum Second{None,Some(i32),}fn first(value:First)i32{ret match value{Some(1):7,_:0,};}fn second(value:Second)i32{ret match value{Some(1):7,_:0,};}",
     );
     assert!(report.errors.is_empty(), "{:?}", report.errors);
     let tags: std::collections::BTreeSet<_> = report.match_pattern_tags.values().copied().collect();
     assert_eq!(tags, [0, 1].into_iter().collect());
     let report = analyze(
-        "enum First{Some(i32),None,}fn test()i32{var value=First.Some(1);ret match value{Some(_)=>7,_=>0,};}",
+        "enum First{Some(i32),None,}fn test()i32{var value=First.Some(1);ret match value{Some(_):7,_:0,};}",
     );
     // A qualified constructor has its enum type, so its variant tags resolve.
     assert!(report.errors.is_empty(), "{:?}", report.errors);
     valid(
-        "enum T{Atom(i32),}enum Holder[X]{Value(X),}fn test(value:Option[Holder[T]])i32{ret match value{Some(Holder.Value(T.Atom(1)))=>7,_=>0,};}",
+        "enum T{Atom(i32),}enum Holder[X]{Value(X),}fn test(value:Option[Holder[T]])i32{ret match value{Some(Holder.Value(T.Atom(1))):7,_:0,};}",
     );
 }
 
@@ -361,7 +361,7 @@ fn known_absorbing_results_do_not_erase_executed_operands() {
         );
     }
     uninitialized(
-        "fn test(input:f64)i32{var value:i32;match 0.0*input{0.0=>value=7,_=>0,};ret value;}",
+        "fn test(input:f64)i32{var value:i32;match 0.0*input{0.0:value=7,_:0,};ret value;}",
         "value",
     );
 }

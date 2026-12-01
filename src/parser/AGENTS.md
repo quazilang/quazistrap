@@ -32,7 +32,7 @@ assign → logical-or → logical-and → equality → comparison → term → f
 - **C aggregates**: `@repr(C) union U { ... }`, `@repr(C, packed, align=8) struct S`, named fields such as `flags: u32:5`, and final `[u8; ..]` flexible array members. Struct/union fields may carry opaque postfix metadata (`name: str @ini("user_name")`); preserve every attribute rather than validating its name.
 - **Foreign globals**: top-level `@api("symbol") var name: Type;` has no initializer and is validated as a mutable C data import by semantic analysis.
 - **Variadics**: `...args: T` in param list; inside fn body `args` is `Slice[T]` with `.len()`.
-- **Pattern matching**: wildcard, bind, literal, variant, and **guards** (`pat if expr =>`).
+- **Pattern matching**: wildcard, bind, literal, variant, and **guards** (`pat if expr:`).
 - **Named arguments**: `foo(x=1, y=2)` — all positional args must precede named args. Resolved to param position at compile time; unknown name or position conflict = S09 error.
 - **String slicing**: `text[start:end:step]` lowers during parsing to the hidden
   `__slice(start, end, step, start_omitted, end_omitted)` method. Bounds and step
@@ -49,7 +49,7 @@ assign → logical-or → logical-and → equality → comparison → term → f
   supply a value.
 - `if` in primary position (`parse_if_expr`) requires `else`, allows `else if`,
   takes exactly one expression per branch, and is produced as
-  `match cond { true => a, _ => b }` (boolean literal patterns share `if`
+  `match cond { true: a, _: b }` (boolean literal patterns share `if`
   truthiness). Statement-position `if` stays `StmtKind::If`.
 - These are the only producers; every later pass sees ordinary `Return`/`Match`
   nodes. Do not add a separate AST node without a design for value-carrying

@@ -1,6 +1,6 @@
 # Complete guarded match-arm diagnostic spans
 
-Parser spans for guarded match arms now include the expression after `=>`.
+Parser spans for guarded match arms now include the expression after `:`.
 
 ## Why
 
@@ -13,7 +13,7 @@ result expression responsible for the diagnostic context.
 
 This changes diagnostic source ranges only. Quazi syntax, parsing, and runtime
 behavior are unchanged. Editors and diagnostic consumers now receive the full
-`pattern if guard => expression` span.
+`pattern if guard: expression` span.
 
 ## Verification
 

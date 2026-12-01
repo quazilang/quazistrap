@@ -90,8 +90,8 @@ fn main() i32 {
 
     // Lookup
     match scores.get(2) {
-        Some(score) => io.println("Player 2: {}", score),
-        None => io.println("Not found"),
+        Some(score): io.println("Player 2: {}", score),
+        None: io.println("Not found"),
     };
 
     // Check membership

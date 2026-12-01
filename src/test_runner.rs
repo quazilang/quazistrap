@@ -754,8 +754,8 @@ fn exercise_reserve() i32 {
     if (!values.try_reserve(40).unwrap()) { ret 3; }
     const failure = values.try_reserve(0xFFFFFFFFFFFFFFFF);
     const rejected = match failure {
-        Err(ArrayReserveError.CapacityOverflow) => true,
-        _ => false,
+        Err(ArrayReserveError.CapacityOverflow): true,
+        _: false,
     };
     if (!rejected) { ret 4; }
     values.push([3, 4]);

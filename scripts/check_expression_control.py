@@ -68,16 +68,16 @@ fn check_results() i32 {
     var count: i32 = 0;
     unsafe {
         var skipped = guarded_and(&count!, 0, false);
-        if match skipped { Ok(value) => value != false, Err(error) => true, } { ret 13; }
+        if match skipped { Ok(value): value != false, Err(error): true, } { ret 13; }
         if count != 0 { ret 14; }
         var shortcut = guarded_or(&count!, 2, false);
-        if match shortcut { Ok(value) => value != true, Err(error) => true, } { ret 15; }
+        if match shortcut { Ok(value): value != true, Err(error): true, } { ret 15; }
         if count != 0 { ret 16; }
         var passed = guarded_and(&count!, 2, true);
-        if match passed { Ok(value) => value != true, Err(error) => true, } { ret 17; }
+        if match passed { Ok(value): value != true, Err(error): true, } { ret 17; }
         if count != 1 { ret 18; }
         var failed = guarded_or(&count!, 0, false);
-        if match failed { Ok(value) => true, Err(error) => error != 7, } { ret 19; }
+        if match failed { Ok(value): true, Err(error): error != 7, } { ret 19; }
         if count != 2 { ret 20; }
     }
     ret 0;
@@ -86,13 +86,13 @@ fn check_options() i32 {
     var count: i32 = 0;
     unsafe {
         var skipped_option = guarded_option(&count!, 0, false);
-        if match skipped_option { Some(value) => value != false, None => true, } { ret 21; }
+        if match skipped_option { Some(value): value != false, None: true, } { ret 21; }
         if count != 0 { ret 22; }
         var failed_option = guarded_option(&count!, 2, false);
-        if match failed_option { Some(value) => true, None => false, } { ret 23; }
+        if match failed_option { Some(value): true, None: false, } { ret 23; }
         if count != 1 { ret 24; }
         var passed_option = guarded_option(&count!, 2, true);
-        if match passed_option { Some(value) => value != true, None => true, } { ret 25; }
+        if match passed_option { Some(value): value != true, None: true, } { ret 25; }
         if count != 2 { ret 26; }
     }
     ret 0;
@@ -101,16 +101,16 @@ fn check_eager() i32 {
     var count: i32 = 0;
     unsafe {
         var failed_eager = eager(&count!, false);
-        if match failed_eager { Ok(value) => true, Err(error) => error != 7, } { ret 27; }
+        if match failed_eager { Ok(value): true, Err(error): error != 7, } { ret 27; }
         if count != 2 { ret 28; }
         var passed_eager = eager(&count!, true);
-        if match passed_eager { Ok(value) => value != 3, Err(error) => true, } { ret 29; }
+        if match passed_eager { Ok(value): value != 3, Err(error): true, } { ret 29; }
         if count != 5 { ret 30; }
         var named = opaque_named(&count!, true);
-        if match named { Ok(value) => value != true, Err(error) => true, } { ret 31; }
+        if match named { Ok(value): value != true, Err(error): true, } { ret 31; }
         if count != 6 { ret 32; }
         var failed_named = opaque_named(&count!, false);
-        if match failed_named { Ok(value) => true, Err(error) => error != 7, } { ret 33; }
+        if match failed_named { Ok(value): true, Err(error): error != 7, } { ret 33; }
         if count != 7 { ret 34; }
     }
     ret 0;
@@ -186,7 +186,7 @@ fn check_places() i32 {
         const pointer: *i32! = &log!;
         // A qualified variant constructor runs its payloads left to right.
         const both = Twin.Both(stamp(pointer, 1, 1), stamp(pointer, 2, 2));
-        if match both { Twin.Both(left, right) => left * 10 + right != 12, _ => true, } { ret 49; }
+        if match both { Twin.Both(left, right): left * 10 + right != 12, _: true, } { ret 49; }
     }
     if log != 12 { ret 50; }
     ret 0;

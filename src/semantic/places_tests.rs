@@ -172,7 +172,7 @@ fn main() void {
     var x = 1; observe(x);
     if true { var x = 2; observe(x); }
     var pair: Pair = Pair.Values(3, 4);
-    match pair { Values(left, right) => observe(left) + observe(right), };
+    match pair { Values(left, right): observe(left) + observe(right), };
 }
 "#;
     let report = analyze(source);
