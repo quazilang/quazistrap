@@ -1487,6 +1487,29 @@ impl Parser {
             ));
         }
 
+        // In prefix position `**` is two dereferences (`**rr` of `&&T`);
+        // the power operator is binary only.
+        if self.at(TokenKind::StarStar) {
+            let t = to_ast_span(self.advance().span);
+            let expr = self.parse_unary()?;
+            let inner_span = Span::merge(Span::new(t.line, t.col + 1, t.start + 1, t.end), expr.span);
+            let inner = Spanned::new(
+                ExprKind::Unary {
+                    op: UnaryOpKind::Deref,
+                    expr: Box::new(expr),
+                },
+                inner_span,
+            );
+            let span = Span::merge(t, inner.span);
+            return Ok(Spanned::new(
+                ExprKind::Unary {
+                    op: UnaryOpKind::Deref,
+                    expr: Box::new(inner),
+                },
+                span,
+            ));
+        }
+
         if self.at(TokenKind::Ampersand) {
             let t = self.advance().span;
             let expr = self.parse_unary()?;

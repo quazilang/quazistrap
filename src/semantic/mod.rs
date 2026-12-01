@@ -9138,7 +9138,7 @@ fn main() i32 {
                 "cannot mutate `p` while it is shared-borrowed",
             ),
             (
-                "fn f() Option[&Option[&i32]] { ret None; } fn main() void {}",
+                "fn f() fn(&i32) &i32 { ret f(); } fn main() void {}",
                 "may return only a plain shared reference",
             ),
         ] {
@@ -9185,7 +9185,7 @@ fn main() i32 {
             "enum Holder { Value(&i32), } fn leak() Holder { var value: i32 = 1; ret Holder.Value(&value); } fn main() void {}",
             "struct Holder { value: &i32!, } fn main() void { var x: i32 = 1; const h = Holder { value: &x! }; const y = x; *h.value = y; }",
             "fn main() void { var value: i32 = 1; var items = [&value]; value = 2; const after: i32 = *items[0]; }",
-            "fn main() void { var items: Array[&Option[&i32]]; }",
+            "fn main() void { var x: i32 = 1; const r = &x; const rr = &r; x = 2; const after: i32 = **rr; }",
             "fn main() void { var first: i32 = 1; var second: i32 = 2; var reference: &i32 = &first; reference = &second; }",
             "fn main() void { var value: i32 = 1; var reference: &i32 = &value; var closure: fn() i32 = || reference; }",
             "fn main() void { var value: i32 = 1; var reference: &i32 = &value; value = 2; const after: i32 = *reference; }",
@@ -10746,8 +10746,7 @@ fn main() i32 {
             stored.errors
         );
         for (source, message) in [
-            (r#"struct Holder { r: Option[&Option[&i32]] } fn main() void {}"#, "reference to a reference"),
-            (r#"fn keep(v: &i32) void { var items: Array[&Option[&i32]] = Array.new(); } fn main() void {}"#, "cannot own a value containing shared references"),
+            (r#"struct Holder { r: &fn(&i32) &i32 } fn main() void {}"#, "reference-returning function type"),
         ] {
             let report = analyze(source);
             assert!(

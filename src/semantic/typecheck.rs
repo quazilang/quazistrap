@@ -278,7 +278,7 @@ impl Analyzer {
                 // A plain `&T` result is allowed when every return derives it
                 // from a reference parameter (checked at each `ret`, D-014).
                 let parameter_reference = matches!(&returned, TypeKind::Ref { inner }
-                    if !contains_non_string_reference(&inner.node));
+                    if !contains_untracked_reference(&inner.node));
                 // An aggregate holding references (`Option[&T]`, `Holder[&T]`,
                 // `Array[&T]`) is checked by the borrow checker's escape and
                 // result-retention rules, like a struct with a `&T` field.
@@ -6547,7 +6547,7 @@ impl Analyzer {
                     self.push_error(
                         expr.span,
                         "S10",
-                        "fixed arrays cannot store references to references yet".to_string(),
+                        "fixed arrays cannot store reference-returning function types yet".to_string(),
                     );
                 }
                 // Fixed arrays are contiguous register blocks whose elements
@@ -7398,6 +7398,13 @@ impl Analyzer {
     /// with `#`) for integers and `.N` (N from 0 to 9) for floats. Anything
     /// else would be silently ignored, so it is an error.
     fn check_format_specs(&mut self, expanded: &crate::parser::format::ExpandedFormatArgs) {
+        for (name, span) in &expanded.invalid {
+            self.push_error(
+                *span,
+                "S01",
+                format!("cannot parse the placeholder expression `{name}`; write `{{{{` and `}}}}` for literal braces"),
+            );
+        }
         for (argument, spec) in expanded.args.iter().zip(&expanded.specs) {
             if spec.is_empty() {
                 continue;
@@ -11821,6 +11828,10 @@ impl Analyzer {
             ExprKind::Field { .. } => addressable_place_root(expr).is_some_and(parameter),
             // An element of a parameter (`ret xs[0]` of `...xs: &T`).
             ExprKind::Index { object, .. } => addressable_place_root(object).is_some_and(parameter),
+            // The reference a parameter `rr: &&T` points to (`ret *rr`).
+            ExprKind::Unary { op: UnaryOpKind::Deref, expr: inner } => {
+                self.is_parameter_reference(inner) || addressable_place_root(inner).is_some_and(parameter)
+            }
             // A payload bound from a parameter (`match e { Has(r) => r }`).
             ExprKind::Match { scrutinee, arms } => {
                 addressable_place_root(scrutinee).is_some_and(parameter)
@@ -11903,16 +11914,12 @@ fn address_of_ident(expr: &Expr) -> Option<&str> {
 /// supported.
 fn reference_field_restriction(ty: &TypeKind) -> Option<&'static str> {
     match ty {
-        TypeKind::Ref { inner } if !matches!(inner.node, TypeKind::Str) => {
-            contains_non_string_reference(&inner.node)
-                .then_some("cannot store a reference to a reference yet")
-        }
-        TypeKind::MutRef { inner } if !matches!(inner.node, TypeKind::Str) => {
-            contains_non_string_reference(&inner.node)
-                .then_some("cannot store a reference to a reference yet")
+        TypeKind::Ref { inner } | TypeKind::MutRef { inner } if !matches!(inner.node, TypeKind::Str) => {
+            contains_untracked_reference(&inner.node)
+                .then_some("cannot store a reference to a reference-returning function type yet")
         }
         _ => contains_untracked_reference(ty)
-            .then_some("cannot store a reference to a reference, a slice of references or a reference-returning function yet"),
+            .then_some("cannot store a reference-returning function type yet"),
     }
 }
 
@@ -11949,9 +11956,9 @@ fn contains_nested_non_string_reference(ty: &TypeKind) -> bool {
 
 fn contains_untracked_reference(ty: &TypeKind) -> bool {
     match ty {
-        TypeKind::Ref { inner } | TypeKind::MutRef { inner } => {
-            !matches!(inner.node, TypeKind::Str) && contains_non_string_reference(&inner.node)
-        }
+        // A reference to a value holding references (`&&T`, `&Option[&T]`)
+        // is tracked like a reference to a holder (D-038 item 2).
+        TypeKind::Ref { inner } | TypeKind::MutRef { inner } => contains_untracked_reference(&inner.node),
         TypeKind::Named { type_args, .. } => type_args
             .iter()
             .any(|argument| contains_untracked_reference(&argument.node)),
@@ -12273,6 +12280,8 @@ fn is_lexical_reference_expr(expr: &Expr) -> bool {
         // `refs[0]`, D-038): it borrows what the holder borrows.
         ExprKind::Field { .. } => addressable_place_root(expr).is_some(),
         ExprKind::Index { object, .. } => addressable_place_root(object).is_some(),
+        // The reference stored behind a reference (`*rr` of `&&T`).
+        ExprKind::Unary { op: UnaryOpKind::Deref, expr: inner } => is_lexical_reference_expr(inner),
         // A payload bound from a named place, or a lexical reference, in
         // every arm (`match e { Has(r) => r, No => &z }`).
         ExprKind::Match { scrutinee, arms } => {

@@ -62,3 +62,7 @@ modules and for QZI libraries without sources)
   (checked where bound, stored or returned; `&T!` elements reborrow);
   slices (variadic `...xs: &T`) of references; `ret xs[0]` and `refs[0]`
   bindings. Regressions: `check_aggregate_views.py` (`*_array_*`).
+- Item 2 (2026-12-01): `&&T`, `Option[&&T]`, `&Option[&T]` and `&&T` fields
+  are tracked like references to holders; `ret *rr` / `const p = *rr`;
+  prefix `**` parses as two dereferences. Regressions:
+  `check_aggregate_views.py` (`*_nested2_*`).

@@ -24,7 +24,9 @@ From lowest to highest precedence:
 | 14 | `as` | Left |
 | 15 | Calls, indexing, field access | Left |
 
-Parentheses override precedence.
+Parentheses override precedence. `**` is the power operator between two
+operands; in prefix position (`**rr`) it is two dereferences, so `**rr` of
+a `&&T` reads the `T`.
 
 ## Arithmetic
 
