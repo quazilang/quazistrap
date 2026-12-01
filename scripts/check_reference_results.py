@@ -99,6 +99,10 @@ EXPECTED = "2 5 other 2\n5 3\nfirst first\n5\nfirst 7\n9\n4 5\n3 5\n30\n20 40 60
 # Arguments the result cannot hold are free after the call (direct, method
 # and closed indirect calls); each program exits with 0.
 RELEASED = [
+    # A view result does not hold an exclusive argument it does not return.
+    "fn keep(out: &String!, a: str) str { out.push_str(\"x\"); ret a; }\n"
+    "fn main() i32 { var o = String.from(\"o\"); const s = String.from(\"ab\"); const r = keep(&o!, s.as_str()); "
+    "ret r.len() as i32 + o.len() as i32 - 4; }",
     "fn first(a: &i32, b: &i32) &i32 { ret a; }\n"
     "fn main() i32 { var a: i32 = 42; var b: i32 = 2; const r = first(&a, &b); b = 9; ret *r - 42 + b - 9; }",
     "struct P { x: i32, y: i32 }\nimpl P { fn px(self: &P, other: &i32) &i32 { ret &self.x; } }\n"
@@ -112,6 +116,9 @@ RELEASED = [
 ]
 
 INVALID = [
+    ("struct W { r: &String! }\nfn wrap(out: &String!, a: str) W { ret W { r: out }; }\n"
+     "fn main() i32 { var o = String.from(\"o\"); const w = wrap(&o!, \"x\"); const n = o.len(); w.r.push_str(\"y\"); ret n as i32; }",
+     "cannot use `o` while it is exclusively borrowed"),
     # Maintainer report 2026-12-01: only the arguments the result may hold
     # stay borrowed, and those must stay borrowed.
     ("fn first(a: &i32, b: &i32) &i32 { ret a; }\n"

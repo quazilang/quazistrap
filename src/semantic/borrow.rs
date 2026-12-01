@@ -4168,7 +4168,19 @@ impl Analyzer {
                     pending.extend(arms.iter().map(|arm| &arm.expr));
                 }
                 ExprKind::Call { args, named_args, .. } | ExprKind::MethodCall { args, named_args, .. } => {
-                    pending.extend(args.iter().chain(named_args.iter().map(|(_, value)| value)));
+                    // The result carries only what it may retain (`keep(&o!,
+                    // s)` returning `s` leaves `o` free); without facts, any
+                    // argument.
+                    let retained = self.bc_result_retained_arguments(expr);
+                    pending.extend(
+                        args.iter()
+                            .chain(named_args.iter().map(|(_, value)| value))
+                            .filter(|argument| {
+                                retained
+                                    .as_ref()
+                                    .is_none_or(|kept| kept.iter().any(|kept| std::ptr::eq(*kept, *argument)))
+                            }),
+                    );
                     if let ExprKind::MethodCall { object, .. } = &expr.node
                         && (!is_place_expr(object) || self.bc_has_consuming_receiver(expr))
                     {
