@@ -82,7 +82,7 @@ def main():
                     source = f"{k['decl']}\n{extra}\nfn main() i32 {{ {k['owner']} {body.replace('TOUCH', touch)} }}\n"
                     path = Path(directory) / f"{variant}_{kind}_{op}.qz"
                     path.write_text(source)
-                    result = subprocess.run([qz, "run", "--silent", "--no-incremental", str(path)],
+                    result = subprocess.run([qz, "run", "--silent", "--no-incremental", str(path)], cwd=directory,
                                             capture_output=True, text=True, timeout=600)
                     text = result.stdout + result.stderr
                     count += 1
@@ -95,7 +95,7 @@ def main():
         for name, source in EXTRA.items():
             path = Path(directory) / f"{name}.qz"
             path.write_text(source)
-            result = subprocess.run([qz, "run", "--silent", "--no-incremental", str(path)],
+            result = subprocess.run([qz, "run", "--silent", "--no-incremental", str(path)], cwd=directory,
                                     capture_output=True, text=True, timeout=600)
             count += 1
             if "error[S10]" not in result.stdout + result.stderr:

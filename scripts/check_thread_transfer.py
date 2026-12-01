@@ -46,7 +46,7 @@ def main():
         for name, source in CASES.items():
             path = Path(directory) / f"{name}.qz"
             path.write_text(source)
-            result = subprocess.run([qz, "run", "--silent", "--no-incremental", str(path)],
+            result = subprocess.run([qz, "run", "--silent", "--no-incremental", str(path)], cwd=directory,
                                     capture_output=True, text=True, timeout=600)
             text = result.stdout + result.stderr
             if name.startswith("err_") and "error[" not in text:

@@ -40,7 +40,7 @@ def main():
         for name, (source, expected) in CASES.items():
             path = Path(directory) / f"{name}.qz"
             path.write_text(source)
-            result = subprocess.run([qz, "run", "--silent", "--no-incremental", str(path)],
+            result = subprocess.run([qz, "run", "--silent", "--no-incremental", str(path)], cwd=directory,
                                     capture_output=True, text=True, timeout=600)
             if result.returncode != 0 or result.stdout != expected:
                 failures.append(f"{name}: exit {result.returncode}, {result.stdout!r} {result.stderr[-300:]}")
