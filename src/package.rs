@@ -89,9 +89,11 @@ pub fn materialize_qzi_interface(
     let bundle = crate::bytecode::parse_qzi_interface(interface)?;
     let checksum = sha256_file(qzi_path)?;
     // A unified artifact can expose a different interface for each target.
+    // The gateway layout version is part of the key: a changed generator
+    // must not reuse gateways written by an older one.
     let root = cache_root
         .join(checksum)
-        .join(sha256_bytes(interface.as_bytes()));
+        .join(sha256_bytes(format!("gateway-v2\n{interface}").as_bytes()));
     let src_dir = root.join("src");
     let entry = src_dir.join("mod.qz");
     if !entry.exists() {
@@ -102,6 +104,19 @@ pub fn materialize_qzi_interface(
             )
         })?;
         let mut gateway = String::new();
+        // A name exported by several modules (`a.run`, `b.run`) is reached
+        // through its module only, as in the library's own sources.
+        let mut exporters: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        for module in &bundle.modules {
+            for name in &module.exports {
+                *exporters.entry(name.as_str()).or_default() += 1;
+            }
+        }
+        let shared: std::collections::HashSet<String> = exporters
+            .into_iter()
+            .filter(|(_, count)| *count > 1)
+            .map(|(name, _)| name.to_string())
+            .collect();
         for module in bundle.modules {
             if !module
                 .name
@@ -124,14 +139,23 @@ pub fn materialize_qzi_interface(
                 gateway.push_str(";\n");
                 continue;
             }
+            // The module itself (`import lib.a;`), as `pub import a;` in the
+            // library's mod.qz, and its names at the package root.
             gateway.push_str("pub import ./");
             gateway.push_str(&module.name);
-            if module.exports.len() == 1 {
+            gateway.push_str(";\n");
+            let exports: Vec<&String> = module.exports.iter().filter(|name| !shared.contains(*name)).collect();
+            if exports.is_empty() {
+                continue;
+            }
+            gateway.push_str("pub import ./");
+            gateway.push_str(&module.name);
+            if exports.len() == 1 {
                 gateway.push('.');
-                gateway.push_str(&module.exports[0]);
+                gateway.push_str(exports[0]);
             } else {
                 gateway.push_str(".{");
-                gateway.push_str(&module.exports.join(", "));
+                gateway.push_str(&exports.iter().map(|name| name.as_str()).collect::<Vec<_>>().join(", "));
                 gateway.push('}');
             }
             gateway.push_str(";\n");

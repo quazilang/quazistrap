@@ -86,6 +86,13 @@ MODULE_B = ("import std.thread;\n"
             "pub fn run(n: i32, f: fn() i32) i32 { ret thread.spawn(f).unwrap().join().unwrap() + n; }\n")
 
 
+MODULE_USES = {
+    "ok_module_imports": "import std.io;\nimport mods.a;\nimport mods.b;\nfn main() i32 { const x: i32 = 3; const r = &x; io.println(\"{a.run(1, || *r)} {b.run(10, || 5)}\"); ret 0; }\n",
+    "err_module_b_borrow": "import mods.b;\nfn main() i32 { const x: i32 = 3; const r = &x; ret b.run(1, || *r); }\n",
+}
+MODULE_OUTPUT = {"ok_module_imports": "4 15"}
+
+
 def check_module_crossings(qz, root, failures):
     library = root / "mods"
     (library / "src").mkdir(parents=True)
@@ -104,6 +111,21 @@ def check_module_crossings(qz, root, failures):
     marked = artifacts[0].count(b"@thread_crossing(1)\npub fn run(")
     if marked != 1:
         failures.append(f"module_crossings: {marked} `run` functions marked as thread crossing, expected 1")
+    # Each module of the library is importable from the QZI alone (the
+    # gateway re-exports modules, not only names), with its own crossings.
+    for name, source in MODULE_USES.items():
+        app = root / name
+        (app / "src").mkdir(parents=True)
+        (app / "quazi.toml").write_text(
+            f'[package]\nname="{name}"\n\n[dependencies]\nmods = {{ path = "{root / "mods-first.qzi"}", type = "qzi" }}\n\n'
+            '[build]\nentry="src/main.qz"\n')
+        (app / "src/main.qz").write_text(source)
+        result = run([qz, "run", "--silent", "--no-incremental"], app)
+        text = result.stdout + result.stderr
+        if name.startswith("err_") and "error[S10]" not in text:
+            failures.append(f"{name}: expected S10, got {text[-300:]}")
+        if name.startswith("ok_") and ("error[" in text or result.returncode != 0 or text.strip() != MODULE_OUTPUT[name]):
+            failures.append(f"{name}: expected {MODULE_OUTPUT[name]!r}, got {text[-300:]}")
 
 
 def check(qz, root, name, library_source, source, failures):
