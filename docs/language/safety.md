@@ -295,9 +295,10 @@ of type `&&T`) are tracked the same way: `**rr` keeps the innermost
 referent borrowed, and `ret *rr` of a parameter `rr: &&T` is a returned
 reference. Fixed arrays (`[&x, &y]`, `[o.as_str(), "c"]`) and variadic slices
 (`...xs: &i32`) of references and views are holders too; `ret xs[0]` from a
-parameter is a returned reference like `ret self.r`. Not yet supported
-(rejected with S10): function *types* returning references
-(`fn(&i32) &i32` as a value). Values returned by QZI
+parameter is a returned reference like `ret self.r`. Function values may
+take and return borrows (`const f: fn(&i32) &i32 = id; const p = f(&x);`):
+the result borrows what any possible target's result borrows, or every
+borrowed argument when the targets are not known. Values returned by QZI
 dependencies are checked through their verified ownership certificates; a
 value holding borrows returned by an artifact without one is rejected with
 a rebuild hint.

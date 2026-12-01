@@ -66,3 +66,8 @@ modules and for QZI libraries without sources)
   are tracked like references to holders; `ret *rr` / `const p = *rr`;
   prefix `**` parses as two dereferences. Regressions:
   `check_aggregate_views.py` (`*_nested2_*`).
+- Item 4 (2026-12-01): `fn` value types with borrowed parameters and
+  results (`fn(&i32) &i32`) in locals and parameters; closed target sets use
+  their summaries, open ones keep every borrowed argument. Function values
+  in struct fields remain rejected by the separate closure-environment
+  rule. Regressions: `check_indirect_borrows.py` (`*_fnref_*`).

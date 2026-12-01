@@ -13,6 +13,14 @@ import tempfile
 from pathlib import Path
 
 CASES = {
+    "err_fnref_call_param": "fn id(r: &i32) &i32 { ret r; }\nfn use(f: fn(&i32) &i32) i32 { var x: i32 = 3; const p = f(&x); x = 5; ret *p; }\nfn main() i32 { ret use(id); }\n",
+    "err_fnref_param_fn_mutate": "fn id(r: &i32) &i32 { ret r; }\nfn apply(f: fn(&i32) &i32, x: &i32) &i32 { ret f(x); }\nfn main() i32 { var x: i32 = 3; const p = apply(id, &x); x = 5; ret *p; }\n",
+    "ok_fnref_param": "import std.io;\nfn read(r: &i32) i32 { ret *r; }\nfn main() i32 { const x: i32 = 3; const f: fn(&i32) i32 = read; io.println(\"{f(&x)}\"); ret 0; }\n",
+    "ok_fnref_param_fn": "import std.io;\nfn id(r: &i32) &i32 { ret r; }\nfn apply(f: fn(&i32) &i32, x: &i32) &i32 { ret f(x); }\nfn main() i32 { const x: i32 = 3; io.println(\"{*apply(id, &x)}\"); ret 0; }\n",
+    "ok_fnref_ret": "import std.io;\nfn id(r: &i32) &i32 { ret r; }\nfn main() i32 { const x: i32 = 3; const f: fn(&i32) &i32 = id; const p = f(&x); io.println(\"{*p}\"); ret 0; }\n",
+    "err_fnref_ret_mutate": "fn id(r: &i32) &i32 { ret r; }\nfn main() i32 { var x: i32 = 3; const f: fn(&i32) &i32 = id; const p = f(&x); x = 4; ret *p; }\n",
+    "ok_fnref_str": "import std.io;\nfn first(s: str) str { ret s[0:1]; }\nfn main() i32 { const o = String.from(\"abc\"); const f: fn(str) str = first; io.println(\"{f(o.as_str())}\"); ret 0; }\n",
+    "err_fnref_two_targets": "fn a(r: &i32, s: &i32) &i32 { ret r; }\nfn b(r: &i32, s: &i32) &i32 { ret s; }\nfn main() i32 { const x: i32 = 1; var y: i32 = 2; var f: fn(&i32, &i32) &i32 = a; if true { f = b; } const p = f(&x, &y); y = 5; ret *p; }\n",
     "err_dyn_result_into_receiver_drop": "import std.io;\ntrait Get { fn get(self: &Self) str; }\nstruct Own { s: String }\nimpl Get for Own { fn get(self: &Own) str { ret self.s.as_str(); } }\nfn mk() dyn Get { ret Own { s: String.from(\"abcdefghijklmnopqrstuvwxyz0123456789\") }; }\nfn main() i32 { var v: str = \"\"; if true { const d = mk(); v = d.get(); } const w = String.from(\"QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ\"); io.println(\"{v} {w}\"); ret 0; }\n",
     "err_dyn_result_into_receiver_move": "trait Get { fn get(self: &Self) R; }\nstruct R { r: &i32 }\nstruct Own { n: i32 }\nimpl Get for Own { fn get(self: &Own) R { ret R { r: &self.n }; } }\nfn eat(d: dyn Get) void { }\nfn main() i32 { const d: dyn Get = Own { n: 1 }; const v = d.get(); eat(d); const w = Own { n: 77 }; ret *v.r; }\n",
     "err_dyn_result_into_receiver_mutate": "import std.io;\ntrait Get { fn get(self: &Self) str; fn set(self: &Self!) void; }\nstruct Own { s: String }\nimpl Get for Own { fn get(self: &Own) str { ret self.s.as_str(); } fn set(self: &Own!) void { self.s.push_str(\"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\"); } }\nfn main() i32 { var d: dyn Get = Own { s: String.from(\"abc\") }; const v = d.get(); d.set(); io.println(\"{v}\"); ret 0; }\n",

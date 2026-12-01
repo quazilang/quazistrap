@@ -10746,7 +10746,7 @@ fn main() i32 {
             stored.errors
         );
         for (source, message) in [
-            (r#"struct Holder { r: &fn(&i32) &i32 } fn main() void {}"#, "reference-returning function type"),
+            (r#"struct Holder { r: &fn(&i32) &i32 } fn main() void {}"#, "function value"),
         ] {
             let report = analyze(source);
             assert!(

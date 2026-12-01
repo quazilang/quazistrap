@@ -11964,9 +11964,11 @@ fn contains_untracked_reference(ty: &TypeKind) -> bool {
             .any(|argument| contains_untracked_reference(&argument.node)),
         TypeKind::Array { elem_ty, .. } | TypeKind::Slice { elem_ty } => contains_untracked_reference(&elem_ty.node),
         TypeKind::FlexibleArray { elem_ty } => contains_non_string_reference(&elem_ty.node),
-        TypeKind::Fn { return_ty, .. } | TypeKind::CFn { return_ty, .. } => {
-            contains_non_string_reference(&return_ty.node)
-        }
+        // A Quazi function value holds no borrows (closures cannot capture
+        // them); what its result borrows comes from its arguments and is
+        // tracked at each call (D-038 item 4). A C callback's result is raw.
+        TypeKind::Fn { .. } => false,
+        TypeKind::CFn { return_ty, .. } => contains_non_string_reference(&return_ty.node),
         _ => false,
     }
 }
