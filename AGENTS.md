@@ -30,7 +30,7 @@ Output: `<stem>.qzi` (bytecode), `<stem>.o` (object), `<stem>`/`<stem>.exe` (bin
 `.qzi` as input: skips frontend, goes straight to backend. Binary emission also reuses the current project's `[cc]` and `[link]` inputs, so the same target-neutral QZI can be linked against the host's native C objects and libraries.
 Linker: plain Linux and Windows binaries use in-process ELF/PE linkers with no
 implicit native libraries. `--linker builtin` forces them. Shared libraries, `.lib` archives,
-`-l`, an explicit linker path, or `QUAZI_LINKER` opt into the external path
+`-l`, an explicit linker path, or `QZ_LINKER` opt into the external path
 (`ld.lld`/`mold`/`ld` or `lld-link`/`link`); libc/CRT libraries are never added
 implicitly. Target-compatible ELF/COFF objects passed to `qz build`/`qz run`
 are linked by the built-in pipeline, as are needed members of ELF `.a` archives

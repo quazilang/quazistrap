@@ -1674,7 +1674,7 @@ fn builtin_prelude_module_spec() -> Option<ModuleSpec> {
 }
 
 pub fn find_builtin_std_root() -> Option<PathBuf> {
-    if let Ok(root) = std::env::var("QUAZI_STD_ROOT") {
+    if let Ok(root) = std::env::var("QZ_STD_PATH") {
         let path = PathBuf::from(root);
         if path.join("src").join("core.qz").exists() {
             return Some(path);
@@ -1708,7 +1708,7 @@ pub fn find_builtin_std_root() -> Option<PathBuf> {
 }
 
 pub fn find_builtin_prelude_root() -> Option<PathBuf> {
-    if let Ok(root) = std::env::var("QUAZI_PRELUDE_ROOT") {
+    if let Ok(root) = std::env::var("QZ_PRELUDE_PATH") {
         let path = PathBuf::from(root);
         if path.join("src").join("mod.qz").exists() {
             return Some(path);

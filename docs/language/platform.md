@@ -115,7 +115,7 @@ implicit native libraries. The built-in linker is selected by default or
 explicitly with `--linker builtin`.
 
 Archives, shared libraries, `-l` flags, an explicit linker path, or
-`QUAZI_LINKER` select an external linker (`ld.lld`/`mold`/`ld` on Linux,
+`QZ_LINKER` select an external linker (`ld.lld`/`mold`/`ld` on Linux,
 `lld-link`/`link` on Windows). libc/CRT libraries are never added
 implicitly; `libc = true` in `quazi.toml` is an explicit opt-in.
 

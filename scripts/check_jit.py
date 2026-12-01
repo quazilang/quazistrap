@@ -55,7 +55,7 @@ def check(qz, root):
 
     # A non-UTF-8 environment entry reaches the program as raw bytes.
     environment = os.environb.copy()
-    environment[b"QUAZI_JIT_BYTES"] = b"\xff\xfe"
+    environment[b"QZ_JIT_BYTES"] = b"\xff\xfe"
     result = subprocess.run([str(qz), "run", "--jit", *common, "hello.qz"], cwd=root,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environment,
                             timeout=120)

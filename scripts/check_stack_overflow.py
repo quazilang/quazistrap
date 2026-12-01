@@ -5,9 +5,9 @@ handler on an alternate signal stack, Windows vectored handler; exit status
 (exit status 101). A custom panic handler runs once, for fatal panics only.
 Native and QZI; with `--wine`, also Windows executables under Wine. With
 `--netbsd-run CMD` (a command prefix that runs a NetBSD executable; it must
-pass QUAZI_* environment variables on) they also run on NetBSD: stack
+pass QZ_* environment variables on) they also run on NetBSD: stack
 overflows (main thread, qoroutine, thread), crash reports with
-QUAZI_TRACE=1/2, abort, named panic backtraces, nested panics and the custom
+QZ_TRACE=1/2, abort, named panic backtraces, nested panics and the custom
 handler."""
 
 import argparse
@@ -98,7 +98,7 @@ def run_netbsd(qz, root, source, netbsd_run, environment=None):
                            cwd=root, text=True, capture_output=True, timeout=300)
     assert built.returncode == 0, built.stdout + built.stderr
     env = dict(os.environ)
-    env.pop("QUAZI_TRACE", None)
+    env.pop("QZ_TRACE", None)
     env.update(environment or {})
     return subprocess.run([*netbsd_run, str(binary)], cwd=root, text=True, capture_output=True,
                           timeout=300, env=env)
@@ -112,12 +112,12 @@ def check_netbsd(qz, root, netbsd_run):
     assert fault.returncode == 101, (fault.returncode, fault.stderr)
     assert "== CRASHED ==" in fault.stderr and "overflowed" not in fault.stderr, fault.stderr
     assert fault.stderr.endswith("stack trace\n"), repr(fault.stderr)
-    traced = run_netbsd(qz, root, NULL_READ, netbsd_run, {"QUAZI_TRACE": "2"})
+    traced = run_netbsd(qz, root, NULL_READ, netbsd_run, {"QZ_TRACE": "2"})
     assert traced.returncode == 101, (traced.returncode, traced.stderr)
     assert " in main\n" in traced.stderr, traced.stderr
     assert "registers:\n" in traced.stderr and "  rip    = 0x" in traced.stderr, traced.stderr
     assert "stack backtrace:" in traced.stderr, traced.stderr
-    plain = run_netbsd(qz, root, NULL_READ, netbsd_run, {"QUAZI_TRACE": "1"})
+    plain = run_netbsd(qz, root, NULL_READ, netbsd_run, {"QZ_TRACE": "1"})
     assert "registers:" not in plain.stderr and "stack backtrace:" in plain.stderr, plain.stderr
     for source in (QO_RECURSION, THREAD_RECURSION):
         worker = run_netbsd(qz, root, source, netbsd_run)
@@ -132,7 +132,7 @@ def check_netbsd(qz, root, netbsd_run):
     aborted = run_netbsd(qz, root, ABORT, netbsd_run)
     assert aborted.returncode == 101, (aborted.returncode, aborted.stderr)
     assert "== CRASHED ==\nfatal: signal 0x00000006" in aborted.stderr, aborted.stderr
-    frames = run_netbsd(qz, root, NAMED_FRAMES, netbsd_run, {"QUAZI_TRACE": "1"})
+    frames = run_netbsd(qz, root, NAMED_FRAMES, netbsd_run, {"QZ_TRACE": "1"})
     assert frames.returncode == 101, (frames.returncode, frames.stderr)
     names = [line.rsplit(" in ", 1)[1] for line in frames.stderr.splitlines() if " in " in line]
     assert names[-3:] == ["inner", "middle", "main"], frames.stderr
@@ -165,7 +165,7 @@ def build(qz, root, source, qzi, environment=None, wine=None):
         result = subprocess.run(step, cwd=root, text=True, capture_output=True, timeout=300)
         assert result.returncode == 0, result.stdout + result.stderr
     env = dict(os.environ)
-    env.pop("QUAZI_TRACE", None)
+    env.pop("QZ_TRACE", None)
     env.update(environment or {})
     command = [str(binary)]
     if wine:
@@ -201,12 +201,12 @@ def main():
             assert fault.returncode == 101, (fault.returncode, fault.stderr)
             assert "== CRASHED ==" in fault.stderr and "overflowed" not in fault.stderr, fault.stderr
             assert fault.stderr.endswith("stack trace\n"), repr(fault.stderr)
-            traced = build(qz, root, NULL_READ, qzi, {"QUAZI_TRACE": "2"}, wine=wine)
+            traced = build(qz, root, NULL_READ, qzi, {"QZ_TRACE": "2"}, wine=wine)
             assert traced.returncode == 101, (traced.returncode, traced.stderr)
             assert " in main\n" in traced.stderr, traced.stderr
             assert "registers:\n" in traced.stderr and "  rip    = 0x" in traced.stderr, traced.stderr
             assert "stack backtrace:" in traced.stderr, traced.stderr
-            plain = build(qz, root, NULL_READ, qzi, {"QUAZI_TRACE": "1"}, wine=wine)
+            plain = build(qz, root, NULL_READ, qzi, {"QZ_TRACE": "1"}, wine=wine)
             assert "registers:" not in plain.stderr and "stack backtrace:" in plain.stderr, plain.stderr
             for source in (QO_NULL_READ, THREAD_NULL_READ):
                 worker = build(qz, root, source, qzi, wine=wine)
@@ -218,7 +218,7 @@ def main():
                 aborted = build(qz, root, ABORT, qzi)
                 assert aborted.returncode == 101, (aborted.returncode, aborted.stderr)
                 assert "== CRASHED ==\nfatal: signal 0x00000006" in aborted.stderr, aborted.stderr
-            frames = build(qz, root, NAMED_FRAMES, qzi, {"QUAZI_TRACE": "1"}, wine=wine)
+            frames = build(qz, root, NAMED_FRAMES, qzi, {"QZ_TRACE": "1"}, wine=wine)
             assert frames.returncode == 101, (frames.returncode, frames.stderr)
             names = [line.rsplit(" in ", 1)[1] for line in frames.stderr.splitlines() if " in " in line]
             assert names[-3:] == ["inner", "middle", "main"], frames.stderr
@@ -236,7 +236,7 @@ def main():
         if args.netbsd_run:
             check_netbsd(qz, root, shlex.split(args.netbsd_run))
     print("PASS stack overflow: recursion reports overflow (134, also in a qoroutine and a thread), null read keeps crash report (101) "
-          "with named frames and QUAZI_TRACE=2 registers (also from qoroutine and thread "
+          "with named frames and QZ_TRACE=2 registers (also from qoroutine and thread "
           "faults), panic in panic handler aborts (101), "
           "custom handler runs once for the fatal panic while a qoroutine panic reaches join; "
           "native and QZI" + (", Windows under Wine" if args.wine else "")

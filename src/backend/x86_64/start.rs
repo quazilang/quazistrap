@@ -8,7 +8,7 @@
 //   0:   __quazi_sigreturn        (7 B)   — restorer for rt_sigaction
 //   7:   __quazi_crash_handler    (241 B) — SA_SIGINFO handler: signal/addr/RIP hex + backtrace
 //   248: __quazi_print_backtrace  (192 B) — RBP chain walk (max 16 frames)
-//   440: _start                  (242 B) — sigaction setup, QUAZI_TRACE=1 env check, calls main
+//   440: _start                  (242 B) — sigaction setup, QZ_TRACE=1 env check, calls main
 //
 // Windows layout:
 //   0:  __quazi_crash_handler_win (69 B) — unhandled-exception filter: WriteFile + ExitProcess
@@ -51,7 +51,7 @@ impl StartStub {
     ///
     /// `__quazi_print_backtrace` walks the RBP chain like Linux and names
     /// each frame through `__quazi_fn_table`, writing with libc `write` (a
-    /// NetBSD executable makes no raw system calls). `QUAZI_TRACE=1` (or `2`)
+    /// NetBSD executable makes no raw system calls). `QZ_TRACE=1` (or `2`)
     /// in the initial environment enables it. With `no_crash` (no function
     /// table) the hook stays a no-op.
     ///
@@ -63,7 +63,7 @@ impl StartStub {
     /// interrupted stack pointer (the main thread's LWP id is its process id),
     /// and otherwise the Linux crash report:
     /// signal, fault address, `rip` with its function, the registers with
-    /// QUAZI_TRACE=2, the backtrace or the hint; then `_exit(101)`. Offsets
+    /// QZ_TRACE=2, the backtrace or the hint; then `_exit(101)`. Offsets
     /// are NetBSD/amd64's: `siginfo_t.si_addr` at 16, `uc_mcontext.__gregs`
     /// at 56 (`_REG_RIP` 21, `_REG_RSP` 24, ...). Other threads install
     /// their own alternate stacks in the prelude (`__qo_use_altstack`).
@@ -300,7 +300,7 @@ impl StartStub {
             }
             write_stderr!("__quazi_nl", 1);
 
-            // Registers at the fault with QUAZI_TRACE=2.
+            // Registers at the fault with QZ_TRACE=2.
             let mut skip_registers = asm.create_label();
             lea_data!(rax, "__quazi_trace_enabled");
             asm.cmp(byte_ptr(rax), 2i32).expect("trace level");
@@ -353,7 +353,7 @@ impl StartStub {
         // reads argv/argc from it.
         asm.mov(qword_ptr(rcx - 16), r12).expect("store ps_strings");
         if !no_crash {
-            // QUAZI_TRACE=1 enables panic backtraces (2 as on Linux).
+            // QZ_TRACE=1 enables panic backtraces (2 as on Linux).
             let mut scan = asm.create_label();
             let mut next = asm.create_label();
             let mut scanned = asm.create_label();
@@ -362,14 +362,14 @@ impl StartStub {
             asm.mov(rax, qword_ptr(rsi)).expect("entry");
             asm.test(rax, rax).expect("end of envp");
             asm.je(scanned).expect("branch");
-            asm.mov(rdx, 0x5254_5f49_5a41_5551u64).expect("\"QUAZI_TR\"");
+            asm.mov(rdx, 0x4543_4152_545f_5a51u64).expect("\"QZ_TRACE\"");
             asm.cmp(qword_ptr(rax), rdx).expect("name");
             asm.jne(next).expect("branch");
-            asm.cmp(dword_ptr(rax + 8), 0x3d45_4341u32 as i32).expect("\"ACE=\"");
+            asm.cmp(byte_ptr(rax + 8), '=' as i32).expect("\"=\"");
             asm.jne(next).expect("branch");
-            asm.cmp(byte_ptr(rax + 13), 0i32).expect("one character");
+            asm.cmp(byte_ptr(rax + 10), 0i32).expect("one character");
             asm.jne(next).expect("branch");
-            asm.movzx(ecx, byte_ptr(rax + 12)).expect("value");
+            asm.movzx(ecx, byte_ptr(rax + 9)).expect("value");
             asm.sub(ecx, '1' as i32).expect("value");
             asm.cmp(ecx, 1i32).expect("1 or 2");
             asm.ja(next).expect("branch");
@@ -492,7 +492,7 @@ impl StartStub {
     }
 
     /// Linux _start stub with SIGSEGV/SIGABRT/SIGFPE/SIGBUS crash handler,
-    /// backtrace printer, and QUAZI_TRACE=1 environment detection.
+    /// backtrace printer, and QZ_TRACE=1 environment detection.
     /// Rewritten with iced-x86 so every relocation offset is exact.
     fn generate_full_linux(fn_offset: usize, main_takes_args: bool, libc: bool) -> Self {
         use iced_x86::code_asm::*;
@@ -719,7 +719,7 @@ impl StartStub {
         emit!(asm.mov(rdx, 1i64));
         emit!(asm.syscall());
 
-        // ── Registers at the fault with QUAZI_TRACE=2 ──
+        // ── Registers at the fault with QZ_TRACE=2 ──
         let mut skip_registers = asm.create_label();
         lea_rip!(rax, "__quazi_trace_enabled");
         emit!(asm.cmp(byte_ptr(rax), 2i32));
@@ -1049,15 +1049,15 @@ impl StartStub {
         emit!(asm.mov(rax, qword_ptr(rsi)));
         emit!(asm.test(rax, rax));
         emit!(asm.je(no_trace));
-        emit!(asm.mov(rdx, 0x5254_5f49_5a41_5551u64)); // "QUAZI_TR"
+        emit!(asm.mov(rdx, 0x4543_4152_545f_5a51u64)); // "QZ_TRACE"
         emit!(asm.cmp(qword_ptr(rax), rdx));
         emit!(asm.jne(next_env));
-        emit!(asm.cmp(dword_ptr(rax + 8i32), 0x3d45_4341u32 as i32)); // "ACE="
+        emit!(asm.cmp(byte_ptr(rax + 8i32), '=' as i32)); // "="
         emit!(asm.jne(next_env));
         // "1\0" enables backtraces; "2\0" also dumps crash registers.
-        emit!(asm.cmp(byte_ptr(rax + 13i32), 0i32));
+        emit!(asm.cmp(byte_ptr(rax + 10i32), 0i32));
         emit!(asm.jne(next_env));
-        emit!(asm.movzx(ecx, byte_ptr(rax + 12i32)));
+        emit!(asm.movzx(ecx, byte_ptr(rax + 9i32)));
         emit!(asm.sub(ecx, '1' as i32));
         emit!(asm.cmp(ecx, 1i32));
         emit!(asm.ja(next_env));
@@ -1503,7 +1503,7 @@ impl StartStub {
     ///                                 __quazi_trace_enabled is set.
     ///   __quazi_print_backtrace    — checks __quazi_trace_enabled, walks current RBP
     ///                                 chain, prints up to 16 frames.
-    ///   mainCRTStartup            — sets exception handler, reads QUAZI_TRACE env var,
+    ///   mainCRTStartup            — sets exception handler, reads QZ_TRACE env var,
     ///                                 calls main.
     fn generate_full_windows(fn_offset: usize, main_takes_args: bool) -> Self {
         use iced_x86::code_asm::*;
@@ -1652,7 +1652,7 @@ impl StartStub {
         emit!(asm.mov(r8d, 1i32));
         emit!(asm.call(write_label));
 
-        // QUAZI_TRACE=2: the general registers from the CONTEXT record, in
+        // QZ_TRACE=2: the general registers from the CONTEXT record, in
         // the order and with the labels the Linux report uses.
         let mut skip_registers = asm.create_label();
         lea_rip!(rax, "__quazi_trace_enabled");
@@ -1967,7 +1967,7 @@ impl StartStub {
         emit!(asm.lea(rcx, qword_ptr(fn_start)));
         call_ext!("SetUnhandledExceptionFilter", RelocKind::Plt32);
 
-        // GetEnvironmentVariableA("QUAZI_TRACE", buf, 8): "1" enables
+        // GetEnvironmentVariableA("QZ_TRACE", buf, 8): "1" enables
         // backtraces, "2" also dumps crash registers (as on Linux).
         // The buffer lies above the callee's 32-byte shadow space.
         lea_rip!(rcx, "__quazi_env_var_name");
@@ -2301,7 +2301,7 @@ impl StartStub {
 
         emit!(asm.sub(rsp, 40i32));
 
-        // GetEnvironmentVariableA("QUAZI_TRACE", buf, 8)
+        // GetEnvironmentVariableA("QZ_TRACE", buf, 8)
         lea_rip!(rcx, "__quazi_env_var_name");
         emit!(asm.lea(rdx, qword_ptr(rsp)));
         emit!(asm.mov(r8d, 8i32));

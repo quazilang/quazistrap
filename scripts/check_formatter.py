@@ -95,7 +95,7 @@ def corpus(qz, root):
     assert first.returncode == 0, first.stdout + first.stderr
     second = run([qz, "fmt", "--check", *files], copy)
     assert second.returncode == 0, "not idempotent:\n" + second.stdout
-    env = dict(__import__("os").environ, QUAZI_PRELUDE_ROOT=str(copy / "prelude"))
+    env = dict(__import__("os").environ, QZ_PRELUDE_PATH=str(copy / "prelude"))
     checked = 0
     for example in sorted((copy / "examples").iterdir()):
         if not (example / "quazi.toml").exists():

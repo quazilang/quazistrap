@@ -77,7 +77,7 @@ magic and its version byte; repeated builds are byte-identical.
 - **v6 library builds require a prelude workaround.** The v6 writer rejected
   public generics (including the era prelude's own `pub trait Eq[T]`) before
   excluding the auto-injected prelude, so every v6 project-mode library build
-  failed. `v6/lib.qzi` was generated with the era-native `QUAZI_PRELUDE_ROOT`
+  failed. `v6/lib.qzi` was generated with the era-native `QZ_PRELUDE_PATH`
   override pointing at a minimal comment-only prelude; the writer binary was
   unmodified and the artifact is genuine v6 output (its bytecode section
   legitimately contains no prelude chunks). This was fixed after v6.

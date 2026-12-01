@@ -56,15 +56,15 @@ fn main()i32{if !comparison(){ret 1;}if !generic_comparison(){ret 2;}if !formatt
 
 @contextmanager
 def selected_prelude(path):
-    previous = os.environ.get("QUAZI_PRELUDE_ROOT")
-    os.environ["QUAZI_PRELUDE_ROOT"] = str(path)
+    previous = os.environ.get("QZ_PRELUDE_PATH")
+    os.environ["QZ_PRELUDE_PATH"] = str(path)
     try:
         yield
     finally:
         if previous is None:
-            os.environ.pop("QUAZI_PRELUDE_ROOT", None)
+            os.environ.pop("QZ_PRELUDE_PATH", None)
         else:
-            os.environ["QUAZI_PRELUDE_ROOT"] = previous
+            os.environ["QZ_PRELUDE_PATH"] = previous
 
 
 def custom_runtime(qz, root):

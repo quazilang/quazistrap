@@ -19,7 +19,7 @@ pub fn link_object(
 ) -> Result<(), String> {
     use super::target::Os;
 
-    let environment_linker = std::env::var_os("QUAZI_LINKER").map(PathBuf::from);
+    let environment_linker = std::env::var_os("QZ_LINKER").map(PathBuf::from);
     let requested_linker = explicit_linker
         .map(Path::to_path_buf)
         .or(environment_linker);
@@ -109,8 +109,8 @@ pub fn link_object(
         let linker = match requested_linker {
             Some(linker) => linker,
             None => LinkerInvocation::detect_for_target(&target).ok_or_else(|| match target.os {
-                Os::Windows => "no linker found; install lld-link or link.exe, set QUAZI_LINKER, or pass --linker".to_string(),
-                _ => "no linker found; install ld.lld, mold, or ld, set QUAZI_LINKER, or pass --linker".to_string(),
+                Os::Windows => "no linker found; install lld-link or link.exe, set QZ_LINKER, or pass --linker".to_string(),
+                _ => "no linker found; install ld.lld, mold, or ld, set QZ_LINKER, or pass --linker".to_string(),
             })?,
         };
         LinkerInvocation {
@@ -171,8 +171,8 @@ impl LinkerInvocation {
         let linker = Self::detect_for_target(&target).ok_or_else(|| {
             use super::target::Os;
             match target.os {
-                Os::Windows => "no linker found; install lld-link or link.exe, or set QUAZI_LINKER=/path/to/lld-link".to_string(),
-                _ => "no linker found; install ld.lld, mold, or ld, or set QUAZI_LINKER=/path/to/linker".to_string(),
+                Os::Windows => "no linker found; install lld-link or link.exe, or set QZ_LINKER=/path/to/lld-link".to_string(),
+                _ => "no linker found; install ld.lld, mold, or ld, or set QZ_LINKER=/path/to/linker".to_string(),
             }
         })?;
         Ok(Self {
@@ -185,7 +185,7 @@ impl LinkerInvocation {
     }
 
     fn detect_for_target(target: &TargetSpec) -> Option<PathBuf> {
-        if let Ok(path) = std::env::var("QUAZI_LINKER") {
+        if let Ok(path) = std::env::var("QZ_LINKER") {
             return Some(PathBuf::from(path));
         }
         use super::target::Os;
@@ -294,8 +294,8 @@ impl LinkerInvocation {
                 args.push("-o".into());
                 args.push(self.output.as_os_str().into());
                 // This external-linker path is for native NetBSD toolchains.
-                // Cross-linking can use QUAZI_NETBSD_SYSROOT to locate libc.
-                if let Some(root) = std::env::var_os("QUAZI_NETBSD_SYSROOT") {
+                // Cross-linking can use QZ_NETBSD_LIBC_PATH to locate libc.
+                if let Some(root) = std::env::var_os("QZ_NETBSD_LIBC_PATH") {
                     args.push(format!("-L{}/usr/lib", PathBuf::from(root).display()).into());
                 }
                 args.push("-dynamic-linker".into());

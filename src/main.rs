@@ -2609,7 +2609,7 @@ fn main() i32 {
                         .current_dir(&scratch)
                         .args(["build", "main.qz", "-o"])
                         .arg(output);
-                    for variable in ["QUAZI_STD_ROOT", "QUAZI_PRELUDE_ROOT"] {
+                    for variable in ["QZ_STD_PATH", "QZ_PRELUDE_PATH"] {
                         if let Ok(root) = std::env::var(variable) {
                             command.env(variable, cwd.join(root));
                         }

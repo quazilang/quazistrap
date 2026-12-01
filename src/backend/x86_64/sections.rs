@@ -16,8 +16,8 @@ pub(super) const CRASH_HEADER: &[u8] = b"== CRASHED ==\n";
 pub(super) const FATAL_EXC: &[u8] = b"fatal: exception 0x";
 pub(super) const FAULT_PREFIX: &[u8] = b"fault: 0x";
 pub(super) const RIP_PREFIX: &[u8] = b"rip: 0x";
-pub(super) const TRACE_HINT: &[u8] = b"use QUAZI_TRACE=1 to see full stack trace\n";
-pub(super) const ENV_VAR_NAME: &[u8] = b"QUAZI_TRACE\0";
+pub(super) const TRACE_HINT: &[u8] = b"use QZ_TRACE=1 to see full stack trace\n";
+pub(super) const ENV_VAR_NAME: &[u8] = b"QZ_TRACE\0";
 /// Separates a backtrace address from the function that contains it.
 pub(super) const FUNCTION_SEPARATOR: &[u8] = b" in ";
 pub(super) const REGISTERS_HEADER: &[u8] = b"registers:\n";
@@ -277,7 +277,7 @@ impl SectionAccumulator {
         // Hex buffer for crash handler inline formatting (16 bytes for 64-bit addr).
         let hex_offset = obj.append_section_data(self.data_id, &[0u8; 16], 1);
         sym_table.define_data(obj, self.data_id, "__quazi_hex_buf", hex_offset, 16);
-        // Trace-enable flag (set by _start when QUAZI_TRACE=1).
+        // Trace-enable flag (set by _start when QZ_TRACE=1).
         let trace_offset = obj.append_section_data(self.data_id, &[0u8], 1);
         sym_table.define_data(obj, self.data_id, "__quazi_trace_enabled", trace_offset, 1);
         // Zeroed process-wide runtime state (`quazi.runtime.state`), e.g. the

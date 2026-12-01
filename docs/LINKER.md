@@ -16,7 +16,7 @@ link command.
 The built-in linker is selected when all of the following are true:
 
 - the target is x86-64 Linux or Windows;
-- neither `--linker <external-path>` nor an external `QUAZI_LINKER` is set;
+- neither `--linker <external-path>` nor an external `QZ_LINKER` is set;
 - every additional native input is a target-compatible ELF `.o` or COFF
   `.o`/`.obj` file, or (Linux/NetBSD) a static `.a` archive of ELF objects; and
 - no `-l` library, shared object, library path, or other native linker flag
@@ -27,9 +27,9 @@ linked only when it defines a symbol that is still undefined, repeatedly
 until nothing changes, so members nobody needs (and their own undefined
 references) stay out of the executable. Thin archives are rejected.
 
-`--linker builtin` or `QUAZI_LINKER=builtin` requires this path. If an input is
+`--linker builtin` or `QZ_LINKER=builtin` requires this path. If an input is
 unsupported, Quazi returns an error rather than falling back to a host linker.
-The command-line `--linker` value takes precedence over `QUAZI_LINKER`.
+The command-line `--linker` value takes precedence over `QZ_LINKER`.
 
 The external path is selected by any explicit external linker, `-l`, `-L`,
 shared-library input, a Windows `.lib` archive, shared-library output, or an
@@ -92,7 +92,7 @@ have no process entry because the operating-system loader calls their exports.
 If a Linux object-only build defines `main` but not `_start`, the linker adds a minimal
 15-byte entry stub which calls `main`, passes its return value to `SYS_exit`,
 and performs the syscall. This fallback does not construct `Array[str]`, scan
-`QUAZI_TRACE`, or install Quazi's crash signal handlers; use a normal source or
+`QZ_TRACE`, or install Quazi's crash signal handlers; use a normal source or
 QZI executable build when those facilities are required.
 
 `--shared-lib` emits a Windows `.dll` or Linux `.so`, omits process startup,
@@ -200,7 +200,7 @@ Floating-point conversion is also generated inline, including sign,
 trimming for the default representation, and fractional rounding carry. These
 paths do not import `sprintf`.
 
-Linux `_start` reads `QUAZI_TRACE=1` or `QUAZI_TRACE=2` directly from the
+Linux `_start` reads `QZ_TRACE=1` or `QZ_TRACE=2` directly from the
 kernel-provided initial stack (Windows `mainCRTStartup` uses
 `GetEnvironmentVariableA`; NetBSD `_start` scans `ps_strings`'s environment).
 On NetBSD the crash handler (installed with libc `__sigaltstack14` and

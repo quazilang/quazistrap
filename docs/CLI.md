@@ -77,10 +77,10 @@ Quazi project.
 - `--no-unicode` â€” use ASCII headers, trees, and `[ok]`/`[fail]` markers
 
 **Environment variables:**
-- `QUAZI_LINKER=builtin` — require the in-process ELF/PE linker
-- `QUAZI_LINKER=/path/to/linker` — select an external linker
-- `QUAZI_TRACE=1` — enable panic and crash backtraces with function names
-- `QUAZI_TRACE=2` — also print the general registers at a crash (Linux)
+- `QZ_LINKER=builtin` — require the in-process ELF/PE linker
+- `QZ_LINKER=/path/to/linker` — select an external linker
+- `QZ_TRACE=1` — enable panic and crash backtraces with function names
+- `QZ_TRACE=2` — also print the general registers at a crash (Linux)
 
 ## Built-in Linker and Runtime
 
