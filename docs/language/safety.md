@@ -185,8 +185,8 @@ and borrowed `CStr` never gain ownership automatically.
   (field-level loans, below).
 - A value never converts into a reference. Pointee types are invariant:
   `&i32` is not `&u64`.
-- A shared-reference binding cannot be rebound or captured by a closure. It
-  may be stored in a struct field, enum payload or holder such as
+- A shared-reference binding cannot be rebound. It may be captured by a
+  closure, stored in a struct field, enum payload or holder such as
   `Option[&T]` (described below).
   A function may return `&T` only when it derives from a parameter: a
   reference parameter, a field of one, a reference stored in a parameter's
@@ -360,7 +360,14 @@ Current restrictions:
   recursive destruction yet); a generic type argument may be a function type
   (see [types](types.md)).
 - Closures capture plain scalars by copy and owned values by move; the
-  environment destroys its owned captures. Borrowed captures and mutable
+  environment destroys its owned captures. Shared references, `str` views
+  and slices (including variadic parameters) are captured by copy, and the
+  closure then holds their borrows (D-038 item 1): while it may still be
+  called, the owners cannot be mutated or moved; it cannot outlive them,
+  be returned past them, or cross a thread boundary (`thread.spawn`, or a
+  function that passes its parameter there, also through a QZI library).
+  A closure returned from a function that captured a reference parameter
+  borrows the caller's argument. Exclusive (`&T!`) captures and mutable
   captures are rejected.
 - An outer `fn` owner cannot be moved from only one branch, loop iteration,
   short-circuit operand, or match arm.

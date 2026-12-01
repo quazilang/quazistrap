@@ -376,7 +376,12 @@ impl Analyzer {
                     // the override; don't add a module prefix. Runtime __quazi_* symbols and
                     // ordinary top-level fns in namespaced files get the module prefix to
                     // match the declare pass.
-                    if base.contains('.') || base.starts_with("__quazi_") {
+                    // `@export` functions keep their bare names, as in the
+                    // declare pass and codegen (dependency edges must match).
+                    if base.contains('.')
+                        || base.starts_with("__quazi_")
+                        || attributes.iter().any(|attribute| attribute.name == "export")
+                    {
                         base
                     } else if let Some(module) = self.module_path_for_span(item.span) {
                         format!("{}.{}", module, base)
@@ -3088,7 +3093,14 @@ impl Analyzer {
                 // closure may consume them; others borrow them.
                 let _ = once;
                 let moved_owner = matches!(resolved, TypeKind::Named { .. });
-                if !closure_capture_is_plain_copy(&resolved) && !moved_owner {
+                // Shared references, `str` views and slices are copied into the
+                // environment; the closure then holds their borrows (D-038
+                // item 1), tracked by the borrow checker.
+                let borrowed_capture = match &resolved {
+                    TypeKind::Ref { .. } | TypeKind::Str | TypeKind::Slice { .. } => true,
+                    _ => false,
+                };
+                if !closure_capture_is_plain_copy(&resolved) && !moved_owner && !borrowed_capture {
                     self.push_error(
                         expr.span,
                         "S10",

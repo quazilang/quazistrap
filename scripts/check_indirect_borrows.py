@@ -13,6 +13,36 @@ import tempfile
 from pathlib import Path
 
 CASES = {
+    "err_closure_alias": "fn main() i32 { var x: i32 = 3; const r = &x; const f = || *r; const g = f; x = 4; ret g(); }\n",
+    "err_closure_excl": "fn main() i32 { var x: i32 = 3; const r = &x; const f = || *r; const m = &x!; *m = 4; ret f(); }\n",
+    "err_closure_move_owner": "fn take(s: String) void {}\nfn main() i32 { const o = String.from(\"abc\"); const s = o.as_str(); const f = || s.len(); take(o); ret f() as i32; }\n",
+    "err_closure_mutate": "fn main() i32 { var x: i32 = 3; const r = &x; const f = || *r; x = 4; ret f(); }\n",
+    "err_closure_ret_param_mut": "fn make(x: &i32) fn() i32 { ret || *x + 1; }\nfn main() i32 { var x: i32 = 1; const f = make(&x); x = 3; ret f(); }\n",
+    "err_closure_return": "fn make(x: &i32) fn() i32 { const y: i32 = 5; const r = &y; ret || *r; }\nfn main() i32 { const x: i32 = 1; ret make(&x)(); }\n",
+    "err_closure_return_str": "fn make() fn() usize { const o = String.from(\"abc\"); const s = o.as_str(); ret || s.len(); }\nfn main() i32 { ret make()() as i32; }\n",
+    "err_closure_scope": "fn main() i32 { var f: fn() i32 = || 0; if true { const y: i32 = 5; const r = &y; f = || *r; } ret f(); }\n",
+    "err_closure_spawn": "import std.thread;\nfn main() i32 { const x: i32 = 3; const r = &x; const t = thread.spawn(|| *r); ret t.join(); }\n",
+    "err_closure_spawn_via": "import std.thread;\nfn run(f: fn() i32) i32 { ret thread.spawn(f).unwrap().join().unwrap(); }\nfn main() i32 { const x: i32 = 3; const r = &x; ret run(|| *r); }\n",
+    "err_closure_spawn_via2": "import std.thread;\nfn run(f: fn() i32) i32 { ret thread.spawn(f).unwrap().join().unwrap(); }\nfn outer(g: fn() i32) i32 { ret run(g); }\nfn main() i32 { const x: i32 = 3; const r = &x; ret outer(|| *r); }\n",
+    "err_closure_str_mutate": "fn main() i32 { var o = String.from(\"abc\"); const s = o.as_str(); const f = || s.len(); o.push_str(\"d\"); ret f() as i32; }\n",
+    "err_closure_sv_alias": "fn main() i32 { var a = String.from(\"ab\"); const b = String.from(\"c\"); var s: str = a.as_str(); const t = s; s = b.as_str(); a.push_str(\"z\"); ret t.len() as i32; }\n",
+    "err_closure_sv_reassign_branch": "fn main() i32 { var a = String.from(\"ab\"); const b = String.from(\"c\"); var s: str = a.as_str(); if a.len() > 5 { s = b.as_str(); } a.push_str(\"z\"); ret s.len() as i32; }\n",
+    "err_closure_sv_reassign_loop": "fn main() i32 { var a = String.from(\"ab\"); const b = String.from(\"c\"); var s: str = b.as_str(); var i: i32 = 0; for i < 2 { a.push_str(\"z\"); s = a.as_str(); i += 1; } ret s.len() as i32; }\n",
+    "err_closure_sv_reassign_self": "fn main() i32 { var a = String.from(\"abc\"); var s: str = a.as_str(); s = s[1:3]; a.push_str(\"z\"); ret s.len() as i32; }\n",
+    "ok_closure_after_last_use": "fn main() i32 { var x: i32 = 3; const r = &x; const f = || *r; const v = f(); x = 4; ret v + x - 7; }\n",
+    "ok_closure_mixed": "import std.io;\nfn main() i32 { const k: i32 = 7; const o = String.from(\"hello\"); const s = o.as_str(); const t = String.from(\"xy\"); const f = || s.len() as i32 + k + t.len() as i32; io.println(\"{f()} {f()}\"); ret 0; }\n",
+    "ok_closure_owned_string": "import std.io;\nfn main() i32 { const t = String.from(\"xyz\"); const f = || t.len(); io.println(\"{f()}\"); ret 0; }\n",
+    "ok_closure_pass_fn": "import std.io;\nfn call(f: fn() i32) i32 { ret f(); }\nfn main() i32 { const x: i32 = 3; const r = &x; io.println(\"{call(|| *r)}\"); ret 0; }\n",
+    "ok_closure_reassign_releases": "fn main() i32 { var x: i32 = 1; const y: i32 = 2; const r = &x; const q = &y; var f: fn() i32 = || *r; f = || *q; x = 5; ret f() + x - 7; }\n",
+    "ok_closure_ref": "import std.io;\nfn main() i32 { const x: i32 = 3; const r = &x; const f = || *r + 1; io.println(\"{f()}\"); ret 0; }\n",
+    "ok_closure_ret_param": "import std.io;\nfn make(x: &i32) fn() i32 { ret || *x + 1; }\nfn main() i32 { const x: i32 = 1; const f = make(&x); io.println(\"{f()}\"); ret 0; }\n",
+    "ok_closure_slice": "import std.io;\nfn sum(...xs: i32) i32 { const f = || xs.len() as i32 * 10 + xs[2]; ret f(); }\nfn main() i32 { io.println(\"{sum(1, 2, 3)}\"); ret 0; }\n",
+    "ok_closure_slice_str": "import std.io;\nfn sum(...xs: str) usize { const f = || xs[1].len(); ret f(); }\nfn main() i32 { const o = String.from(\"abcd\"); io.println(\"{sum(\\\"x\\\", o.as_str())}\"); ret 0; }\n",
+    "ok_closure_spawn_via": "import std.io;\nimport std.thread;\nfn run(f: fn() i32) i32 { ret thread.spawn(f).unwrap().join().unwrap(); }\nfn main() i32 { const x: i32 = 3; io.println(\"{run(|| x + 1)}\"); ret 0; }\n",
+    "ok_closure_str": "import std.io;\nfn main() i32 { const o = String.from(\"abc\"); const s = o.as_str(); const f = || s.len(); io.println(\"{f()}\"); ret 0; }\n",
+    "ok_closure_str_slice_view": "import std.io;\nfn main() i32 { const o = String.from(\"hello world\"); const s = o.as_str()[6:11]; const f = || s.len(); io.println(\"{f()}\"); ret 0; }\n",
+    "ok_closure_sv_reassign": "fn main() i32 { var a = String.from(\"ab\"); const b = String.from(\"c\"); var s: str = a.as_str(); s = b.as_str(); a.push_str(\"z\"); ret s.len() as i32 - 1; }\n",
+    "ok_closure_sv_reassign_loop": "fn main() i32 { var a = String.from(\"ab\"); const b = String.from(\"c\"); var s: str = b.as_str(); var i: i32 = 0; for i < 2 { s = b.as_str(); a.push_str(\"z\"); s = a.as_str(); i += 1; } ret s.len() as i32 - 4; }\n",
     "err_fnref_call_param": "fn id(r: &i32) &i32 { ret r; }\nfn use(f: fn(&i32) &i32) i32 { var x: i32 = 3; const p = f(&x); x = 5; ret *p; }\nfn main() i32 { ret use(id); }\n",
     "err_fnref_param_fn_mutate": "fn id(r: &i32) &i32 { ret r; }\nfn apply(f: fn(&i32) &i32, x: &i32) &i32 { ret f(x); }\nfn main() i32 { var x: i32 = 3; const p = apply(id, &x); x = 5; ret *p; }\n",
     "ok_fnref_param": "import std.io;\nfn read(r: &i32) i32 { ret *r; }\nfn main() i32 { const x: i32 = 3; const f: fn(&i32) i32 = read; io.println(\"{f(&x)}\"); ret 0; }\n",
@@ -52,7 +82,7 @@ def main():
         for name, source in CASES.items():
             path = Path(directory) / f"{name}.qz"
             path.write_text(source)
-            result = subprocess.run([qz, "run", "--silent", "--no-incremental", str(path)],
+            result = subprocess.run([qz, "run", "--silent", "--no-incremental", str(path)], cwd=directory,
                                     capture_output=True, text=True, timeout=600)
             text = result.stdout + result.stderr
             if name.startswith("err_") and "error[S10]" not in text:

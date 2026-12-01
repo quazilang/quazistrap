@@ -5,6 +5,12 @@ Decided 2026-12-01 by the maintainer. Extends
 model are not complete while any known limitation remains. Work starts
 after the confirmed bugs and the linker are finished.
 
+"No known limitations" is meant literally: every known safe construct the
+checker rejects is either supported or tracked as an open item, and every
+unsafe program is rejected. It does not promise to accept every
+theoretically safe program; a sound static checker is conservative, and a
+reported false rejection becomes a new tracked item.
+
 ## Required (each with positive and negative regressions, also across
 modules and for QZI libraries without sources)
 
@@ -71,3 +77,13 @@ modules and for QZI libraries without sources)
   their summaries, open ones keep every borrowed argument. Function values
   in struct fields remain rejected by the separate closure-environment
   rule. Regressions: `check_indirect_borrows.py` (`*_fnref_*`).
+- Item 1 (2026-12-01): closures capture `&T`, `str` and slices (also
+  variadic parameters; multi-slot environment captures); a closure value is
+  a holder of what it captured (lifetime, conflicts, return, reassignment).
+  Thread boundaries: arguments holding borrows are rejected at `Transfer`
+  calls and at every function whose parameter reaches one
+  (`param_thread_crossings` fixed point), exported to QZI interfaces as the
+  generated `@thread_crossing(slot)` attribute. Also: reassigning a holder
+  variable releases loans only the old value held. Regressions:
+  `check_indirect_borrows.py` (`*_closure_*`), `check_qzi_borrows.py`
+  (`*closure*`, `*fn_value*`), `check_thread_transfer.py`.

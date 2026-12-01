@@ -853,6 +853,9 @@ pub struct SemanticReport {
     pub namespaced_paths: std::collections::HashSet<String>,
     /// Whether the entry point is `fn main(args: Array[str])`.
     pub main_takes_args: bool,
+    /// Per function, parameter slots whose value reaches a thread boundary;
+    /// QZI interfaces carry them as `@thread_crossing(...)`.
+    pub param_thread_crossings: HashMap<String, std::collections::BTreeSet<usize>>,
     /// Module-qualified functions declared with `@test`.
     pub test_functions: Vec<String>,
     /// Patterns naming a module constant (`LIMIT =>`), with the constant's

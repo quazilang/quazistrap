@@ -69,7 +69,13 @@ yet for production systems.
 | Built-in linker | 8/9 | 88.9% | 11.1% |
 
 Each plan item weighs the same; the figures measure checklist coverage, not
-remaining effort. Detailed notes and port reports: [docs/STATUS.md](docs/STATUS.md).
+remaining effort.
+
+**Self-hosting gate (separate from the plan above):** the borrow checker
+must have no known limitations first
+([D-038](docs/decisions/borrow-checker-completion.md)): 7/11 required items
+done (63.6%); open: complete tracking audit, moves/branches/loops audit,
+QZI certificates for everything, full audit with performance checks. Detailed notes and port reports: [docs/STATUS.md](docs/STATUS.md).
 
 ## Getting started
 

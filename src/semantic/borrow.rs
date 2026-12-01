@@ -761,10 +761,16 @@ impl Analyzer {
     /// kept. Summaries only grow, so this terminates.
     pub(super) fn run_borrow_check_pass(&mut self, program: &Program) {
         loop {
-            let before = (self.param_view_stores.clone(), self.param_exclusive_captures.clone());
+            let before = (
+                self.param_view_stores.clone(),
+                self.param_exclusive_captures.clone(),
+                self.param_thread_crossings.clone(),
+            );
             let errors = self.errors.len();
             self.run_borrow_check_round(program);
-            if (&self.param_view_stores, &self.param_exclusive_captures) == (&before.0, &before.1) {
+            if (&self.param_view_stores, &self.param_exclusive_captures, &self.param_thread_crossings)
+                == (&before.0, &before.1, &before.2)
+            {
                 break;
             }
             self.errors.truncate(errors);
@@ -994,6 +1000,9 @@ impl Analyzer {
                     !storage || !matches!(inner.node, TypeKind::Str)
                 }
                 TypeKind::Dyn { .. } | TypeKind::Error | TypeKind::Any => true,
+                // A closure holds the views and references it captured
+                // (D-038 item 1).
+                TypeKind::Fn { .. } => !storage,
                 TypeKind::Slice { .. } if storage => true,
                 TypeKind::Array { elem_ty, .. }
                 | TypeKind::Slice { elem_ty }
@@ -1085,8 +1094,9 @@ impl Analyzer {
                     self.retention_type_may_contain_views(ty)
                 }
                 // A trait object may hold whatever its concrete value holds
-                // (D-037 item 4: `d.put(&x)` stores into `d`).
-                TypeKind::Dyn { .. } => true,
+                // (D-037 item 4: `d.put(&x)` stores into `d`); a closure what
+                // it captured (D-038 item 1).
+                TypeKind::Dyn { .. } | TypeKind::Fn { .. } => true,
                 _ => false,
             }
     }
@@ -1296,6 +1306,17 @@ impl Analyzer {
                 .iter()
                 .flat_map(|(_, value)| self.bc_borrowed_argument_origins(value, env))
                 .collect(),
+            // A closure holds what its captured views and references borrow.
+            ExprKind::Closure { params, body, .. } => {
+                let mut names = Vec::new();
+                super::typecheck::collect_expr_identifiers(body, &mut names);
+                names
+                    .iter()
+                    .filter(|name| !params.contains(name))
+                    .filter_map(|name| env.lookup(name))
+                    .flat_map(|var| var.view_origins.iter().cloned())
+                    .collect()
+            }
             ExprKind::ArrayLit(elements) => elements
                 .iter()
                 .flat_map(|value| self.bc_borrowed_argument_origins(value, env))
@@ -1654,6 +1675,15 @@ impl Analyzer {
                 env.extend_holder_loan(root, true, value.span, binding_depth);
             }
         }
+        let holder_kind = if env
+            .lookup(name)
+            .and_then(|var| var.ty.as_ref())
+            .is_some_and(|ty| matches!(self.resolve_type_aliases(ty), TypeKind::Fn { .. }))
+        {
+            "closure"
+        } else {
+            "string view binding"
+        };
         for origin in roots.iter().filter(|_| is_view) {
             if matches!(origin, ViewOrigin::UnverifiedCall) {
                 self.push_error(value.span, "S10", "cannot store an aggregate containing string views or references without source result-retention facts; rebuild the dependency from source before using this result".to_string());
@@ -1666,10 +1696,7 @@ impl Analyzer {
                     self.push_error(
                         value.span,
                         "S10",
-                        format!(
-                            "string view binding `{name}` would outlive its owner `{}`",
-                            root.name
-                        ),
+                        format!("{holder_kind} `{name}` would outlive its owner `{}`", root.name),
                     );
                 }
                 env.extend_holder_loan(root, exclusive.iter().any(|candidate| candidate.binding == root.binding), value.span, binding_depth);
@@ -1963,13 +1990,22 @@ impl Analyzer {
         // instantiate retained slots with actual roots and extend lexical loans.
         // Local/temporary/unverified roots cannot escape through this boundary.
         // This is conservative result flow, not a D-014 escape certificate.
-        if self
+        let escaping: Vec<String> = self
             .bc_view_origins(value, env)
             .iter()
-            .any(|origin| !matches!(origin, ViewOrigin::Parameter { .. }))
-        {
+            .filter_map(|origin| match origin {
+                ViewOrigin::Parameter { .. } => None,
+                ViewOrigin::Temporary => Some("a temporary".to_string()),
+                ViewOrigin::UnverifiedCall => Some("a call result without result-retention facts".to_string()),
+                other => Some(other.storage_root().map_or_else(|| "a local".to_string(), |root| format!("`{}`", root.name))),
+            })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if !escaping.is_empty() {
             self.push_error(value.span, "S10", format!(
-                "cannot {destination} a borrowed value (string view or reference) before escape analysis proves its lifetime"));
+                "cannot {destination} a borrowed value (string view, reference or closure capturing one): it borrows {}, which does not outlive this function",
+                escaping.join(", ")));
         }
     }
 
@@ -2331,13 +2367,9 @@ impl Analyzer {
                             )
                     })
                 {
-                    if env.capture_boundary.is_some_and(|boundary| {
-                        env.binding_depth(name)
-                            .is_some_and(|depth| depth < boundary)
-                    }) {
-                        self.push_error(expr.span, "S10", format!(
-                            "cannot capture `{name}`, which holds an owner-rooted string view or reference, before escape analysis proves its lifetime"));
-                    }
+                    // A captured view or reference makes the closure value
+                    // a holder of its borrows (D-038 item 1); see the
+                    // `Closure` case of `bc_view_origins`.
                     for origin in &var.view_origins {
                         if let Some(root) = origin.storage_root()
                             && env.root(root).is_none_or(|var| var.moved_at.is_some())
@@ -2510,8 +2542,27 @@ impl Analyzer {
                         env.reassign_targets.remove(name);
                     }
                     env.reinit(name);
-                    if env.lookup(name).is_some() {
+                    if let Some((holder, before)) = env.lookup(name).map(|var| (var.binding, var.view_origins.clone())) {
                         self.bc_bind_view(name, value, env);
+                        // `v = value` replaces what `v` held: borrows only the
+                        // old value held end here (D-038 item 9).
+                        let kept: BTreeSet<BindingId> = env
+                            .lookup(name)
+                            .map(|var| {
+                                var.view_origins
+                                    .iter()
+                                    .filter_map(|origin| origin.storage_root().map(|root| root.binding))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let released: BTreeSet<OwnerRoot> = before
+                            .iter()
+                            .filter_map(|origin| origin.storage_root().cloned())
+                            .filter(|root| !kept.contains(&root.binding))
+                            .collect();
+                        for root in released {
+                            env.release_holder(&root, holder);
+                        }
                         let transfers_result = consumed
                             && env
                                 .lookup(name)
@@ -2724,6 +2775,7 @@ impl Analyzer {
                 }
                 let exclusive_slots = self.bc_exclusive_argument_slots(expr, &all_arguments);
                 self.bc_reject_aliased_exclusive_arguments(&all_arguments, &exclusive_slots);
+                self.bc_reject_borrowed_thread_arguments(expr, &all_arguments, env);
                 let argument_origins: Vec<BTreeSet<ViewOrigin>> = all_arguments
                     .iter()
                     .map(|argument| self.bc_referent_view_origins(argument, env))
@@ -2806,6 +2858,7 @@ impl Analyzer {
                 let method_arguments: Vec<&Expr> =
                     args.iter().chain(named_args.iter().map(|(_, arg)| arg)).collect();
                 {
+                    self.bc_reject_borrowed_thread_arguments(expr, &method_arguments, env);
                     let mut exclusive_slots = self.bc_exclusive_argument_slots(expr, &method_arguments);
                     exclusive_slots.push(self.bc_has_explicit_exclusive_receiver(expr));
                     let operands: Vec<&Expr> =
@@ -3034,6 +3087,14 @@ impl Analyzer {
             // Forwarding a variadic parameter reads it.
             ExprKind::Spread(inner) => self.bc_expr(inner, env, false),
 
+            // A module function used as a value (`refs.id`) is not a place.
+            ExprKind::Field { .. }
+                if self
+                    .annotated_exprs
+                    .iter()
+                    .rev()
+                    .find(|annotation| annotation.span.start == expr.span.start && annotation.span.end == expr.span.end)
+                    .is_some_and(|annotation| annotation.resolved_fn.is_some()) => {}
             ExprKind::Field { object, name } => {
                 // A place `root.a.b` of a partially moved local is readable
                 // unless it overlaps a moved path.
@@ -3264,7 +3325,10 @@ impl Analyzer {
                         let blocked = !params.contains(name)
                             && env.lookup(name).and_then(|var| var.ty.as_ref()).is_some_and(|ty| {
                                 !self.is_transferable_type(ty)
-                                    && !matches!(self.resolve_type_aliases(ty), TypeKind::RawPtr { .. })
+                                    && !matches!(
+                                        self.resolve_type_aliases(ty),
+                                        TypeKind::RawPtr { .. } | TypeKind::Ref { .. } | TypeKind::Str | TypeKind::Slice { .. }
+                                    )
                             });
                         if blocked && reported.insert(name.clone()) {
                             self.push_error(
@@ -3605,6 +3669,62 @@ impl Analyzer {
         }
     }
 
+    /// D-036: a function with a `Transfer` bound is a thread boundary
+    /// (`thread.spawn`, `__qo_spawn`, `Channel`); an argument that holds
+    /// borrows (a closure capturing a view or reference) cannot cross it.
+    fn bc_reject_borrowed_thread_arguments(&mut self, call: &Expr, arguments: &[&Expr], env: &MoveEnv) {
+        let Some(callee) = self.bc_resolved_call_name(call).map(str::to_string) else {
+            return;
+        };
+        let callee = callee.as_str();
+        let base = callee.split('<').next().unwrap_or(callee).to_string();
+        let base = base.as_str();
+        let owner = base.rsplit_once('.').map(|(owner, _)| owner).unwrap_or(base);
+        let bounded = |name: &str| {
+            self.generic_bounds
+                .get(name)
+                .is_some_and(|bounds| bounds.iter().any(|(_, bound)| bound.rsplit('.').next() == Some("Transfer")))
+        };
+        let crossing: Vec<usize> = if bounded(base) || bounded(owner) {
+            (0..arguments.len()).collect()
+        } else if let Some(slots) = self.param_thread_crossings.get(callee).or_else(|| self.param_thread_crossings.get(base)) {
+            slots.iter().copied().collect::<Vec<_>>()
+        } else {
+            return;
+        };
+        let current = self.current_function.last().cloned();
+        for index in crossing {
+            let Some(argument) = arguments.get(index) else {
+                continue;
+            };
+            let mut borrows = false;
+            for origin in self
+                .bc_view_origins(argument, env)
+                .into_iter()
+                .chain(self.bc_borrowed_argument_origins(argument, env))
+            {
+                match origin {
+                    ViewOrigin::Temporary => {}
+                    // A parameter's value: its callers' arguments are checked.
+                    ViewOrigin::Parameter { slot, .. } if current.is_some() => {
+                        self.param_thread_crossings
+                            .entry(current.clone().expect("checked"))
+                            .or_default()
+                            .insert(slot);
+                    }
+                    _ => borrows = true,
+                }
+            }
+            if borrows {
+                self.push_error(
+                    argument.span,
+                    "S10",
+                    format!("this value holds borrowed views or references and cannot cross a thread boundary through `{base}` (D-036)"),
+                );
+            }
+        }
+    }
+
     /// For each of `arguments`, whether the callee takes it as `&T!`.
     fn bc_exclusive_argument_slots(&self, call: &Expr, arguments: &[&Expr]) -> Vec<bool> {
         let schedule = self.bc_argument_schedule(call);
@@ -3812,7 +3932,7 @@ impl Analyzer {
             .collect();
         // Only an exclusive reference parameter is a place the caller still
         // sees after the call; a value parameter was moved or copied in.
-        let stores = parameters(record.writes_through | unknown)
+        let stores: BTreeSet<(usize, usize)> = parameters(record.writes_through | unknown)
             .into_iter()
             .filter(|target| {
                 symbol

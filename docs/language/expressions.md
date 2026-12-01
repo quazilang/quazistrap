@@ -269,8 +269,11 @@ function type.
 A closure captures plain scalars by copy and owned values (structs, enums,
 `String`, `Array`) by move: the variable is moved into the closure, which
 borrows it each time it runs and destroys it together with its environment
-(D-023 В14Г). Moving a capture out of the body is only possible in a one-shot
-`qo` call; other closures may run more than once:
+(D-023 В14Г). Shared references, `str` views and slices are captured by copy;
+the closure holds their borrows like a struct holding them would
+([safety](safety.md#function-value-ownership)). Moving a capture out of the
+body is only possible in a one-shot `qo` call; other closures may run more
+than once:
 
 ```quazi
 fn make_counter() fn() usize {

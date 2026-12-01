@@ -21,7 +21,7 @@ pub use control_flow::{
 };
 #[cfg(test)]
 mod control_flow_tests;
-mod declare;
+pub(crate) mod declare;
 mod declaration_types;
 mod initialization;
 #[cfg(test)]
@@ -267,6 +267,11 @@ pub struct Analyzer {
     /// keep those arguments' roots exclusively borrowed while the result or
     /// the store target lives. Same fixed point as `param_view_stores`.
     pub(super) param_exclusive_captures: HashMap<String, BTreeSet<usize>>,
+    /// Per function, the parameter slots whose value reaches a thread
+    /// boundary (a `Transfer`-bounded call such as `thread.spawn`): callers
+    /// may not pass values holding borrows there (D-036, D-038 item 1). Same
+    /// fixed point as `param_view_stores`.
+    pub(super) param_thread_crossings: HashMap<String, BTreeSet<usize>>,
     /// Function names that live in library (dependency) files.
     /// Set once from LoadResult; not reset between analyses.
     pub(super) library_fn_names: std::collections::HashSet<String>,
@@ -2801,6 +2806,7 @@ impl Analyzer {
             uncertified_loans: HashMap::new(),
             param_view_stores: HashMap::new(),
             param_exclusive_captures: HashMap::new(),
+            param_thread_crossings: HashMap::new(),
             library_fn_names: std::collections::HashSet::new(),
             library_symbols: Vec::new(),
             explicitly_imported_fns: std::collections::HashMap::new(),
@@ -3680,6 +3686,7 @@ impl Analyzer {
             serialization_derives,
             namespaced_paths: self.namespaced_paths.clone(),
             main_takes_args: self.main_takes_args,
+            param_thread_crossings: self.param_thread_crossings.clone(),
             test_functions: self.test_functions.clone(),
             const_patterns: self.const_patterns.clone(),
             variant_bindings: self.variant_bindings.clone(),
@@ -3760,6 +3767,7 @@ impl Analyzer {
         self.uncertified_loans.clear();
         self.param_view_stores.clear();
         self.param_exclusive_captures.clear();
+        self.param_thread_crossings.clear();
         self.ownership_call_sites.clear();
         self.ownership_target_places.clear();
         self.ownership_read_places.clear();
@@ -9187,7 +9195,7 @@ fn main() i32 {
             "fn main() void { var value: i32 = 1; var items = [&value]; value = 2; const after: i32 = *items[0]; }",
             "fn main() void { var x: i32 = 1; const r = &x; const rr = &r; x = 2; const after: i32 = **rr; }",
             "fn main() void { var first: i32 = 1; var second: i32 = 2; var reference: &i32 = &first; reference = &second; }",
-            "fn main() void { var value: i32 = 1; var reference: &i32 = &value; var closure: fn() i32 = || reference; }",
+            "fn main() void { var value: i32 = 1; var reference: &i32 = &value; var closure: fn() i32 = || *reference; value = 2; const after: i32 = closure(); }",
             "fn main() void { var value: i32 = 1; var reference: &i32 = &value; value = 2; const after: i32 = *reference; }",
         ] {
             let report = analyze(source);

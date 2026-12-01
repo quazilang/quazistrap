@@ -170,8 +170,8 @@ INVALID = [
      "a.push(String.from(\"x\")); const h = Holder { r: a.get_ref(0) }; a.push(String.from(\"y\")); ret h.r.len() as i32; }",
      "cannot mutate `a` while it is shared-borrowed"),
     ("fn main() i32 { var a: Array[String] = Array.new(); a.push(String.from(\"x\"));\n"
-     "const r = a.get_ref(0); const f = || r.len(); ret f() as i32; }",
-     "closure cannot capture `r`"),
+     "const r = a.get_ref(0); const f = || r.len(); a.push(String.from(\"y\")); ret f() as i32; }",
+     "cannot mutate `a` while it is shared-borrowed"),
     # A container without @contiguous_elements cannot obtain the element address.
     ("struct Fake[T] { ptr: *T, len: usize }\nimpl Fake[T] { @contiguous_element_borrow\n"
      "pub fn get_ref(self: &Fake[T], idx: usize) &T { panic(\"x\"); } }\nfn main() i32 { ret 0; }",

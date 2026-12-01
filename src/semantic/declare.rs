@@ -110,6 +110,26 @@ impl Analyzer {
                 if !bounds.is_empty() {
                     self.generic_bounds.insert(register_name.clone(), bounds);
                 }
+                // A QZI interface records which parameters reach a thread
+                // boundary (`param_thread_crossings`, D-038 item 1).
+                for attribute in attributes.iter().filter(|attribute| attribute.name == "thread_crossing") {
+                    if !self.is_library_span(item.span) {
+                        self.push_error(
+                            attribute.span,
+                            "S04",
+                            "`@thread_crossing` is generated for QZI interfaces and cannot be written in source".to_string(),
+                        );
+                        continue;
+                    }
+                    for argument in &attribute.args {
+                        if let AttrArg::Positional(AttrVal::Int(slot)) = argument {
+                            self.param_thread_crossings
+                                .entry(register_name.clone())
+                                .or_default()
+                                .insert(*slot as usize);
+                        }
+                    }
+                }
                 self.fn_param_names.insert(
                     register_name.clone(),
                     params
@@ -1363,7 +1383,7 @@ pub(super) fn build_import_path(prefix: &[String], leaf: &str) -> String {
 }
 
 /// Returns the base type name for mangling (strips type arguments, unwraps references/pointers).
-pub(super) fn type_kind_base_name(ty: &TypeKind) -> String {
+pub(crate) fn type_kind_base_name(ty: &TypeKind) -> String {
     match ty {
         TypeKind::Named { name, .. } => name.clone(),
         TypeKind::Int8 => "i8".to_string(),

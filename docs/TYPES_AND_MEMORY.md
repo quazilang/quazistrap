@@ -79,7 +79,8 @@ holding references (`Option[&T]`, a struct with a `&T` field) may be
 returned the same way; a reference to a by-value parameter or a local
 cannot escape. References may be stored in struct fields, enum payloads
 and holders such as `Option[&T]` and `Array[&T]`
-([safety](language/safety.md)) but not captured by closures. While a reference or view derived from a local is still used later in its
+([safety](language/safety.md)), and captured by closures, which then hold
+their borrows. While a reference or view derived from a local is still used later in its
 block, safe code cannot mutate, move, or invoke mutating methods on that
 local; after its last use the loan ends. `str`/`&str` is the
 representation-identical string-view exception. See the

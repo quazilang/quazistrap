@@ -5476,6 +5476,34 @@ impl<'a> FnCompiler<'a> {
         }
     }
 
+    /// A closure environment's capture layout: each captured binding's type
+    /// (when known), slot count and byte offset. Multi-slot captures (`str`
+    /// views, slices, wide values) occupy consecutive slots (D-038 item 1).
+    fn closure_capture_layout(&self, captures: &[String]) -> Vec<(Option<TypeKind>, usize, u16)> {
+        let mut offset = CLOSURE_CAPTURE_OFFSET;
+        captures
+            .iter()
+            .map(|name| {
+                let ty = self.local_types.get(name).cloned();
+                // A variadic parameter is its data pointer plus `__len_<name>`.
+                if self.regs.contains_key(&format!("__len_{name}")) {
+                    let entry = (ty, 2, offset);
+                    offset += 16;
+                    return entry;
+                }
+                let slots = ty
+                    .as_ref()
+                    .map(|ty| self.resolve_type(ty))
+                    .and_then(|ty| crate::runtime_layout::runtime_value_layout(&ty).slot_count())
+                    .unwrap_or(1)
+                    .max(1);
+                let entry = (ty, slots, offset);
+                offset += (slots * 8) as u16;
+                entry
+            })
+            .collect()
+    }
+
     fn reserve_reg_block(&mut self, count: usize) -> u8 {
         if count == 0 {
             return self.next_reg_slot();
@@ -12888,12 +12916,23 @@ impl<'a> FnCompiler<'a> {
                 for (index, parameter) in params.iter().enumerate() {
                     anon.regs.insert(parameter.clone(), (index + 1) as u8);
                 }
-                if !captures.is_empty() {
-                    for (i, cap_name) in captures.iter().enumerate() {
-                        let cap_reg = anon.alloc_reg();
-                        let off = CLOSURE_CAPTURE_OFFSET + (i as u16 * 8);
-                        anon.chunk.emit(field_load(cap_reg, 0, off));
-                        anon.regs.insert(cap_name.clone(), cap_reg);
+                let capture_layout = self.closure_capture_layout(&captures);
+                for (cap_name, (ty, slots, off)) in captures.iter().zip(&capture_layout) {
+                    let cap_reg = anon.reserve_reg_block(*slots);
+                    for slot in 0..*slots {
+                        anon.chunk.emit(field_load(cap_reg + slot as u8, 0, off + (slot as u16) * 8));
+                    }
+                    anon.regs.insert(cap_name.clone(), cap_reg);
+                    let length = format!("__len_{cap_name}");
+                    if self.regs.contains_key(&length) {
+                        anon.regs.insert(length, cap_reg + 1);
+                        if let Some(ty) = ty {
+                            anon.local_types.insert(cap_name.clone(), ty.clone());
+                        }
+                    } else if *slots > 1
+                        && let Some(ty) = ty
+                    {
+                        anon.local_types.insert(cap_name.clone(), ty.clone());
                     }
                 }
                 let body_reg = anon.compile_expr(body);
@@ -12937,7 +12976,8 @@ impl<'a> FnCompiler<'a> {
                 } else {
                     // With captures: allocate an environment struct, store fn ptr + captures.
                     let env_ptr = self.alloc_reg();
-                    let env_size = ((captures.len() + 2) * 8) as u16;
+                    let capture_slots: usize = capture_layout.iter().map(|(_, slots, _)| slots).sum();
+                    let env_size = ((capture_slots + 2) * 8) as u16;
                     self.chunk.emit(ri16(Opcode::New, env_ptr, env_size));
 
                     let fn_addr_reg = self.alloc_reg();
@@ -13017,9 +13057,11 @@ impl<'a> FnCompiler<'a> {
                 );
                         let _ = glue.alloc_reg();
                         for (index, action) in &owned {
-                            let value = glue.alloc_reg();
-                            let off = CLOSURE_CAPTURE_OFFSET + (*index as u16 * 8);
-                            glue.chunk.emit(field_load(value, 0, off));
+                            let (_, slots, off) = capture_layout[*index];
+                            let value = glue.reserve_reg_block(slots);
+                            for slot in 0..slots {
+                                glue.chunk.emit(field_load(value + slot as u8, 0, off + (slot as u16) * 8));
+                            }
                             glue.emit_drop_action(value, action.clone());
                         }
                         glue.chunk.emit(rrr(Opcode::Ret, 0, 0, 0));
@@ -13041,8 +13083,17 @@ impl<'a> FnCompiler<'a> {
                     }
                     for (i, cap_name) in captures.iter().enumerate() {
                         let cap_reg = self.reg_of(cap_name);
-                        let off = CLOSURE_CAPTURE_OFFSET + (i as u16 * 8);
-                        self.chunk.emit(field_store(cap_reg, env_ptr, off));
+                        let (_, slots, off) = capture_layout[i];
+                        let length = format!("__len_{cap_name}");
+                        if self.regs.contains_key(&length) {
+                            let length_reg = self.reg_of(&length);
+                            self.chunk.emit(field_store(cap_reg, env_ptr, off));
+                            self.chunk.emit(field_store(length_reg, env_ptr, off + 8));
+                        } else {
+                            for slot in 0..slots {
+                                self.chunk.emit(field_store(cap_reg + slot as u8, env_ptr, off + (slot as u16) * 8));
+                            }
+                        }
                         // The outer owner no longer cleans up a moved capture.
                         if owned.iter().any(|(index, _)| *index == i)
                             && let Some(local) = self.drop_local(cap_name).cloned()
