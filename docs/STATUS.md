@@ -6,15 +6,19 @@ port reports that used to live there.
 
 ## Plan completion and checkpoint notes
 
-**Plan completion: 99.7%.**
+**Plan completion: 98.6%.**
 
-**Remaining work: 0.3%.**
+**Remaining work: 1.4%.**
 
 Completion of unfinished plan items:
 
 | Plan item | Implemented requirements | Complete | Remaining |
 | --- | --- | --- | --- |
 | Built-in linker | 8/9 | 88.9% | 11.1% |
+| Borrow checker without known limitations ([D-038](decisions/borrow-checker-completion.md)) | 7/11 | 63.6% | 36.4% |
+
+Since 2026-12-01 the borrow checker (D-038, 11 required items) is a plan
+item of its own; with 34 equally weighted items the plan is 98.6% complete.
 
 Revalidated on 2026-10-25 for the
 [declaration-type context prerequisite](changes/2026-10-24-declaration-type-context.md) and
