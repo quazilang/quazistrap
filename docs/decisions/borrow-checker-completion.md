@@ -42,5 +42,7 @@ modules and for QZI libraries without sources)
 
 ## Progress
 
-Not started (2026-12-01): blocked behind the native Windows linker matrix
-only by ordering; see the workspace plan.
+- Item 5 (2026-12-01): loans record a bit set of first-level fields by
+  declaration index (`Analyzer::bc_field_bit`); loans of different fields
+  unite their bits instead of covering the whole root, and observations of
+  `p.f` pin only `f`. Regressions: `check_aggregate_views.py` (`*_fields_*`).

@@ -18,7 +18,7 @@ for two exclusive references to different fields. Writing or moving the
 whole value, calling a method on it, or borrowing it whole still conflicts.
 A reference to a field kept in an aggregate (`H { r: &p.a }`), a `str` view
 of a field (`p.name.as_str()`) and a method call on a field also borrow only
-that field. Two loans of different fields of one local still cover the
-whole local.
+that field. Since 2026-12-01 (D-038) loans of several fields of one local
+stay independent instead of covering the whole local.
 
 Regressions: `scripts/check_aggregate_views.py` (`*_field_*` programs).
