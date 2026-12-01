@@ -48,6 +48,13 @@ impl Analyzer {
         attributes
     }
 
+    /// A `T.free(self: T)` hook runs from generated cleanup code whenever a
+    /// `T` value is destroyed, so it is never reported as unused.
+    fn is_drop_hook(&self, name: &str) -> bool {
+        name.rsplit_once('.').is_some_and(|(_, method)| method == "free")
+            && self.consuming_receiver_methods.contains(name)
+    }
+
     pub(super) fn run_unused_pass(&mut self) {
         let local_scopes = self.finished_scopes.clone();
         for scope in local_scopes {
@@ -152,6 +159,7 @@ impl Analyzer {
                     if include_functions
                         && name != "main"
                         && !name.contains(super::target_views::VARIANT_MARKER)
+                        && !self.is_drop_hook(&name)
                         && !should_ignore_warning(&symbol.attributes, "W03")
                     {
                         self.push_warning_with_suggestion(

@@ -308,8 +308,22 @@ borrow effects of every function or implementation they can reach (when
 that set is known): a result keeps what any target's result borrows, and
 what a target stores through a reference parameter keeps its owner
 borrowed. A trait object can hold views and references like a struct, and
-a value pointing into it keeps it borrowed. Closures cannot take, capture or
-return borrowed values.
+a value pointing into it keeps it borrowed. A closure that captures
+references or views holds them like a struct field.
+
+A reference result keeps borrowed only the arguments it may hold: with
+`fn first(a: &i32, b: &i32) &i32 { ret a; }`, `const r = first(&a, &b);`
+keeps `a` borrowed while `r` is used, and `b` is free again after the call.
+This holds for direct calls, methods, QZI callees with certificates and
+calls through `fn` values whose targets are known; anything a callee stores
+through a reference parameter keeps its owner borrowed as before.
+
+Borrowed values never reach another thread. A function or method that
+passes a parameter able to hold borrows (a reference, a view, a closure, a
+holder) to `thread.spawn` or another `Transfer` boundary makes its callers
+pass only values without borrows there. Such a function cannot be used as
+a `fn` value, and a trait method implementation cannot do it at all: calls
+through `fn` values and trait objects are not checked per call.
 
 What cannot be proven safe is rejected; there is no lifetime syntax
 ([D-014](../decisions/whole-program-ownership.md), completed by

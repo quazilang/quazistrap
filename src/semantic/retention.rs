@@ -294,7 +294,7 @@ impl Analyzer {
             .map(|(canonical, _)| canonical.as_str())
     }
 
-    fn retention_resolved_target(&self, expression: &Expr) -> Option<&str> {
+    pub(super) fn retention_resolved_target(&self, expression: &Expr) -> Option<&str> {
         let key = (expression.span.start, expression.span.end);
         let source_site = self
             .current_function
@@ -616,10 +616,21 @@ impl Analyzer {
     }
 }
 
+/// The source body is not what runs: foreign or intrinsic declarations, and
+/// contiguous-container accessors whose body codegen replaces (their
+/// placeholder bodies would summarize as retaining nothing).
 fn overrides_body(attributes: &[Attribute]) -> bool {
-    attributes
-        .iter()
-        .any(|attribute| matches!(attribute.name.as_str(), "intrinsic" | "syscall" | "api"))
+    attributes.iter().any(|attribute| {
+        matches!(
+            attribute.name.as_str(),
+            "intrinsic"
+                | "syscall"
+                | "api"
+                | "contiguous_element_borrow"
+                | "contiguous_element_replace"
+                | "contiguous_element_remove"
+        )
+    })
 }
 
 fn fresh_allocation_attribute(attributes: &[Attribute]) -> bool {

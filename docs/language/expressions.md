@@ -282,15 +282,18 @@ fn make_counter() fn() usize {
 }
 ```
 
-Capturing a parameter whose type can hold borrowed text (for example a
-`String` parameter) is still rejected with S10 until escape analysis proves
-its lifetime.
+A closure that captures borrows cannot outlive what they borrow, cannot be
+returned past it, and cannot reach another thread. A variadic parameter's
+slice belongs to the call, so a closure capturing it (or the slice itself)
+cannot be returned; its elements may be.
 
 Current closure limitations:
 
-- Borrowed references and string views cannot be captured (their lifetimes
-  are not tracked), and captures are immutable.
+- Captures are immutable; closure parameters cannot have reference or view
+  types.
 - `fn` values cannot be placed inside arrays or aggregates.
+- A function that sends a parameter able to hold borrows to another thread
+  cannot be used as a `fn` value.
 - Parameter and return types must match exactly; numeric conversions do not
   adapt a function signature.
 - An outer `fn` owner cannot be moved from only one branch of control flow.

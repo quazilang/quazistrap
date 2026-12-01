@@ -8,6 +8,30 @@ use std::collections::HashMap;
 use super::*;
 
 impl Analyzer {
+    /// A QZI interface records which parameters of a function or method
+    /// reach a thread boundary (`@thread_crossing(slot, ...)`,
+    /// `param_thread_crossings`, D-038 item 1); source cannot write it.
+    fn declare_thread_crossings(&mut self, name: &str, attributes: &[Attribute], span: Span) {
+        for attribute in attributes.iter().filter(|attribute| attribute.name == "thread_crossing") {
+            if !self.is_library_span(span) {
+                self.push_error(
+                    attribute.span,
+                    "S04",
+                    "`@thread_crossing` is generated for QZI interfaces and cannot be written in source".to_string(),
+                );
+                continue;
+            }
+            for argument in &attribute.args {
+                if let AttrArg::Positional(AttrVal::Int(slot)) = argument {
+                    self.param_thread_crossings
+                        .entry(name.to_string())
+                        .or_default()
+                        .insert(*slot as usize);
+                }
+            }
+        }
+    }
+
     pub(super) fn declare_top_level_item(&mut self, item: &Item) {
         // Skip items disabled by @cfg on this platform.
         let attrs = match &item.node {
@@ -110,26 +134,7 @@ impl Analyzer {
                 if !bounds.is_empty() {
                     self.generic_bounds.insert(register_name.clone(), bounds);
                 }
-                // A QZI interface records which parameters reach a thread
-                // boundary (`param_thread_crossings`, D-038 item 1).
-                for attribute in attributes.iter().filter(|attribute| attribute.name == "thread_crossing") {
-                    if !self.is_library_span(item.span) {
-                        self.push_error(
-                            attribute.span,
-                            "S04",
-                            "`@thread_crossing` is generated for QZI interfaces and cannot be written in source".to_string(),
-                        );
-                        continue;
-                    }
-                    for argument in &attribute.args {
-                        if let AttrArg::Positional(AttrVal::Int(slot)) = argument {
-                            self.param_thread_crossings
-                                .entry(register_name.clone())
-                                .or_default()
-                                .insert(*slot as usize);
-                        }
-                    }
-                }
+                self.declare_thread_crossings(&register_name, attributes, item.span);
                 self.fn_param_names.insert(
                     register_name.clone(),
                     params
@@ -740,6 +745,7 @@ impl Analyzer {
                         if !bounds.is_empty() {
                             self.generic_bounds.insert(mangled.clone(), bounds);
                         }
+                        self.declare_thread_crossings(&mangled, attributes, method.span);
                         let mut attr_names = extract_attribute_names(attributes);
                         let is_foreign = attr_names
                             .iter()

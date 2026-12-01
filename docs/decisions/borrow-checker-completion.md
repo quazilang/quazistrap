@@ -87,3 +87,31 @@ modules and for QZI libraries without sources)
   variable releases loans only the old value held. Regressions:
   `check_indirect_borrows.py` (`*_closure_*`), `check_qzi_borrows.py`
   (`*closure*`, `*fn_value*`), `check_thread_transfer.py`.
+- Report 12 (2026-12-01): a reference result keeps borrowed only the
+  arguments in its callee's result retention (source facts, QZI
+  certificates, or the union over closed `fn`-value targets); a closed
+  `fn`-value call whose targets are all eligible source functions ends its
+  temporary argument loans like a direct call. Compiler-lowered accessors
+  (`@contiguous_element_*`) have no source retention facts. Regressions:
+  `check_reference_results.py`.
+- Review of item 1 (2026-12-01), all fixed: a value that can hold borrows
+  (closures included) is unusable once a borrowed owner is gone however the
+  borrow reached it (`put(&g!, || *r)`); a variadic slice's buffer belongs
+  to the call (`Owner` origin of the slice itself; elements keep the
+  caller's origins) and slices are view values, so `ret xs` and closures
+  capturing `xs` (or an alias) cannot be returned, while element reads,
+  `xs[0].v` and `str` results drop the buffer; thread crossings use
+  declaration slots (receiver = slot 0, associated calls), count only
+  arguments that can hold borrows (raw pointers are `unsafe`), and a
+  `Transfer` bound crosses only parameters mentioning the bounded type
+  parameter (never the receiver). Calls through `fn` values and trait
+  dispatch (`dyn`, trait-bounded generics, also inside QZI libraries)
+  carry no crossing: a function that sends a borrow-capable parameter (or
+  a receiver taken by reference) to a thread cannot become a `fn` value,
+  and a trait method implementation (or default body) that does so is
+  rejected. QZI `@thread_crossing` slots are attached by item span
+  (same-named functions in two modules) and read for methods too. A QZI
+  callee with a complete certificate ends temporary argument loans like a
+  source call (its retained slots stay borrowed). Regressions:
+  `check_indirect_borrows.py`, `check_qzi_borrows.py` (`module_crossings`,
+  inherent methods, released arguments).

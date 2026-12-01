@@ -775,6 +775,8 @@ impl Analyzer {
             }
             self.errors.truncate(errors);
         }
+        self.bc_reject_crossing_function_values();
+        self.bc_reject_crossing_trait_impls();
     }
 
     fn run_borrow_check_round(&mut self, program: &Program) {
@@ -1003,10 +1005,9 @@ impl Analyzer {
                 // A closure holds the views and references it captured
                 // (D-038 item 1).
                 TypeKind::Fn { .. } => !storage,
-                TypeKind::Slice { .. } if storage => true,
-                TypeKind::Array { elem_ty, .. }
-                | TypeKind::Slice { elem_ty }
-                | TypeKind::FlexibleArray { elem_ty } => {
+                // A slice borrows its elements' storage.
+                TypeKind::Slice { .. } => true,
+                TypeKind::Array { elem_ty, .. } | TypeKind::FlexibleArray { elem_ty } => {
                     visit(analyzer, &elem_ty.node, active, fuel, storage, owned_strings)
                 }
                 TypeKind::Named { name, type_args } => {
@@ -1090,7 +1091,10 @@ impl Analyzer {
                 {
                     false
                 }
-                TypeKind::Named { .. } | TypeKind::Array { .. } | TypeKind::Slice { .. } => {
+                // A slice is itself a borrowed view of its elements' storage
+                // (a caller's array or a call's variadic buffer).
+                TypeKind::Slice { .. } => true,
+                TypeKind::Named { .. } | TypeKind::Array { .. } => {
                     self.retention_type_may_contain_views(ty)
                 }
                 // A trait object may hold whatever its concrete value holds
@@ -1112,20 +1116,54 @@ impl Analyzer {
         let resolved = self.resolve_type_aliases(&parameter.ty.node);
         let views = self.bc_parameter_contains_views(&resolved);
         let reference = matches!(resolved, TypeKind::Ref { .. } | TypeKind::MutRef { .. });
+        let mut origins = BTreeSet::new();
         if views || reference {
             let reference_root = (reference && !self.bc_is_string_view(&resolved))
                 .then(|| env.owner_root(&parameter.name).expect("declared parameter"));
-            env.set_view_origins(
-                &parameter.name,
-                BTreeSet::from([ViewOrigin::Parameter {
-                    slot,
-                    reference_root,
-                }]),
-            );
+            origins.insert(ViewOrigin::Parameter {
+                slot,
+                reference_root,
+            });
+        }
+        // A variadic slice's buffer belongs to this call's frame: the slice
+        // (or a closure capturing it) must not outlive the call, while its
+        // elements still borrow what the caller passed (D-038 item 1).
+        if parameter.variadic {
+            origins.insert(ViewOrigin::Owner(env.owner_root(&parameter.name).expect("declared parameter")));
+        }
+        if !origins.is_empty() {
+            env.set_view_origins(&parameter.name, origins);
         }
     }
 
     fn bc_view_origins(&self, expr: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
+        let origins = self.bc_view_origins_inner(expr, env);
+        // A `str` result cannot point into a slice's buffer of `str`
+        // headers: `first(xs)` returning `xs[0]` borrows the elements only.
+        if matches!(expr.node, ExprKind::Call { .. } | ExprKind::MethodCall { .. })
+            && self
+                .bc_annotated_type(expr)
+                .is_some_and(|ty| matches!(self.resolve_type_aliases(&ty), TypeKind::Str))
+        {
+            return Self::bc_without_frame_buffers(origins, env);
+        }
+        origins
+    }
+
+    /// Drop the call-frame buffers (variadic slices, see
+    /// `bc_declare_parameter`) from `origins`: what an element read out of
+    /// them borrows is what the caller passed.
+    fn bc_without_frame_buffers(mut origins: BTreeSet<ViewOrigin>, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
+        origins.retain(|origin| match origin {
+            ViewOrigin::Owner(root) => !env
+                .root(root)
+                .is_some_and(|var| var.view_origins.contains(&ViewOrigin::Owner(root.clone()))),
+            _ => true,
+        });
+        origins
+    }
+
+    fn bc_view_origins_inner(&self, expr: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
         // A field just moved out of its local owns its storage: no view.
         if let Some((root, path)) = field_place(expr)
             && env
@@ -1253,8 +1291,18 @@ impl Analyzer {
             | ExprKind::Unary { expr: inner, .. }
             | ExprKind::Try { expr: inner } => self.bc_view_origins(inner, env),
             // `p.name` narrows the origin to that field of `p`.
-            ExprKind::Field { .. } => self.bc_owner_origins(expr, env),
-            ExprKind::Index { object, .. } => self.bc_owner_origins(object, env),
+            ExprKind::Field { .. } => {
+                let origins = self.bc_owner_origins(expr, env);
+                // `xs[0].v`: a field of an element, not of the buffer.
+                let mut place = expr;
+                let mut element = false;
+                while let ExprKind::Field { object, .. } | ExprKind::Index { object, .. } = &strip_groups(place).node {
+                    element |= matches!(strip_groups(place).node, ExprKind::Index { .. });
+                    place = object;
+                }
+                if element { Self::bc_without_frame_buffers(origins, env) } else { origins }
+            }
+            ExprKind::Index { object, .. } => self.bc_element_origins(object, env),
             ExprKind::MethodCall {
                 object,
                 args,
@@ -1497,6 +1545,13 @@ impl Analyzer {
             }
             _ => false,
         }
+    }
+
+    /// What an element read out of `container` (`xs[i]`, `for x : xs`)
+    /// borrows. An element of a variadic slice (or an alias of one) borrows
+    /// what the caller passed, not the call's buffer.
+    fn bc_element_origins(&self, container: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
+        Self::bc_without_frame_buffers(self.bc_owner_origins(container, env), env)
     }
 
     fn bc_owner_origins(&self, expr: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
@@ -1769,7 +1824,7 @@ impl Analyzer {
                     if let ForIter::Iter(iter) = iter
                         && !self.bc_moves_owned_array_elements(iter)
                     {
-                        let origins = self.bc_owner_origins(iter, outer);
+                        let origins = self.bc_element_origins(iter, outer);
                         loop_env.set_view_origins(var, origins);
                     }
                 }
@@ -2332,6 +2387,12 @@ impl Analyzer {
                 _ => {}
             }
         }
+        // With retention facts, only the arguments the result may hold stay
+        // borrowed (`first(&a, &b)` returning `a` leaves `b` free). What the
+        // callee stores or captures is tracked by its own summaries.
+        if let Some(retained) = self.bc_result_retained_arguments(expr) {
+            borrowed.retain(|(argument, _)| retained.iter().any(|kept| std::ptr::eq(*kept, *argument)));
+        }
         for (argument, exclusive) in borrowed {
             let mut place = argument;
             loop {
@@ -2354,22 +2415,55 @@ impl Analyzer {
         }
     }
 
+    /// The arguments (receiver included) whose borrows a call's result may
+    /// hold, from source result-retention facts, verified QZI certificates
+    /// or a closed set of indirect targets. `None`: no facts, any argument.
+    fn bc_result_retained_arguments<'e>(&self, call: &'e Expr) -> Option<Vec<&'e Expr>> {
+        let (slots, retained) = if let Some((callees, slots)) = self.bc_indirect_targets(call) {
+            (slots, self.bc_indirect_result_retention(&callees)?)
+        } else if let Some(slots) = self.retention_call_slots(call)
+            && let Some(retained) = self.retention_call_name(call).and_then(|name| self.result_retention.get(name))
+        {
+            (slots, retained.clone())
+        } else {
+            let callee = self.bc_resolved_call_name(call)?;
+            let borrows = self.certified_borrows(callee)?;
+            (self.ownership_call_argument_slots(call, callee)?, borrows.retained)
+        };
+        Some(
+            retained
+                .iter()
+                .filter_map(|slot| slots.get(*slot))
+                .flatten()
+                .copied()
+                .collect(),
+        )
+    }
+
     fn bc_expr_node(&mut self, expr: &Expr, env: &mut MoveEnv, consumed: bool) {
         match &expr.node {
             ExprKind::Ident(name) => {
                 let Some(var) = env.lookup(name) else { return };
+                // A view, a reference, a holder aggregate or a closure that
+                // captured borrows (D-038 item 1) is unusable once an owner
+                // it borrows is gone, however the borrow reached it
+                // (`put(&g!, || *r)` stores a closure). The declared type
+                // too: a callee annotation (`g()`) carries the result type.
                 if !var.view_origins.is_empty()
-                    && self.bc_annotated_type(expr).is_some_and(|ty| {
+                    && self.bc_annotated_type(expr).into_iter().chain(var.ty.clone()).any(|ty| {
                         self.bc_is_view_value(&ty)
                             || matches!(
                                 self.resolve_type_aliases(&ty),
-                                TypeKind::Ref { .. } | TypeKind::MutRef { .. }
+                                TypeKind::Ref { .. } | TypeKind::MutRef { .. } | TypeKind::Fn { .. }
                             )
                     })
                 {
-                    // A captured view or reference makes the closure value
-                    // a holder of its borrows (D-038 item 1); see the
-                    // `Closure` case of `bc_view_origins`.
+                    let kind = match var.ty.as_ref().map(|ty| self.resolve_type_aliases(ty)) {
+                        Some(TypeKind::Str) => "string view",
+                        Some(TypeKind::Ref { .. } | TypeKind::MutRef { .. }) => "reference",
+                        Some(TypeKind::Fn { .. }) => "closure",
+                        _ => "value",
+                    };
                     for origin in &var.view_origins {
                         if let Some(root) = origin.storage_root()
                             && env.root(root).is_none_or(|var| var.moved_at.is_some())
@@ -2378,7 +2472,7 @@ impl Analyzer {
                                 expr.span,
                                 "S10",
                                 format!(
-                                    "string view `{name}` refers to an unavailable owner `{}`",
+                                    "{kind} `{name}` refers to an unavailable owner `{}`",
                                     root.name
                                 ),
                             );
@@ -2745,7 +2839,7 @@ impl Analyzer {
                 // address taken only for that call ends when the call returns.
                 // Function values, foreign/unsafe calls, variadics, and QZI
                 // interfaces remain opaque and retain the surrounding loan.
-                let direct_call = self.bc_resolved_direct_call(expr);
+                let direct_call = self.bc_resolved_direct_call(expr) || self.bc_indirect_direct_call(expr);
                 // Keep an owner-backed string argument alive through sibling
                 // argument evaluation. This region is only a local evaluation
                 // guard; returned views are propagated separately and it is
@@ -2775,7 +2869,7 @@ impl Analyzer {
                 }
                 let exclusive_slots = self.bc_exclusive_argument_slots(expr, &all_arguments);
                 self.bc_reject_aliased_exclusive_arguments(&all_arguments, &exclusive_slots);
-                self.bc_reject_borrowed_thread_arguments(expr, &all_arguments, env);
+                self.bc_reject_borrowed_thread_arguments(expr, env);
                 let argument_origins: Vec<BTreeSet<ViewOrigin>> = all_arguments
                     .iter()
                     .map(|argument| self.bc_referent_view_origins(argument, env))
@@ -2858,7 +2952,7 @@ impl Analyzer {
                 let method_arguments: Vec<&Expr> =
                     args.iter().chain(named_args.iter().map(|(_, arg)| arg)).collect();
                 {
-                    self.bc_reject_borrowed_thread_arguments(expr, &method_arguments, env);
+                    self.bc_reject_borrowed_thread_arguments(expr, env);
                     let mut exclusive_slots = self.bc_exclusive_argument_slots(expr, &method_arguments);
                     exclusive_slots.push(self.bc_has_explicit_exclusive_receiver(expr));
                     let operands: Vec<&Expr> =
@@ -3407,6 +3501,21 @@ impl Analyzer {
         })
     }
 
+    /// A call through a `fn` value whose closed targets are all eligible
+    /// source functions is checked like a direct call: argument loans end
+    /// with the call, and what outlives it (result retention, stores) comes
+    /// from the composed target summaries.
+    fn bc_indirect_direct_call(&self, expr: &Expr) -> bool {
+        matches!(expr.node, ExprKind::Call { .. })
+            && self.bc_indirect_targets(expr).is_some_and(|(callees, _)| {
+                callees.iter().all(|callee| {
+                    self.ownership_signature_index
+                        .get(callee)
+                        .is_some_and(|summary| summary.direct_call_eligible)
+                })
+            })
+    }
+
     /// Preserve each lexical argument's capability identity while executing
     /// the declaration-slot schedule shared with type checking and emission.
     fn bc_argument_schedule<'a>(&self, call: &'a Expr) -> Vec<(usize, Option<&'a str>, &'a Expr)> {
@@ -3515,7 +3624,7 @@ impl Analyzer {
             return CallArgumentEffect::ExclusiveBorrow;
         }
         let Some(resolved) = self.bc_resolved_call_name(call) else {
-            return CallArgumentEffect::Consume;
+            return self.bc_indirect_argument_effect(call, positional_index, named_argument);
         };
         if let Some(symbol) = self.resolve_symbol(resolved)
             && symbol.variadic
@@ -3554,6 +3663,34 @@ impl Analyzer {
             Some(OwnershipCapability::ExclusiveBorrow) => CallArgumentEffect::ExclusiveBorrow,
             _ => CallArgumentEffect::Consume,
         }
+    }
+
+    /// The effect every closed target of an eligible indirect call agrees on
+    /// for a positional argument; `Consume` when they differ or are unknown.
+    fn bc_indirect_argument_effect(
+        &self,
+        call: &Expr,
+        positional_index: usize,
+        named_argument: Option<&str>,
+    ) -> CallArgumentEffect {
+        if named_argument.is_some() || !self.bc_indirect_direct_call(call) {
+            return CallArgumentEffect::Consume;
+        }
+        let Some((callees, _)) = self.bc_indirect_targets(call) else {
+            return CallArgumentEffect::Consume;
+        };
+        let effect = |callee: &String| match self
+            .ownership_signature_index
+            .get(callee)
+            .and_then(|summary| summary.parameters.get(positional_index))
+        {
+            Some(OwnershipCapability::SharedBorrow) => CallArgumentEffect::SharedBorrow,
+            Some(OwnershipCapability::ExclusiveBorrow) => CallArgumentEffect::ExclusiveBorrow,
+            _ => CallArgumentEffect::Consume,
+        };
+        let mut effects = callees.iter().map(effect);
+        let first = effects.next().unwrap_or(CallArgumentEffect::Consume);
+        if effects.all(|other| other == first) { first } else { CallArgumentEffect::Consume }
     }
 
     fn bc_resolved_call_name(&self, expr: &Expr) -> Option<&str> {
@@ -3672,37 +3809,40 @@ impl Analyzer {
     /// D-036: a function with a `Transfer` bound is a thread boundary
     /// (`thread.spawn`, `__qo_spawn`, `Channel`); an argument that holds
     /// borrows (a closure capturing a view or reference) cannot cross it.
-    fn bc_reject_borrowed_thread_arguments(&mut self, call: &Expr, arguments: &[&Expr], env: &MoveEnv) {
-        let Some(callee) = self.bc_resolved_call_name(call).map(str::to_string) else {
-            return;
-        };
-        let callee = callee.as_str();
-        let base = callee.split('<').next().unwrap_or(callee).to_string();
-        let base = base.as_str();
-        let owner = base.rsplit_once('.').map(|(owner, _)| owner).unwrap_or(base);
-        let bounded = |name: &str| {
-            self.generic_bounds
-                .get(name)
-                .is_some_and(|bounds| bounds.iter().any(|(_, bound)| bound.rsplit('.').next() == Some("Transfer")))
-        };
-        let crossing: Vec<usize> = if bounded(base) || bounded(owner) {
-            (0..arguments.len()).collect()
-        } else if let Some(slots) = self.param_thread_crossings.get(callee).or_else(|| self.param_thread_crossings.get(base)) {
-            slots.iter().copied().collect::<Vec<_>>()
-        } else {
+    fn bc_reject_borrowed_thread_arguments(&mut self, call: &Expr, env: &MoveEnv) {
+        let Some((label, crossing)) = self.bc_thread_crossing_arguments(call) else {
             return;
         };
         let current = self.current_function.last().cloned();
-        for index in crossing {
-            let Some(argument) = arguments.get(index) else {
+        for (slot, argument) in crossing {
+            // A receiver taken by reference (`rr.go()` with `self: &R`) lends
+            // the receiver's own storage.
+            let lent_receiver = slot == 0
+                && matches!(&call.node, ExprKind::MethodCall { object, .. }
+                    if std::ptr::eq(argument, object.as_ref())
+                        && !self.bc_has_consuming_receiver(call)
+                        && !self.bc_is_safe_reference_expr(object));
+            // Values that cannot hold borrows cross freely; a raw pointer
+            // is its `unsafe` author's responsibility, as in closure captures.
+            if !lent_receiver
+                && self
+                    .bc_annotated_type(argument)
+                    .is_some_and(|ty| !self.bc_may_hold_borrowed_views(&ty))
+            {
                 continue;
-            };
-            let mut borrows = false;
-            for origin in self
+            }
+            let mut origins: BTreeSet<ViewOrigin> = self
                 .bc_view_origins(argument, env)
                 .into_iter()
                 .chain(self.bc_borrowed_argument_origins(argument, env))
+                .collect();
+            if lent_receiver
+                && let ExprKind::MethodCall { object, .. } = &call.node
             {
+                origins.extend(self.bc_owner_origins(object, env));
+            }
+            let mut borrows = false;
+            for origin in origins {
                 match origin {
                     ViewOrigin::Temporary => {}
                     // A parameter's value: its callers' arguments are checked.
@@ -3719,10 +3859,249 @@ impl Analyzer {
                 self.push_error(
                     argument.span,
                     "S10",
-                    format!("this value holds borrowed views or references and cannot cross a thread boundary through `{base}` (D-036)"),
+                    format!("this value holds borrowed views or references and cannot cross a thread boundary through `{label}` (D-036)"),
                 );
             }
         }
+    }
+
+    /// The arguments of `call` that may cross a thread boundary, with their
+    /// parameter slots (the receiver is slot 0): the slots of a `Transfer`
+    /// bounded callee, the recorded `param_thread_crossings` of a direct
+    /// callee, or of every target of an indirect call (a closed `fn` value
+    /// set). Calls through other `fn` values and trait dispatch send nothing
+    /// that can hold borrows: such functions cannot become values
+    /// (`bc_reject_crossing_function_values`) and such implementations are
+    /// rejected (`bc_reject_crossing_trait_impls`).
+    fn bc_thread_crossing_arguments<'e>(&self, call: &'e Expr) -> Option<(String, Vec<(usize, &'e Expr)>)> {
+        let positional: Vec<Vec<&'e Expr>> = match &call.node {
+            ExprKind::Call { args, named_args, .. } => args
+                .iter()
+                .chain(named_args.iter().map(|(_, argument)| argument))
+                .map(|argument| vec![argument])
+                .collect(),
+            ExprKind::MethodCall { object, args, named_args, .. } => std::iter::once(object.as_ref())
+                .chain(args.iter())
+                .chain(named_args.iter().map(|(_, argument)| argument))
+                .map(|argument| vec![argument])
+                .collect(),
+            _ => return None,
+        };
+        let flatten = |slots: Vec<Vec<&'e Expr>>, crossing: &dyn Fn(usize) -> bool| -> Vec<(usize, &'e Expr)> {
+            slots
+                .into_iter()
+                .enumerate()
+                .filter(|(slot, _)| crossing(*slot))
+                .flat_map(|(slot, arguments)| arguments.into_iter().map(move |argument| (slot, argument)))
+                .collect()
+        };
+        let union = |callees: &[String]| -> BTreeSet<usize> {
+            callees.iter().flat_map(|callee| self.bc_callee_thread_crossings(callee)).collect()
+        };
+        if let Some((callees, slots)) = self.bc_indirect_targets(call) {
+            let crossing = union(&callees);
+            return Some(("a function value or trait object".to_string(), flatten(slots, &|slot| crossing.contains(&slot))));
+        }
+        // Trait dispatch (`dyn` receivers, trait-bounded generics) sends no
+        // argument that can hold borrows: implementations that would are
+        // rejected (`bc_reject_crossing_trait_impls`).
+        if let ExprKind::MethodCall { object, .. } = &call.node
+            && self.bc_is_dynamic_receiver(object)
+        {
+            return None;
+        }
+        let name = self
+            .retention_resolved_target(call)
+            .or_else(|| self.bc_resolved_call_name(call))
+            .map(str::to_string);
+        // A method of a trait (a generic receiver's bound): any implementation.
+        let trait_method = match (&name, &call.node) {
+            (Some(name), ExprKind::MethodCall { method, .. }) => name
+                .split('<')
+                .next()
+                .and_then(|base| base.rsplit_once('.'))
+                .filter(|(owner, _)| self.trait_method_signatures.contains_key(*owner))
+                .map(|(owner, _)| (owner.to_string(), method.clone())),
+            (None, ExprKind::MethodCall { object, method, .. }) => self.bc_bound_trait_for_method(object, method).map(|owner| (owner, method.clone())),
+            _ => None,
+        };
+        if trait_method.is_some() {
+            return None;
+        }
+        let name = name?;
+        let crossing = self.bc_callee_thread_crossings(&name);
+        if crossing.is_empty() {
+            return None;
+        }
+        let base = name.split('<').next().unwrap_or(&name).to_string();
+        let slots = self
+            .ownership_call_argument_slots(call, &name)
+            .or_else(|| self.ownership_call_argument_slots(call, &base))
+            .unwrap_or_else(|| match &call.node {
+                // Without a declaration, positional arguments; a method's
+                // receiver is slot 0 only when it is passed as one.
+                ExprKind::MethodCall { .. } if !self.retention_instance_receiver(call) => positional[1..].to_vec(),
+                _ => positional,
+            });
+        Some((base, flatten(slots, &|slot| crossing.contains(&slot))))
+    }
+
+    /// The parameter slots of `callee` that may cross a thread boundary:
+    /// its recorded crossings, plus the parameters whose type mentions a
+    /// `Transfer`-bounded type parameter of the callee or its owner type
+    /// (`send(self: &Channel[T], value: T)` sends `value`, not `self`).
+    fn bc_callee_thread_crossings(&self, callee: &str) -> BTreeSet<usize> {
+        let base = callee.split('<').next().unwrap_or(callee);
+        let owner = base.rsplit_once('.').map(|(owner, _)| owner).unwrap_or(base);
+        let transfer: BTreeSet<&str> = [base, owner]
+            .into_iter()
+            .filter_map(|name| self.generic_bounds.get(name))
+            .flatten()
+            .filter(|(_, bound)| bound.rsplit('.').next() == Some("Transfer"))
+            .map(|(parameter, _)| parameter.as_str())
+            .collect();
+        let mut crossing = self
+            .param_thread_crossings
+            .get(callee)
+            .or_else(|| self.param_thread_crossings.get(base))
+            .cloned()
+            .unwrap_or_default();
+        if !transfer.is_empty()
+            && let Some(symbol) = self.resolve_symbol(base)
+        {
+            // The receiver is the container (`&Channel[T]`), not a payload.
+            let receiver = symbol.params.len() > self.fn_param_names.get(base).map_or(symbol.params.len(), Vec::len);
+            for (slot, ty) in symbol.params.iter().enumerate().skip(usize::from(receiver)) {
+                if mentions_type_name(ty, &transfer) {
+                    crossing.insert(slot);
+                }
+            }
+        }
+        crossing
+    }
+
+    /// A function whose parameter that can hold borrows reaches a thread
+    /// boundary cannot become a `fn` value: calls through values are not
+    /// checked for thread crossings (D-036, D-038 item 1).
+    fn bc_reject_crossing_function_values(&mut self) {
+        let mut errors = Vec::new();
+        for (span, name) in &self.function_value_uses {
+            let crossing = self.bc_callee_thread_crossings(name);
+            let Some(symbol) = self.resolve_symbol(name) else {
+                continue;
+            };
+            let names = self.fn_param_names.get(name);
+            for slot in crossing {
+                if symbol.params.get(slot).is_some_and(|ty| self.bc_may_hold_borrowed_views(ty)) {
+                    let parameter = names
+                        .and_then(|names| names.get(slot))
+                        .map_or_else(|| format!("#{slot}"), |name| format!("`{name}`"));
+                    errors.push((
+                        *span,
+                        format!(
+                            "`{name}` sends its parameter {parameter} to another thread, so it cannot be used as a function value: calls through a value could pass borrowed data (D-036)"
+                        ),
+                    ));
+                }
+            }
+        }
+        let mut seen = BTreeSet::new();
+        for (span, message) in errors {
+            if seen.insert((span.start, span.end, message.clone())) {
+                self.push_error(span, "S10", message);
+            }
+        }
+    }
+
+    /// An implementation (or default body) of a trait method cannot send a
+    /// parameter that can hold borrows, or a receiver taken by reference, to
+    /// another thread: calls through `dyn` values and trait-bounded generics
+    /// (also inside QZI libraries, whose implementations come later) are not
+    /// checked for thread crossings (D-036, D-038 item 1).
+    fn bc_reject_crossing_trait_impls(&mut self) {
+        let mut methods: BTreeSet<String> = BTreeSet::new();
+        for (trait_name, signatures) in &self.trait_method_signatures {
+            let short = trait_name.rsplit('.').next().unwrap_or(trait_name);
+            for method in signatures.keys() {
+                methods.insert(format!("{trait_name}.{method}"));
+                for (type_name, traits) in &self.trait_impls {
+                    if traits.contains(trait_name) || traits.contains(short) {
+                        methods.insert(format!("{type_name}.{method}"));
+                    }
+                }
+            }
+        }
+        let mut errors = Vec::new();
+        for method in methods {
+            let crossing = self.bc_callee_thread_crossings(&method);
+            if crossing.is_empty() {
+                continue;
+            }
+            let Some(symbol) = self.resolve_symbol(&method) else {
+                continue;
+            };
+            if self.is_library_span(symbol.span) {
+                continue;
+            }
+            let names = self.fn_param_names.get(&method);
+            let receiver = symbol.params.len() > names.map_or(symbol.params.len(), Vec::len);
+            for slot in crossing {
+                let Some(ty) = symbol.params.get(slot) else {
+                    continue;
+                };
+                let lent_receiver = receiver
+                    && slot == 0
+                    && matches!(self.resolve_type_aliases(ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. });
+                if !lent_receiver && !self.bc_may_hold_borrowed_views(ty) {
+                    continue;
+                }
+                let parameter = if receiver && slot == 0 {
+                    "`self`".to_string()
+                } else {
+                    names
+                        .and_then(|names| names.get(slot - usize::from(receiver)))
+                        .map_or_else(|| format!("#{slot}"), |name| format!("`{name}`"))
+                };
+                errors.push((
+                    symbol.span,
+                    format!(
+                        "trait method `{method}` sends {parameter} to another thread: calls through `dyn` values and generics could pass borrowed data (D-036); take an owned, transferable value instead"
+                    ),
+                ));
+            }
+        }
+        for (span, message) in errors {
+            self.push_error(span, "S10", message);
+        }
+    }
+
+    /// The trait bound of a generic receiver (`t: &T` with `T: Runner`)
+    /// that declares `method`.
+    fn bc_bound_trait_for_method(&self, object: &Expr, method: &str) -> Option<String> {
+        let mut ty = self.resolve_type_aliases(&self.bc_annotated_type(object)?);
+        while let TypeKind::Ref { inner } | TypeKind::MutRef { inner } = ty {
+            ty = self.resolve_type_aliases(&inner.node);
+        }
+        let TypeKind::Named { name, type_args } = ty else {
+            return None;
+        };
+        if !type_args.is_empty() {
+            return None;
+        }
+        let current = self.current_function.last()?;
+        self.generic_bounds
+            .get(current)
+            .into_iter()
+            .flatten()
+            .filter(|(parameter, _)| *parameter == name)
+            .map(|(_, bound)| bound.clone())
+            .find(|bound| {
+                let short = bound.rsplit('.').next().unwrap_or(bound);
+                self.trait_method_signatures
+                    .get(bound.as_str())
+                    .or_else(|| self.trait_method_signatures.get(short))
+                    .is_some_and(|methods| methods.contains_key(method))
+            })
     }
 
     /// For each of `arguments`, whether the callee takes it as `&T!`.
@@ -5712,5 +6091,22 @@ fn collect_stmt_sinks(
         StmtKind::ExprStmt(value) => expr_sinks(value, names, arguments, receiver_may_store),
         StmtKind::CfgBlock { body, .. } | StmtKind::UnsafeBlock { body } => block(body, names, arguments),
         StmtKind::Break | StmtKind::Continue => {}
+    }
+}
+
+/// Whether `ty` names one of `names` (a generic type parameter) anywhere.
+fn mentions_type_name(ty: &TypeKind, names: &BTreeSet<&str>) -> bool {
+    match ty {
+        TypeKind::Named { name, type_args } => {
+            names.contains(name.as_str()) || type_args.iter().any(|argument| mentions_type_name(&argument.node, names))
+        }
+        TypeKind::Ref { inner } | TypeKind::MutRef { inner } | TypeKind::RawPtr { inner, .. } => mentions_type_name(&inner.node, names),
+        TypeKind::Array { elem_ty, .. } | TypeKind::Slice { elem_ty } | TypeKind::FlexibleArray { elem_ty } => {
+            mentions_type_name(&elem_ty.node, names)
+        }
+        TypeKind::Fn { params, return_ty } => {
+            params.iter().any(|param| mentions_type_name(&param.node, names)) || mentions_type_name(&return_ty.node, names)
+        }
+        _ => false,
     }
 }

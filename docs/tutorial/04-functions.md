@@ -184,8 +184,8 @@ var g = f;  // ownership moves to g
 
 ### Current limitations
 
-- Captures copy plain scalars and move owned locals; a `String` parameter
-  cannot be captured yet.
+- Captures copy plain scalars, references and views and move owned values;
+  a closure holding a borrow cannot outlive the borrowed value.
 - Function values cannot be placed inside collections or structs.
 - Parameter and return types must match exactly.
 

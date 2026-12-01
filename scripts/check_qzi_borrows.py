@@ -46,6 +46,10 @@ EXTRA = {
     "err_frame_address_call": ("pub struct R { r: &i32 }\nfn inner(out: &R!, pp: &&i32) void { out.r = *pp; }\npub fn keep(out: &R!, p: &i32) void { inner(out, &p); }\npub fn make(p: &i32) R { ret R { r: p }; }\nfn mk_in(pp: &&i32) R { ret R { r: *pp }; }\npub fn make2(p: &i32) R { ret mk_in(&p); }\npub fn get(w: &R) i32 { ret *w.r; }\n", "import std.io;\nimport refs;\nfn main() i32 { var x: i32 = 7; const w = refs.make2(&x); x = 3; io.println(\"{refs.get(&w)}\"); ret 0; }\n"),
     "err_frame_copy": ("pub struct R { r: &i32 }\npub fn make(p: &i32) R { var x = p; const pp = &x; ret R { r: *pp }; }\npub fn get(w: &R) i32 { ret *w.r; }\n", "import std.io;\nimport refs;\nfn main() i32 { var x: i32 = 4; const r = refs.make(&x); x = 5; io.println(\"{refs.get(&r)}\"); ret 0; }\n"),
     "err_value_holder_store": ("pub struct R { r: &i32 }\npub struct W { r: &R! }\npub fn make(p: &i32) R { ret R { r: p }; }\npub fn wrap(r: &R!) W { ret W { r: r }; }\npub fn keep(w: W, p: &i32) void { w.r.r = p; }\npub fn get(w: &R) i32 { ret *w.r; }\n", "import std.io;\nimport refs;\nfn main() i32 { const z: i32 = 0; var rr = refs.make(&z); var x: i32 = 7; refs.keep(refs.wrap(&rr!), &x); x = 3; io.println(\"{refs.get(&rr)}\"); ret 0; }\n"),
+    "err_inherent_method_spawn": ("import std.thread;\npub struct W { k: i32 }\nimpl W { pub fn go(self: &W, f: fn() i32) i32 { ret thread.spawn(f).unwrap().join().unwrap(); } }\npub fn mkw() W { ret W { k: 1 }; }\n", "import refs;\nfn main() i32 { const x: i32 = 3; const r = &x; const w = refs.mkw(); ret w.go(|| *r); }\n"),
+    "ok_inherent_method_spawn_copy": ("import std.thread;\npub struct W { k: i32 }\nimpl W { pub fn go(self: &W, f: fn() i32) i32 { ret thread.spawn(f).unwrap().join().unwrap(); } }\npub fn mkw() W { ret W { k: 1 }; }\n", "import std.io;\nimport refs;\nfn main() i32 { const x: i32 = 3; const w = refs.mkw(); io.println(\"{w.go(|| x)}\"); ret 0; }\n"),
+    "ok_released_unretained": ("pub fn first(a: &i32, b: &i32) &i32 { ret a; }\n", "import std.io;\nimport refs;\nfn main() i32 { var a: i32 = 1; var b: i32 = 2; const r = refs.first(&a, &b); b = 9; io.println(\"{*r} {b}\"); ret 0; }\n"),
+    "err_retained_kept": ("pub fn first(a: &i32, b: &i32) &i32 { ret a; }\n", "import refs;\nfn main() i32 { var a: i32 = 1; var b: i32 = 2; const r = refs.first(&a, &b); a = 9; ret *r; }\n"),
     "ok_scalar_through_holder": ("pub struct R { r: &i32 }\npub struct C { n: i32 }\npub fn make(p: &i32) R { ret R { r: p }; }\npub fn mkc() C { ret C { n: 0 }; }\npub fn sum(w: &R, out: &C!) void { out.n = *w.r; }\npub fn val(c: &C) i32 { ret c.n; }\npub fn deref(w: R) i32 { ret *w.r; }\n", "import std.io;\nimport refs;\n\nfn main() i32 { var x: i32 = 7; var c = refs.mkc(); const w = refs.make(&x); x = 3; io.println(\"{refs.val(&c)} {x}\"); ret 0; }\n"),
 }
 
@@ -65,11 +69,41 @@ def main():
         cases += [(name, library, source) for name, (library, source) in EXTRA.items()]
         for name, library_source, source in cases:
             check(qz, root / name, name, library_source, source, failures)
+        check_module_crossings(qz, root / "module_crossings", failures)
     assert not failures, "\n".join(failures)
     accepted = sum(name.startswith("ok_") for name in [*CONSUMERS, *EXTRA])
     total = len(CONSUMERS) + len(EXTRA)
     print(f"PASS QZI borrows: {accepted} consumers accepted, {total - accepted} rejected with S10 "
           "(borrow summaries from verified certificates)")
+
+
+# Two modules of one library each export `run`; only `b.run` sends its
+# second argument to a thread. The QZI interface must attach
+# `@thread_crossing(1)` to that function only, and building twice gives
+# identical bytes.
+MODULE_A = "pub fn run(n: i32, f: fn() i32) i32 { ret f() + n; }\n"
+MODULE_B = ("import std.thread;\n"
+            "pub fn run(n: i32, f: fn() i32) i32 { ret thread.spawn(f).unwrap().join().unwrap() + n; }\n")
+
+
+def check_module_crossings(qz, root, failures):
+    library = root / "mods"
+    (library / "src").mkdir(parents=True)
+    (library / "quazi.toml").write_text('[package]\nname="mods"\n\n[lib]\npath="src/mod.qz"\n')
+    (library / "src/mod.qz").write_text("pub import a;\npub import b;\n")
+    (library / "src/a.qz").write_text(MODULE_A)
+    (library / "src/b.qz").write_text(MODULE_B)
+    artifacts = []
+    for build in ("first", "second"):
+        artifact = root / f"mods-{build}.qzi"
+        built = run([qz, "build", "--silent", "--no-incremental", "-o", str(artifact)], library)
+        assert built.returncode == 0, built.stdout + built.stderr
+        artifacts.append(artifact.read_bytes())
+    if artifacts[0] != artifacts[1]:
+        failures.append("module_crossings: two builds of one library differ")
+    marked = artifacts[0].count(b"@thread_crossing(1)\npub fn run(")
+    if marked != 1:
+        failures.append(f"module_crossings: {marked} `run` functions marked as thread crossing, expected 1")
 
 
 def check(qz, root, name, library_source, source, failures):

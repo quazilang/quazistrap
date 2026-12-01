@@ -368,7 +368,7 @@ pub fn build(request: QziBuild<'_>, progress: &mut BuildProgress) {
                     &metadata.name,
                     &annotate_thread_crossings(
                         program_for_target(&program, &views.layout, bit as u8),
-                        &sema.param_thread_crossings,
+                        &sema.thread_crossing_items,
                     ),
                     &views.source_files,
                     &loaded.namespaced_paths,
@@ -449,41 +449,29 @@ pub fn build(request: QziBuild<'_>, progress: &mut BuildProgress) {
 /// with another module only makes the declaration more conservative.
 fn annotate_thread_crossings(
     mut program: crate::parser::ast::Program,
-    crossings: &std::collections::HashMap<String, std::collections::BTreeSet<usize>>,
+    crossings: &std::collections::BTreeMap<(usize, usize), std::collections::BTreeSet<usize>>,
 ) -> crate::parser::ast::Program {
     use crate::parser::ast::{AttrArg, AttrVal, Attribute, ItemKind};
-    let slots_for = |name: &str| -> Option<&std::collections::BTreeSet<usize>> {
-        crossings.get(name).or_else(|| {
-            crossings
-                .iter()
-                .find(|(key, _)| key.rsplit_once('.').is_some_and(|(_, leaf)| leaf == name) && !key.contains('<'))
-                .map(|(_, slots)| slots)
-        })
-    };
-    let annotate = |attributes: &mut Vec<Attribute>, slots: &std::collections::BTreeSet<usize>, span| {
+    let annotate = |attributes: &mut Vec<Attribute>, item_span: crate::parser::ast::Span| {
+        let Some(slots) = crossings.get(&(item_span.start, item_span.end)) else {
+            return;
+        };
         attributes.retain(|attribute| attribute.name != "thread_crossing");
         attributes.push(Attribute {
             name: "thread_crossing".to_string(),
             args: slots.iter().map(|slot| AttrArg::Positional(AttrVal::Int(*slot as u64))).collect(),
-            span,
+            span: item_span,
         });
     };
     for item in &mut program.items {
         let span = item.span;
         match &mut item.node {
-            ItemKind::Fn { name, attributes, .. } => {
-                if let Some(slots) = slots_for(name) {
-                    annotate(attributes, slots, span);
-                }
-            }
-            ItemKind::Impl { for_ty, methods, .. } => {
-                let type_name = crate::semantic::declare::type_kind_base_name(&for_ty.node);
+            ItemKind::Fn { attributes, .. } => annotate(attributes, span),
+            ItemKind::Impl { methods, .. } => {
                 for method in methods {
                     let method_span = method.span;
-                    if let ItemKind::Fn { name, attributes, .. } = &mut method.node
-                        && let Some(slots) = crossings.get(&format!("{type_name}.{name}"))
-                    {
-                        annotate(attributes, slots, method_span);
+                    if let ItemKind::Fn { attributes, .. } = &mut method.node {
+                        annotate(attributes, method_span);
                     }
                 }
             }

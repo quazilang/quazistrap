@@ -1,7 +1,7 @@
 # Quazi Bootstrap
 
-**A small, strict systems language that compiles straight to native code,
-built around one portable format: QZI.**
+**A small, strict general-purpose programming language that compiles straight
+to native code, built around one portable format: QZI.**
 
 Quazi Bootstrap (`qz`) is the Quazi compiler. It turns your code into native
 x86-64 executables with its own backend and linker: no LLVM, no GCC, and on

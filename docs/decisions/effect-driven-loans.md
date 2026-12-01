@@ -26,7 +26,9 @@ Rejected alternative (Б): complete the summaries and certificates first.
   greatest fixed point in `refresh_source_ownership_effects` then decides
   eligibility as for plain calls.
 - A QZI function is eligible when its certificate record is complete
-  (`unknown == 0`) and `returned == 0`. The record's `stored` set is not
+  (`unknown == 0`). (Until 2026-12-01 also `returned == 0`; since then the
+  arguments in the certificate's retained slots stay borrowed separately,
+  D-038.) The record's `stored` set is not
   used: it also counts values loaded through an argument (`*v = *v + 1`
   stores a value derived from `v`), and the pinned language fact already
   rules out storing a reference.

@@ -96,7 +96,9 @@ struct Grid { cells: [i32; SIDE * SIDE] }
 ### Slices
 
 `[T]` — an unsized borrowed view of a contiguous sequence. Used as function
-parameters for arrays.
+parameters for arrays and for variadic parameters (`...xs: T`). A slice
+borrows its storage: a variadic slice belongs to the call and cannot be
+returned or captured by a returned closure.
 
 ### `Array[T]`
 
@@ -123,15 +125,15 @@ model:
 
 - `&value` accepts a local variable, a parameter, or a field of one
   (`&point.y`).
-- Reference bindings cannot be rebound or captured by closures; a function
-  may return a reference derived from a reference parameter
-  ([safety](safety.md)).
+- Reference bindings cannot be rebound; closures may capture them (the
+  closure then holds the borrow). A function may return a reference derived
+  from a reference parameter ([safety](safety.md)).
 - References may be stored in struct fields, enum payloads and holders such
   as `Option[&T]`, `Array[&T]` and generic structs; the referent (or just the
   referenced field) stays borrowed while the holder is used, and the holder
   cannot outlive it ([borrowed values in aggregates](safety.md),
-  [D-037](../decisions/d014-completion.md)). References to references and
-  slices of references are not supported yet.
+  [D-037](../decisions/d014-completion.md)). References to references
+  (`&&T`) and slices of references are tracked the same way.
 - The referenced owner cannot be mutated or moved while the borrow exists.
   A method declared with a read-only `self: &T` receiver is permitted.
 - Indexes, dereferences, and temporaries are not valid address-of

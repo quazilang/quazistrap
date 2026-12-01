@@ -248,6 +248,7 @@ tests or examples establishing behavior.
 - [2026-11-30: zero-copy string slices (D-034)](2026-11-30-zero-copy-slices.md)
 - [2026-11-30: `str` views inside structs and enums (D-037 stage 1)](2026-11-30-aggregate-views.md)
 - [2026-11-30: references in struct fields and enum payloads (D-037 stages 2a and 2b)](2026-11-30-reference-fields.md)
+- [2026-12-01: reference results borrow only what they may hold; closure fixes](2026-12-01-unretained-arguments.md)
 - [2026-11-30: references inside other types; nested braces in placeholders](2026-11-30-nested-references-and-placeholders.md)
 - [2026-11-30: field-level loans (D-037 item 2)](2026-11-30-field-loans.md)
 - [2026-11-30: moving and returning values that hold borrows (D-037 item 3)](2026-11-30-aggregate-transfers.md)

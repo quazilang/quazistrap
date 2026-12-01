@@ -9623,6 +9623,7 @@ impl Analyzer {
                         .find(|annotation| annotation.span == expr.span)
                         .and_then(|annotation| annotation.resolved_fn.clone())
                 {
+                    self.function_value_uses.push((expr.span, name.clone()));
                     self.address_taken_functions.insert(name);
                 }
             }

@@ -327,6 +327,8 @@ pub struct Analyzer {
     /// the possible targets of calls through `fn` values in a closed program.
     /// Callees named in direct calls may be included too (a superset).
     pub(super) address_taken_functions: BTreeSet<String>,
+    /// Where a named function is used as a `fn` value, and which one.
+    pub(super) function_value_uses: Vec<(Span, String)>,
     /// Closure literals: their type, and the source callable whose body
     /// creates them (its summary includes the closure body's effects). A call
     /// through a `fn` value of such a type may run that closure body.
@@ -2829,6 +2831,7 @@ impl Analyzer {
             borrowed_dyn_arguments: Vec::new(),
             generic_dyn_vtables: HashMap::new(),
             address_taken_functions: BTreeSet::new(),
+            function_value_uses: Vec::new(),
             closure_values: Vec::new(),
             bound_method_calls: HashMap::new(),
             consuming_bound_calls: std::collections::HashSet::new(),
@@ -3686,13 +3689,44 @@ impl Analyzer {
             serialization_derives,
             namespaced_paths: self.namespaced_paths.clone(),
             main_takes_args: self.main_takes_args,
-            param_thread_crossings: self.param_thread_crossings.clone(),
+            thread_crossing_items: self.thread_crossing_items(program),
             test_functions: self.test_functions.clone(),
             const_patterns: self.const_patterns.clone(),
             variant_bindings: self.variant_bindings.clone(),
             operator_calls: self.operator_calls.clone(),
             library_char_ranges: self.library_char_ranges.clone(),
         })
+    }
+
+    /// `param_thread_crossings` per function item span, under the same
+    /// names the borrow pass records (`module.name`, `Type.method`).
+    fn thread_crossing_items(&self, program: &Program) -> std::collections::BTreeMap<(usize, usize), BTreeSet<usize>> {
+        let mut items = std::collections::BTreeMap::new();
+        for item in &program.items {
+            match &item.node {
+                ItemKind::Fn { name, .. } => {
+                    let key = self
+                        .module_path_for_span(item.span)
+                        .map(|module| format!("{module}.{name}"))
+                        .unwrap_or_else(|| name.clone());
+                    if let Some(slots) = self.param_thread_crossings.get(&key) {
+                        items.insert((item.span.start, item.span.end), slots.clone());
+                    }
+                }
+                ItemKind::Impl { for_ty, methods, .. } => {
+                    let type_name = declare::type_kind_base_name(&for_ty.node);
+                    for method in methods {
+                        if let ItemKind::Fn { name, .. } = &method.node
+                            && let Some(slots) = self.param_thread_crossings.get(&format!("{type_name}.{name}"))
+                        {
+                            items.insert((method.span.start, method.span.end), slots.clone());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        items
     }
 
     fn validate_panic_handler_count(&mut self, program: &Program) {
@@ -3804,6 +3838,7 @@ impl Analyzer {
         self.generic_bounds.clear();
         self.generic_dyn_vtables.clear();
         self.address_taken_functions.clear();
+        self.function_value_uses.clear();
         self.closure_values.clear();
         self.borrowed_dyn_arguments.clear();
         self.checking_call_argument = false;
@@ -4381,16 +4416,15 @@ impl Analyzer {
                     has_body: self.source_function_symbols.contains(&entry.name),
                     generic_template: !self.generic_params_for_function(&entry.name).is_empty(),
                     // A source body, or (D-031) a QZI dependency body whose
-                    // verified certificate is complete and returns none of its
-                    // arguments. The certificate's `stored` set is not
-                    // consulted: it also counts values loaded through an
-                    // argument, and safe code cannot store a reference
-                    // (`safe_code_cannot_store_references_beyond_a_call`).
+                    // verified certificate is complete. Arguments its result
+                    // may hold stay borrowed through the certificate's
+                    // retained slots (`bc_result_retained_arguments`), and
+                    // stores through arguments through its store pairs.
                     direct_call_eligible: (self.source_function_symbols.contains(&entry.name)
                         || self
                             .certified_effects
                             .get(&entry.name)
-                            .is_some_and(|record| record.is_complete() && record.returned == 0))
+                            .is_some_and(|record| record.is_complete()))
                         && !entry.symbol.unsafe_fn
                         && !entry.symbol.variadic
                         && !entry
@@ -6859,6 +6893,33 @@ fn main() void {
                 .iter()
                 .any(|w| w.message.contains("unused function 'helper'"))
         );
+    }
+
+    /// Maintainer report 2026-12-01: a `free` hook runs from generated
+    /// cleanup code, so it is used even with no explicit call; a non-hook
+    /// method named the same on another receiver shape still warns.
+    #[test]
+    fn drop_hooks_are_not_unused_functions() {
+        let report = analyze(
+            r#"
+struct Token { id: i32 }
+impl Token { fn free(self: Token) void { } }
+struct Other { id: i32 }
+impl Other { fn free(self: &Other) void { } }
+fn main() i32 {
+    const t = Token { id: 1 };
+    const o = Other { id: 2 };
+    ret 0;
+}
+"#,
+        );
+        let unused: Vec<_> = report
+            .warnings
+            .iter()
+            .filter(|w| w.code == "W03")
+            .map(|w| w.message.clone())
+            .collect();
+        assert_eq!(unused, vec!["unused function 'Other.free'".to_string()], "{unused:?}");
     }
 
     #[test]

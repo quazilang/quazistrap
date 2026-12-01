@@ -2,8 +2,9 @@
 """Check D-014 reference results and flow-sensitive loan regions (a loan ends
 after the last statement that mentions a binding derived from it): `&place.field` addresses a field, a function
 may return a reference parameter or `&parameter.field`, and the caller keeps
-every reference argument's root borrowed; escapes and conflicting uses are
-rejected. Runs natively, from QZI without sources, and (with --wine) on
+borrowed the roots of the arguments the result may hold (every reference
+argument when the callee has no retention facts); escapes and conflicting uses
+are rejected. Runs natively, from QZI without sources, and (with --wine) on
 Windows."""
 
 import argparse
@@ -95,7 +96,49 @@ fn main() i32 {
 """
 EXPECTED = "2 5 other 2\n5 3\nfirst first\n5\nfirst 7\n9\n4 5\n3 5\n30\n20 40 60\n4 3 4\n"
 
+# Arguments the result cannot hold are free after the call (direct, method
+# and closed indirect calls); each program exits with 0.
+RELEASED = [
+    "fn first(a: &i32, b: &i32) &i32 { ret a; }\n"
+    "fn main() i32 { var a: i32 = 42; var b: i32 = 2; const r = first(&a, &b); b = 9; ret *r - 42 + b - 9; }",
+    "struct P { x: i32, y: i32 }\nimpl P { fn px(self: &P, other: &i32) &i32 { ret &self.x; } }\n"
+    "fn main() i32 { const p = P { x: 1, y: 2 }; var z: i32 = 3; const r = p.px(&z); z = 4; ret *r + z - 5; }",
+    "fn first(a: &i32, b: &i32) &i32 { ret a; }\n"
+    "fn main() i32 { var a: i32 = 1; var b: i32 = 2; const f: fn(&i32, &i32) &i32 = first; "
+    "const r = f(&a, &b); b = 9; ret *r + b - 10; }",
+    "fn first(a: &i32, b: &i32) &i32 { ret a; }\nfn other(a: &i32, b: &i32) &i32 { ret a; }\n"
+    "fn main() i32 { var a: i32 = 1; var b: i32 = 2; var f: fn(&i32, &i32) &i32 = first; if a > 0 { f = other; } "
+    "const r = f(&a, &b); b = 9; ret *r + b - 10; }",
+]
+
 INVALID = [
+    # Maintainer report 2026-12-01: only the arguments the result may hold
+    # stay borrowed, and those must stay borrowed.
+    ("fn first(a: &i32, b: &i32) &i32 { ret a; }\n"
+     "fn main() i32 { var a: i32 = 42; var b: i32 = 2; const r = first(&a, &b); a = 9; ret *r; }",
+     "cannot mutate `a` while it is shared-borrowed"),
+    ("fn pick(a: &i32, b: &i32) &i32 { if *a > *b { ret a; } ret b; }\n"
+     "fn main() i32 { var a: i32 = 1; var b: i32 = 2; const r = pick(&a, &b); b = 9; ret *r; }",
+     "cannot mutate `b` while it is shared-borrowed"),
+    ("fn first(a: &i32, b: &i32) &i32 { ret a; }\nfn second(a: &i32, b: &i32) &i32 { ret b; }\n"
+     "fn main() i32 { var a: i32 = 1; var b: i32 = 2; var f: fn(&i32, &i32) &i32 = first; "
+     "if a > 0 { f = second; } const r = f(&a, &b); b = 9; ret *r; }",
+     "cannot mutate `b` while it is shared-borrowed"),
+    ("struct P { x: i32, y: i32 }\nimpl P { fn px(self: &P, other: &i32) &i32 { ret other; } }\n"
+     "fn main() i32 { const p = P { x: 1, y: 2 }; var z: i32 = 3; const r = p.px(&z); z = 4; ret *r; }",
+     "cannot mutate `z` while it is shared-borrowed"),
+    ("struct R { r: &i32 }\nfn keep(out: &R!, p: &i32, q: &i32) &i32 { out.r = q; ret p; }\n"
+     "fn main() i32 { const y: i32 = 0; var w = R { r: &y }; const a: i32 = 1; var b: i32 = 2; "
+     "const r = keep(&w!, &a, &b); b = 5; ret *w.r + *r; }",
+     "cannot mutate `b` while it is shared-borrowed"),
+    ("struct R { r: &i32 }\nfn keep(out: &R!, p: &i32, q: &i32) &i32 { out.r = q; ret p; }\n"
+     "fn main() i32 { const y: i32 = 0; var w = R { r: &y }; const a: i32 = 1; var b: i32 = 2; "
+     "const f: fn(&R!, &i32, &i32) &i32 = keep; const r = f(&w!, &a, &b); b = 5; ret *w.r + *r; }",
+     "cannot mutate `b` while it is shared-borrowed"),
+    ("struct W { r: &i32! }\nfn wrap(p: &i32!, q: &i32) W { ret W { r: p }; }\n"
+     "fn main() i32 { var x: i32 = 1; const y: i32 = 2; const f: fn(&i32!, &i32) W = wrap; "
+     "const w = f(&x!, &y); const t = x; *w.r = 5; ret t; }",
+     "while it is exclusively borrowed"),
     ("struct Table { n: i32 } impl Table { fn pick(self: &Table, key: &i32) &i32 { ret key; } } "
      "fn main() i32 { const table = Table { n: 0 }; var key: i32 = 0; "
      "const picked = table.pick(&key); key = 1; ret *picked; }",
@@ -227,6 +270,10 @@ def main():
                          env=dict(os.environ, WINEDEBUG="-all"))
             assert output.replace("\r\n", "\n") == EXPECTED, output
             targets += ", Windows (Wine)"
+        for index, source in enumerate(RELEASED):
+            released = project(root, f"released{index}", source)
+            run([qz, "build", *common, "-o", str(root / f"released{index}.bin")], released)
+            run([str(root / f"released{index}.bin")], root)
         for index, (source, message) in enumerate(INVALID):
             invalid = project(root, f"invalid{index}", source)
             result = subprocess.run([qz, "check"], cwd=invalid, text=True, capture_output=True,
@@ -234,7 +281,8 @@ def main():
             output = result.stdout + result.stderr
             assert result.returncode != 0 and message in output, (source, output)
     print(f"PASS reference results: field addresses and parameter-derived reference returns "
-          f"({targets}); {len(INVALID)} escapes and conflicts rejected")
+          f"({targets}); {len(RELEASED)} unretained arguments released; "
+          f"{len(INVALID)} escapes and conflicts rejected")
 
 
 if __name__ == "__main__":
