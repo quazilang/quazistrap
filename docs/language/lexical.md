@@ -93,7 +93,8 @@ the literal becomes an owned `String`; `{{` and `}}` write single braces. A
 literal without placeholders stays a `str`. Braces inside a placeholder nest,
 so a placeholder may hold any expression (`"{if ok { 1 } else { 2 }}"`,
 `"{match o { Some(v) => v, None => 0 }}"`); its `:spec` is the first `:`
-outside nested brackets. An unmatched brace, or an empty `{}` outside a
+outside nested brackets. A placeholder must be exactly one expression:
+`"{x +}"` or `"{x y}"` is an error (S01), also in a format call's template. An unmatched brace, or an empty `{}` outside a
 format call's template, is an error. Integer specs are `x`, `X`, `o` and `b`; with
 `#` they print the radix prefix (`{n:#x}` is `0xff`). Float specs are `.N`.
 

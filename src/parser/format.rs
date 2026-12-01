@@ -56,6 +56,9 @@ pub struct ExpandedFormatArgs {
     pub clean_template: String,
     pub args: Vec<Expr>,
     pub specs: Vec<String>,
+    /// Placeholder expressions that do not parse, with their spans; the
+    /// type checker reports them (they would otherwise print nothing).
+    pub invalid: Vec<(String, Span)>,
 }
 
 /// Whether calls to a function with these parameters follow format-call
@@ -117,6 +120,7 @@ pub fn expand_format_call_args(args: &[Expr]) -> Option<ExpandedFormatArgs> {
     let mut out_args: Vec<Expr> = Vec::new();
     let mut out_specs: Vec<String> = Vec::new();
     let mut pos_arg_idx = 0;
+    let mut invalid: Vec<(String, Span)> = Vec::new();
 
     while i < bytes.len() {
         // `{{` → escaped `{`
@@ -189,7 +193,9 @@ pub fn expand_format_call_args(args: &[Expr]) -> Option<ExpandedFormatArgs> {
                         out_specs.push(spec_part.to_string());
                         clean_template_bytes.extend_from_slice(b"{}");
                     } else {
-                        // Parse failed — fall back to next positional arg.
+                        // Parse failed: reported by the type checker; keep
+                        // the expansion aligned with the next positional arg.
+                        invalid.push((name_part.to_string(), expr_span));
                         if pos_arg_idx < explicit_args.len() {
                             out_args.push(explicit_args[pos_arg_idx].clone());
                             out_specs.push(spec_part.to_string());
@@ -219,6 +225,7 @@ pub fn expand_format_call_args(args: &[Expr]) -> Option<ExpandedFormatArgs> {
         clean_template,
         args: out_args,
         specs: out_specs,
+        invalid,
     })
 }
 
@@ -236,6 +243,8 @@ pub fn parse_inline_format_expr(src: &str, file_span: Span) -> Option<Expr> {
     }
     let mut parser = crate::parser::Parser::new(tokens);
     match parser.parse_expr() {
+        // The whole placeholder must be one expression (`{x y}` is not `{x}`).
+        Ok(_) if !parser.at(crate::lexer::token::TokenKind::Eof) => None,
         // The top-level span covers the whole trimmed placeholder text.
         Ok(expr) => Some(respan_expr(expr, file_span)),
         Err(_) => None,
@@ -280,6 +289,11 @@ mod tests {
         assert_eq!(split_placeholder_spec("n"), ("n", None));
         assert_eq!(alternate_radix_prefix("#X"), ("0x", "X"));
         assert_eq!(alternate_radix_prefix(".2"), ("", ".2"));
+        // A placeholder is one whole expression; otherwise it is an error
+        // (it used to print nothing, or only its first token).
+        assert!(parse_inline_format_expr("x y", make_span(0, 3)).is_none());
+        assert!(matches!(classify_string_literal("{x +}"), StringLiteralForm::Invalid(_)));
+        assert_eq!(classify_string_literal("{**rr}"), StringLiteralForm::Interpolated);
         for invalid in ["{", "}", "a {} b", "{:X}", "x}"] {
             assert!(
                 matches!(classify_string_literal(invalid), StringLiteralForm::Invalid(_)),
@@ -413,6 +427,13 @@ pub fn classify_string_literal(text: &str) -> StringLiteralForm {
                 if name.is_empty() {
                     return StringLiteralForm::Invalid(format!(
                         "`{{{field}}}` has no argument outside a format call; name a value (`{{x}}`) or write `{{{{` and `}}}}` for literal braces"
+                    ));
+                }
+                // An expression that does not parse would silently print
+                // nothing; it is an error instead.
+                if parse_inline_format_expr(name, Span::new(1, 1, 0, 0)).is_none() {
+                    return StringLiteralForm::Invalid(format!(
+                        "cannot parse the placeholder expression `{name}`; write `{{{{` and `}}}}` for literal braces"
                     ));
                 }
                 interpolated = true;
