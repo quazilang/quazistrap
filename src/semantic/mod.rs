@@ -9355,7 +9355,7 @@ fn main() void {}
         );
 
         let branch_escape = analyze(
-            r#"enum Maybe { Left(i32), Right(i32), } fn main() void { var item = Left(1); var escaped = match item { Left(value) => &value, Right(value) => &value, }; }"#,
+            r#"enum Maybe { Left(i32), Right(i32), } fn main() void { var item = Maybe.Left(1); var escaped = match item { Left(value) => &value, Right(value) => &value, }; }"#,
         );
         assert!(
             branch_escape.errors.iter().any(|error| {

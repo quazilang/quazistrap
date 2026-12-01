@@ -6404,8 +6404,13 @@ impl Analyzer {
                 // An aggregate holding references (`Option[&T]`, a struct with
                 // a `&T` field) is tracked per arm by the borrow checker; a
                 // bare reference result is not yet (D-037).
+                // A bare reference result is tracked when every arm yields a
+                // payload bound from a place scrutinee or a lexical reference
+                // (D-038 item 7).
                 if result_ty.as_ref().is_some_and(|ty| match ty {
-                    TypeKind::Ref { .. } | TypeKind::MutRef { .. } => contains_non_string_reference(ty),
+                    TypeKind::Ref { .. } | TypeKind::MutRef { .. } => {
+                        contains_non_string_reference(ty) && !self.match_yields_lexical_references(scrutinee, arms)
+                    }
                     other => contains_untracked_reference(other),
                 }) {
                     self.push_error(
@@ -11777,6 +11782,24 @@ fn addressable_ident(expr: &Expr) -> Option<&str> {
 
 impl Analyzer {
     /// A reference parameter (`p`) or a field reached through one (`&p.a.b`).
+    /// Every arm of `match scrutinee` yields a payload its pattern bound from
+    /// a named place, a lexical reference, or diverges.
+    fn match_yields_lexical_references(&self, scrutinee: &Expr, arms: &[MatchArm]) -> bool {
+        addressable_place_root(scrutinee).is_some()
+            && arms
+                .iter()
+                .all(|arm| arm_yields_place_reference(arm) || self.expr_diverges(&arm.expr))
+    }
+
+    fn expr_diverges(&self, expr: &Expr) -> bool {
+        self.annotated_exprs
+            .iter()
+            .rev()
+            .find(|annotation| annotation.span == expr.span)
+            .and_then(|annotation| annotation.ty.as_ref())
+            .is_some_and(|ty| matches!(ty, TypeKind::Never))
+    }
+
     fn is_parameter_reference(&self, expr: &Expr) -> bool {
         let reference_parameter = |name: &str| {
             self.resolve_symbol(name).is_some_and(|symbol| {
@@ -11786,9 +11809,27 @@ impl Analyzer {
                     })
             })
         };
+        let parameter = |name: &str| {
+            self.resolve_symbol(name).is_some_and(|symbol| symbol.kind == SymbolKind::Parameter)
+        };
         match &expr.node {
             ExprKind::Group(inner) => self.is_parameter_reference(inner),
             ExprKind::Ident(name) => reference_parameter(name),
+            // A reference stored in a parameter's field (`ret self.r`,
+            // `ret holder.r`) borrows what the argument borrows (D-038).
+            ExprKind::Field { .. } => addressable_place_root(expr).is_some_and(parameter),
+            // A payload bound from a parameter (`match e { Has(r) => r }`).
+            ExprKind::Match { scrutinee, arms } => {
+                addressable_place_root(scrutinee).is_some_and(parameter)
+                    && arms.iter().all(|arm| match &strip_expr_groups(&arm.expr).node {
+                        ExprKind::Ident(name)
+                            if crate::parser::ast::pattern_all_bindings(&arm.pattern).contains(name) =>
+                        {
+                            true
+                        }
+                        _ => self.is_parameter_reference(&arm.expr) || self.expr_diverges(&arm.expr),
+                    })
+            }
             ExprKind::Unary { op: UnaryOpKind::Ref, expr: inner }
                 if matches!(inner.node, ExprKind::Field { .. }) =>
             {
@@ -12199,10 +12240,43 @@ pub(super) fn collect_expr_identifiers(expr: &Expr, names: &mut Vec<String>) {
     }
 }
 
+/// A match arm yields a reference bound by its pattern from the scrutinee
+/// (`Has(r) => r`) or a lexical reference to a place outside the arm; the
+/// address of one of the arm's own bindings (`Left(v) => &v`) would escape.
+fn arm_yields_place_reference(arm: &MatchArm) -> bool {
+    let bindings = crate::parser::ast::pattern_all_bindings(&arm.pattern);
+    match &strip_expr_groups(&arm.expr).node {
+        ExprKind::Ident(name) if bindings.contains(name) => true,
+        _ => {
+            let root = match &strip_expr_groups(&arm.expr).node {
+                ExprKind::Unary { op: UnaryOpKind::Ref | UnaryOpKind::RefMut, expr: place } => addressable_place_root(place),
+                _ => addressable_place_root(&arm.expr),
+            };
+            is_lexical_reference_expr(&arm.expr) && root.is_none_or(|root| !bindings.iter().any(|binding| binding == root))
+        }
+    }
+}
+
+fn strip_expr_groups(expr: &Expr) -> &Expr {
+    match &expr.node {
+        ExprKind::Group(inner) => strip_expr_groups(inner),
+        _ => expr,
+    }
+}
+
 fn is_lexical_reference_expr(expr: &Expr) -> bool {
     match &expr.node {
         ExprKind::Ident(_) => true,
         ExprKind::Group(inner) => is_lexical_reference_expr(inner),
+        // A reference stored in a field of a named place (`t.r`, D-038): it
+        // borrows what the holder borrows.
+        ExprKind::Field { .. } => addressable_place_root(expr).is_some(),
+        // A payload bound from a named place, or a lexical reference, in
+        // every arm (`match e { Has(r) => r, No => &z }`).
+        ExprKind::Match { scrutinee, arms } => {
+            addressable_place_root(scrutinee).is_some()
+                && arms.iter().all(|arm| arm_yields_place_reference(arm))
+        }
         ExprKind::Unary {
             op: UnaryOpKind::Ref | UnaryOpKind::RefMut,
             expr: inner,

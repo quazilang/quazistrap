@@ -193,6 +193,20 @@ CASES = {
     "err_holder_overwrite_other_field": "struct H { r: &i32, s: &i32 }\nfn main() i32 { var a: i32 = 1; const b: i32 = 2; var h = H { r: &a, s: &a }; h.r = &b; a = 3; ret *h.s; }\n",
     "ok_holder_overwrite_releases": "import std.io;\nstruct H { r: &i32 }\nfn main() i32 { var a: i32 = 1; const b: i32 = 2; var h = H { r: &a }; h.r = &b; a = 3; io.println(\"{*h.r} {a}\"); ret 0; }\n",
     "ok_holder_overwrite_views": "import std.io;\nstruct H { v: str }\nfn main() i32 { var a = String.from(\"a\"); const b = String.from(\"b\"); var h = H { v: a.as_str() }; h.v = b.as_str(); a.push_str(\"zzzzzzzzzzzzzzzzzzzzzzzzzzzzz\"); io.println(\"{h.v}\"); ret 0; }\n",
+    "err_return_bind_field_mutate": "struct R { r: &i32 }\nfn main() i32 { var x: i32 = 4; const h = R { r: &x }; const p: &i32 = h.r; x = 5; ret *p; }\n",
+    "err_return_enum_payload_local": "enum E { Has(&i32), No }\nfn bad(d: &i32) &i32 { const x: i32 = 4; const e = E.Has(&x); ret match e { Has(r) => r, No => d }; }\nfn main() i32 { const z: i32 = 0; ret *bad(&z); }\n",
+    "err_return_enum_payload_local_mutate": "enum E { Has(&i32), No }\nfn main() i32 { var x: i32 = 4; const z: i32 = 0; const e = E.Has(&x); const p = match e { Has(r) => r, No => &z }; x = 6; ret *p; }\n",
+    "err_return_enum_payload_mutate": "enum E { Has(&i32), No }\nfn get(e: &E, d: &i32) &i32 { ret match e { Has(r) => r, No => d }; }\nfn main() i32 { var x: i32 = 4; const z: i32 = 0; const e = E.Has(&x); const p = get(&e, &z); x = 5; ret *p; }\n",
+    "err_return_ret_byvalue_field": "struct R { r: &i32 }\nfn take(w: R) &i32 { ret w.r; }\nfn main() i32 { var x: i32 = 4; const p = take(R { r: &x }); x = 5; ret *p; }\n",
+    "err_return_ret_local_holder_field": "struct R { r: &i32 }\nfn bad() &i32 { const x: i32 = 4; const h = R { r: &x }; ret h.r; }\nfn main() i32 { ret *bad(); }\n",
+    "err_return_ret_param_field_mutate": "struct R { r: &i32 }\nfn get(w: &R) &i32 { ret w.r; }\nfn main() i32 { var x: i32 = 4; const h = R { r: &x }; const p = get(&h); x = 5; ret *p; }\n",
+    "err_return_ret_self_r_mutate": "struct R { r: &i32 }\nimpl R { fn get(self: &R) &i32 { ret self.r; } }\nfn main() i32 { var x: i32 = 4; const h = R { r: &x }; const p = h.get(); x = 5; ret *p; }\n",
+    "err_return_ret_view_field_mutate": "import std.io;\nstruct H { v: str }\nimpl H { fn view(self: &H) str { ret self.v; } }\nfn main() i32 { var o = String.from(\"abc\"); const h = H { v: o.as_str() }; const v = h.view(); o.push_str(\"zzzzzzzzzzzzzzzzzzzzzzzzz\"); io.println(\"{v}\"); ret 0; }\n",
+    "ok_return_bind_field": "import std.io;\nstruct R { r: &i32 }\nfn main() i32 { const x: i32 = 4; const h = R { r: &x }; const p: &i32 = h.r; io.println(\"{*p}\"); ret 0; }\n",
+    "ok_return_enum_payload_local_use": "import std.io;\nenum E { Has(&i32), No }\nfn main() i32 { const x: i32 = 4; const z: i32 = 0; const e = E.Has(&x); const p = match e { Has(r) => r, No => &z }; io.println(\"{*p}\"); ret 0; }\n",
+    "ok_return_enum_payload_ret": "import std.io;\nenum E { Has(&i32), No }\nfn get(e: &E, d: &i32) &i32 { ret match e { Has(r) => r, No => d }; }\nfn main() i32 { const x: i32 = 4; const z: i32 = 0; const e = E.Has(&x); io.println(\"{*get(&e, &z)}\"); ret 0; }\n",
+    "ok_return_ret_param_field": "import std.io;\nstruct R { r: &i32 }\nfn get(w: &R) &i32 { ret w.r; }\nfn main() i32 { const x: i32 = 4; const h = R { r: &x }; io.println(\"{*get(&h)}\"); ret 0; }\n",
+    "ok_return_ret_self_r": "import std.io;\nstruct R { r: &i32 }\nimpl R { fn get(self: &R) &i32 { ret self.r; } }\nfn main() i32 { const x: i32 = 4; const h = R { r: &x }; const p = h.get(); io.println(\"{*p}\"); ret 0; }\n",
     "ok_ref_shared_ref": "import std.io;\nstruct R { r: &i32 }\nfn main() i32 { const x: i32 = 5; const v = R { r: &x }; io.println(\"{*v.r}\"); ret 0; }\n"
 }
 

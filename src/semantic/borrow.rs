@@ -1362,6 +1362,21 @@ impl Analyzer {
     }
 
     fn bc_borrowed_argument_origins(&self, expr: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
+        // An `if`/`match` yielding a reference borrows what any arm's
+        // reference borrows (each in its arm's bindings).
+        if let ExprKind::Match { scrutinee, arms } = &strip_groups(expr).node
+            && self.bc_annotated_type(expr).is_some_and(|ty| {
+                matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+            })
+        {
+            return arms
+                .iter()
+                .flat_map(|arm| {
+                    let arm_env = self.bc_match_arm_env(scrutinee, arm, env);
+                    self.bc_borrowed_argument_origins(&arm.expr, &arm_env)
+                })
+                .collect();
+        }
         // `&place` borrows the place's root owner (D-037: a reference stored
         // in an aggregate or passed to a retaining call).
         if matches!(expr.node, ExprKind::Unary { op: UnaryOpKind::Ref | UnaryOpKind::RefMut, .. }) {
@@ -1618,6 +1633,19 @@ impl Analyzer {
         let exclusive = self.bc_exclusive_roots(&[value], env);
         if is_view && !is_reference {
             self.bc_note_exclusive_captures(&exclusive, env);
+        }
+        // A reference bound from an `if`/`match` (`const r = if c { &p.a }
+        // else { &p.b }`) keeps the referents its arms borrowed in their own
+        // scopes for as long as the binding lives.
+        if is_reference && matches!(strip_groups(value).node, ExprKind::Match { .. }) {
+            let exclusive_reference = binding_type
+                .as_ref()
+                .is_some_and(|ty| matches!(self.resolve_type_aliases(ty), TypeKind::MutRef { .. }));
+            for origin in &roots {
+                if let Some(root) = origin.storage_root() {
+                    env.extend_holder_loan(root, exclusive_reference, value.span, binding_depth);
+                }
+            }
         }
         // A holder taking a capability from another holder or a `&T!`
         // variable (`const v = W { r: w.r }`) freezes that source.
