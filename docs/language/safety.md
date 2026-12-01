@@ -290,10 +290,12 @@ References may also sit inside other types (D-037 item 2):
 fields of those types. Such a value is checked like a struct with a
 reference field: `items.push(&x)` keeps `x` borrowed while `items` is used,
 and an `Option[&T]` assigned in an inner scope cannot outlive its referent.
-Not yet supported (rejected with S10): references to references
-(`Option[&&T]`, `&Option[&T]`), slices of references, fixed arrays of
-references, and function *types* returning references (`fn(&i32) &i32` as
-a value). Values returned by QZI
+Fixed arrays (`[&x, &y]`, `[o.as_str(), "c"]`) and variadic slices
+(`...xs: &i32`) of references and views are holders too; `ret xs[0]` from a
+parameter is a returned reference like `ret self.r`. Not yet supported
+(rejected with S10): references to references (`Option[&&T]`,
+`&Option[&T]`) and function *types* returning references (`fn(&i32) &i32`
+as a value). Values returned by QZI
 dependencies are checked through their verified ownership certificates; a
 value holding borrows returned by an artifact without one is rejected with
 a rebuild hint.

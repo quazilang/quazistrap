@@ -6541,12 +6541,13 @@ impl Analyzer {
                     }
                 }
                 let len = elems.len() as u64;
-                if elem_ty.as_ref().is_some_and(contains_non_string_reference) {
+                // References and views in elements are tracked like struct
+                // fields (D-038 item 3); references to references are not.
+                if elem_ty.as_ref().is_some_and(contains_untracked_reference) {
                     self.push_error(
                         expr.span,
                         "S10",
-                        "fixed arrays cannot store shared references before element lifetimes are tracked"
-                            .to_string(),
+                        "fixed arrays cannot store references to references yet".to_string(),
                     );
                 }
                 // Fixed arrays are contiguous register blocks whose elements
@@ -11818,6 +11819,8 @@ impl Analyzer {
             // A reference stored in a parameter's field (`ret self.r`,
             // `ret holder.r`) borrows what the argument borrows (D-038).
             ExprKind::Field { .. } => addressable_place_root(expr).is_some_and(parameter),
+            // An element of a parameter (`ret xs[0]` of `...xs: &T`).
+            ExprKind::Index { object, .. } => addressable_place_root(object).is_some_and(parameter),
             // A payload bound from a parameter (`match e { Has(r) => r }`).
             ExprKind::Match { scrutinee, arms } => {
                 addressable_place_root(scrutinee).is_some_and(parameter)
@@ -11952,10 +11955,8 @@ fn contains_untracked_reference(ty: &TypeKind) -> bool {
         TypeKind::Named { type_args, .. } => type_args
             .iter()
             .any(|argument| contains_untracked_reference(&argument.node)),
-        TypeKind::Array { elem_ty, .. } => contains_untracked_reference(&elem_ty.node),
-        TypeKind::Slice { elem_ty } | TypeKind::FlexibleArray { elem_ty } => {
-            contains_non_string_reference(&elem_ty.node)
-        }
+        TypeKind::Array { elem_ty, .. } | TypeKind::Slice { elem_ty } => contains_untracked_reference(&elem_ty.node),
+        TypeKind::FlexibleArray { elem_ty } => contains_non_string_reference(&elem_ty.node),
         TypeKind::Fn { return_ty, .. } | TypeKind::CFn { return_ty, .. } => {
             contains_non_string_reference(&return_ty.node)
         }
@@ -12268,9 +12269,10 @@ fn is_lexical_reference_expr(expr: &Expr) -> bool {
     match &expr.node {
         ExprKind::Ident(_) => true,
         ExprKind::Group(inner) => is_lexical_reference_expr(inner),
-        // A reference stored in a field of a named place (`t.r`, D-038): it
-        // borrows what the holder borrows.
+        // A reference stored in a field or element of a named place (`t.r`,
+        // `refs[0]`, D-038): it borrows what the holder borrows.
         ExprKind::Field { .. } => addressable_place_root(expr).is_some(),
+        ExprKind::Index { object, .. } => addressable_place_root(object).is_some(),
         // A payload bound from a named place, or a lexical reference, in
         // every arm (`match e { Has(r) => r, No => &z }`).
         ExprKind::Match { scrutinee, arms } => {

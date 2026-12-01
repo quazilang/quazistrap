@@ -207,6 +207,22 @@ CASES = {
     "ok_return_enum_payload_ret": "import std.io;\nenum E { Has(&i32), No }\nfn get(e: &E, d: &i32) &i32 { ret match e { Has(r) => r, No => d }; }\nfn main() i32 { const x: i32 = 4; const z: i32 = 0; const e = E.Has(&x); io.println(\"{*get(&e, &z)}\"); ret 0; }\n",
     "ok_return_ret_param_field": "import std.io;\nstruct R { r: &i32 }\nfn get(w: &R) &i32 { ret w.r; }\nfn main() i32 { const x: i32 = 4; const h = R { r: &x }; io.println(\"{*get(&h)}\"); ret 0; }\n",
     "ok_return_ret_self_r": "import std.io;\nstruct R { r: &i32 }\nimpl R { fn get(self: &R) &i32 { ret self.r; } }\nfn main() i32 { const x: i32 = 4; const h = R { r: &x }; const p = h.get(); io.println(\"{*p}\"); ret 0; }\n",
+    "err_array_fixed_excl_alias": "fn main() i32 { var x: i32 = 1; const a = [&x!, &x!]; *a[0] = 5; ret *a[1]; }\n",
+    "err_array_fixed_excl_copy": "fn main() i32 { var x: i32 = 1; const a = [&x!]; const p = a[0]; const q = a[0]; *p = 2; ret *q; }\n",
+    "err_array_fixed_excl_read": "fn main() i32 { var x: i32 = 1; const a = [&x!]; const y = x; *a[0] = 5; ret y; }\n",
+    "err_array_fixed_nested": "fn main() i32 { const x: i32 = 1; const r = &x; const a = [&r]; ret 0; }\n",
+    "err_array_fixed_refs_mutate": "fn main() i32 { var x: i32 = 1; const y: i32 = 2; const a = [&x, &y]; x = 5; ret *a[0]; }\n",
+    "err_array_fixed_refs_return": "fn bad() [&i32; 1] { const x: i32 = 1; ret [&x]; }\nfn main() i32 { const a = bad(); ret *a[0]; }\n",
+    "err_array_fixed_refs_scope": "fn main() i32 { const z: i32 = 0; var a = [&z]; if true { const x: i32 = 1; a = [&x]; } ret *a[0]; }\n",
+    "err_array_fixed_views_mutate": "import std.io;\nfn main() i32 { var o = String.from(\"ab\"); const a = [o.as_str(), \"c\"]; o.push_str(\"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\"); io.println(\"{a[0]}\"); ret 0; }\n",
+    "err_array_variadic_refs_keep": "struct H { r: &i32 }\nfn keep(h: &H!, ...xs: &i32) void { h.r = xs[0]; }\nfn main() i32 { const z: i32 = 0; var h = H { r: &z }; var a: i32 = 1; keep(&h!, &a); a = 5; ret *h.r; }\n",
+    "err_array_variadic_refs_return": "fn first(...xs: &i32) &i32 { ret xs[0]; }\nfn main() i32 { var a: i32 = 1; const p = first(&a); a = 5; ret *p; }\n",
+    "ok_array_fixed_excl": "import std.io;\nfn main() i32 { var x: i32 = 1; var y: i32 = 2; const a = [&x!, &y!]; *a[0] = 5; io.println(\"{x}\"); ret 0; }\n",
+    "ok_array_fixed_ref_param": "import std.io;\nfn sum(a: [&i32; 2]) i32 { ret *a[0] + *a[1]; }\nfn main() i32 { const x: i32 = 1; const y: i32 = 2; io.println(\"{sum([&x, &y])}\"); ret 0; }\n",
+    "ok_array_fixed_refs": "import std.io;\nfn main() i32 { const x: i32 = 1; const y: i32 = 2; const a = [&x, &y]; const p = a[1]; io.println(\"{*a[0]} {*p}\"); ret 0; }\n",
+    "ok_array_fixed_views": "import std.io;\nfn main() i32 { const o = String.from(\"ab\"); const a = [o.as_str(), \"c\"]; io.println(\"{a[0]}{a[1]}\"); ret 0; }\n",
+    "ok_array_variadic_refs": "import std.io;\nfn sum(...xs: &i32) i32 { var t: i32 = 0; for x : xs { t = t + *x; } ret t; }\nfn main() i32 { const a: i32 = 1; const b: i32 = 2; io.println(\"{sum(&a, &b)}\"); ret 0; }\n",
+    "ok_array_variadic_refs_return": "import std.io;\nfn first(...xs: &i32) &i32 { ret xs[0]; }\nfn main() i32 { const a: i32 = 1; const p = first(&a); io.println(\"{*p}\"); ret 0; }\n",
     "ok_ref_shared_ref": "import std.io;\nstruct R { r: &i32 }\nfn main() i32 { const x: i32 = 5; const v = R { r: &x }; io.println(\"{*v.r}\"); ret 0; }\n"
 }
 

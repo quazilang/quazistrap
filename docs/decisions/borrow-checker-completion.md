@@ -58,3 +58,7 @@ modules and for QZI libraries without sources)
   binding cannot be addressed). QZI callees returning a field reference
   are covered by the certificate. Regressions: `check_aggregate_views.py`
   (`*_return_*`), `check_qzi_borrows.py`.
+- Item 3 (2026-12-01): array literals of references/views are holders
+  (checked where bound, stored or returned; `&T!` elements reborrow);
+  slices (variadic `...xs: &T`) of references; `ret xs[0]` and `refs[0]`
+  bindings. Regressions: `check_aggregate_views.py` (`*_array_*`).

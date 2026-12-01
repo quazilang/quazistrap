@@ -3161,10 +3161,12 @@ impl Analyzer {
             }
 
             ExprKind::ArrayLit(elems) => {
-                // Array construction consumes each element.
+                // Array construction consumes each element; views and
+                // references in it make the array a holder (D-038 item 3),
+                // checked where it is bound, stored or returned.
                 for elem in elems {
-                    self.bc_reject_view_escape(elem, env, "store in an array");
-                    self.bc_expr(elem, env, true);
+                    let consumed = !self.bc_is_exclusive_capability(elem);
+                    self.bc_expr(elem, env, consumed);
                 }
             }
 
@@ -5245,7 +5247,8 @@ fn borrowed(owner: &Owner) str { ret owner.view(); }
         }
         for body in [
             "struct Holder { text: str } fn main() void { var owner = make(); var holder = Holder { text: owner.view() }; owner.free(); var t = holder.text; }",
-            "fn main() void { var owner = make(); var array = [owner.view()]; }",
+            // D-038 item 3: an array literal holds views like a struct.
+            "fn main() void { var owner = make(); var array = [owner.view()]; owner.free(); sink(array[0]); }",
             "fn main() void { var owner = make(); var view = owner.view(); var closure: fn() str = || view; }",
             "fn main() void { var closure: fn() str = || make().view(); }",
             "struct Holder { text: str } fn main() void { var holder = Holder { text: \"\" }; holder.text = make().view(); }",

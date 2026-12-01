@@ -9184,7 +9184,7 @@ fn main() i32 {
             "struct Holder { value: &i32, } fn leak() Holder { var value: i32 = 1; ret Holder { value: &value }; } fn main() void {}",
             "enum Holder { Value(&i32), } fn leak() Holder { var value: i32 = 1; ret Holder.Value(&value); } fn main() void {}",
             "struct Holder { value: &i32!, } fn main() void { var x: i32 = 1; const h = Holder { value: &x! }; const y = x; *h.value = y; }",
-            "fn main() void { var value: i32 = 1; var items = [&value]; }",
+            "fn main() void { var value: i32 = 1; var items = [&value]; value = 2; const after: i32 = *items[0]; }",
             "fn main() void { var items: Array[&Option[&i32]]; }",
             "fn main() void { var first: i32 = 1; var second: i32 = 2; var reference: &i32 = &first; reference = &second; }",
             "fn main() void { var value: i32 = 1; var reference: &i32 = &value; var closure: fn() i32 = || reference; }",
