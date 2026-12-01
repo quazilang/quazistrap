@@ -733,7 +733,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             result.to_string(),
-            "fn(i32, *bool, [u8; 3], [u16], &i64, &u32!) -> f64"
+            "fn(i32, *bool, [u8; 3], [u16], &i64, &u32!) f64"
         );
         let TypeKind::Fn { params, return_ty } = result else {
             unreachable!()

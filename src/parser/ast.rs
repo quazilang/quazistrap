@@ -414,7 +414,7 @@ impl std::fmt::Display for TypeKind {
                     }
                     write!(f, "{}", p.node)?;
                 }
-                write!(f, ") -> {}", return_ty.node)
+                write!(f, ") {}", return_ty.node)
             }
             TypeKind::CFn { params, return_ty } => {
                 write!(f, "C fn(")?;
@@ -424,7 +424,7 @@ impl std::fmt::Display for TypeKind {
                     }
                     write!(f, "{}", p.node)?;
                 }
-                write!(f, ") -> {}", return_ty.node)
+                write!(f, ") {}", return_ty.node)
             }
             TypeKind::Dyn { trait_name } => write!(f, "dyn {}", trait_name),
         }
