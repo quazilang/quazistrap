@@ -186,6 +186,13 @@ CASES = {
     "ok_fields_two_excl_then_read_c": "import std.io;\nstruct T { a: i32, b: i32, c: i32 }\nfn main() i32 { var t = T { a: 1, b: 2, c: 3 }; const x = &t.a!; const y = &t.b!; *x = 5; *y = 6; const z = t.c; *x = *x + z; io.println(\"{t.a} {t.b}\"); ret 0; }\n",
     "ok_fields_two_fields_third": "import std.io;\nstruct T { a: i32, b: i32, c: i32 }\nfn main() i32 { var t = T { a: 1, b: 2, c: 3 }; const x = &t.a; const y = &t.b; t.c = 9; io.println(\"{*x} {*y} {t.c}\"); ret 0; }\n",
     "ok_fields_views_two_fields": "import std.io;\nstruct P { first: String, last: String, n: i32 }\nfn main() i32 { var p = P { first: String.from(\"a\"), last: String.from(\"b\"), n: 0 }; const f = p.first.as_str(); const l = p.last.as_str(); p.n = 3; io.println(\"{f}{l}{p.n}\"); ret 0; }\n",
+    "err_holder_overwrite_branch": "struct H { r: &i32 }\nfn main() i32 { var a: i32 = 1; const b: i32 = 2; var c: i32 = 4; var h = H { r: &a }; if true { h.r = &c; } h.r = &b; c = 5; a = 3; ret *h.r; }\n",
+    "err_holder_overwrite_copy_out": "struct H { r: &i32 }\nfn main() i32 { var a: i32 = 1; const b: i32 = 2; var h = H { r: &a }; const p = h.r; h.r = &b; a = 3; ret *p; }\n",
+    "err_holder_overwrite_moved_holder": "struct H { r: &i32 }\nfn main() i32 { var a: i32 = 1; const b: i32 = 2; var h = H { r: &a }; const g = h; var k = H { r: &b }; k.r = &b; a = 3; ret *g.r; }\n",
+    "err_holder_overwrite_new_owner": "struct H { r: &i32 }\nfn main() i32 { const a: i32 = 1; var b: i32 = 2; var h = H { r: &a }; h.r = &b; b = 3; ret *h.r; }\n",
+    "err_holder_overwrite_other_field": "struct H { r: &i32, s: &i32 }\nfn main() i32 { var a: i32 = 1; const b: i32 = 2; var h = H { r: &a, s: &a }; h.r = &b; a = 3; ret *h.s; }\n",
+    "ok_holder_overwrite_releases": "import std.io;\nstruct H { r: &i32 }\nfn main() i32 { var a: i32 = 1; const b: i32 = 2; var h = H { r: &a }; h.r = &b; a = 3; io.println(\"{*h.r} {a}\"); ret 0; }\n",
+    "ok_holder_overwrite_views": "import std.io;\nstruct H { v: str }\nfn main() i32 { var a = String.from(\"a\"); const b = String.from(\"b\"); var h = H { v: a.as_str() }; h.v = b.as_str(); a.push_str(\"zzzzzzzzzzzzzzzzzzzzzzzzzzzzz\"); io.println(\"{h.v}\"); ret 0; }\n",
     "ok_ref_shared_ref": "import std.io;\nstruct R { r: &i32 }\nfn main() i32 { const x: i32 = 5; const v = R { r: &x }; io.println(\"{*v.r}\"); ret 0; }\n"
 }
 

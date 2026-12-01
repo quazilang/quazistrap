@@ -46,3 +46,9 @@ modules and for QZI libraries without sources)
   declaration index (`Analyzer::bc_field_bit`); loans of different fields
   unite their bits instead of covering the whole root, and observations of
   `p.f` pin only `f`. Regressions: `check_aggregate_views.py` (`*_fields_*`).
+- Item 6 (2026-12-01): a struct local bound from a literal records which
+  field holds which origins (`OwnedVar::field_origins`); `h.f = v` replaces
+  that field's origins and releases a root no other field holds
+  (`MoveEnv::release_holder`). Unknown attribution (after branch merges,
+  method or call stores) keeps the conservative loan. Regressions:
+  `check_aggregate_views.py` (`*_holder_*`).

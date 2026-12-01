@@ -258,8 +258,8 @@ out of a field (`t.r`) borrows what `t` borrows. A value cannot hold a view
 of or reference to itself (`s.r = &s.a` is an S10 error). A
 callee that stores a reference parameter into a field (`out.r = p`) makes its
 callers keep the argument borrowed. Replacing a field (`c.text = &other`)
-adds the new referent's loan; the old loan currently lasts as long as the
-value (whole-value granularity).
+borrows the new referent and releases the old one, unless another field of
+the value, or a copy taken from it, still holds it.
 
 Exclusive references (`&T!`) may be fields and payloads too (stage 2b):
 

@@ -31,6 +31,11 @@ struct OwnedVar {
     view_origins: BTreeSet<ViewOrigin>,
     /// Fields moved out of this struct local (place-level partial moves).
     moved_fields: Vec<(String, Span)>,
+    /// The `view_origins` contributed by each field of a struct local, when
+    /// known exactly (bound from a struct literal and since changed only by
+    /// direct field stores). Overwriting a field then drops what only that
+    /// field held (D-038 item 6). `None`: attribution unknown.
+    field_origins: Option<BTreeMap<String, BTreeSet<ViewOrigin>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -476,6 +481,7 @@ impl MoveEnv {
                     pending_storage: None,
                     view_origins: BTreeSet::new(),
                     moved_fields: Vec::new(),
+                    field_origins: None,
                 },
             );
         }
@@ -522,10 +528,32 @@ impl MoveEnv {
 
     fn set_view_origins(&mut self, name: &str, origins: BTreeSet<ViewOrigin>) {
         if let Some(depth) = self.binding_depth(name) {
-            self.scopes[depth]
-                .get_mut(name)
-                .expect("binding exists")
-                .view_origins = origins;
+            let variable = self.scopes[depth].get_mut(name).expect("binding exists");
+            variable.view_origins = origins;
+            variable.field_origins = None;
+        }
+    }
+
+    /// `holder` no longer holds anything borrowed from `root`: it stops being
+    /// a holder of `root`'s loans, which end once nothing else holds them.
+    /// A lexical loan (no holder record) is kept.
+    fn release_holder(&mut self, root: &OwnerRoot, holder: BindingId) {
+        for exclusive in [false, true] {
+            let key = (root.binding, exclusive);
+            let Some(holders) = self.loan_holders.get_mut(&key) else {
+                continue;
+            };
+            holders.retain(|(binding, _)| *binding != holder);
+            if holders.is_empty() {
+                self.loan_holders.remove(&key);
+                if let Some(variable) = self.root_mut(root) {
+                    if exclusive {
+                        variable.exclusive_borrow = None;
+                    } else {
+                        variable.shared_borrow = None;
+                    }
+                }
+            }
         }
     }
 
@@ -1646,6 +1674,27 @@ impl Analyzer {
             roots
         };
         env.set_view_origins(name, roots);
+        self.bc_note_field_origins(name, value, env);
+    }
+
+    /// Attribute a struct local's view origins to its fields when it is bound
+    /// from a struct literal (see `OwnedVar::field_origins`).
+    fn bc_note_field_origins(&self, name: &str, value: &Expr, env: &mut MoveEnv) {
+        let ExprKind::StructInit { fields, .. } = &strip_groups(value).node else {
+            return;
+        };
+        let map: BTreeMap<String, BTreeSet<ViewOrigin>> = fields
+            .iter()
+            .map(|(field, field_value)| (field.clone(), self.bc_borrowed_argument_origins(field_value, env)))
+            .collect();
+        let union: BTreeSet<ViewOrigin> = map.values().flatten().cloned().collect();
+        if let Some(depth) = env.binding_depth(name) {
+            let variable = env.scopes[depth].get_mut(name).expect("binding exists");
+            // Only an exact attribution allows strong updates.
+            if variable.view_origins == union {
+                variable.field_origins = Some(map);
+            }
+        }
     }
 
     /// One pass over a loop's condition, body and update.
@@ -2488,7 +2537,43 @@ impl Analyzer {
                             _ => {}
                         }
                     }
+                    // The attribution must still describe exactly what `h`
+                    // holds (a branch merge may have added origins).
+                    let attributed = env.lookup(&root).and_then(|var| {
+                        var.field_origins.clone().filter(|map| {
+                            map.values().flatten().cloned().collect::<BTreeSet<_>>() == var.view_origins
+                        })
+                    });
+                    let stored = origins.clone();
                     self.bc_record_stored_views(target, origins, &[value], env);
+                    // `h.f = value` replaces what `h.f` held: what no other
+                    // field of `h` holds is released (D-038 item 6).
+                    if let ExprKind::Field { object, name: field } = &strip_groups(target).node
+                        && matches!(&strip_groups(object).node, ExprKind::Ident(object_name) if *object_name == root)
+                        && let Some(mut map) = attributed
+                        && let Some(holder) = env.lookup(&root).map(|var| var.binding)
+                    {
+                        let before: BTreeSet<ViewOrigin> = map.values().flatten().cloned().collect();
+                        map.insert(field.clone(), stored);
+                        let after: BTreeSet<ViewOrigin> = map.values().flatten().cloned().collect();
+                        let kept_roots: BTreeSet<BindingId> = after
+                            .iter()
+                            .filter_map(|origin| origin.storage_root().map(|root| root.binding))
+                            .collect();
+                        let released: Vec<OwnerRoot> = before
+                            .difference(&after)
+                            .filter_map(|origin| origin.storage_root().cloned())
+                            .filter(|released| !kept_roots.contains(&released.binding))
+                            .collect();
+                        if let Some(depth) = env.binding_depth(&root) {
+                            let variable = env.scopes[depth].get_mut(&root).expect("binding exists");
+                            variable.view_origins = after;
+                            variable.field_origins = Some(map);
+                        }
+                        for released in released {
+                            env.release_holder(&released, holder);
+                        }
+                    }
                     if consumed && self.bc_receiver_is_move_type(target) {
                         self.bc_reject_partial_move(target);
                     }
