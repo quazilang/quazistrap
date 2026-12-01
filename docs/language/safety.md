@@ -228,8 +228,9 @@ or the root makes its other non-scalar locals holders too), so
 local (D-037 item 2): while `const r = &p.a` is live, `p.b = 5` is accepted
 and `p.a = 5` or `p = ...` is not; `&p.a!` still allows reading and
 borrowing `p.b`. A reference to a field stored in an aggregate
-(`H { r: &p.a }`, `items.push(&p.a)`) also borrows only that field. Two
-loans of different fields of one local cover the whole local. A loan created
+(`H { r: &p.a }`, `items.push(&p.a)`) also borrows only that field, and
+loans of several fields of one local stay independent (`&p.a` and `&p.b`
+leave `p.c` free). A loan created
 next to a call through a function value whose targets are not known (a
 closure in the target set, a QZI dependency) stays until the end of its
 scope, and a loan that a loop body leaves to an outer view or holder is

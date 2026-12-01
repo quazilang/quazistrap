@@ -180,6 +180,12 @@ CASES = {
     "ok_field_view_holder_other": "import std.io;\nstruct P { name: String, n: i32 }\nstruct H { s: str }\nfn main() i32 { var p = P { name: String.from(\"ada\"), n: 1 }; const h = H { s: p.name.as_str() }; p.n = 5; io.println(\"{h.s} {p.n}\"); ret 0; }\n",
     "ok_field_view_other": "import std.io;\nstruct P { name: String, n: i32 }\nfn main() i32 { var p = P { name: String.from(\"ada\"), n: 1 }; const v = p.name.as_str(); p.n = 2; io.println(\"{v} {p.n}\"); ret 0; }\n",
     "err_excl_holder_variable_store": "import std.io;\nstruct R { r: &i32 }\nstruct W { r: &R! }\nfn make(p: &i32) R { ret R { r: p }; }\nfn get(w: &R) i32 { ret *w.r; }\nfn wrap(r: &R!) W { ret W { r: r }; }\nfn keep(w: W, p: &i32) void { w.r.r = p; }\nfn main() i32 { const z: i32 = 0; var rr = make(&z); var x: i32 = 7; const w = wrap(&rr!); keep(w, &x); x = 3; io.println(\"{get(&rr)}\"); ret 0; }\n",
+    "err_fields_two_excl_read_a": "struct T { a: i32, b: i32, c: i32 }\nfn main() i32 { var t = T { a: 1, b: 2, c: 3 }; const x = &t.a!; const y = &t.b!; const z = t.a; *x = 5; *y = z; ret 0; }\n",
+    "err_fields_two_fields_write_a": "struct T { a: i32, b: i32, c: i32 }\nfn main() i32 { var t = T { a: 1, b: 2, c: 3 }; const x = &t.a; const y = &t.b; t.a = 9; ret *x + *y; }\n",
+    "err_fields_two_fields_write_b": "struct T { a: i32, b: i32, c: i32 }\nfn main() i32 { var t = T { a: 1, b: 2, c: 3 }; const x = &t.a; const y = &t.b; t.b = 9; ret *x + *y; }\n",
+    "ok_fields_two_excl_then_read_c": "import std.io;\nstruct T { a: i32, b: i32, c: i32 }\nfn main() i32 { var t = T { a: 1, b: 2, c: 3 }; const x = &t.a!; const y = &t.b!; *x = 5; *y = 6; const z = t.c; *x = *x + z; io.println(\"{t.a} {t.b}\"); ret 0; }\n",
+    "ok_fields_two_fields_third": "import std.io;\nstruct T { a: i32, b: i32, c: i32 }\nfn main() i32 { var t = T { a: 1, b: 2, c: 3 }; const x = &t.a; const y = &t.b; t.c = 9; io.println(\"{*x} {*y} {t.c}\"); ret 0; }\n",
+    "ok_fields_views_two_fields": "import std.io;\nstruct P { first: String, last: String, n: i32 }\nfn main() i32 { var p = P { first: String.from(\"a\"), last: String.from(\"b\"), n: 0 }; const f = p.first.as_str(); const l = p.last.as_str(); p.n = 3; io.println(\"{f}{l}{p.n}\"); ret 0; }\n",
     "ok_ref_shared_ref": "import std.io;\nstruct R { r: &i32 }\nfn main() i32 { const x: i32 = 5; const v = R { r: &x }; io.println(\"{*v.r}\"); ret 0; }\n"
 }
 

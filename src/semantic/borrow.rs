@@ -80,9 +80,10 @@ impl ViewOrigin {
 struct Loan {
     at: Span,
     scope_depth: usize,
-    /// The root's first field this loan covers (`&p.a` -> `a`), keyed by
-    /// `field_key`; `None` covers the whole root. Loans of one root on
-    /// different fields join to `None` (D-037 item 2: field-level loans).
+    /// The root's first-level fields this loan covers, as a bit set over
+    /// their declaration index (`&p.a` -> bit of `a`, see
+    /// `Analyzer::bc_field_bit`); `None` covers the whole root. Loans of
+    /// different fields of one root unite their bits (D-038).
     field: Option<u64>,
 }
 
@@ -93,30 +94,20 @@ impl Loan {
 
     /// Widen this loan to also cover `field`.
     fn join_field(&mut self, field: Option<u64>) {
-        if self.field != field {
-            self.field = None;
-        }
+        self.field = match (self.field, field) {
+            (Some(left), Some(right)) => Some(left | right),
+            _ => None,
+        };
     }
 
     /// Whether this loan covers an access to `field` of its root
     /// (`None`: the whole root).
     fn overlaps(&self, field: Option<u64>) -> bool {
-        self.field.is_none() || field.is_none() || self.field == field
+        match (self.field, field) {
+            (Some(left), Some(right)) => left & right != 0,
+            _ => true,
+        }
     }
-}
-
-fn field_key(name: &str) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    name.hash(&mut hasher);
-    hasher.finish()
-}
-
-/// The first field of a `root.a.b` place (`a`), or `None` when the place is
-/// the root itself or reaches it through an index or dereference.
-fn root_field(place: &Expr) -> Option<u64> {
-    let (_, path) = field_place(strip_groups(place))?;
-    Some(field_key(path.split('.').next().unwrap_or(&path)))
 }
 
 /// The capability a resolved direct call requires for one explicit argument.
@@ -1482,7 +1473,7 @@ impl Analyzer {
             ExprKind::Field { object, .. } => {
                 // A view of `p.name` borrows only that field of `p` itself
                 // (field-level origins); what `p` borrows stays as it is.
-                let field = root_field(expr);
+                let field = self.bc_root_field(expr, env);
                 let root = match &projection_base(expr).node {
                     ExprKind::Ident(name) => env.owner_root(name).map(|owner| owner.binding),
                     _ => None,
@@ -1756,7 +1747,25 @@ impl Analyzer {
                 })
             && let Some(root) = env.owner_root(name)
         {
-            origins.insert(ViewOrigin::Owner(root));
+            // Observing `p.last` pins only that field of `p`.
+            let field = self.bc_root_field(value, env);
+            origins.insert(ViewOrigin::Owner(OwnerRoot { field, ..root }));
+        }
+        // Observing the root of `p.last` (a place projection) concerns only
+        // that field (`env.field_access`).
+        if let ExprKind::Ident(name) = &strip_groups(value).node
+            && let Some(field) = env.field_access
+            && let Some(root) = env.owner_root(name)
+        {
+            origins = origins
+                .into_iter()
+                .map(|origin| match origin {
+                    ViewOrigin::Owner(owner) if owner.binding == root.binding && owner.field.is_none() => {
+                        ViewOrigin::Owner(OwnerRoot { field: Some(field), ..owner })
+                    }
+                    other => other,
+                })
+                .collect();
         }
         let observes_string = self
             .bc_annotated_type(value)
@@ -1801,11 +1810,41 @@ impl Analyzer {
     /// Evaluate destination operands in source order without reading its old
     /// value. A fixed-array slot remains real storage; only heap-dependent
     /// bases/views are loaned, so scalar updates within that array stay valid.
+    /// The loan bit of `field` of the local `root`: its declaration index in
+    /// the root's struct (through a reference too). Indexes past 63 and
+    /// unknown layouts share bit 63, which only adds conflicts.
+    fn bc_field_bit(&self, env: &MoveEnv, root: &str, field: &str) -> u64 {
+        let index = env
+            .lookup(root)
+            .and_then(|var| var.ty.as_ref())
+            .map(|ty| match self.resolve_type_aliases(ty) {
+                TypeKind::Ref { inner } | TypeKind::MutRef { inner } => self.resolve_type_aliases(&inner.node),
+                other => other,
+            })
+            .and_then(|ty| match ty {
+                TypeKind::Named { name, .. } => self.struct_defs.get(&name)?.iter().position(|(declared, _)| declared == field),
+                _ => None,
+            })
+            .unwrap_or(63);
+        1 << index.min(63)
+    }
+
+    /// The first-level field of a `root.a.b` place (`a`) as a loan bit, or
+    /// `None` when the place is the root itself or reaches it through an
+    /// index or dereference.
+    fn bc_root_field(&self, place: &Expr, env: &MoveEnv) -> Option<u64> {
+        let (root, path) = field_place(strip_groups(place))?;
+        Some(self.bc_field_bit(env, &root, path.split('.').next().unwrap_or(&path)))
+    }
+
     /// Evaluate the object of `object.field`; when it is a root variable the
     /// access concerns only `field` (field-level loans).
     fn bc_expr_with_field_access(&mut self, object: &Expr, field: &str, env: &mut MoveEnv) {
         let saved = env.field_access;
-        env.field_access = matches!(strip_groups(object).node, ExprKind::Ident(_)).then(|| field_key(field));
+        env.field_access = match &strip_groups(object).node {
+            ExprKind::Ident(root) => Some(self.bc_field_bit(env, root, field)),
+            _ => None,
+        };
         self.bc_expr(object, env, false);
         env.field_access = saved;
     }
@@ -1816,7 +1855,13 @@ impl Analyzer {
             ExprKind::Ident(_) => {}
             ExprKind::Field { object, name } => {
                 self.bc_expr_with_field_access(object, name, env);
+                let saved = env.field_access;
+                env.field_access = match &strip_groups(object).node {
+                    ExprKind::Ident(root) => Some(self.bc_field_bit(env, root, name)),
+                    _ => None,
+                };
                 self.bc_loan_observation(object, env);
+                env.field_access = saved;
             }
             ExprKind::Index { object, indices } => {
                 self.bc_expr(object, env, false);
@@ -2188,7 +2233,7 @@ impl Analyzer {
                 && env.lookup(name).is_some()
             {
                 let field = match &strip_groups(argument).node {
-                    ExprKind::Unary { op: UnaryOpKind::Ref | UnaryOpKind::RefMut, expr: inner } => root_field(inner),
+                    ExprKind::Unary { op: UnaryOpKind::Ref | UnaryOpKind::RefMut, expr: inner } => self.bc_root_field(inner, env),
                     _ => None,
                 };
                 env.mark_reference_borrowed(name, expr.span, exclusive, field);
@@ -2779,7 +2824,7 @@ impl Analyzer {
                 if let ExprKind::Ident(name) = &place.node {
                     // `&p.a` borrows only `p.a` (D-037 item 2); loans of other
                     // fields of `p` do not conflict with it.
-                    let field = root_field(inner);
+                    let field = self.bc_root_field(inner, env);
                     let existing = env.lookup(name).cloned().map(|mut value| {
                         value.exclusive_borrow = value.exclusive_borrow.filter(|loan| loan.overlaps(field));
                         value.shared_borrow = value.shared_borrow.filter(|loan| loan.overlaps(field));
@@ -3228,7 +3273,7 @@ impl Analyzer {
             && let ExprKind::Ident(name) = &projection_base(argument).node
             && let Some(variable) = env.lookup(name)
         {
-            let field = root_field(argument);
+            let field = self.bc_root_field(argument, env);
             if let Some(loan) = variable
                 .shared_borrow
                 .or(variable.exclusive_borrow)
@@ -3480,7 +3525,7 @@ impl Analyzer {
                     if let ExprKind::Ident(name) = &projection_base(place).node
                         && let Some(owner) = env.owner_root(name)
                     {
-                        roots.insert(OwnerRoot { field: root_field(place), ..owner });
+                        roots.insert(OwnerRoot { field: self.bc_root_field(place, env), ..owner });
                     }
                 }
                 ExprKind::Ident(_) | ExprKind::Field { .. } | ExprKind::Index { .. }
@@ -3803,7 +3848,7 @@ impl Analyzer {
                     origins.extend(referent);
                 } else if let Some(owner) = env.owner_root(name) {
                     // `&p.a` reaches only `p.a` (field-level origins).
-                    origins.insert(ViewOrigin::Owner(OwnerRoot { field: root_field(place), ..owner }));
+                    origins.insert(ViewOrigin::Owner(OwnerRoot { field: self.bc_root_field(place, env), ..owner }));
                 }
             }
         }
@@ -4355,7 +4400,7 @@ impl Analyzer {
     /// A method on `p.name` borrows only that field of `p`.
     fn bc_mark_shared_receiver_loan(&mut self, object: &Expr, env: &mut MoveEnv, at: Span) {
         if let Some(name) = assignment_root_ident(object) {
-            env.mark_shared_borrowed_field(name, at, root_field(object));
+            env.mark_shared_borrowed_field(name, at, self.bc_root_field(object, env));
         }
     }
 
@@ -4621,7 +4666,7 @@ impl Analyzer {
 
     fn bc_mark_exclusive_receiver_loan(&mut self, object: &Expr, env: &mut MoveEnv, at: Span) {
         if let Some(name) = assignment_root_ident(object) {
-            env.mark_exclusive_borrowed_field(name, at, root_field(object));
+            env.mark_exclusive_borrowed_field(name, at, self.bc_root_field(object, env));
         }
     }
 
@@ -4676,7 +4721,7 @@ impl Analyzer {
                 self.loan_label(loan.at)));
         }
         // Writing `p.b` does not touch a loan of `p.a` (field-level loans).
-        let written = root_field(target);
+        let written = self.bc_root_field(target, env);
         if let Some(borrowed_at) = env
             .lookup(name)
             .and_then(|variable| variable.shared_borrow)
