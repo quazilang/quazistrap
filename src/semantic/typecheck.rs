@@ -12174,9 +12174,14 @@ fn is_lexical_reference_expr(expr: &Expr) -> bool {
 }
 
 fn is_simple_call_argument(expr: &Expr) -> bool {
-    matches!(expr.node, ExprKind::Literal(_))
-        || addressable_place_root(expr).is_some()
-        || is_lexical_reference_expr(expr)
+    match &expr.node {
+        // An aggregate built in place from simple parts carries exactly
+        // their references (`take(R { r: &x })`, `first([&a, &b])`).
+        ExprKind::StructInit { fields, .. } => fields.iter().all(|(_, field)| is_simple_call_argument(field)),
+        ExprKind::ArrayLit(elements) => elements.iter().all(is_simple_call_argument),
+        ExprKind::Literal(_) => true,
+        _ => addressable_place_root(expr).is_some() || is_lexical_reference_expr(expr),
+    }
 }
 
 pub(super) fn infer_type_subst(

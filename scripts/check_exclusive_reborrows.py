@@ -62,6 +62,14 @@ fn f(v: &Vmm!) u64 { v.grab() + v.grab() }""", 14),
     const p = v.pmm; var t: u64 = 0;
     if true { const q = p; t = take(q); }
     t + take(p) }""", 5),
+    # A loan ends inside a statement after its holders' last use.
+    "ok_same_statement": ("fn f(v: &Vmm!) u64 { const p = v.pmm; const q = p; const a = take(q) + take(p); a }", 5),
+    "err_holder_pending": ("fn f(v: &Vmm!) u64 { const p = v.pmm; const q = p; take(p) + take(q) }", None),
+    # A view taken by a pending operand keeps `x` borrowed after `r` is dead.
+    "err_view_pending": ("""fn sv(a: str, b: u64) u64 { a.len() as u64 + b }
+fn rl(s: &String) u64 { 1 }
+fn eat(s: String) u64 { 1 }
+fn f(v: &Vmm!) u64 { var x = String.from("heap string"); const r: &String = &x; const n = sv(x.as_str(), rl(r) + eat(x)); n }""", None),
     "err_field_twice": ("fn f(v: &Vmm!) u64 { const p = v.pmm; const q = v.pmm; take(p) + take(q) }", None),
 }
 

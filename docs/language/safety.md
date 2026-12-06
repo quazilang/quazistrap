@@ -63,7 +63,32 @@ var b: String = a;  // ownership moves to b
 // a is no longer valid here
 ```
 
-Use-after-move is a compile-time error.
+Use-after-move is a compile-time error. Moves are tracked along every path:
+after an `if`, a value moved in any branch that continues is moved; a branch
+that returns, `break`s or `continue`s does not affect the code after it.
+Assigning a moved variable makes it valid again.
+
+A value declared outside a loop may be moved inside it if the next
+iteration does not use it before assigning it again, or the path leaves the
+loop:
+
+```quazi
+var t = make();
+for i < n {
+    take(t);          // moved
+    t = make();       // valid again before the next iteration
+    i += 1;
+}
+for true {
+    take(t);
+    break;            // the loop does not repeat; `t` is moved after it
+}
+```
+
+A move that the next iteration would repeat or read is S10. The loop can end
+at its condition after any iteration, so a value moved on a `continue` path or
+by the condition itself is moved after the loop unless that path assigned it
+again.
 
 Inside generic code a value of a type parameter `T` moves like any owned
 value unless `T` is bounded by the compiler-known marker trait `Copy`
@@ -92,9 +117,11 @@ field again, reading the moved field, or using a struct that contains it
 only some paths (inside an `if`, `else` or before an early return): after the
 branches join, the field counts as moved, and scope cleanup consults a runtime
 mask so each remaining field is destroyed exactly once on every path.
-Reassigning the whole local destroys its remaining fields first. A move
-inside a loop that does not declare the local is rejected (it would repeat),
-the local must not be borrowed, and its type must be a struct without its own
+Reassigning the whole local destroys its remaining fields first; assigning
+the moved field (`order.customer.badge = Badge { ... }`) makes it owned
+again. A field moved inside a loop that does not declare the local must be
+assigned again before the iteration ends (or the path leaves the loop). The
+local must not be borrowed, and its type must be a struct without its own
 `free` hook (generic structs included: each concrete specialization has its
 own cleanup plan). The one exception is the by-value `self` of the type's own
 method: it may move fields out even when the type has a `free` hook, and the
@@ -230,7 +257,16 @@ way is rejected, as is doing it in place.
 A loan ends after the last statement of its block that mentions a binding
 holding a reference or view derived from it (a statement mentioning a holder
 or the root makes its other non-scalar locals holders too), so
-`const r = &p.y; use(r); p.y = 2;` is accepted. Loans are per field of a
+`const r = &p.y; use(r); p.y = 2;` is accepted. Inside a statement, a loan
+whose holders are all references declared in the block ends after their last
+use when the operands run in a known order (both operands of an arithmetic
+or comparison operator, the left operand of `&&`/`||`, the positional
+arguments of a call): with `const r: &P! = p;`, `take(r) + take(p)` is
+accepted, while `take(p) + r.v`, `both(p, take(r))` and `both(r, take(p))`
+are not (`r` is used, or passed, while `p` is). An earlier operand counts as
+finished only when it is a scalar computed from variables, fields, literals,
+operators and direct calls that take at most one non-scalar argument; any
+other value keeps its holders live until its parent runs. Loans are per field of a
 local (D-037 item 2): while `const r = &p.a` is live, `p.b = 5` is accepted
 and `p.a = 5` or `p = ...` is not; `&p.a!` still allows reading and
 borrowing `p.b`. A reference to a field stored in an aggregate
@@ -319,7 +355,10 @@ A reference result keeps borrowed only the arguments it may hold: with
 keeps `a` borrowed while `r` is used, and `b` is free again after the call.
 This holds for direct calls, methods, QZI callees with certificates and
 calls through `fn` values whose targets are known; anything a callee stores
-through a reference parameter keeps its owner borrowed as before.
+through a reference parameter keeps its owner borrowed as before. An
+argument built in place may carry the references too:
+`const y = take(R { r: &x });`, `first([&a, &b])` and `get(Some(&x))` keep
+`x` (and `a`, `b`) borrowed while the result is used.
 
 Borrowed values never reach another thread. A function or method that
 passes a parameter able to hold borrows (a reference, a view, a closure, a

@@ -176,7 +176,7 @@ MESSAGES = [
     "use of partially moved value 'p'",
     "use of moved field `p.badge`",
     "use of moved field `p.badge` (moved at",
-    "a field moves out of a local struct only outside loops that do not declare it",
+    "inside a loop: reinitialize the field before the iteration ends",
 ]
 
 

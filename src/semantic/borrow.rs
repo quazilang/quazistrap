@@ -130,6 +130,41 @@ enum CallArgumentEffect {
 
 // ── Scoped move environment ───────────────────────────────────────────────────
 
+/// The paths of one pass over a loop body that leave the iteration early.
+#[derive(Default)]
+pub(super) struct LoopExits {
+    /// Owners (and fields, `p.a`) already moved when the loop was entered.
+    entry_moved: BTreeSet<(BindingId, String)>,
+    /// Owners declared outside the loop that a path leaving the loop (a
+    /// `break`, or the loop's own exit test) leaves moved:
+    /// `(binding, name, move span)`.
+    breaks: Vec<(BindingId, String, Span)>,
+    /// The states at `continue` statements: they join the end of the body on
+    /// the back edge (before a C-style update runs).
+    continues: Vec<MoveEnv>,
+}
+
+/// The operands of the statement being checked at which loans whose
+/// holders are all dead end (`MoveEnv::end_dead_loans`), keyed by span, with
+/// the names the statement may still use while that operand runs.
+pub(super) struct ReleasePoints {
+    /// The scope depth of the statement's block.
+    depth: usize,
+    /// Every name the later statements of the block mention.
+    later: BTreeSet<String>,
+    points: HashMap<(usize, usize), ReleasePoint>,
+}
+
+/// The names a statement may use while one of its operands runs.
+#[derive(Default)]
+struct ReleasePoint {
+    /// Names of the operands that ran before it and whose values are still
+    /// pending: borrows they took stay in their roots' loan records.
+    pending: BTreeSet<String>,
+    /// `pending`, the operands that run after it, and its own names.
+    live: BTreeSet<String>,
+}
+
 #[derive(Clone)]
 struct MoveEnv {
     scopes: Vec<HashMap<String, OwnedVar>>,
@@ -351,15 +386,7 @@ impl MoveEnv {
                 continue;
             };
             let ty = var.ty.as_ref();
-            let scalar = ty.is_some_and(|ty| {
-                matches!(
-                    ty,
-                    TypeKind::Int8 | TypeKind::Int16 | TypeKind::Int32 | TypeKind::Int64
-                        | TypeKind::Uint8 | TypeKind::Uint16 | TypeKind::Uint32 | TypeKind::Uint64
-                        | TypeKind::Isize | TypeKind::Usize | TypeKind::Float16 | TypeKind::Float32
-                        | TypeKind::Float64 | TypeKind::Bool
-                )
-            });
+            let scalar = ty.is_some_and(is_scalar_kind);
             if !scalar {
                 if ty.is_some_and(|ty| matches!(ty, TypeKind::Ref { .. } | TypeKind::MutRef { .. })) {
                     reference_sinks.insert(var.binding);
@@ -438,19 +465,63 @@ impl MoveEnv {
                 ended.push(*key);
             }
         }
-        for (binding, exclusive) in ended {
-            self.loan_holders.remove(&(binding, exclusive));
-            for scope in &mut self.scopes {
-                for var in scope.values_mut() {
-                    if var.binding == binding {
-                        if exclusive {
-                            var.exclusive_borrow = None;
-                        } else {
-                            var.shared_borrow = None;
-                        }
+        for key in ended {
+            self.end_loan(key);
+        }
+    }
+
+    /// End the loan `(root, exclusive)`: its holders are dead.
+    fn end_loan(&mut self, (binding, exclusive): (BindingId, bool)) {
+        self.loan_holders.remove(&(binding, exclusive));
+        for scope in &mut self.scopes {
+            for var in scope.values_mut() {
+                if var.binding == binding {
+                    if exclusive {
+                        var.exclusive_borrow = None;
+                    } else {
+                        var.shared_borrow = None;
                     }
                 }
             }
+        }
+    }
+
+    /// Inside a statement, at a release point (`ReleasePoints`): end each
+    /// loan whose holders are all plain references declared in the
+    /// statement's block at `depth` that neither the rest of the statement
+    /// (`live`) nor a later statement of the block (`later`) mentions. The
+    /// statement-level rule (`track_loan_holders`) ends the same loans after
+    /// the statement; this ends them before the operand that runs next
+    /// (`take(r) + take(p)` with `r` reborrowed from `p`).
+    /// A root that a pending operand mentions keeps its loans: the same
+    /// record holds the borrows that operand may have taken
+    /// (`f(x.as_str(), rl(r) + eat(x))` keeps `x` borrowed by the view).
+    fn end_dead_loans(&mut self, depth: usize, point: &ReleasePoint, later: &BTreeSet<String>) {
+        let Some(scope) = self.scopes.get(depth) else {
+            return;
+        };
+        let declared: BTreeMap<BindingId, bool> = scope
+            .values()
+            .map(|var| {
+                let reference = var.ty.as_ref().is_some_and(|ty| matches!(ty, TypeKind::Ref { .. } | TypeKind::MutRef { .. }));
+                (var.binding, reference)
+            })
+            .collect();
+        let now = self.loan_snapshot();
+        let dead: Vec<(BindingId, bool)> = self
+            .loan_holders
+            .iter()
+            .filter(|(key, holders)| {
+                now.get(key).is_some_and(|(root, _, _)| !point.pending.contains(root))
+                    && !holders.is_empty()
+                    && holders.iter().all(|(holder, name)| {
+                        declared.get(holder) == Some(&true) && !point.live.contains(name) && !later.contains(name)
+                    })
+            })
+            .map(|(key, _)| *key)
+            .collect();
+        for key in dead {
+            self.end_loan(key);
         }
     }
 
@@ -682,6 +753,94 @@ impl MoveEnv {
 
     /// Conservative branch merge: if a variable was moved in `branch`, mark it
     /// moved in `self` too (union of moved sets).
+    /// Clear the moved state of owners (and moved fields) that every one of
+    /// `branches` (the continuing paths of a complete `if`) reinitialized.
+    fn reinit_where_all(&mut self, branches: &[&MoveEnv]) {
+        if branches.is_empty() {
+            return;
+        }
+        let find = |branch: &MoveEnv, binding: BindingId| {
+            branch
+                .scopes
+                .iter()
+                .flat_map(|scope| scope.values())
+                .find(|var| var.binding == binding)
+                .map(|var| (var.moved_at.is_some(), var.moved_fields.clone()))
+        };
+        for scope in &mut self.scopes {
+            for var in scope.values_mut() {
+                if var.moved_at.is_none() && var.moved_fields.is_empty() {
+                    continue;
+                }
+                let states: Vec<_> = branches.iter().map(|branch| find(branch, var.binding)).collect();
+                if states.iter().any(Option::is_none) {
+                    continue;
+                }
+                if var.moved_at.is_some() && states.iter().all(|state| matches!(state, Some((false, _)))) {
+                    var.moved_at = None;
+                }
+                var.moved_fields.retain(|(field, _)| {
+                    states.iter().any(|state| {
+                        state.as_ref().is_some_and(|(whole, fields)| *whole || fields.iter().any(|(moved, _)| moved == field))
+                    })
+                });
+            }
+        }
+    }
+
+    /// Take the moved state of every owner from `other` (the same function
+    /// at a deeper or equal scope).
+    fn adopt_moves(&mut self, other: &MoveEnv) {
+        for scope in &mut self.scopes {
+            for var in scope.values_mut() {
+                if let Some(source) =
+                    other.scopes.iter().flat_map(|scope| scope.values()).find(|source| source.binding == var.binding)
+                {
+                    var.moved_at = source.moved_at;
+                    var.moved_fields = source.moved_fields.clone();
+                }
+            }
+        }
+    }
+
+    /// Owners declared outside the innermost loop that are moved now, whole
+    /// (`t`) or by a field (`p.a`).
+    fn moved_loop_outer_owners(&self) -> Vec<(BindingId, String, Span)> {
+        self.scopes
+            .iter()
+            .flat_map(|scope| scope.iter())
+            .filter(|(_, var)| var.loop_depth_at_decl < self.loop_depth)
+            .flat_map(|(name, var)| {
+                var.moved_at
+                    .map(|at| (var.binding, name.clone(), at))
+                    .into_iter()
+                    .chain(var.moved_fields.iter().map(move |(path, at)| (var.binding, format!("{name}.{path}"), *at)))
+            })
+            .collect()
+    }
+
+    /// Mark `name` (or its field, `name.path`) moved at `at` on the path
+    /// that leaves a loop.
+    fn mark_moved_binding(&mut self, binding: BindingId, name: &str, at: Span) {
+        let (root, field) = match name.split_once('.') {
+            Some((root, field)) => (root, Some(field)),
+            None => (name, None),
+        };
+        for scope in &mut self.scopes {
+            if let Some(var) = scope.get_mut(root)
+                && var.binding == binding
+            {
+                match field {
+                    None if var.moved_at.is_none() => var.moved_at = Some(at),
+                    Some(field) if !var.moved_fields.iter().any(|(moved, _)| moved == field) => {
+                        var.moved_fields.push((field.to_string(), at));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
     fn apply_branch_moves(&mut self, branch: &MoveEnv) {
         for (depth, scope) in branch.scopes.iter().enumerate() {
             for (name, var) in scope {
@@ -928,12 +1087,261 @@ impl Analyzer {
         }
     }
 
+    /// An owner declared outside a loop and moved inside it reaches the next
+    /// iteration moved (at the end of the body or at a `continue`) unless the
+    /// path reinitialized it. The body is checked again from that back-edge
+    /// state until the set of moved owners stops growing: a use before the
+    /// next reinitialization is an error, a reinitializing assignment
+    /// (`t = make()`, `take((t = make()))`) is not. The paths leaving the loop
+    /// in these passes join `exits`.
+    #[allow(clippy::too_many_arguments)]
+    fn bc_check_back_edge(
+        &mut self,
+        stmt: &Stmt,
+        kind: &ForLoop,
+        body: &Block,
+        outer: &MoveEnv,
+        loop_env: &MoveEnv,
+        reachable: bool,
+        exits: &mut LoopExits,
+    ) {
+        if !reachable {
+            return;
+        }
+        let mut state = loop_env.clone();
+        let mut checked: BTreeSet<(BindingId, String)> = BTreeSet::new();
+        let mut reported = BTreeSet::new();
+        let mut known: BTreeSet<(usize, usize, String)> = self
+            .errors
+            .iter()
+            .map(|error| (error.span.start, error.span.end, error.message.clone()))
+            .collect();
+        loop {
+            let moved: Vec<_> = state
+                .moved_loop_outer_owners()
+                .into_iter()
+                .filter(|(binding, name, _)| !exits.entry_moved.contains(&(*binding, name.clone())))
+                .collect();
+            // A field's moved bit is consulted only by code after the move,
+            // so a field must be owned again before the iteration ends.
+            for (binding, name, at) in &moved {
+                if name.contains('.') && reported.insert((*binding, name.clone())) {
+                    self.push_error(
+                        *at,
+                        "S10",
+                        format!(
+                            "cannot move '{name}' inside a loop: reinitialize the field before the iteration ends, or `break`"
+                        ),
+                    );
+                }
+            }
+            let fresh: Vec<_> = moved
+                .iter()
+                .filter(|(binding, name, _)| !name.contains('.') && !checked.contains(&(*binding, name.clone())))
+                .map(|(binding, name, _)| (*binding, name.clone()))
+                .collect();
+            if fresh.is_empty() {
+                return;
+            }
+            checked.extend(fresh);
+            let first_new = self.errors.len();
+            self.bc_loop_exits.push(LoopExits { entry_moved: exits.entry_moved.clone(), ..Default::default() });
+            let reachable = self.bc_loop_iteration(stmt, kind, body, outer, &mut state);
+            let pass = self.bc_loop_exits.pop().unwrap_or_default();
+            exits.breaks.extend(pass.breaks);
+            let found: Vec<_> = self.errors.drain(first_new..).collect();
+            for mut error in found {
+                let key = (error.span.start, error.span.end, error.message.clone());
+                if error.message.contains("moved") && known.insert(key) {
+                    error.message.push_str(
+                        " inside a loop, in the previous iteration: reinitialize it before the next use, or `break`",
+                    );
+                    self.errors.push(error);
+                }
+            }
+            if !reachable {
+                return;
+            }
+        }
+    }
+
+    /// Record the loop's own exit test (its condition, or the end of the
+    /// iterated values) as a path leaving the loop from `env`.
+    fn bc_record_loop_exit(&mut self, env: &MoveEnv) {
+        let moved = env.moved_loop_outer_owners();
+        if let Some(exits) = self.bc_loop_exits.last_mut() {
+            let moved = moved
+                .into_iter()
+                .filter(|(binding, name, _)| !exits.entry_moved.contains(&(*binding, name.clone())));
+            exits.breaks.extend(moved);
+        }
+    }
+
+    /// Join the `continue` states of the current pass with the end of `body`
+    /// into `loop_env`, the state on the back edge. False when no path
+    /// reaches the back edge.
+    fn bc_join_back_edge(&mut self, body: &Block, loop_env: &mut MoveEnv) -> bool {
+        let continues = self
+            .bc_loop_exits
+            .last_mut()
+            .map(|exits| std::mem::take(&mut exits.continues))
+            .unwrap_or_default();
+        let mut states = continues.iter();
+        if self.bc_block_leaves_branch(body, true) {
+            // The end of the body is unreachable: the back edge carries only
+            // what the `continue` paths moved.
+            let Some(first) = states.next() else {
+                return false;
+            };
+            loop_env.adopt_moves(first);
+        }
+        for state in states {
+            loop_env.apply_branch_moves(state);
+        }
+        true
+    }
+
+    /// The release points of `stmt` (`ReleasePoints`), when it has any.
+    fn bc_release_points(&self, stmt: &Stmt, rest: &[Stmt], depth: usize) -> Option<ReleasePoints> {
+        let value = match &stmt.node {
+            StmtKind::Var { value: Some(value), .. }
+            | StmtKind::Const { value, .. }
+            | StmtKind::Return(Some(value))
+            | StmtKind::ExprStmt(value) => value,
+            _ => return None,
+        };
+        let mut points = HashMap::new();
+        self.bc_collect_release_points(value, &BTreeSet::new(), &BTreeSet::new(), &mut points);
+        if points.len() < 2 {
+            return None;
+        }
+        let mut later = Vec::new();
+        for statement in rest {
+            collect_stmt_identifiers(statement, &mut later);
+        }
+        Some(ReleasePoints { depth, later: later.into_iter().collect(), points })
+    }
+
+    /// Record `expr` as a release point with the names the statement may
+    /// still use while it runs: `earlier`, the operands that ran before and
+    /// whose values are still pending, `later`, the operands that run after
+    /// it, and its own. Its operands are release points too when their
+    /// evaluation order is known: both operands of an arithmetic or
+    /// comparison operator, the positional arguments of a call, the value of
+    /// an assignment. An operand that ran before is finished, and drops out
+    /// of `earlier`, only when it is a simple scalar computation
+    /// (`bc_finished_scalar_operand`): any other value stays pending until
+    /// its parent runs (`f(r, take(p))`).
+    fn bc_collect_release_points(
+        &self,
+        expr: &Expr,
+        earlier: &BTreeSet<String>,
+        later: &BTreeSet<String>,
+        points: &mut HashMap<(usize, usize), ReleasePoint>,
+    ) {
+        use super::typecheck::collect_expr_identifiers;
+        let names = |expr: &Expr, into: &mut BTreeSet<String>| {
+            let mut found = Vec::new();
+            collect_expr_identifiers(expr, &mut found);
+            into.extend(found);
+        };
+        let mut live: BTreeSet<String> = earlier.union(later).cloned().collect();
+        names(expr, &mut live);
+        points.insert((expr.span.start, expr.span.end), ReleasePoint { pending: earlier.clone(), live });
+        // (runs before the operands, operands in order, runs after them)
+        let (before, operands, after): (Vec<&Expr>, Vec<&Expr>, Vec<&Expr>) = match &expr.node {
+            ExprKind::Binary { left, op: BinOpKind::AndAnd | BinOpKind::OrOr, right } => {
+                // The right operand runs on a branch path: only the left one
+                // is a point.
+                (Vec::new(), vec![left.as_ref()], vec![right.as_ref()])
+            }
+            ExprKind::Binary { left, right, .. } => (Vec::new(), vec![left.as_ref(), right.as_ref()], Vec::new()),
+            ExprKind::Call { callee, args, named_args, .. } if named_args.is_empty() => {
+                (vec![callee.as_ref()], args.iter().collect(), Vec::new())
+            }
+            ExprKind::Group(inner)
+            | ExprKind::Cast { expr: inner, .. }
+            | ExprKind::Unary { op: UnaryOpKind::Neg | UnaryOpKind::Not, expr: inner } => {
+                (Vec::new(), vec![inner.as_ref()], Vec::new())
+            }
+            // The target place is written after the value runs; it counts as
+            // pending throughout.
+            ExprKind::Assign { target, value } | ExprKind::CompoundAssign { target, value, .. } => {
+                (vec![target.as_ref()], vec![value.as_ref()], Vec::new())
+            }
+            _ => return,
+        };
+        for (position, operand) in operands.iter().enumerate() {
+            let mut operand_earlier = earlier.clone();
+            for other in &before {
+                names(other, &mut operand_earlier);
+            }
+            let mut operand_later = later.clone();
+            for other in &after {
+                names(other, &mut operand_later);
+            }
+            for (index, other) in operands.iter().enumerate() {
+                if index > position {
+                    names(other, &mut operand_later);
+                } else if index < position && !self.bc_finished_scalar_operand(other) {
+                    names(other, &mut operand_earlier);
+                }
+            }
+            self.bc_collect_release_points(operand, &operand_earlier, &operand_later, points);
+        }
+    }
+
+    /// Whether `expr`, once evaluated, holds nothing borrowed and left no
+    /// reference behind: a scalar computed from variables, fields, literals,
+    /// operators and direct calls (which cannot store a reference, D-014)
+    /// that take at most one non-scalar argument, so they cannot store one
+    /// argument into another.
+    fn bc_finished_scalar_operand(&self, expr: &Expr) -> bool {
+        let scalar = |expr: &Expr| {
+            self.bc_annotated_type(expr)
+                .is_some_and(|ty| is_scalar_kind(&self.resolve_type_aliases(&ty)))
+        };
+        fn simple(analyzer: &Analyzer, expr: &Expr, scalar: &dyn Fn(&Expr) -> bool) -> bool {
+            match &expr.node {
+                ExprKind::Ident(_) | ExprKind::Literal(_) => true,
+                ExprKind::Group(inner)
+                | ExprKind::Cast { expr: inner, .. }
+                | ExprKind::Field { object: inner, .. }
+                | ExprKind::Unary { op: UnaryOpKind::Neg | UnaryOpKind::Not | UnaryOpKind::Deref, expr: inner } => {
+                    simple(analyzer, inner, scalar)
+                }
+                ExprKind::Binary { left, right, .. } => {
+                    simple(analyzer, left, scalar) && simple(analyzer, right, scalar)
+                }
+                ExprKind::Call { callee, args, named_args, .. } => {
+                    matches!(callee.node, ExprKind::Ident(_))
+                        && named_args.is_empty()
+                        && analyzer.bc_resolved_direct_call(expr)
+                        && args.iter().all(|arg| simple(analyzer, arg, scalar))
+                        && args.iter().filter(|arg| !scalar(arg)).count() <= 1
+                }
+                _ => false,
+            }
+        }
+        scalar(expr) && simple(self, expr, &scalar)
+    }
+
     fn bc_block(&mut self, block: &Block, env: &mut MoveEnv) {
         env.enter_scope();
         let depth = env.scopes.len() - 1;
         for (index, stmt) in block.stmts.iter().enumerate() {
             let before = env.loan_snapshot();
+            let releases = if env.loan_holders.is_empty() {
+                None
+            } else {
+                self.bc_release_points(stmt, &block.stmts[index + 1..], depth)
+            };
+            let pushed = releases.is_some();
+            self.bc_release_points.extend(releases);
             self.bc_stmt(stmt, env);
+            if pushed {
+                self.bc_release_points.pop();
+            }
             // A shared receiver cannot store arguments through itself.
             let receiver_may_store = |call: &Expr| !self.bc_has_explicit_shared_receiver(call);
             let closed_function_value = |ty: &TypeKind| {
@@ -1875,9 +2283,10 @@ impl Analyzer {
         body: &Block,
         outer: &MoveEnv,
         loop_env: &mut MoveEnv,
-    ) {
+    ) -> bool {
         match kind {
             ForLoop::Each { vars, iter, .. } => {
+                self.bc_record_loop_exit(loop_env);
                 loop_env.enter_scope();
                 for (ordinal, var) in vars.iter().enumerate() {
                     loop_env.declare(var.clone(), None, stmt.span, ordinal);
@@ -1892,21 +2301,29 @@ impl Analyzer {
                     self.bc_stmt(s, loop_env);
                 }
                 loop_env.exit_scope();
+                self.bc_join_back_edge(body, loop_env)
             }
             ForLoop::CStyle { condition, update, .. } => {
                 if let Some(cond) = condition {
                     self.bc_expr(cond, loop_env, false);
+                    self.bc_record_loop_exit(loop_env);
                 }
                 self.bc_block(body, loop_env);
-                if let Some(upd) = update {
+                let reachable = self.bc_join_back_edge(body, loop_env);
+                if reachable && let Some(upd) = update {
                     self.bc_expr(upd, loop_env, false);
                 }
+                reachable
             }
             ForLoop::Cond { condition } => {
                 if let Some(cond) = condition {
                     self.bc_expr(cond, loop_env, false);
+                    if !matches!(strip_groups(cond).node, ExprKind::Literal(Literal::Bool(true))) {
+                        self.bc_record_loop_exit(loop_env);
+                    }
                 }
                 self.bc_block(body, loop_env);
+                self.bc_join_back_edge(body, loop_env)
             }
         }
     }
@@ -2240,6 +2657,14 @@ impl Analyzer {
                         env.apply_branch_moves(branch_env);
                     }
                 }
+                // With an `else`, every path runs a branch: an owner moved
+                // before the `if` that each continuing branch assigned again
+                // is valid after it (D-038 item 9).
+                if else_block.is_some() {
+                    let continuing: Vec<&MoveEnv> =
+                        all_envs.iter().filter(|(_, exits)| !exits).map(|(branch, _)| branch).collect();
+                    env.reinit_where_all(&continuing);
+                }
             }
             StmtKind::For { kind, body } => {
                 // Evaluate iterable/range bounds BEFORE entering the loop scope so
@@ -2271,7 +2696,12 @@ impl Analyzer {
                 loop_env.control_depth += 1;
                 let outer = env.clone();
                 let at_entry = loop_env.loan_snapshot();
-                self.bc_loop_iteration(stmt, kind, body, &outer, &mut loop_env);
+                let entry_moved: BTreeSet<(BindingId, String)> =
+                    loop_env.moved_loop_outer_owners().into_iter().map(|(binding, name, _)| (binding, name)).collect();
+                self.bc_loop_exits.push(LoopExits { entry_moved: entry_moved.clone(), ..Default::default() });
+                let reachable = self.bc_loop_iteration(stmt, kind, body, &outer, &mut loop_env);
+                let mut exits = self.bc_loop_exits.pop().unwrap_or_default();
+                self.bc_check_back_edge(stmt, kind, body, &outer, &loop_env, reachable, &mut exits);
                 // A loan created in the body that outlives the iteration is
                 // live on the back edge: check the body once more under it,
                 // keeping only the borrow conflicts this second pass finds.
@@ -2301,7 +2731,11 @@ impl Analyzer {
                         .collect();
                     let first_new = self.errors.len();
                     let mut second = loop_env.clone();
+                    self.bc_loop_exits.push(LoopExits { entry_moved: entry_moved.clone(), ..Default::default() });
                     self.bc_loop_iteration(stmt, kind, body, &outer, &mut second);
+                    if let Some(pass) = self.bc_loop_exits.pop() {
+                        exits.breaks.extend(pass.breaks);
+                    }
                     let found: Vec<_> = self.errors.drain(first_new..).collect();
                     for error in found {
                         let conflict = error.message.contains("borrowed")
@@ -2314,8 +2748,17 @@ impl Analyzer {
                 }
                 loop_env.exit_scope();
                 env.apply_branch_moves(&loop_env);
+                // A `break` path leaves the loop with its owners moved.
+                for (binding, name, at) in exits.breaks {
+                    env.mark_moved_binding(binding, &name, at);
+                }
             }
-            StmtKind::Break | StmtKind::Continue => {}
+            StmtKind::Break => self.bc_record_loop_exit(env),
+            StmtKind::Continue => {
+                if let Some(exits) = self.bc_loop_exits.last_mut() {
+                    exits.continues.push(env.clone());
+                }
+            }
             StmtKind::UnsafeBlock { body } => {
                 self.bc_block(body, env);
             }
@@ -2419,6 +2862,11 @@ impl Analyzer {
     }
 
     fn bc_expr(&mut self, expr: &Expr, env: &mut MoveEnv, consumed: bool) {
+        if let Some(frame) = self.bc_release_points.last()
+            && let Some(point) = frame.points.get(&(expr.span.start, expr.span.end))
+        {
+            env.end_dead_loans(frame.depth, point, &frame.later);
+        }
         self.bc_expr_node(expr, env, consumed);
         if matches!(expr.node, ExprKind::Call { .. } | ExprKind::MethodCall { .. })
             && self.bc_annotated_type(expr).is_some_and(|ty| {
@@ -2448,20 +2896,18 @@ impl Analyzer {
             }
             _ => Vec::new(),
         };
-        for argument in arguments {
-            match self.bc_annotated_type(argument).map(|ty| self.resolve_type_aliases(&ty)) {
-                Some(TypeKind::Ref { inner }) if !matches!(inner.node, TypeKind::Str) => {
-                    borrowed.push((argument, false));
-                }
-                Some(TypeKind::MutRef { .. }) => borrowed.push((argument, true)),
-                _ => {}
-            }
-        }
         // With retention facts, only the arguments the result may hold stay
         // borrowed (`first(&a, &b)` returning `a` leaves `b` free). What the
         // callee stores or captures is tracked by its own summaries.
-        if let Some(retained) = self.bc_result_retained_arguments(expr) {
-            borrowed.retain(|(argument, _)| retained.iter().any(|kept| std::ptr::eq(*kept, *argument)));
+        let retained = self.bc_result_retained_arguments(expr);
+        let held = |argument: &Expr| {
+            retained.as_ref().is_none_or(|kept| kept.iter().any(|kept| std::ptr::eq(*kept, argument)))
+        };
+        borrowed.retain(|(receiver, _)| held(receiver));
+        for argument in arguments {
+            if held(argument) {
+                self.bc_collect_argument_references(argument, &mut borrowed);
+            }
         }
         for (argument, exclusive) in borrowed {
             let mut place = argument;
@@ -2482,6 +2928,48 @@ impl Analyzer {
                 };
                 env.mark_reference_borrowed(name, expr.span, exclusive, field);
             }
+        }
+    }
+
+    /// The references a call argument passes: the argument itself when it is
+    /// a reference, else those inside an aggregate built in place
+    /// (`take(R { r: &x })`, `first([&a, &b])`, `get(Some(&x))`), which the
+    /// result may hold as well. `bool`: exclusive.
+    fn bc_collect_argument_references<'e>(&self, argument: &'e Expr, borrowed: &mut Vec<(&'e Expr, bool)>) {
+        match self.bc_annotated_type(argument).map(|ty| self.resolve_type_aliases(&ty)) {
+            Some(TypeKind::Ref { inner }) if !matches!(inner.node, TypeKind::Str) => {
+                borrowed.push((argument, false));
+                return;
+            }
+            Some(TypeKind::MutRef { .. }) => {
+                borrowed.push((argument, true));
+                return;
+            }
+            Some(ty) if is_scalar_kind(&ty) => return,
+            _ => {}
+        }
+        match &argument.node {
+            ExprKind::Group(inner) => self.bc_collect_argument_references(inner, borrowed),
+            ExprKind::Unary { op: UnaryOpKind::Ref, .. } => borrowed.push((argument, false)),
+            ExprKind::Unary { op: UnaryOpKind::RefMut, .. } => borrowed.push((argument, true)),
+            ExprKind::StructInit { fields, .. } => {
+                for (_, field) in fields {
+                    self.bc_collect_argument_references(field, borrowed);
+                }
+            }
+            ExprKind::ArrayLit(elements) => {
+                for element in elements {
+                    self.bc_collect_argument_references(element, borrowed);
+                }
+            }
+            // An enum constructor or a call whose result may carry its
+            // arguments' references.
+            ExprKind::Call { args, named_args, .. } => {
+                for nested in args.iter().chain(named_args.iter().map(|(_, arg)| arg)) {
+                    self.bc_collect_argument_references(nested, borrowed);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -2648,23 +3136,9 @@ impl Analyzer {
                         );
                         return;
                     }
-                    // Moving inside a loop when the var was declared at a lower loop depth.
-                    // Suppressed when the variable is the target of the enclosing assignment
-                    // (x = f(x) pattern) — the reassignment immediately re-owns the value.
-                    if env.loop_depth > var.loop_depth_at_decl
-                        && !env.reassign_targets.contains(name.as_str())
-                    {
-                        self.push_error(
-                            expr.span,
-                            "S10",
-                            format!(
-                                "cannot move '{}' inside a loop: value would be moved on the first iteration and invalid on subsequent ones",
-                                name
-                            ),
-                        );
-                        env.mark_moved(name, expr.span);
-                        return;
-                    }
+                    // A move inside a loop of an owner declared outside it is
+                    // checked where the iteration ends (`bc_check_back_edge`):
+                    // the path must reinitialize it, `break` or return first.
                     env.mark_moved(name, expr.span);
                 }
             }
@@ -2687,9 +3161,23 @@ impl Analyzer {
                 }
                 self.bc_reject_borrowed_write(target, env);
                 let projected = assignment_target_ident(target).is_none();
+                // `p.a = value` after `p.a` moved out reinitializes that
+                // field (D-038 item 9): the target is not a read of the
+                // moved field, and the field is whole again afterwards.
+                // Assigning `p.a` after `p.a.b` moved replaces the rest of
+                // the old `p.a` too (its remaining fields are destroyed).
+                let restored_field = field_place(target).filter(|(root, path)| {
+                    let nested = format!("{path}.");
+                    env.lookup(root).is_some_and(|var| {
+                        var.moved_at.is_none()
+                            && var.moved_fields.iter().any(|(moved, _)| moved == path || moved.starts_with(&nested))
+                    })
+                });
                 if projected {
                     env.enter_observation_scope();
-                    self.bc_place_observation(target, env);
+                    if restored_field.is_none() {
+                        self.bc_place_observation(target, env);
+                    }
                 }
                 // Mark target as being re-assigned so move-in-loop is suppressed
                 // for `x = f(x)` patterns (value is immediately re-owned).
@@ -2701,6 +3189,14 @@ impl Analyzer {
                 // `w.r = p` with `p: &T!` reborrows into the field (D-037).
                 let consumed_value = !(projected && self.bc_is_exclusive_capability(value));
                 self.bc_expr(value, env, consumed_value);
+                // The value may itself move the field out (`p.a = f(p.a)`).
+                if let Some((root, path)) = field_place(target)
+                    && let Some(var) = env.lookup_mut(&root)
+                    && var.moved_at.is_none()
+                {
+                    let nested = format!("{path}.");
+                    var.moved_fields.retain(|(moved, _)| *moved != path && !moved.starts_with(&nested));
+                }
                 if let Some(name) = assignment_target_ident(target) {
                     if !enclosing_reassignment {
                         env.reassign_targets.remove(name);
@@ -5223,10 +5719,11 @@ impl Analyzer {
         let Some(var) = env.lookup(root) else {
             return false;
         };
-        // Conditional moves are tracked by the runtime drop-guard mask; a
-        // move inside a loop that does not declare the local would repeat.
+        // Conditional moves are tracked by the runtime drop-guard mask. A
+        // move inside a loop that does not declare the local must be undone
+        // before the iteration ends (`bc_check_back_edge`), so every
+        // iteration starts with the field owned.
         if var.moved_at.is_some()
-            || var.loop_depth_at_decl != env.loop_depth
             || var.shared_borrow.is_some()
             || var.exclusive_borrow.is_some()
             || env.capture_boundary.is_some()
@@ -5946,6 +6443,17 @@ fn field_place(expr: &Expr) -> Option<(String, String)> {
         }
         _ => None,
     }
+}
+
+/// A scalar value cannot carry a reference or a view.
+fn is_scalar_kind(ty: &TypeKind) -> bool {
+    matches!(
+        ty,
+        TypeKind::Int8 | TypeKind::Int16 | TypeKind::Int32 | TypeKind::Int64
+            | TypeKind::Uint8 | TypeKind::Uint16 | TypeKind::Uint32 | TypeKind::Uint64
+            | TypeKind::Isize | TypeKind::Usize | TypeKind::Float16 | TypeKind::Float32
+            | TypeKind::Float64 | TypeKind::Bool
+    )
 }
 
 /// Every identifier a statement mentions, including nested blocks.

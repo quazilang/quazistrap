@@ -154,6 +154,12 @@ pub struct Analyzer {
     display_requirement_bytes: usize,
     pub(super) finished_scopes: Vec<Vec<(String, Symbol)>>,
     pub(super) errors: Vec<SemanticError>,
+    /// Owners moved on the `break` and `continue` paths of the loops being
+    /// borrow-checked, innermost last (D-038 item 9).
+    bc_loop_exits: Vec<borrow::LoopExits>,
+    /// Release points of the statements being borrow-checked, innermost
+    /// last (`borrow::ReleasePoints`).
+    bc_release_points: Vec<borrow::ReleasePoints>,
     alias_resolution_errors: std::cell::RefCell<std::collections::BTreeMap<String, Span>>,
     pub(super) symbolic_specialization_names: HashSet<String>,
     concrete_specialization_ids: BTreeSet<OwnershipCallableId>,
@@ -2734,6 +2740,8 @@ impl Analyzer {
             scopes: vec![HashMap::new()],
             finished_scopes: Vec::new(),
             errors: Vec::new(),
+            bc_loop_exits: Vec::new(),
+            bc_release_points: Vec::new(),
             alias_resolution_errors: std::cell::RefCell::new(std::collections::BTreeMap::new()),
             symbolic_specialization_names: HashSet::new(),
             concrete_specialization_ids: BTreeSet::new(),
@@ -8378,6 +8386,90 @@ fn main() void {
     }
 
     #[test]
+    fn references_inside_aggregate_arguments_borrow_through_the_result() {
+        // D-038 item 9: a reference result may come out of an aggregate
+        // argument built in place; its references keep their roots borrowed.
+        let prelude = "struct R { r: &i32 } struct K { v: i32 } \
+            impl K { fn pick(self: &K, h: R) &i32 { ret h.r; } } \
+            fn take(h: R) &i32 { ret h.r; } fn first(xs: [&i32; 2]) &i32 { ret xs[0]; } \
+            fn unwrap(o: Option[&i32], d: &i32) &i32 { ret match o { Some(r): r, None: d }; }";
+        for body in [
+            "var x: i32 = 5; const y = take(R { r: &x }); const v = *y; x = 6;",
+            "var a: i32 = 1; var b: i32 = 2; const f = first([&a, &b]); const v = *f; a = 3;",
+        ] {
+            let report = analyze(&format!("{prelude} fn main() void {{ {body} }}"));
+            assert!(report.errors.is_empty(), "{body}: {:?}", report.errors);
+        }
+        for body in [
+            "var x: i32 = 5; const y = take(R { r: &x }); x = 6; const v = *y;",
+            "var a: i32 = 1; var b: i32 = 2; const f = first([&a, &b]); a = 3; const v = *f;",
+            "var x: i32 = 5; const z: i32 = 0; const y = unwrap(Some(&x), &z); x = 6; const v = *y;",
+            "var x: i32 = 5; const k = K { v: 1 }; const y = k.pick(R { r: &x }); x = 6; const v = *y;",
+        ] {
+            let report = analyze(&format!("{prelude} fn main() void {{ {body} }}"));
+            assert!(
+                report.errors.iter().any(|e| e.code == "S10" && e.message.contains("borrowed")),
+                "{body}: expected a borrow conflict, got {:?}",
+                report.errors
+            );
+        }
+    }
+
+    #[test]
+    fn reborrow_loans_end_inside_a_statement_after_the_last_use() {
+        // D-038 item 9: a loan whose holders are all dead ends before the
+        // operand that runs next, not only after the statement.
+        let prelude = "struct P { v: i32 } fn take(p: &P!) i32 { p.v += 1; ret p.v; } \
+            fn read(p: &P) i32 { ret p.v; } fn both(a: &P!, b: i32) i32 { a.v += b; ret a.v; }";
+        let reborrow = "var x = P { v: 1 }; const p = &x!; const r: &P! = p;";
+        for body in [
+            "const s = take(r) + take(p);",
+            "const s = take(r) * 2 + both(p, 1) + take(p);",
+            "const b = take(r) > 0 && take(p) > 0;",
+            "var t: i32 = 0; t = take(r) - take(p);",
+        ] {
+            let report = analyze(&format!("{prelude} fn main() void {{ {reborrow} {body} }}"));
+            assert!(report.errors.is_empty(), "{body}: {:?}", report.errors);
+        }
+        let report = analyze(&format!(
+            "{prelude} fn main() void {{ var x = P {{ v: 1 }}; const r = &x; const s = read(r) + take(&x!); }}"
+        ));
+        assert!(report.errors.is_empty(), "shared: {:?}", report.errors);
+        // The holder is still pending or used later: rejected.
+        for body in [
+            "const s = both(r, take(p));",
+            "const s = take(r) + take(p) + take(r);",
+            "const s = both(p, 1) + take(r) + take(p);",
+            "const s = take(r) + take(p); take(r);",
+            "const s = take(p) + r.v;",
+            "const s = both(p, take(r));",
+            "var i: i32 = 0; for i < 2 { const s = take(r) + take(p); i += 1; }",
+        ] {
+            let report = analyze(&format!("{prelude} fn main() void {{ {reborrow} {body} }}"));
+            assert!(
+                report.errors.iter().any(|e| e.code == "S10" && e.message.contains("borrowed")),
+                "{body}: expected a borrow conflict, got {:?}",
+                report.errors
+            );
+        }
+        // A pending operand borrowed the root in the same statement: the
+        // dead holder's loan cannot end with it (review of D-038 item 9).
+        let extra = "struct T { a: P, b: P } fn view(a: &P, b: i32) i32 { ret b; } \
+            fn two(x: &P!, n: i32) i32 { x.v = 100; ret x.v + n; }";
+        for body in [
+            "var x = P { v: 1 }; const r: &P = &x; const s = view(&x, read(r) + take(&x!));",
+            "var t = T { a: P { v: 1 }, b: P { v: 2 } }; const r: &P! = &t.a!; const s = two(&t.b!, take(r) + take(&t.b!));",
+        ] {
+            let report = analyze(&format!("{prelude} {extra} fn main() void {{ {body} }}"));
+            assert!(
+                report.errors.iter().any(|e| e.code == "S10" && e.message.contains("borrowed")),
+                "{body}: expected a borrow conflict, got {:?}",
+                report.errors
+            );
+        }
+    }
+
+    #[test]
     fn resolved_source_calls_reborrow_reference_capabilities() {
         let report = analyze(
             r#"
@@ -8772,7 +8864,7 @@ fn main() void {
         for (source, message) in [
             (r#"struct Token { value: i32, } struct Holder { token: Token, } fn take(token: Token) void {} fn consume(holder: Holder) void {} fn main() void { var holder = Holder { token: Token { value: 1 } }; take(holder.token); consume(holder); }"#, "use of partially moved value 'holder'"),
             (r#"struct Token { value: i32, } struct Holder { token: Token, } fn take(token: Token) void {} fn main() void { var holder = Holder { token: Token { value: 1 } }; take(holder.token); take(holder.token); }"#, "use of moved field `holder.token`"),
-            (r#"struct Token { value: i32, } struct Holder { token: Token, } fn take(token: Token) void {} fn main() void { var holder = Holder { token: Token { value: 1 } }; var i: i32 = 0; for (i < 2) { take(holder.token); i = i + 1; } }"#, "a field moves out of a local struct only outside loops that do not declare it"),
+            (r#"struct Token { value: i32, } struct Holder { token: Token, } fn take(token: Token) void {} fn main() void { var holder = Holder { token: Token { value: 1 } }; var i: i32 = 0; for (i < 2) { take(holder.token); i = i + 1; } }"#, "cannot move 'holder.token' inside a loop: reinitialize the field before the iteration ends"),
         ] {
             let report = analyze(source);
             assert!(
@@ -10203,7 +10295,7 @@ fn main() void {
         }
         for body in [
             "var item = make(); for consume(item); false; {} consume(item);",
-            "var item = make(); for { for var inner = item; false; {} break; }",
+            "var item = make(); var i: i32 = 0; for i < 2 { for var inner = item; false; {} i += 1; }",
         ] {
             let report = analyze(&format!("{prelude} fn main() void {{ {body} }}"));
             assert!(
@@ -10254,7 +10346,7 @@ fn main() void {
             report
                 .errors
                 .iter()
-                .any(|e| e.code == "S10" && e.message.contains("cannot move 'o' inside a loop")),
+                .any(|e| e.code == "S10" && e.message.contains("use of moved value 'o'") && e.message.contains("inside a loop")),
             "expected move-in-loop error, got: {:?}",
             report.errors.iter().map(|e| &e.message).collect::<Vec<_>>()
         );

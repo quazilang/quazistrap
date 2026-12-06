@@ -6,15 +6,15 @@ port reports that used to live there.
 
 ## Plan completion and checkpoint notes
 
-**Plan completion: 98.9%.**
+**Plan completion: 99.2%.**
 
-**Remaining work: 1.1%.**
+**Remaining work: 0.8%.**
 
 Completion of unfinished plan items:
 
 | Plan item | Implemented requirements | Complete | Remaining |
 | --- | --- | --- | --- |
-| Borrow checker without known limitations ([D-038](decisions/borrow-checker-completion.md)) | 7/11 | 63.6% | 36.4% |
+| Borrow checker without known limitations ([D-038](decisions/borrow-checker-completion.md)) | 8/11 | 72.7% | 27.3% |
 
 Since 2026-12-01 the borrow checker (D-038, 11 required items) is a plan
 item of its own; with 34 equally weighted items the plan is 98.6% complete.
@@ -22,6 +22,16 @@ item of its own; with 34 equally weighted items the plan is 98.6% complete.
 The built-in linker is complete since 2026-12-01: its matrix's Windows
 column runs under Wine ([D-040](decisions/linker-wine-matrix.md)); with the
 borrow checker at 7/11 the plan is 98.9% complete.
+
+D-038 item 9 (moves, partial moves, reinitialization, reborrows, branches,
+loops, drops) is complete since 2026-12-07: moves inside loops are checked
+along paths (`scripts/check_loop_moves.py`), loans end inside a statement
+after their holders' last use, and references inside aggregate arguments
+keep their owners borrowed through a reference result (that closed an
+accepted unsafe program). Two read-only reviews: about 70 loop programs
+found no hole; one hole in the in-statement release (a pending operand's
+borrow of the same root) was fixed with regressions. With the borrow
+checker at 8/11 the plan is 99.2% complete.
 
 Revalidated on 2026-10-25 for the
 [declaration-type context prerequisite](changes/2026-10-24-declaration-type-context.md) and

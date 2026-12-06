@@ -115,3 +115,22 @@ modules and for QZI libraries without sources)
   source call (its retained slots stay borrowed). Regressions:
   `check_indirect_borrows.py`, `check_qzi_borrows.py` (`module_crossings`,
   inherent methods, released arguments).
+- Item 9 (2026-12-07): moves inside loops are checked along paths (the
+  body is checked again from the back-edge state until the moved set is
+  stable; `break`, the loop condition and `continue` carry their moves);
+  `if`/`else` branches that all reassign a moved owner make it valid; a
+  moved field may be assigned again, and code generation clears its
+  drop-guard bits so the old value is destroyed once. Inside a statement a
+  loan ends after its holders' last use at operands of known order
+  (operators, positional call arguments, assignment values), unless an
+  earlier operand that is still pending mentions the root. References
+  inside aggregate arguments (`take(R { r: &x })`, `get(Some(&x))`) keep
+  their owners borrowed through a reference result; the constructor form
+  was accepted unsoundly before. Regressions: `check_loop_moves.py`,
+  `check_exclusive_reborrows.py`, `check_partial_moves.py`,
+  `check_struct_release.py`, unit tests
+  `reborrow_loans_end_inside_a_statement_after_the_last_use` and
+  `references_inside_aggregate_arguments_borrow_through_the_result`.
+- Open, found 2026-12-07 (items 8/11): a shared-reference binding cannot be
+  rebound (`var a: &i32 = &z; a = &x;` is S07), and a struct field cannot
+  hold a closure (separate closure-environment rule).

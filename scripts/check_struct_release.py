@@ -233,7 +233,12 @@ def check(qz, root):
     field_before, field_after = (int(value) for value in match.groups())
     # 200000 leaked arrays would add thousands of pages.
     assert field_after - field_before < 200, output
+    # A `free` hook may move a field out and assign it again (D-038 item 9):
+    # each value is destroyed exactly once.
     (case / "src/main.qz").write_text(HOOK)
+    output = invoke([str(qz), "run", "--no-incremental", "--no-color", "--silent"], case)
+    assert output.endswith("end\ntook 1\ndrop 1\nr 2 s newvalue other XXXXXXXX\ndrop 2\n"), output
+    (case / "src/main.qz").write_text(HOOK.replace("        self.r = Res { id: 2 };\n", ""))
     rejected = subprocess.run([str(qz), "check", "--no-color"], cwd=case, text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300)
     assert rejected.returncode != 0 and "use of moved field `self.r`" in rejected.stdout, rejected.stdout

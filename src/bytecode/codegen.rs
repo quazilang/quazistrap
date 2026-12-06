@@ -8327,6 +8327,51 @@ impl<'a> FnCompiler<'a> {
         self.field_moved_guards.insert(local.initialized);
     }
 
+    /// For an assignment to `root.a.b` of a local some field has moved out
+    /// of: its drop guard, a register holding the moved bits of `a.b` and of
+    /// every field nested in it, whether `a.b` itself has a bit (it may have
+    /// moved out whole), and the bit paths of the local's plan.
+    fn moved_field_bits(&mut self, target: &Expr) -> Option<MovedFieldBits> {
+        let (root, path) = self.field_chain_offsets(target)?;
+        let local = self.drop_local(&root).cloned()?;
+        if !self.field_moved_guards.contains(&local.initialized) {
+            return None;
+        }
+        let DropAction::Structural(fields) = &local.action else {
+            return None;
+        };
+        let bits = structural_bit_paths(fields);
+        let mut mask: u64 = 0;
+        let mut own = None;
+        for (index, bit_path) in bits.iter().enumerate() {
+            if bit_path.starts_with(&path) && index + 1 < 63 {
+                mask |= 1 << (index + 1);
+                if bit_path.len() == path.len() {
+                    own = Some(1u64 << (index + 1));
+                }
+            }
+        }
+        if mask == 0 {
+            return None;
+        }
+        let load = |this: &mut Self, value: u64| {
+            let reg = this.alloc_reg();
+            this.chunk.emit(ri16(Opcode::MovI, reg, 0));
+            let shift = this.alloc_reg();
+            for index in (0..63).filter(|index| value & (1 << index) != 0) {
+                let bit = this.alloc_reg();
+                this.chunk.emit(ri16(Opcode::MovI, bit, 1));
+                this.chunk.emit(ri16(Opcode::MovI, shift, index as u16));
+                this.chunk.emit(rrr(Opcode::Shl, bit, bit, shift));
+                this.chunk.emit(rrr(Opcode::Or, reg, reg, bit));
+            }
+            reg
+        };
+        let own = own.map(|value| load(self, value));
+        let mask = load(self, mask);
+        Some(MovedFieldBits { guard: local.initialized, own, mask, path, bits })
+    }
+
     /// The local and field offsets of a field chain `root.a.b`.
     fn field_chain_offsets(&mut self, expr: &Expr) -> Option<(String, Vec<u16>)> {
         let ExprKind::Field { object, name } = &expr.node else {
@@ -11446,9 +11491,33 @@ impl<'a> FnCompiler<'a> {
                     let old = self.load_lvalue(&address);
                     (old, action)
                 });
+                // A field moved out on some path (D-038 item 9) holds no
+                // value: its moved bit skips the old value's destruction,
+                // and the store makes the field owned again.
+                // Fields moved out of the old value (`p.a.b` before `p.a =
+                // ...`) are skipped: only the remaining ones are destroyed.
+                let moved = self.moved_field_bits(target);
                 self.store_lvalue(&address, source);
                 if let Some((old, action)) = replaced {
-                    self.emit_drop_action(old, action);
+                    let skip = moved.as_ref().and_then(|moved| moved.own).map(|own| {
+                        let probe = self.alloc_reg();
+                        let guard = moved.as_ref().map_or(0, |moved| moved.guard);
+                        self.chunk.emit(rrr(Opcode::And, probe, guard, own));
+                        self.chunk.emit(ri16(Opcode::Jnz, probe, 0))
+                    });
+                    match (&moved, action) {
+                        (Some(moved), DropAction::Structural(fields)) => {
+                            self.emit_masked_structural_drop(old, &fields, &moved.path, &moved.bits, moved.guard);
+                        }
+                        (_, action) => self.emit_drop_action(old, action),
+                    }
+                    if let Some(skip) = skip {
+                        self.chunk.patch_jump(skip, self.chunk.len() as u16);
+                    }
+                }
+                if let Some(moved) = moved {
+                    self.chunk.emit(rrr(Opcode::Or, moved.guard, moved.guard, moved.mask));
+                    self.chunk.emit(rrr(Opcode::Xor, moved.guard, moved.guard, moved.mask));
                 }
                 source
             }
@@ -18809,6 +18878,18 @@ fn recursive_drop(name: &str, type_args: &[Type]) -> DropAction {
         glue: format!("__quazi_drop_{glue}"),
         ty,
     }
+}
+
+/// The moved bits an assignment to a field of a struct local clears
+/// (`FnCompiler::moved_field_bits`).
+struct MovedFieldBits {
+    guard: u8,
+    /// The bit of the assigned field itself, when it has one.
+    own: Option<u8>,
+    /// The bits of the assigned field and every field nested in it.
+    mask: u8,
+    path: Vec<u16>,
+    bits: Vec<Vec<u16>>,
 }
 
 /// Field offset paths of a structural plan, depth first: the bit of entry
