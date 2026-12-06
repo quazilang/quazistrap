@@ -28,8 +28,8 @@ features and formatting needs no compiler crutch.
 - `Display.to_string` borrows its receiver (`fn to_string(self: &Self)
   String`). A value of a user type that implements `Display` is shown
   through it; the value stays usable and the text is freed after the call.
-- `@format` is an error that points to `...args: Display`. `any` remains
-  reserved and is no longer accepted anywhere.
+- `@format` is an error that points to `...args: Display`. `any` is no
+  longer a keyword (removed 2026-12-06, D-010).
 
 ## Consequences
 

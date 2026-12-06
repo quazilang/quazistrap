@@ -1027,7 +1027,7 @@ pub fn build_target_views(
 /// Built-in types only: target alias bodies are substituted into other modules.
 fn self_contained_type(ty: &TypeKind) -> bool {
     match ty {
-        TypeKind::Named { .. } | TypeKind::Dyn { .. } | TypeKind::Any | TypeKind::Error => false,
+        TypeKind::Named { .. } | TypeKind::Dyn { .. } | TypeKind::Error => false,
         TypeKind::Array { elem_ty, .. }
         | TypeKind::FlexibleArray { elem_ty }
         | TypeKind::Slice { elem_ty } => self_contained_type(&elem_ty.node),

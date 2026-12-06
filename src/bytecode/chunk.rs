@@ -528,6 +528,21 @@ pub struct Chunk {
     /// array, a fat `str`): register allocation must keep them contiguous.
     /// Compile-time only; not serialized.
     pub reserved_blocks: Vec<(u8, u8)>,
+    /// Cleanup-pad bookkeeping while a function body is compiled (D-041);
+    /// `None` outside it. Compile-time only; not serialized.
+    pub pad_tracking: Option<PadTracking>,
+}
+
+/// While a body is compiled, every Quazi call is preceded by a `SetPad`
+/// placeholder naming the cleanup state active at that call; the compiler
+/// emits the pads and patches the placeholders at the end of the body.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct PadTracking {
+    /// The cleanup state (an index into the compiler's pad states) that
+    /// calls emitted now must name; `None` when nothing needs cleanup.
+    pub current: Option<usize>,
+    /// `(SetPad index, state)` for every placeholder emitted.
+    pub sites: Vec<(usize, Option<usize>)>,
 }
 
 impl Chunk {
@@ -557,6 +572,12 @@ impl Chunk {
     }
 
     pub fn emit(&mut self, instr: Instruction) -> usize {
+        if let Some(tracking) = self.pad_tracking.as_mut()
+            && (instr.opcode == Opcode::CallIdx as u8 || instr.opcode == Opcode::CallReg as u8)
+        {
+            tracking.sites.push((self.code.len(), tracking.current));
+            self.code.push(super::instruction::ri16(Opcode::SetPad, 0, NO_PAD));
+        }
         let idx = self.code.len();
         self.code.push(instr);
         idx
@@ -998,6 +1019,7 @@ fn deserialize_qzi_legacy(buf: &[u8], allow_vtable_layouts: bool) -> Result<Vec<
             code,
             constant_pool_overflowed: false,
             pending_calls: Vec::new(),
+            pad_tracking: None,
             reserved_blocks,
         });
     }
@@ -1066,8 +1088,9 @@ pub(crate) fn validate_qzi_chunks(chunks: &[Chunk]) -> Result<(), String> {
                     chunk.reg_count == 0 && opcode == Opcode::Ret && register == 0;
                 if !legacy_void_return && register as usize >= chunk.reg_count as usize {
                     return fail(&format!(
-                        "register r{register} is outside the declared frame ({} slots)",
-                        chunk.reg_count
+                        "register r{register} is outside the declared frame ({} slots) in {:?}",
+                        chunk.reg_count,
+                        instruction.opcode()
                     ));
                 }
             }
@@ -1087,6 +1110,14 @@ pub(crate) fn validate_qzi_chunks(chunks: &[Chunk]) -> Result<(), String> {
             ) && instruction.ri16().1 as usize > chunk.code.len()
             {
                 return fail("jump target is outside the chunk");
+            }
+            if opcode == Opcode::SetPad {
+                let target = instruction.ri16().1;
+                if target != NO_PAD
+                    && chunk.code.get(target as usize).and_then(Instruction::opcode) != Some(Opcode::PadBegin)
+                {
+                    return fail("cleanup pad target is not a PadBegin");
+                }
             }
             if matches!(opcode, Opcode::MovConst | Opcode::Syscall | Opcode::CallExt)
                 && instruction.ri16().1 as usize >= chunk.constants.len()
@@ -1136,7 +1167,7 @@ pub(crate) fn validate_qzi_chunks(chunks: &[Chunk]) -> Result<(), String> {
             }
             if opcode == Opcode::Intrinsic {
                 let id = instruction.ri16().1;
-                if !matches!(id, 0..=69) {
+                if !matches!(id, 0..=70) {
                     return fail("unknown intrinsic id");
                 }
             }
@@ -1800,7 +1831,10 @@ const QZI_UNCERTIFIED_VERSION: u8 = 16;
 /// a u32 count and one target-mask byte per function body; a u8 count of
 /// interface overrides, each a target mask and a u32-length interface; then a
 /// SHA-256 of all preceding bytes.
-pub const QZI_VERSION: u8 = 19;
+pub const QZI_VERSION: u8 = 20;
+
+/// `SetPad` operand clearing the frame's cleanup pad (D-041).
+pub const NO_PAD: u16 = 0xFFFF;
 
 /// Retired format 18: the same layout as 19, from compilers whose `str` was
 /// one machine word (before D-030's `{ptr, len}`). Rejected with a rebuild
@@ -2571,6 +2605,29 @@ pub fn link_qzi_modules(modules: &[QziModule]) -> Result<Vec<Chunk>, String> {
     Ok(linked)
 }
 
+/// Remove the cleanup pads (D-041) of a whole program in which no panic can
+/// be isolated: no qoroutine entry or isolated thread survived tree shaking.
+/// Returns whether pads were removed.
+pub fn strip_unused_pads(chunks: &mut [Chunk]) -> bool {
+    let isolates = chunks
+        .iter()
+        .any(|chunk| chunk.name.ends_with("__qo_entry") || chunk.name.ends_with("__qo_isolate"));
+    if isolates {
+        return false;
+    }
+    for chunk in chunks {
+        if let Some(area) = chunk.code.iter().position(|instr| instr.opcode == Opcode::PadBegin as u8) {
+            chunk.code.truncate(area);
+        }
+        for instr in &mut chunk.code {
+            if instr.opcode == Opcode::SetPad as u8 {
+                *instr = Instruction::nop();
+            }
+        }
+    }
+    true
+}
+
 pub(crate) fn equivalent_relocatable_chunks(left: &Chunk, right: &Chunk) -> bool {
     let mut left = left.clone();
     let mut right = right.clone();
@@ -2579,6 +2636,17 @@ pub(crate) fn equivalent_relocatable_chunks(left: &Chunk, right: &Chunk) -> bool
             if instruction.opcode == Opcode::CallIdx as u8 {
                 instruction.ops[1] = 0;
                 instruction.ops[2] = 0;
+            }
+        }
+        // Cleanup-pad drop glue is named by the hash of its action (D-041);
+        // a library qualifies it with its root namespace like any root
+        // symbol, so a shared body (a prelude function) names the same glue
+        // as `lib.__quazi_pad_drop_H` in one module and bare in another.
+        for constant in &mut chunk.constants {
+            if let ConstPoolEntry::FnAddr(name) = constant
+                && let Some(position) = name.find(".__quazi_pad_drop_")
+            {
+                name.replace_range(..=position, "");
             }
         }
     }
@@ -2745,6 +2813,23 @@ impl std::fmt::Display for Chunk {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn library_qualified_pad_glue_keeps_shared_bodies_equivalent() {
+        let body = |glue: &str| {
+            let mut chunk = Chunk::new("panic.panic");
+            chunk.constants.push(ConstPoolEntry::FnAddr(glue.to_string()));
+            chunk.emit(rrr(Opcode::Ret, 0, 0, 0));
+            chunk
+        };
+        let bare = body("__quazi_pad_drop_00000000000000aa");
+        assert!(equivalent_relocatable_chunks(&bare, &body("lib.__quazi_pad_drop_00000000000000aa")));
+        assert!(!equivalent_relocatable_chunks(&bare, &body("lib.__quazi_pad_drop_00000000000000bb")));
+        assert!(!equivalent_relocatable_chunks(
+            &body("__quazi_closure_1"),
+            &body("lib.__quazi_closure_1")
+        ));
+    }
+
     #[test]
     fn lowered_calls_bind_to_each_function_table_without_changing_flags() {
         let mut lowered = Chunk::new("main");

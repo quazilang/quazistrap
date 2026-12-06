@@ -39,9 +39,30 @@ const WIN64_XMM_REGS: [AsmRegisterXmm; 4] = [xmm0, xmm1, xmm2, xmm3];
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
-/// QZI register N → `qword ptr [rbp - (N+1)*8]`.
+/// The frame's cleanup-pad slot (D-041): the address of the landing pad that
+/// destroys this frame's live locals during an isolated panic, or 0.
+pub(crate) const PAD_SLOT_DISP: i32 = -8;
+
+thread_local! {
+    /// Bytes below `rbp` before the first register slot: 8 (the pad slot)
+    /// while encoding a program with cleanup pads, else 0. Set per function
+    /// by `FnEncoder::encode`.
+    static REGISTER_BASE: std::cell::Cell<i32> = const { std::cell::Cell::new(8) };
+}
+
+/// The first 4 bytes of every cleanup pad: `nop dword [rax+0x51]` ("Q").
+/// The unwinder trusts a frame's pad slot only when the address it holds
+/// starts with them.
+pub(crate) const PAD_MAGIC: [u8; 4] = [0x0F, 0x1F, 0x40, 0x51];
+
+/// Displacement of QZI register N from `rbp`.
+fn slot_disp(reg: u8) -> i32 {
+    -(REGISTER_BASE.with(std::cell::Cell::get) + (reg as i32 + 1) * 8)
+}
+
+/// QZI register N → `qword ptr [rbp - base - (N+1)*8]` (base: the pad slot, if any).
 fn slot(reg: u8) -> AsmMemoryOperand {
-    qword_ptr(rbp + (-((reg as i32 + 1) * 8)))
+    qword_ptr(rbp + slot_disp(reg))
 }
 
 fn round_to_16(n: usize) -> usize {
@@ -169,7 +190,7 @@ struct AbiFrameLayout {
 }
 
 fn abi_frame_layout(chunk: &Chunk, num_regs: usize, is_win64: bool) -> AbiFrameLayout {
-    let mut used = num_regs * 8;
+    let mut used = REGISTER_BASE.with(std::cell::Cell::get) as usize + num_regs * 8;
     let mut export_aggregate_disps = vec![None; chunk.param_count];
     let mut export_sret_disp = None;
     if let Some(export) = &chunk.export {
@@ -494,6 +515,9 @@ fn jump_targets(chunk: &Chunk) -> std::collections::HashSet<u16> {
             let (_, target) = instr.ri16();
             set.insert(target);
         }
+        if instr.opcode == Opcode::SetPad as u8 && instr.ri16().1 != crate::bytecode::chunk::NO_PAD {
+            set.insert(instr.ri16().1);
+        }
     }
     set
 }
@@ -781,6 +805,28 @@ fn emit_float_to_string(
     Ok(())
 }
 
+/// Intrinsics that lower to Linux system calls (or OS libraries) and have
+/// no freestanding meaning; `None` for the ones x86_64-none supports.
+fn hosted_only_intrinsic(id: u16) -> Option<&'static str> {
+    Some(match id {
+        12 => "quazi.sleep_ms",
+        20 => "quazi.net.bind_tcp",
+        21 => "quazi.net.connect_tcp",
+        26 => "quazi.os.memory_total",
+        27 => "quazi.os.memory_available",
+        28 => "quazi.os.hostname",
+        35 => "quazi.random.system_u64",
+        36 => "quazi.random.system_f64",
+        37 => "quazi.process.spawn",
+        38 => "quazi.process.wait",
+        39 => "quazi.process.try_wait",
+        40 => "quazi.process.terminate",
+        41 => "quazi.process.close",
+        47 => "quazi.signal.install",
+        _ => return None,
+    })
+}
+
 pub struct FnEncoder<'a> {
     pub chunk: &'a Chunk,
     pub fn_table: &'a [String],
@@ -796,10 +842,14 @@ pub struct FnEncoder<'a> {
     /// skip reloading it. Cleared at jump targets and by every instruction
     /// that does not maintain it.
     pub rax_slot: std::cell::Cell<Option<u8>>,
+    /// Whether the program has cleanup pads (D-041): only then can the
+    /// unwinder read a frame's pad slot, which every caller must clear.
+    pub unwinding: bool,
 }
 
 impl<'a> FnEncoder<'a> {
     pub fn encode(&self) -> Result<(Vec<u8>, Vec<PendingReloc>), BackendError> {
+        REGISTER_BASE.with(|base| base.set(if self.unwinding { 8 } else { 0 }));
         let chunk = self.chunk;
         let is_win64 = self.target.abi == Abi::Win64;
         let num_regs = max_reg_used(chunk) + 1;
@@ -843,6 +893,18 @@ impl<'a> FnEncoder<'a> {
         emit!(asm.mov(rbp, rsp));
         if frame_size > 0 {
             emit!(asm.sub(rsp, frame_size));
+        }
+        // No cleanup pad until a `SetPad` names one (D-041). A function that
+        // calls nothing is never a caller frame of a panic: the unwinder
+        // never reads its slot.
+        let calls = chunk.code.iter().any(|instr| {
+            matches!(
+                Opcode::from_u8(instr.opcode),
+                Some(Opcode::CallIdx | Opcode::CallReg | Opcode::CallCReg | Opcode::CallExt | Opcode::Spawn)
+            )
+        });
+        if calls && self.unwinding {
+            emit!(asm.mov(qword_ptr(rbp + PAD_SLOT_DISP), 0i32));
         }
         if let Some(export) = &chunk.export {
             if is_win64 {
@@ -893,6 +955,7 @@ impl<'a> FnEncoder<'a> {
                             | Opcode::CallExt
                             | Opcode::CallCReg
                             | Opcode::Syscall
+                            | Opcode::SetPad
                     )
                 );
                 if keeps {
@@ -1698,6 +1761,10 @@ impl<'a> FnEncoder<'a> {
         let rax_holds = self.rax_slot.take();
         let is_win64 = self.target.abi == Abi::Win64;
         let is_netbsd = self.target.os == crate::backend::target::Os::NetBsd;
+        // x86_64-none has no system calls: console I/O and exit call the C
+        // functions `write`, `read` and `exit` the freestanding image supplies
+        // (as it supplies `malloc` and `free`).
+        let is_freestanding = self.target.os == crate::backend::target::Os::None;
         // Linux executables without libc use the embedded clone/futex threads.
         // With libc, pthreads keep libc's per-thread state valid; objects and
         // libraries (no entry stub) may be linked into a libc program.
@@ -1760,6 +1827,30 @@ impl<'a> FnEncoder<'a> {
 
             Some(Opcode::Trap) => {
                 emit!(asm.ud2());
+            }
+
+            // ── Cleanup pads (D-041) ─────────────────────────────────────
+            Some(Opcode::SetPad) => {
+                let target = instr.ri16().1;
+                if target == crate::bytecode::chunk::NO_PAD {
+                    emit!(asm.mov(qword_ptr(rbp + PAD_SLOT_DISP), 0i32));
+                } else {
+                    let label = *label_map
+                        .get(&(target as usize))
+                        .ok_or_else(|| BackendError(format!("cleanup pad {target} has no label")))?;
+                    emit!(asm.lea(rax, qword_ptr(label)));
+                    emit!(asm.mov(qword_ptr(rbp + PAD_SLOT_DISP), rax));
+                }
+            }
+            // Entered by `call` from the unwinder with `rbp` = this frame and
+            // the stack already aligned for the drops' calls.
+            Some(Opcode::PadBegin) => {
+                // PAD_MAGIC as a real instruction (raw bytes would shift the
+                // assembler's instruction indices used by relocations).
+                emit!(asm.nop_1(dword_ptr(rax + 0x51)));
+            }
+            Some(Opcode::PadEnd) => {
+                emit!(asm.ret());
             }
 
             Some(Opcode::Mov) => {
@@ -2454,6 +2545,11 @@ impl<'a> FnEncoder<'a> {
             Some(Opcode::Intrinsic) => {
                 let (dst, id) = instr.ri16();
                 let arg_count = instr.flags as usize;
+                if is_freestanding && let Some(name) = hosted_only_intrinsic(id) {
+                    return Err(BackendError(format!(
+                        "`{name}` needs an operating system and is not available on x86_64-none"
+                    )));
+                }
                 match id {
                     0 => {
                         // quazi.write(fd, buf, len) → isize
@@ -2463,7 +2559,7 @@ impl<'a> FnEncoder<'a> {
                             // push -10; pop eax = 3 bytes vs mov rax,-10 = 10 bytes
                             emit!(asm.push(-10i32));
                             emit!(asm.pop(rax));
-                            emit!(asm.sub(eax, dword_ptr(rbp + (-((dst as i32 + 1) * 8)))));
+                            emit!(asm.sub(eax, dword_ptr(rbp + slot_disp(dst))));
                             emit!(asm.mov(ecx, eax)); // GetStdHandle reads DWORD from ecx
                             call_ext!("GetStdHandle".into(), RelocKind::Plt32);
                             // WriteFile(handle, buf, count, &n_written, null)
@@ -2500,6 +2596,8 @@ impl<'a> FnEncoder<'a> {
                             if is_netbsd {
                                 call_ext!("write".into(), RelocKind::Plt32);
                                 netbsd_errno_result!(true);
+                            } else if is_freestanding {
+                                call_ext!("write".into(), RelocKind::Plt32);
                             } else {
                                 emit!(asm.mov(rax, 1i64));
                                 emit!(asm.syscall());
@@ -2513,7 +2611,7 @@ impl<'a> FnEncoder<'a> {
                             // GetStdHandle for the fd, then ReadFile
                             emit!(asm.push(-10i32));
                             emit!(asm.pop(rax));
-                            emit!(asm.sub(eax, dword_ptr(rbp + (-((dst as i32 + 1) * 8)))));
+                            emit!(asm.sub(eax, dword_ptr(rbp + slot_disp(dst))));
                             emit!(asm.mov(ecx, eax));
                             call_ext!("GetStdHandle".into(), RelocKind::Plt32);
                             // ReadFile(handle, buf, count, &n_read, null)
@@ -2547,6 +2645,8 @@ impl<'a> FnEncoder<'a> {
                             if is_netbsd {
                                 call_ext!("read".into(), RelocKind::Plt32);
                                 netbsd_errno_result!(true);
+                            } else if is_freestanding {
+                                call_ext!("read".into(), RelocKind::Plt32);
                             } else {
                                 emit!(asm.mov(rax, 0i64));
                                 emit!(asm.syscall());
@@ -2567,7 +2667,7 @@ impl<'a> FnEncoder<'a> {
                             }
                             // With libc linked, exit(3) also flushes stdio buffers
                             // that C code (printf, puts) filled.
-                            if is_netbsd || self.target.libc {
+                            if is_netbsd || is_freestanding || self.target.libc {
                                 call_ext!("exit".into(), RelocKind::Plt32);
                             } else {
                                 // exit_group ends every thread, like ExitProcess/exit(3).
@@ -2743,6 +2843,8 @@ impl<'a> FnEncoder<'a> {
                             if is_netbsd {
                                 call_ext!("write".into(), RelocKind::Plt32);
                                 netbsd_errno_result!(true);
+                            } else if is_freestanding {
+                                call_ext!("write".into(), RelocKind::Plt32);
                             } else {
                                 emit!(asm.mov(rax, 1i64));
                                 emit!(asm.syscall());
@@ -3448,7 +3550,7 @@ impl<'a> FnEncoder<'a> {
                         // quazi.os.hostname(buf, capacity) -> byte length or -1.
                         if is_win64 {
                             let mut finished = asm.create_label();
-                            emit!(asm.mov(eax, dword_ptr(rbp + (-((dst as i32 + 2) * 8)))));
+                            emit!(asm.mov(eax, dword_ptr(rbp + slot_disp(dst + 1))));
                             emit!(asm.mov(dword_ptr(rsp + 32i32), eax));
                             emit!(asm.mov(rcx, slot(dst)));
                             emit!(asm.lea(rdx, qword_ptr(rsp + 32i32)));
@@ -4482,11 +4584,54 @@ impl<'a> FnEncoder<'a> {
                         } else if is_netbsd {
                             call_ext!("_lwp_self".into(), RelocKind::Plt32);
                             emit!(asm.mov(eax, eax));
+                        } else if is_freestanding {
+                            // Quazi starts no threads in a freestanding image.
+                            emit!(asm.mov(eax, 1i32));
                         } else {
                             emit!(asm.mov(eax, 186i32)); // gettid
                             emit!(asm.syscall());
                         }
                         emit!(asm.mov(slot(dst), rax));
+                    }
+                    70 => {
+                        // quazi.panic.unwind(stop: *u8): run the cleanup pad
+                        // (D-041) of every caller frame below `stop`, innermost
+                        // first. Each frame's pad slot is cleared before its
+                        // pad runs; a slot whose target lacks PAD_MAGIC (a
+                        // foreign frame) is skipped, and the walk ends at a
+                        // null or non-increasing frame pointer.
+                        let mut walk = asm.create_label();
+                        let mut next = asm.create_label();
+                        let mut done = asm.create_label();
+                        // 40 bytes keep `call` entering pads 16-aligned.
+                        emit!(asm.sub(rsp, 40i32));
+                        emit!(asm.mov(rax, slot(dst)));
+                        emit!(asm.mov(qword_ptr(rsp), rax)); // stop
+                        emit!(asm.mov(qword_ptr(rsp + 16), rbp)); // own frame
+                        emit!(asm.mov(rax, qword_ptr(rbp))); // caller frame
+                        emit!(asm.set_label(&mut walk));
+                        emit!(asm.test(rax, rax));
+                        emit!(asm.jz(done));
+                        emit!(asm.cmp(rax, qword_ptr(rsp)));
+                        emit!(asm.jae(done));
+                        emit!(asm.mov(qword_ptr(rsp + 8), rax)); // frame
+                        emit!(asm.mov(rcx, qword_ptr(rax + PAD_SLOT_DISP)));
+                        emit!(asm.test(rcx, rcx));
+                        emit!(asm.jz(next));
+                        emit!(asm.mov(qword_ptr(rax + PAD_SLOT_DISP), 0i32));
+                        emit!(asm.cmp(dword_ptr(rcx), u32::from_le_bytes(PAD_MAGIC) as i32));
+                        emit!(asm.jne(next));
+                        emit!(asm.mov(rbp, rax));
+                        emit!(asm.call(rcx));
+                        emit!(asm.mov(rbp, qword_ptr(rsp + 16)));
+                        emit!(asm.set_label(&mut next));
+                        emit!(asm.mov(rcx, qword_ptr(rsp + 8)));
+                        emit!(asm.mov(rax, qword_ptr(rcx)));
+                        emit!(asm.cmp(rax, rcx));
+                        emit!(asm.ja(walk));
+                        emit!(asm.set_label(&mut done));
+                        emit!(asm.add(rsp, 40i32));
+                        self.rax_slot.set(None);
                     }
                     45 => {
                         // quazi.stack.pointer() -> *u8: the current machine stack
@@ -5337,6 +5482,7 @@ mod tests {
             bss_syms: &bss_syms,
             target,
             rax_slot: Default::default(),
+            unwinding: false,
         }
         .encode()
         .expect("ABI adapter should encode")
@@ -5504,12 +5650,47 @@ mod tests {
             bss_syms: &bss_syms,
             target: &TargetSpec::x86_64_netbsd(),
             rax_slot: Default::default(),
+            unwinding: false,
         }
         .encode()
         .expect("NetBSD hostname intrinsic must assemble");
 
         assert!(!bytes.is_empty());
         assert!(relocs.iter().any(|reloc| reloc.symbol == "gethostname"));
+    }
+
+    #[test]
+    fn freestanding_console_intrinsics_call_image_functions() {
+        let encode = |id: u16, args: u8| {
+            let mut chunk = Chunk::with_params("freestanding_io", 3);
+            let mut call = ri16(Opcode::Intrinsic, 0, id);
+            call.flags = args;
+            chunk.emit(call);
+            chunk.emit(rrr(Opcode::Ret, 0, 0, 0));
+            let fn_table = vec![chunk.name.clone()];
+            let str_syms = vec![None; chunk.constants.len()];
+            let bss_syms = vec![None; chunk.code.len()];
+            FnEncoder {
+                chunk: &chunk,
+                fn_table: &fn_table,
+                fn_offset: 0,
+                str_syms: &str_syms,
+                bss_syms: &bss_syms,
+                target: &TargetSpec::x86_64_none(),
+                rax_slot: Default::default(),
+                unwinding: false,
+            }
+            .encode()
+        };
+        for (id, args, symbol) in [(0, 3, "write"), (1, 3, "read"), (2, 1, "exit"), (11, 2, "write")] {
+            let (bytes, relocs) = encode(id, args).expect("console intrinsic must encode");
+            assert!(relocs.iter().any(|reloc| reloc.symbol == symbol), "{id} calls {symbol}");
+            assert!(!bytes.windows(2).any(|pair| pair == [0x0f, 0x05]), "{id} emits no syscall");
+        }
+        let (bytes, relocs) = encode(69, 0).expect("thread.current must encode");
+        assert!(relocs.is_empty() && !bytes.windows(2).any(|pair| pair == [0x0f, 0x05]));
+        let error = encode(12, 1).expect_err("sleep needs an operating system");
+        assert!(error.0.contains("quazi.sleep_ms"), "{}", error.0);
     }
 
     #[test]

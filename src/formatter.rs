@@ -15,11 +15,52 @@
 //! spaces around binary operators, after `,` `;` `:` and keywords, inside
 //! one-line `{ ... }`; none inside `()`/`[]`, before `,` `;` `)` `]` `.` `?`,
 //! after prefix operators and `@`; trailing whitespace removed and one final
-//! newline. Line breaks the author wrote are kept (except blank-line
-//! limits); the formatter does not join or split lines.
+//! newline. Block bodies, struct members and match arms go on their own
+//! lines and top-level items are separated by a blank line; other line
+//! breaks the author wrote are kept (except blank-line limits), and lines
+//! are never joined. `FormatOptions` (`[fmt]`, `qz fmt` flags) turns these
+//! rules off or changes the indentation unit.
 
 use crate::lexer::Lexer;
 use crate::lexer::token::{Token, TokenKind};
+
+/// What `qz fmt` changes (`[fmt]` in quazi.toml, `qz fmt` flags). The
+/// defaults are the canonical layout; every switch only leaves more of the
+/// author's layout in place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormatOptions {
+    /// One indentation level: spaces (`indent_width`) or a tab.
+    pub indent_width: usize,
+    pub use_tabs: bool,
+    /// Normalize spaces between tokens; `false` keeps one space wherever
+    /// the author had whitespace and none where tokens touched.
+    pub spacing: bool,
+    /// Blank lines kept in a row (the author's; never more than this).
+    pub max_blank_lines: usize,
+    /// Put block bodies, members and match arms on their own lines.
+    pub break_blocks: bool,
+    /// A blank line between top-level items and after the imports.
+    pub separate_items: bool,
+}
+
+impl Default for FormatOptions {
+    fn default() -> Self {
+        Self {
+            indent_width: 4,
+            use_tabs: false,
+            spacing: true,
+            max_blank_lines: 1,
+            break_blocks: true,
+            separate_items: true,
+        }
+    }
+}
+
+impl FormatOptions {
+    fn indent_unit(&self) -> String {
+        if self.use_tabs { "\t".to_string() } else { " ".repeat(self.indent_width) }
+    }
+}
 
 /// Why a source could not be formatted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -293,6 +334,10 @@ struct Open {
 
 struct Printer {
     out: String,
+    /// One indentation level.
+    indent_unit: String,
+    /// `FormatOptions::spacing`.
+    spacing: bool,
     /// Open delimiters: `{`, `(`, `[`, and `|` of closure parameters.
     stack: Vec<Open>,
     /// Indentation level of the current line.
@@ -485,10 +530,10 @@ impl Printer {
             (self.line_indent, self.line_base) = self.indent_and_base(Some(&kind));
             self.closed_base = None;
             for _ in 0..self.line_indent {
-                self.out.push_str("    ");
+                self.out.push_str(&self.indent_unit);
             }
             self.at_line_start = false;
-        } else if self.space_before(&kind, role, adjacent) {
+        } else if if self.spacing { self.space_before(&kind, role, adjacent) } else { !adjacent } {
             self.out.push(' ');
         }
         self.out.push_str(text);
@@ -587,7 +632,7 @@ impl Printer {
                 next => self.indent_for(next),
             };
             for _ in 0..indent {
-                self.out.push_str("    ");
+                self.out.push_str(&self.indent_unit);
             }
             self.at_line_start = false;
         } else {
@@ -828,10 +873,20 @@ fn required_breaks(elements: &[Element]) -> Vec<usize> {
     breaks
 }
 
-fn layout(elements: &[Element]) -> String {
-    let required = required_breaks(elements);
+fn layout(elements: &[Element], options: &FormatOptions) -> String {
+    let required: Vec<usize> = required_breaks(elements)
+        .into_iter()
+        .map(|required| match required {
+            JOIN if !options.break_blocks => 0,
+            2 if !options.separate_items => usize::from(options.break_blocks),
+            1 if !options.break_blocks => 0,
+            other => other,
+        })
+        .collect();
     let mut printer = Printer {
         out: String::new(),
+        indent_unit: options.indent_unit(),
+        spacing: options.spacing,
         stack: Vec::new(),
         line_indent: 0,
         line_base: 0,
@@ -863,8 +918,9 @@ fn layout(elements: &[Element]) -> String {
         if first {
             breaks = 0;
         } else if breaks > 0 {
-            // At most one blank line, none after `{` or before `}`.
-            breaks = breaks.min(2);
+            // At most `max_blank_lines` blank lines, none after `{` or
+            // before `}`.
+            breaks = breaks.min(options.max_blank_lines + 1);
             let after_open = matches!(printer.previous, Some(TokenKind::LBrace)) && !after_comment_line;
             let before_close = matches!(element.piece, Piece::Token { kind: TokenKind::RBrace, .. });
             if after_open || before_close {
@@ -901,10 +957,16 @@ fn layout(elements: &[Element]) -> String {
 
 /// The canonical layout of `source`, or why it cannot be formatted (a
 /// lexical error). Formatting never changes tokens or comments.
+#[cfg(test)]
 pub fn format_source(source: &str) -> Result<String, FormatError> {
+    format_source_with(source, &FormatOptions::default())
+}
+
+/// `format_source` with the switches of `options`.
+pub fn format_source_with(source: &str, options: &FormatOptions) -> Result<String, FormatError> {
     let tokens = tokens_of(source)?;
     let input = elements(source, &tokens);
-    let formatted = layout(&input);
+    let formatted = layout(&input, options);
     // Safety net: the same tokens and comments, in the same order.
     let output = elements(&formatted, &tokens_of(&formatted)?);
     let same = input.len() == output.len()
@@ -931,6 +993,30 @@ mod tests {
         let formatted = format_source(source).expect("formats");
         assert_eq!(format_source(&formatted).expect("formats again"), formatted, "idempotent");
         formatted
+    }
+
+    #[test]
+    fn options_select_what_is_formatted() {
+        use super::{FormatOptions, format_source_with};
+        let source = "import std.io;\nstruct P{x:i32}\nfn f(a:i32)i32{ret a+1;}\n\n\n\nfn g() void {\n    h();\n}\n";
+        let with = |options: FormatOptions| {
+            let formatted = format_source_with(source, &options).expect("formats");
+            assert_eq!(format_source_with(&formatted, &options).expect("again"), formatted, "idempotent");
+            formatted
+        };
+        assert_eq!(
+            with(FormatOptions { indent_width: 2, ..Default::default() }),
+            "import std.io;\n\nstruct P {\n  x: i32\n}\n\nfn f(a: i32) i32 {\n  ret a + 1;\n}\n\nfn g() void {\n  h();\n}\n"
+        );
+        assert!(with(FormatOptions { use_tabs: true, ..Default::default() }).contains("\n\tret a + 1;\n"));
+        assert!(with(FormatOptions { spacing: false, ..Default::default() }).contains("fn f(a:i32)i32{\n    ret a+1;\n}"));
+        assert_eq!(
+            with(FormatOptions { break_blocks: false, separate_items: false, ..Default::default() }),
+            "import std.io;\nstruct P { x: i32 }\nfn f(a: i32) i32 { ret a + 1; }\n\nfn g() void {\n    h();\n}\n"
+        );
+        assert!(with(FormatOptions { max_blank_lines: 3, separate_items: false, ..Default::default() })
+            .contains("}\n\n\n\nfn g()"));
+        assert_eq!(with(FormatOptions::default()), super::format_source(source).unwrap());
     }
 
     #[test]

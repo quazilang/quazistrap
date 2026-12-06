@@ -236,6 +236,24 @@ pub enum Command {
         /// report files whose layout differs instead of rewriting them (exit 1)
         #[arg(long)]
         check: bool,
+        /// spaces per indentation level (default 4, or [fmt] indent_width)
+        #[arg(long, value_name = "N")]
+        indent_width: Option<usize>,
+        /// indent with tabs
+        #[arg(long)]
+        tabs: bool,
+        /// keep the author's spacing between tokens
+        #[arg(long)]
+        no_spacing: bool,
+        /// blank lines kept in a row (default 1)
+        #[arg(long, value_name = "N")]
+        max_blank_lines: Option<usize>,
+        /// keep one-line blocks, members and match arms as written
+        #[arg(long)]
+        no_break_blocks: bool,
+        /// do not add blank lines between top-level items
+        #[arg(long)]
+        no_separate_items: bool,
         /// files to format (default: the project's source directory)
         files: Vec<String>,
     },

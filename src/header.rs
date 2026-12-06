@@ -210,6 +210,7 @@ pub fn generate(
         emit_aggregate(&mut out, aggregate, &context, &mut errors);
     }
 
+    let mut noreturn_defined = false;
     for item in &program.items {
         let ItemKind::Fn {
             name,
@@ -237,7 +238,13 @@ pub fn generate(
             ));
             continue;
         }
+        let never = matches!(return_ty.node, TypeKind::Never);
+        if never && !noreturn_defined {
+            out.push_str(NORETURN_MACRO);
+            noreturn_defined = true;
+        }
         let return_type = match c_base_type(&return_ty.node, &context, &mut HashSet::new()) {
+            Ok(ty) if never => format!("QUAZI_NORETURN {ty}"),
             Ok(ty) => ty,
             Err(error) => {
                 errors.push(format!("export `{symbol}` return type: {error}"));
@@ -476,6 +483,21 @@ fn declaration(ty: &TypeKind, name: &str, context: &HeaderContext<'_>) -> Result
     }
 }
 
+/// Marks exported functions returning `!`; defined once, before the first.
+const NORETURN_MACRO: &str = "#ifndef QUAZI_NORETURN\n\
+#if defined(__cplusplus) && __cplusplus >= 201103L\n\
+#define QUAZI_NORETURN [[noreturn]]\n\
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L\n\
+#define QUAZI_NORETURN _Noreturn\n\
+#elif defined(__GNUC__) || defined(__clang__)\n\
+#define QUAZI_NORETURN __attribute__((noreturn))\n\
+#elif defined(_MSC_VER)\n\
+#define QUAZI_NORETURN __declspec(noreturn)\n\
+#else\n\
+#define QUAZI_NORETURN\n\
+#endif\n\
+#endif\n\n";
+
 fn c_base_type(
     ty: &TypeKind,
     context: &HeaderContext<'_>,
@@ -498,7 +520,7 @@ fn c_base_type(
             TypeKind::Float32 => Some("float"),
             TypeKind::Float64 => Some("double"),
             TypeKind::Bool => Some("bool"),
-            TypeKind::Void => Some("void"),
+            TypeKind::Void | TypeKind::Never => Some("void"),
             _ => None,
         };
         if let Some(primitive) = primitive {
@@ -751,6 +773,23 @@ mod tests {
         let windows = generate(&program, &[], HeaderTarget::X86_64Windows, "api.h").unwrap();
         assert!(linux.contains("int64_t width(int64_t value);"));
         assert!(windows.contains("int32_t width(int32_t value);"));
+    }
+
+    #[test]
+    fn never_returning_exports_are_noreturn_void() {
+        let program = parse(
+            r#"
+@export("qz_fail") pub fn fail(code: i32) ! { panic("failed {}", code); }
+@export("qz_stop") pub fn stop() ! { panic("stopped"); }
+"#,
+        );
+        let header = generate(&program, &[], HeaderTarget::X86_64Linux, "api.h").unwrap();
+        assert!(header.contains("QUAZI_NORETURN void qz_fail(int32_t code);"));
+        assert!(header.contains("QUAZI_NORETURN void qz_stop(void);"));
+        assert_eq!(header.matches("#ifndef QUAZI_NORETURN").count(), 1);
+        let plain = parse("@export pub fn answer() i32 { ret 1; }");
+        let header = generate(&plain, &[], HeaderTarget::X86_64Linux, "api.h").unwrap();
+        assert!(!header.contains("QUAZI_NORETURN"));
     }
 
     #[test]

@@ -89,7 +89,7 @@ Implemented 2026-11-19 for `std.thread.spawn` ([`std.thread`](../api/thread.md))
 the parts of В29А that do not widen what crosses a thread boundary. A panic
 on a spawned thread returns `Err(ThreadError.Panicked)` from `join()`; the
 thread's block, closure and stack are released, while destructors in the
-abandoned frames do not run (no unwinding, as for qoroutines). A dropped
+abandoned frames run since D-041. A dropped
 `JoinHandle` joins; `JoinHandle.cancel` / `thread.cancel_requested()` are the
 cooperative cancellation surface, and the prelude `Channel[T]` (moved into
 thread closures) is the communication surface. Mechanism: the prelude's `__qo_isolate`
@@ -125,9 +125,11 @@ unless `TZDIR` names one; POSIX TZ rules work everywhere.
 
 ## D-010: runtime dynamic values
 
-Current stabilization rule: `any` is reserved and cannot carry runtime values
-because the VM, native ABI, and QZI format do not define a tag, payload layout,
-ownership, or checked downcast. Formatting functions take `...args: Display`
+Quazi has no runtime dynamic value: the VM, native ABI, and QZI format do not
+define a tag, payload layout, ownership, or checked downcast. The reserved
+`any` keyword was removed (maintainer, 2026-12-06): `any` is an ordinary
+identifier, and as a type it is an unknown name. QZI v6 interfaces that
+still declare the old `any` are rejected as before. Formatting functions take `...args: Display`
 ([D-024](display-variadics.md)) instead of the removed `@format ...args: any`. A future dynamic-value
 feature requires an explicit maintainer decision covering representation,
 ownership/destruction, trait interaction, casts and pattern matching, FFI, and
@@ -278,3 +280,8 @@ Decided 2026-12-01: [`pattern: expression` replaces `=>`, which no longer exists
 ## D-040: Wine completes the linker matrix
 
 Decided 2026-12-01: [the Windows column of the linker matrix runs under Wine; native Windows is not required](linker-wine-matrix.md).
+
+
+## D-041: isolated panics destroy abandoned owners
+
+Decided 2026-12-01: [a panic that ends only a qoroutine or a spawned thread destroys the owners live in the frames it abandons, through landing pads](isolated-panic-cleanup.md).

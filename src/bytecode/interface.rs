@@ -103,11 +103,6 @@ pub fn build_qzi_interface(
                 "QZI v7 cannot export public generic `{name}`; depend on this package's sources instead (use a path, git, or archive project dependency), or make `{name}` non-public or non-generic"
             ));
         }
-        if let Some(name) = public_item_with_runtime_any(item) {
-            return Err(format!(
-                "QZI v7 cannot export `{name}` because runtime `any` has no portable representation; publish this package as source or replace `any` with a concrete, generic, or trait type"
-            ));
-        }
         if let ItemKind::Const {
             name,
             ty,
@@ -447,6 +442,9 @@ fn public_item_with_runtime_any(item: &Item) -> Option<&str> {
     }
 }
 
+/// A QZI v6 interface could still declare the old runtime `any` type, which
+/// the current language no longer has (it now reads as a type named `any`);
+/// `@format ...args: any` was an erased convention, not a value.
 fn fn_params_contain_runtime_any(params: &[Param], attributes: &[Attribute]) -> bool {
     let format_erased = attributes
         .iter()
@@ -455,14 +453,18 @@ fn fn_params_contain_runtime_any(params: &[Param], attributes: &[Attribute]) -> 
         let allowed_format_tail = format_erased
             && index + 1 == params.len()
             && param.variadic
-            && matches!(param.ty.node, TypeKind::Any);
+            && is_legacy_any(&param.ty.node);
         !allowed_format_tail && type_contains_any(&param.ty.node)
     })
 }
 
+fn is_legacy_any(ty: &TypeKind) -> bool {
+    matches!(ty, TypeKind::Named { name, type_args } if name == "any" && type_args.is_empty())
+}
+
 fn type_contains_any(ty: &TypeKind) -> bool {
     match ty {
-        TypeKind::Any => true,
+        ty if is_legacy_any(ty) => true,
         TypeKind::Ref { inner } | TypeKind::RawPtr { inner, .. } => type_contains_any(&inner.node),
         TypeKind::Array { elem_ty, .. }
         | TypeKind::FlexibleArray { elem_ty }
@@ -1363,64 +1365,7 @@ pub type Coordinate = i32;
         }
     }
 
-    #[test]
-    fn public_runtime_any_requires_source_distribution() {
-        for source in [
-            "pub fn erase(value: any) any { ret value; }",
-            "pub fn erase(value: fn(any) void) void {}",
-            "pub fn erase(value: Box[any]) void {}",
-            "pub struct Erased { value: any, }",
-            "pub enum Erased { Value(any), }",
-            "pub type Erased = any;",
-            "pub trait Sink { fn put(value: any) void; }",
-            "pub struct Api {} impl Api { pub fn erase(self: Api, value: any) void {} }",
-            "pub trait Sink { fn put(value: any) void; } pub struct Api {} impl Sink for Api { fn put(self: Api, value: any) void {} }",
-        ] {
-            let program = Parser::new(Lexer::new(source).tokenize())
-                .parse()
-                .expect("parse runtime any API");
-            let error = build_qzi_interface(
-                "unsafe_api",
-                &program,
-                &[],
-                &HashSet::new(),
-                &HashSet::new(),
-            &ConstantValues::new(),
-            )
-            .expect_err("runtime any QZI API should be rejected");
-            assert!(error.contains("runtime `any` has no portable representation"));
-            assert!(error.contains("publish this package as source"));
-        }
-    }
 
-    #[test]
-    fn format_erased_any_remains_exportable() {
-        let source = r#"
-@format pub fn print(template: str, ...args: any) void;
-pub struct Printer {}
-impl Printer {
-    @format pub fn print(self: Printer, template: str, ...args: any) void {}
-}
-"#;
-        let program = Parser::new(Lexer::new(source).tokenize())
-            .parse()
-            .expect("parse format API");
-        let encoded = build_qzi_interface(
-            "format_api",
-            &program,
-            &[],
-            &HashSet::new(),
-            &HashSet::new(),
-            &ConstantValues::new(),
-        )
-        .expect("format erased tail does not cross the runtime ABI");
-        let bundle = parse_qzi_interface(&encoded).expect("parse format interface");
-        assert_eq!(bundle.modules[0].source.matches("@format").count(), 2);
-        let mut lexer = Lexer::new(&bundle.modules[0].source);
-        Parser::new(lexer.tokenize())
-            .parse()
-            .expect("generated format interface should parse");
-    }
 
     #[test]
     fn excluded_dependency_generics_do_not_enter_library_interface() {

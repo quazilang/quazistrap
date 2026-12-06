@@ -769,7 +769,16 @@ impl LanguageServer for VoidLanguageServer {
     async fn formatting(&self, params: DocumentFormattingParams) -> Result<Option<Vec<TextEdit>>> {
         let docs = self.documents.read().await;
         if let Some(doc) = docs.get(&params.text_document.uri) {
-            return Ok(formatting::format_document(&doc.source));
+            // The enclosing project's `[fmt]` (defaults when unreadable).
+            let options = params
+                .text_document
+                .uri
+                .to_file_path()
+                .ok()
+                .and_then(|path| path.parent().map(|dir| dir.to_path_buf()))
+                .and_then(|dir| crate::project::fmt_options_near(&dir).ok())
+                .unwrap_or_default();
+            return Ok(formatting::format_document(&doc.source, &options));
         }
         Ok(None)
     }

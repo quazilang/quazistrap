@@ -229,3 +229,17 @@ entry-less objects/libraries keep pthreads (`TargetSpec::linking`).
 id of the calling OS thread: Linux `gettid` (syscall 186, also with libc),
 Windows `gs:[0x48]` (TEB `ClientId.UniqueThread`), NetBSD `_lwp_self()`.
 The prelude's isolated-thread registry (`__qo_isolate`) is keyed by it.
+
+## Cleanup pads and the unwinder (D-041, 2026-12-01)
+
+In a program with cleanup pads (one where `__qo_entry` or `__qo_isolate`
+survives tree shaking) register slots start below a pad slot at
+`[rbp - 8]` (`REGISTER_BASE`, set per function from `FnEncoder::unwinding`);
+functions that call clear it in the prologue. `SetPad` stores a pad address
+there (`lea`/`mov`), `PadBegin` emits the 4-byte marker `nop dword
+[rax+0x51]` (`PAD_MAGIC`, a real instruction: raw bytes would shift the
+relocation bookkeeping), `PadEnd` is `ret`. Intrinsic 70
+(`quazi.panic.unwind(stop)`) walks the `rbp` chain from its caller below
+`stop`, clears each slot and calls a marked pad with `rbp` set to that
+frame and `rsp` 16-aligned at entry. Details:
+[docs/decisions/isolated-panic-cleanup.md](../../../docs/decisions/isolated-panic-cleanup.md).

@@ -483,7 +483,6 @@ impl Lexer {
             "str" => TokenKind::Str,
             "bytes" => TokenKind::Bytes,
             "void" => TokenKind::Void,
-            "any" => TokenKind::Any,
             "true" => TokenKind::True,
             "false" => TokenKind::False,
 

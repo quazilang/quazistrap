@@ -73,7 +73,6 @@ pub enum TokenKind {
     Str,
     Bytes,
     Void,
-    Any,
     True,
     False,
 
@@ -205,7 +204,6 @@ impl std::fmt::Display for TokenKind {
             TokenKind::Str => write!(f, "str"),
             TokenKind::Bytes => write!(f, "bytes"),
             TokenKind::Void => write!(f, "void"),
-            TokenKind::Any => write!(f, "any"),
             TokenKind::True => write!(f, "true"),
             TokenKind::False => write!(f, "false"),
 

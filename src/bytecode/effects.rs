@@ -115,7 +115,7 @@ fn register_count(chunk: &Chunk) -> usize {
 fn falls_through(instruction: &crate::bytecode::instruction::Instruction) -> bool {
     !matches!(
         Opcode::from_u8(instruction.opcode),
-        Some(Opcode::Ret | Opcode::Trap | Opcode::Jmp)
+        Some(Opcode::Ret | Opcode::Trap | Opcode::Jmp | Opcode::PadEnd)
     )
 }
 
@@ -390,7 +390,7 @@ fn step(
             effects.returned_direct |= direct(value);
             return false;
         }
-        Opcode::Trap | Opcode::Jmp => return false,
+        Opcode::Trap | Opcode::Jmp | Opcode::PadEnd => return false,
         _ => {
             if let Some(destination) = instr_def(instruction) {
                 let value = union(state, &instr_uses(instruction));

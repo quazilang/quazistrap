@@ -2,9 +2,11 @@
 
 Audience: Quazi users and runtime implementers.
 
-Panics terminate the current process. Quazi currently has no unwinding,
-recovery, or destructor guarantee after a panic; use `Result` for expected
-failures.
+A panic outside qoroutines and isolated threads terminates the process
+without running destructors; there is no recovery, so use `Result` for
+expected failures. A panic inside a qoroutine or a `thread.spawn` thread ends
+only it and destroys the owners live in the frames it abandons
+([D-041](../decisions/isolated-panic-cleanup.md)).
 
 ## Custom handlers
 

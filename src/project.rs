@@ -373,6 +373,18 @@ struct RawConfig {
     #[serde(rename = "bin")]
     bins: Option<Vec<RawArtifact>>,
     target: Option<BTreeMap<String, RawTarget>>,
+    fmt: Option<RawFmt>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawFmt {
+    indent_width: Option<usize>,
+    use_tabs: Option<bool>,
+    spacing: Option<bool>,
+    max_blank_lines: Option<usize>,
+    break_blocks: Option<bool>,
+    separate_items: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -973,6 +985,8 @@ fn load_project_meta(root: &Path) -> Result<ProjectMeta, String> {
         }
     }
 
+    // An invalid `[fmt]` is a manifest error for every command.
+    fmt_options(raw.fmt)?;
     Ok(ProjectMeta {
         name: package.name,
         version: package.version,
@@ -989,6 +1003,40 @@ fn load_project_meta(root: &Path) -> Result<ProjectMeta, String> {
         artifacts,
         target_links,
     })
+}
+
+/// The `[fmt]` options of the project enclosing `start` (defaults outside
+/// a project). Reads only the manifest: no dependency resolution.
+pub fn fmt_options_near(start: &Path) -> Result<crate::formatter::FormatOptions, String> {
+    let Some(root) = find_project_root(start) else {
+        return Ok(crate::formatter::FormatOptions::default());
+    };
+    fmt_options(read_raw_config(&root.join("quazi.toml"))?.fmt)
+}
+
+/// `[fmt]` keys over the canonical defaults.
+fn fmt_options(raw: Option<RawFmt>) -> Result<crate::formatter::FormatOptions, String> {
+    let mut options = crate::formatter::FormatOptions::default();
+    let Some(raw) = raw else {
+        return Ok(options);
+    };
+    if let Some(width) = raw.indent_width {
+        if !(1..=16).contains(&width) {
+            return Err("fmt.indent_width must be between 1 and 16".to_string());
+        }
+        options.indent_width = width;
+    }
+    if let Some(lines) = raw.max_blank_lines {
+        if lines > 8 {
+            return Err("fmt.max_blank_lines must be at most 8".to_string());
+        }
+        options.max_blank_lines = lines;
+    }
+    options.use_tabs = raw.use_tabs.unwrap_or(options.use_tabs);
+    options.spacing = raw.spacing.unwrap_or(options.spacing);
+    options.break_blocks = raw.break_blocks.unwrap_or(options.break_blocks);
+    options.separate_items = raw.separate_items.unwrap_or(options.separate_items);
+    Ok(options)
 }
 
 fn is_quazi_identifier(name: &str) -> bool {

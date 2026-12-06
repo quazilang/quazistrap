@@ -17,6 +17,16 @@ pub fn add(left: c_int, right: c_int) c_int { ret left + right; }
 Quazi name. `@export("symbol")` exposes a `pub` function through a stable C ABI
 adapter. `qz header` emits matching C/C++ declarations.
 
+A function that never returns may declare `!` across the boundary: it crosses
+as a C `void` function, and a call to it ends the control path like any `!`
+call. `qz header` marks such exports `QUAZI_NORETURN` (`[[noreturn]]`,
+`_Noreturn` or the compiler attribute). Declaring `!` for a C function that
+does return is undefined behavior.
+
+```quazi
+@api("abort") unsafe fn abort() !;
+```
+
 `@repr(C)` supports structs/unions, scalar fields, packed layout, power-of-two
 alignment, named integer bitfields, final flexible arrays, and callback aliases:
 

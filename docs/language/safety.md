@@ -279,7 +279,10 @@ c.buf.push_str("b");                    // writes go through the holder
 While the holder is used, its referent cannot be read, written, borrowed
 again or moved by any other path. Storing a `&T!` variable or field in a
 holder (`W { r: p }`, `v.r = w.r`, `E.Has(p)`) reborrows it: the source stays
-exclusively borrowed while the holder lives. A holder of an exclusive
+exclusively borrowed while the holder lives. Binding one to a local
+(`const q = p;`, `const p = self.pmm;`) reborrows it the same way: `p` (and
+the value holding the field) cannot be used or borrowed while `q` is still
+used, and is usable again after `q`'s last use. A holder of an exclusive
 reference is never `Copy`, and a call cannot pass an exclusive reference
 together with another use of its root (`both(w.r, &w)`). Inside a loop, a
 holder that the body mentions again keeps its referent borrowed for the

@@ -118,7 +118,7 @@ fn is_shared_str_view(ty: &TypeKind) -> bool {
 pub fn runtime_value_layout(ty: &TypeKind) -> RuntimeValueLayout {
     match ty {
         TypeKind::Void | TypeKind::Never => RuntimeValueLayout::Empty,
-        TypeKind::Error | TypeKind::Any => RuntimeValueLayout::Unrepresentable,
+        TypeKind::Error => RuntimeValueLayout::Unrepresentable,
         TypeKind::FlexibleArray { .. } => RuntimeValueLayout::Unsized,
         TypeKind::Slice { .. } => RuntimeValueLayout::Slice,
         // D-030: `str` is `{ptr, len}` like a byte slice; a shared `&str`

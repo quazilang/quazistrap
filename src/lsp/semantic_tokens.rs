@@ -158,8 +158,7 @@ fn classify(kind: &TokenKind, report: &SemanticReport) -> Option<u32> {
         | TokenKind::Bool
         | TokenKind::Str
         | TokenKind::Bytes
-        | TokenKind::Void
-        | TokenKind::Any => Some(TYPE),
+        | TokenKind::Void => Some(TYPE),
         TokenKind::Fn
         | TokenKind::Var
         | TokenKind::Const

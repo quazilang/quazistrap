@@ -111,7 +111,16 @@ fn is_branch(op: u8) -> bool {
 }
 
 fn is_terminal(op: u8) -> bool {
-    op == Opcode::Ret as u8 || op == Opcode::Trap as u8
+    op == Opcode::Ret as u8 || op == Opcode::Trap as u8 || op == Opcode::PadEnd as u8
+}
+
+/// The cleanup pad a `SetPad` names: control may reach it during an
+/// isolated panic, so the CFG treats it like a conditional branch (D-041).
+fn pad_target(instr: &Instruction) -> Option<usize> {
+    (instr.opcode == Opcode::SetPad as u8)
+        .then(|| instr.ri16().1)
+        .filter(|target| *target != super::chunk::NO_PAD)
+        .map(usize::from)
 }
 
 /// Build a CFG from a flat instruction array.
@@ -132,6 +141,14 @@ fn build_cfg(code: &[Instruction]) -> (Vec<BasicBlock>, Vec<usize>) {
             let target = target_u16 as usize;
             if target < code.len() {
                 leaders.insert(target);
+            }
+        }
+        if let Some(target) = pad_target(instr)
+            && target < code.len()
+        {
+            leaders.insert(target);
+            if i + 1 < code.len() {
+                leaders.insert(i + 1);
             }
         }
         if (is_branch(op) || is_terminal(op)) && i + 1 < code.len() {
@@ -180,7 +197,7 @@ fn build_cfg(code: &[Instruction]) -> (Vec<BasicBlock>, Vec<usize>) {
                 blocks[bi].succs.push(succ);
                 blocks[succ].preds.push(bi);
             }
-        } else if is_conditional_branch(last_op) {
+        } else if is_conditional_branch(last_op) || pad_target(&code[last]).is_some() {
             let (_, target_u16) = code[last].ri16();
             let target = target_u16 as usize;
             if target < code.len() {

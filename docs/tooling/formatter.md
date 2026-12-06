@@ -42,5 +42,31 @@ Layout rules:
 - String literals (including raw backtick strings) and comment text are
   kept byte for byte, apart from trailing whitespace of a comment.
 
+## Choosing what to format
+
+Every rule above is on by default. The `[fmt]` section of `quazi.toml`
+turns rules off or changes the indentation unit for the project, and
+`qz fmt` flags override it for one run (files outside a project use the
+defaults plus the flags):
+
+| `[fmt]` key | flag | default | effect |
+| --- | --- | --- | --- |
+| `indent_width = N` | `--indent-width N` | `4` | spaces per level (1-16) |
+| `use_tabs = true` | `--tabs` | `false` | one tab per level |
+| `spacing = false` | `--no-spacing` | `true` | keep your spacing between tokens: one space where you had whitespace, none where tokens touched |
+| `max_blank_lines = N` | `--max-blank-lines N` | `1` | blank lines kept in a row (0-8) |
+| `break_blocks = false` | `--no-break-blocks` | `true` | keep one-line blocks, members and match arms (`fn f() i32 { ret 1; }`) |
+| `separate_items = false` | `--no-separate-items` | `true` | do not add blank lines between top-level items |
+
+```toml
+[fmt]
+indent_width = 2
+break_blocks = false
+```
+
+An unknown `[fmt]` key or an out-of-range value is a manifest error. Line
+breaks between statements and the indentation of every line are always
+formatted.
+
 The contained LSP answers `textDocument/formatting` with the same layout;
 a document with a lexical error gets no edits.

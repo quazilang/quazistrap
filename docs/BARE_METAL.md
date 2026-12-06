@@ -63,9 +63,28 @@ startup code. You can then use your own linker invocation separately.
 
 - No Linux, Windows or NetBSD process startup and **no implicit libc** or
   dynamic interpreter. Quazi does not create `_start` for `x86_64-none`.
-- `std = false` is required in a freestanding project: ordinary hosted `std`
-  imports expect operating system services. Supply your own memory allocator,
-  panic behavior and hardware I/O routines as needed, in Quazi or assembly.
+- `std = false` omits the prelude: no `String`, `Array`, formatting or panic
+  runtime, and `str` keeps only `len()` (indexing, slicing and the other
+  `str` methods are S04 errors; read bytes through an
+  `@intrinsic("quazi.str.byte_at") fn byte_at(text: str, index: usize) u8;`
+  declaration). Supply your own allocator, panic behavior and hardware I/O in
+  Quazi or assembly.
+- `std = true` keeps the prelude (`String`, `Array`, `Option`, `Result`,
+  formatting, `panic` with its message and location). Quazi emits no system
+  call for x86_64-none; instead the image supplies these C-ABI functions,
+  needed only when the program uses them:
+  - `malloc`, `free`, `realloc`, `calloc`: the heap;
+  - `write(fd, buf, len) isize` and `read(fd, buf, len) isize`: the console
+    (`fd` 1 standard output, 2 errors, 0 input), e.g. a serial port;
+  - `exit(code) !`: the end of the program (a panic exits with 101).
+
+  They can be written in Quazi (`@export("malloc") pub unsafe fn ...`) or in
+  assembly. Intrinsics that need an operating system (`sleep_ms`, processes,
+  sockets, signals, system memory and hostname queries, system randomness)
+  are compile errors on x86_64-none; threads and qoroutines link only if the
+  image also supplies the thread functions they import. Hosted `std` modules
+  built on those services (files, processes, networking, time) are therefore
+  unavailable.
 - Quazi's normal SysV calling convention applies across the assembly boundary;
   the entry stub must initialize a valid aligned stack and CPU execution mode.
   Hardware interrupt handlers need their own ABI-correct assembly veneers.

@@ -28,6 +28,15 @@ use crate::semantic::{ConstValue, OwnershipArgumentRole, SemanticReport};
 #[path = "power.rs"]
 mod power;
 
+/// Shared destruction called only from cleanup pads (D-041).
+fn is_pad_drop_glue(name: &str) -> bool {
+    name.starts_with("__quazi_pad_drop_")
+}
+
+/// A pad tree node (D-041): its parent and the owner it destroys
+/// (`(local?, register, guard register)`).
+type PadNodeKey = (Option<usize>, (bool, u8, u8));
+
 fn chunk_requires_generated_companions(chunk: &Chunk) -> bool {
     chunk.constants.iter().any(|constant| {
         matches!(constant, ConstPoolEntry::FnAddr(name) if
@@ -553,7 +562,7 @@ impl<'a> Codegen<'a> {
             .map(|source| source.path.clone())
     }
 
-    fn restore_codegen_unit(&mut self, name: &str, source_path: &str) -> Option<Chunk> {
+    fn restore_codegen_unit(&mut self, name: &str, source_path: &str, chunks: &mut Vec<Chunk>) -> Option<Chunk> {
         let unit = self.incremental_seed.get(name)?;
         let current_hash = self.incremental_source_hashes.get(source_path)?;
         if unit.source_path != source_path
@@ -562,6 +571,27 @@ impl<'a> Codegen<'a> {
         {
             return None;
         }
+        // Cleanup-pad drop glue (D-041) is generated while a body is lowered;
+        // a restored body brings back the glue it names that no other unit
+        // has produced yet, or is lowered again when the glue is not cached.
+        let mut glue = Vec::new();
+        for constant in &unit.chunk.constants {
+            if let ConstPoolEntry::FnAddr(target) = constant
+                && is_pad_drop_glue(target)
+                && !chunks.iter().chain(&glue).any(|chunk| &chunk.name == target)
+            {
+                glue.push(self.relink_cached_unit(self.incremental_seed.get(target)?)?);
+            }
+        }
+        let chunk = self.relink_cached_unit(unit)?;
+        chunks.extend(glue);
+        self.incremental_hits += 1;
+        Some(chunk)
+    }
+
+    /// A cached unit's chunk with its recorded calls bound to this build's
+    /// function table; `None` when a target no longer exists.
+    fn relink_cached_unit(&self, unit: &CachedCodegenUnit) -> Option<Chunk> {
         let mut chunk = unit.chunk.clone();
         for call in &unit.calls {
             let instruction = chunk.code.get_mut(call.instruction_index)?;
@@ -573,7 +603,6 @@ impl<'a> Codegen<'a> {
             instruction.ops[1] = lo;
             instruction.ops[2] = hi;
         }
-        self.incremental_hits += 1;
         Some(chunk)
     }
 
@@ -589,9 +618,26 @@ impl<'a> Codegen<'a> {
                 index_names.insert(*index, name.clone());
             }
         }
+        // Pad drop glue has no source of its own: it is cached with the
+        // first unit that names it and restored together with any of them.
+        let mut glue_sources = HashMap::<&str, &String>::new();
+        for chunk in chunks {
+            if let Some(source_path) = unit_sources.get(&chunk.name) {
+                for constant in &chunk.constants {
+                    if let ConstPoolEntry::FnAddr(target) = constant
+                        && is_pad_drop_glue(target)
+                    {
+                        glue_sources.entry(target.as_str()).or_insert(source_path);
+                    }
+                }
+            }
+        }
         self.incremental_snapshot.clear();
         for chunk in chunks {
-            let Some(source_path) = unit_sources.get(&chunk.name) else {
+            let Some(source_path) = unit_sources
+                .get(&chunk.name)
+                .or_else(|| glue_sources.get(chunk.name.as_str()).copied())
+            else {
                 continue;
             };
             if chunk_requires_generated_companions(chunk) {
@@ -1400,7 +1446,7 @@ impl<'a> Codegen<'a> {
                     let restored = if generic_params.is_empty() {
                         source_path
                             .as_deref()
-                            .and_then(|path| self.restore_codegen_unit(&compile_name, path))
+                            .and_then(|path| self.restore_codegen_unit(&compile_name, path, &mut chunks))
                     } else {
                         None
                     };
@@ -1492,7 +1538,7 @@ impl<'a> Codegen<'a> {
                             let restored = if generic_params.is_empty() {
                                 source_path
                                     .as_deref()
-                                    .and_then(|path| self.restore_codegen_unit(&mangled, path))
+                                    .and_then(|path| self.restore_codegen_unit(&mangled, path, &mut chunks))
                             } else {
                                 None
                             };
@@ -1827,6 +1873,8 @@ impl<'a> Codegen<'a> {
                             || op == Opcode::Jb as u8
                             || op == Opcode::Jz as u8
                             || op == Opcode::Jnz as u8
+                            || op == Opcode::SetPad as u8
+                            || op == Opcode::PadBegin as u8
                     });
                     if has_jumps {
                         i += 1;
@@ -1847,29 +1895,35 @@ impl<'a> Codegen<'a> {
                         continue;
                     }
 
+                    // The call's cleanup-pad marker (D-041) sits between its
+                    // arguments and the call; it stays first in the inlined
+                    // code so calls inside it unwind with the caller's pad.
+                    let set_pad = (i > 0 && chunk.code[i - 1].opcode == Opcode::SetPad as u8)
+                        .then(|| chunk.code[i - 1]);
+                    let args_end = if set_pad.is_some() { i - 1 } else { i };
                     // Collect preceding CallArg instructions.
                     let (call_start, arg_regs) = if callee.variadic {
                         // Variadic: scan backward for all consecutive CallArgs.
-                        let mut start = i;
+                        let mut start = args_end;
                         while start > 0 && chunk.code[start - 1].opcode == Opcode::CallArg as u8 {
                             start -= 1;
                         }
                         let min_args = callee.param_count.saturating_sub(1);
-                        if i - start < min_args {
+                        if args_end - start < min_args {
                             i += 1;
                             continue;
                         }
                         let regs: Vec<u8> =
-                            chunk.code[start..i].iter().map(|ins| ins.ops[0]).collect();
+                            chunk.code[start..args_end].iter().map(|ins| ins.ops[0]).collect();
                         (start, regs)
                     } else {
                         let arg_count = callee.param_count;
-                        if i < arg_count {
+                        if args_end < arg_count {
                             i += 1;
                             continue;
                         }
-                        let start = i - arg_count;
-                        let all_callargs = chunk.code[start..i]
+                        let start = args_end - arg_count;
+                        let all_callargs = chunk.code[start..args_end]
                             .iter()
                             .all(|ins| ins.opcode == Opcode::CallArg as u8);
                         if !all_callargs {
@@ -1877,7 +1931,7 @@ impl<'a> Codegen<'a> {
                             continue;
                         }
                         let regs: Vec<u8> =
-                            chunk.code[start..i].iter().map(|ins| ins.ops[0]).collect();
+                            chunk.code[start..args_end].iter().map(|ins| ins.ops[0]).collect();
                         (start, regs)
                     };
 
@@ -1916,7 +1970,8 @@ impl<'a> Codegen<'a> {
                         .collect();
                     chunk.reserved_blocks.extend(inlined_blocks);
 
-                    let mut inlined: Vec<crate::bytecode::instruction::Instruction> = Vec::new();
+                    let mut inlined: Vec<crate::bytecode::instruction::Instruction> =
+                        set_pad.into_iter().collect();
 
                     // Copy args into callee's param registers (base+0, base+1, ...).
                     for (k, &arg) in arg_regs.iter().enumerate() {
@@ -1989,7 +2044,9 @@ impl<'a> Codegen<'a> {
                                     || x == Opcode::Jb as u8
                                     || x == Opcode::Jz as u8
                                     || x == Opcode::Jnz as u8
-                            );
+                            ) || (instr.opcode == Opcode::SetPad as u8
+                                && u16::from_le_bytes([instr.ops[1], instr.ops[2]])
+                                    != crate::bytecode::chunk::NO_PAD);
                             if is_jump {
                                 let target =
                                     u16::from_le_bytes([instr.ops[1], instr.ops[2]]) as isize;
@@ -2124,12 +2181,23 @@ impl<'a> Codegen<'a> {
             crate::bytecode::constprop::const_prop_fold(chunk);
         }
 
+        // Cleanup pads (D-041) run only when a panic ends a qoroutine or an
+        // isolated thread; a closed program that can do neither drops them
+        // here, before register allocation. Libraries and programs with QZI
+        // dependencies keep them: linked code may isolate, and every copy of
+        // a shared body (a prelude function) must stay identical. Their
+        // native build drops unused pads after linking (`strip_unused_pads`).
+        if self.report.closed_program {
+            crate::bytecode::chunk::strip_unused_pads(&mut chunks);
+        }
+
         // Dead register elimination then linear-scan slot sharing.
         for chunk in &mut chunks {
             crate::bytecode::regalloc::simplify_control_flow(chunk);
             crate::bytecode::regalloc::elim_dead_regs(chunk);
             // Removing dead definitions can leave a jump to the next instruction.
             crate::bytecode::regalloc::simplify_control_flow(chunk);
+            crate::bytecode::regalloc::elim_redundant_pads(chunk);
             crate::bytecode::regalloc::linear_scan_alloc(chunk);
             crate::bytecode::regalloc::order_slots_by_use(chunk);
         }
@@ -2438,6 +2506,7 @@ impl<'a> Codegen<'a> {
         // hook performs the destruction itself and must not recursively invoke
         // its own cleanup action.
         fc.drop_scopes.push(Vec::new());
+        fc.chunk.pad_tracking = Some(crate::bytecode::chunk::PadTracking::default());
         if needs_sret {
             let sret_reg = fc.alloc_reg();
             fc.regs.insert("__quazi_sret".to_string(), sret_reg);
@@ -2565,6 +2634,7 @@ impl<'a> Codegen<'a> {
             ret.flags = result_slots as u8;
             fc.chunk.emit(ret);
         }
+        fc.emit_cleanup_pads();
         fc.drop_scopes.pop();
         if let Some(error) = fc.codegen_error {
             return Err(error);
@@ -3255,6 +3325,11 @@ struct FnCompiler<'a> {
     resolution_errors: Rc<RefCell<Vec<String>>>,
     bound_names: HashSet<String>,
     drop_scopes: Vec<Vec<DropLocal>>,
+    /// Cleanup states named by `SetPad`s (D-041) as a tree of prefixes: a
+    /// node destroys one live owner and continues with its parent's pad, so
+    /// pad code grows with the number of owners, not of states.
+    pad_nodes: Vec<(Option<usize>, PadEntry)>,
+    pad_node_keys: HashMap<PadNodeKey, usize>,
     fn_index: &'a HashMap<String, u16>,
     contiguous_element_containers: &'a HashMap<String, ContiguousElementContainer>,
     const_map: &'a HashMap<(usize, usize), ConstValue>,
@@ -3361,6 +3436,15 @@ enum FlatIndex {
     Register(u8),
 }
 
+/// One owner a cleanup pad destroys (D-041).
+#[derive(Clone)]
+enum PadEntry {
+    /// A drop local, destroyed when its guard is set.
+    Local(DropLocal),
+    /// An expression temporary, destroyed when its slot is non-zero.
+    Temporary(ExpressionTemporary),
+}
+
 #[derive(Clone)]
 struct DropLocal {
     name: String,
@@ -3387,7 +3471,7 @@ impl DropAction {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 enum DropAction {
     /// Compiler-owned source aggregate storage, after source teardown.
     ReleaseStorage,
@@ -3449,7 +3533,7 @@ enum DynDestroy {
 }
 
 /// The owned payload slots of one enum variant.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct EnumVariantDrop {
     tag: u16,
     payloads: Vec<StructuralFieldDrop>,
@@ -3461,7 +3545,7 @@ struct EnumVariantDrop {
 /// non-generic, non-C-layout structs without a source destructor hook. Keeping
 /// the field action explicit makes it impossible to silently recurse through a
 /// manual `free(self)` implementation or an unsupported container/enum shape.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct StructuralFieldDrop {
     offset: u16,
     action: Box<DropAction>,
@@ -3612,6 +3696,8 @@ impl<'a> FnCompiler<'a> {
             resolution_errors,
             bound_names,
             drop_scopes: Vec::new(),
+            pad_nodes: Vec::new(),
+            pad_node_keys: HashMap::new(),
             fn_index,
             contiguous_element_containers,
             const_map,
@@ -5217,9 +5303,7 @@ impl<'a> FnCompiler<'a> {
             Some(TypeKind::Array { elem_ty, .. } | TypeKind::Slice { elem_ty }) => {
                 let element = self.resolve_type(&elem_ty.node);
                 // An erased `...values: Display` element is the value's text.
-                if matches!(&element, TypeKind::Any)
-                    || matches!(&element, TypeKind::Named { name, .. } if name == "Display")
-                {
+                if matches!(&element, TypeKind::Named { name, .. } if name == "Display") {
                     return self.str_slots();
                 }
                 crate::runtime_layout::runtime_value_layout(&element)
@@ -6903,6 +6987,7 @@ impl<'a> FnCompiler<'a> {
                 initialized: guard,
             });
         }
+        self.refresh_pad();
     }
 
     fn register_drop_local(&mut self, name: &str, reg: u8, ty: Option<TypeKind>) {
@@ -7140,6 +7225,183 @@ impl<'a> FnCompiler<'a> {
         )
     }
 
+    /// Point the calls emitted from now on at the cleanup pad for the drop
+    /// locals and expression temporaries live now (D-041).
+    fn refresh_pad(&mut self) {
+        if self.chunk.pad_tracking.is_none() {
+            return;
+        }
+        let entries: Vec<PadEntry> = self
+            .drop_scopes
+            .iter()
+            .flatten()
+            .cloned()
+            .map(PadEntry::Local)
+            .chain(self.expression_temporaries.iter().cloned().map(PadEntry::Temporary))
+            .collect();
+        let mut node = None;
+        for entry in entries {
+            let key = match &entry {
+                PadEntry::Local(local) => (true, local.reg, local.initialized),
+                PadEntry::Temporary(temp) => (false, temp.slot, 0),
+            };
+            node = Some(*self.pad_node_keys.entry((node, key)).or_insert_with(|| {
+                self.pad_nodes.push((node, entry));
+                self.pad_nodes.len() - 1
+            }));
+        }
+        if let Some(tracking) = self.chunk.pad_tracking.as_mut() {
+            tracking.current = node;
+        }
+    }
+
+    /// Emit the cleanup pads after the body and patch the `SetPad`
+    /// placeholders. Each node is `PadBegin`, the destruction of its owner
+    /// (an initialized local or a produced temporary), then a jump to its
+    /// parent's destruction, or `PadEnd` at a root. Pads run during an
+    /// isolated panic, after the body is over, with this frame's registers.
+    fn emit_cleanup_pads(&mut self) {
+        let Some(tracking) = self.chunk.pad_tracking.take() else {
+            return;
+        };
+        if tracking.sites.iter().all(|(_, state)| state.is_none()) {
+            for (at, _) in tracking.sites {
+                self.chunk.code[at] = crate::bytecode::Instruction::nop();
+            }
+            return;
+        }
+        let nodes = std::mem::take(&mut self.pad_nodes);
+        // Scratch registers may reuse every number except the frame
+        // registers the pads read; a trial emission counts them.
+        let inputs: HashSet<u8> = nodes
+            .iter()
+            .flat_map(|(_, entry)| match entry {
+                PadEntry::Local(local) => vec![local.reg, local.initialized],
+                PadEntry::Temporary(temp) => vec![temp.slot],
+            })
+            .collect();
+        let high_water = self.next_reg.max(self.reg_high_water);
+        let code_mark = self.chunk.code.len();
+        let blocks_mark = self.chunk.reserved_blocks.len();
+        let water = std::mem::take(&mut self.reg_high_water);
+        let targeted: HashSet<usize> = tracking.sites.iter().filter_map(|(_, state)| *state).collect();
+        self.emit_pad_nodes(&nodes, &targeted, 0);
+        let used = self.reg_high_water.max(self.next_reg);
+        self.chunk.code.truncate(code_mark);
+        self.chunk.reserved_blocks.truncate(blocks_mark);
+        let base = (0..=u8::MAX as u16)
+            .find(|base| {
+                base + used <= u8::MAX as u16
+                    && (*base..base + used).all(|register| !inputs.contains(&(register as u8)))
+            })
+            .unwrap_or(high_water);
+        self.reg_high_water = water;
+        let starts = self.emit_pad_nodes(&nodes, &targeted, base);
+        self.reg_high_water = self.reg_high_water.max(self.next_reg).max(high_water);
+        self.next_reg = high_water;
+        for (at, state) in tracking.sites {
+            let target = state.map_or(crate::bytecode::chunk::NO_PAD, |state| starts[state] as u16);
+            self.chunk.code[at] = ri16(Opcode::SetPad, 0, target);
+        }
+    }
+
+    /// Shared out-of-line destruction for a pad node's owner (D-041): one
+    /// glue function per distinct single-slot action in the program, so a
+    /// node is a guarded call. `None` keeps the action inline (a hook call
+    /// or a storage release is already one instruction sequence).
+    fn pad_drop_glue(&mut self, action: &DropAction) -> Option<String> {
+        if action.inline_slots() != 1 || matches!(action, DropAction::Call(_) | DropAction::ReleaseStorage) {
+            return None;
+        }
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        format!("{action:?}").hash(&mut hasher);
+        let glue = format!("__quazi_pad_drop_{:016x}", hasher.finish());
+        debug_assert!(is_pad_drop_glue(&glue));
+        if self.generating_drop_glue.contains(&glue) || self.output_chunks.iter().any(|chunk| chunk.name == glue) {
+            return Some(glue);
+        }
+        self.generating_drop_glue.insert(glue.clone());
+        let saved_chunk = std::mem::replace(&mut self.chunk, Chunk::with_params(&glue, 1));
+        let saved_next = self.next_reg;
+        let saved_high = self.reg_high_water;
+        let saved_expression = self.take_expression_state();
+        self.next_reg = 0;
+        self.reg_high_water = 0;
+        let value = self.alloc_reg();
+        self.emit_drop_action(value, action.clone());
+        self.chunk.emit(rrr(Opcode::Ret, 0, 0, 0));
+        self.chunk.reg_count = self.next_reg.max(self.reg_high_water).min(u8::MAX as u16) as u8;
+        let glue_chunk = std::mem::replace(&mut self.chunk, saved_chunk);
+        self.next_reg = saved_next;
+        self.reg_high_water = saved_high;
+        self.restore_expression_state(saved_expression);
+        self.output_chunks.push(glue_chunk);
+        Some(glue)
+    }
+
+    fn emit_glue_call(&mut self, glue: &str, value: u8) {
+        let address = self.alloc_reg();
+        let constant = self.chunk.add_constant(ConstPoolEntry::FnAddr(glue.to_string()));
+        self.chunk.emit(ri16(Opcode::MovConst, address, constant));
+        let ignored = self.alloc_reg();
+        self.chunk.emit(rrr(Opcode::CallArg, value, 0, 0));
+        self.chunk.emit(rrr(Opcode::CallReg, ignored, address, 0));
+    }
+
+    /// Emit pad nodes (parents first) with scratch registers from `base`;
+    /// returns each node's `PadBegin` index.
+    fn emit_pad_nodes(&mut self, nodes: &[(Option<usize>, PadEntry)], targeted: &HashSet<usize>, base: u16) -> Vec<usize> {
+        let mut starts = Vec::with_capacity(nodes.len());
+        let mut bodies: Vec<u16> = Vec::with_capacity(nodes.len());
+        for (index, (parent, entry)) in nodes.iter().enumerate() {
+            self.next_reg = base;
+            starts.push(self.chunk.len());
+            // Only an entry the unwinder calls needs the marker; the first
+            // one also marks where the pad area starts.
+            if index == 0 || targeted.contains(&index) {
+                self.chunk.emit(rrr(Opcode::PadBegin, 0, 0, 0));
+            }
+            bodies.push(self.chunk.len() as u16);
+            match entry {
+                // Masked structural drops (hooks, moved fields) read their
+                // guard's bits and stay inline; others share drop glue.
+                // A pad runs once for an abandoned frame: guards and slots
+                // need no clearing.
+                PadEntry::Local(local)
+                    if !self.hook_unless_moved.contains_key(&local.initialized)
+                        && !self.field_moved_guards.contains(&local.initialized) =>
+                {
+                    let empty = self.chunk.emit(ri16(Opcode::Jz, local.initialized, 0));
+                    match self.pad_drop_glue(&local.action) {
+                        Some(glue) => self.emit_glue_call(&glue, local.reg),
+                        None => self.emit_drop_action(local.reg, local.action.clone()),
+                    }
+                    self.chunk.patch_jump(empty, self.chunk.len() as u16);
+                }
+                PadEntry::Local(local) => self.emit_guarded_local_drop(local, local.action.clone()),
+                PadEntry::Temporary(temp) => {
+                    let empty = self.chunk.emit(ri16(Opcode::Jz, temp.slot, 0));
+                    match self.pad_drop_glue(&temp.action) {
+                        Some(glue) => self.emit_glue_call(&glue, temp.slot),
+                        None => self.emit_drop_action(temp.slot, temp.action.clone()),
+                    }
+                    self.chunk.patch_jump(empty, self.chunk.len() as u16);
+                }
+            }
+            self.reg_high_water = self.reg_high_water.max(self.next_reg);
+            match parent {
+                Some(parent) => {
+                    self.chunk.emit(ri16(Opcode::Jmp, 0, bodies[*parent]));
+                }
+                None => {
+                    self.chunk.emit(rrr(Opcode::PadEnd, 0, 0, 0));
+                }
+            }
+        }
+        starts
+    }
+
     fn restore_expression_state(
         &mut self,
         (depth, pending, temporaries): (usize, HashSet<(usize, usize)>, Vec<ExpressionTemporary>),
@@ -7147,6 +7409,7 @@ impl<'a> FnCompiler<'a> {
         self.expression_depth = depth;
         self.pending_consumption = pending;
         self.expression_temporaries = temporaries;
+        self.refresh_pad();
     }
 
     fn emit_drop_action(&mut self, reg: u8, action: DropAction) {
@@ -7825,6 +8088,7 @@ impl<'a> FnCompiler<'a> {
                 borrowed_dyn,
             });
         }
+        self.refresh_pad();
     }
 
     fn injected_format_view(&mut self, span: Span, owner: u8) -> u8 {
@@ -8426,6 +8690,7 @@ impl<'a> FnCompiler<'a> {
             self.emit_scope_cleanup();
         }
         self.drop_scopes.pop();
+        self.refresh_pad();
         self.regs = previous_regs;
         self.local_types = previous_types;
         exits
@@ -9007,6 +9272,7 @@ impl<'a> FnCompiler<'a> {
                                     self.chunk.patch_jump(*jmp, continue_pos);
                                 }
                                 self.drop_scopes.pop();
+                                self.refresh_pad();
                                 self.chunk.emit(rrr(Opcode::Inc, r_index, r_index, 0));
                                 self.chunk.emit(ri16(Opcode::Jmp, 0, loop_top));
                                 let exit_pos = self.chunk.len() as u16;
@@ -9355,6 +9621,7 @@ impl<'a> FnCompiler<'a> {
                 }
                 self.emit_scope_cleanup();
                 self.drop_scopes.pop();
+                self.refresh_pad();
                 self.regs = previous_regs;
                 self.local_types = previous_types;
                 false
@@ -10210,7 +10477,7 @@ impl<'a> FnCompiler<'a> {
                     span.line, span.col));
                 return reg;
             }
-            Some(TypeKind::Any | TypeKind::Error) => {
+            Some(TypeKind::Error) => {
                 self.codegen_error.get_or_insert_with(|| {
                     format!(
                         "internal codegen invariant violated: format argument at {}:{} has no runtime representation",
@@ -10516,6 +10783,7 @@ impl<'a> FnCompiler<'a> {
                 .map(|_| reg);
             self.emit_expression_temporary_cleanup(retained);
             self.expression_temporaries.clear();
+            self.refresh_pad();
             self.pending_consumption.clear();
         }
         reg
@@ -12690,6 +12958,7 @@ impl<'a> FnCompiler<'a> {
                         }
                         self.emit_scope_cleanup();
                         self.drop_scopes.pop();
+                        self.refresh_pad();
                     }
                     if val != dst {
                         self.emit_block_copy(dst, val, result_slots);
@@ -13296,6 +13565,9 @@ pub(crate) fn remap_instr_regs(
         Opcode::Nop
         | Opcode::MemFence
         | Opcode::Trap
+        | Opcode::SetPad
+        | Opcode::PadBegin
+        | Opcode::PadEnd
         | Opcode::Jmp
         | Opcode::Je
         | Opcode::Jne
@@ -13404,7 +13676,7 @@ pub(crate) fn remap_instr_regs(
 
 fn type_contains_unrepresentable_runtime_type(ty: &TypeKind) -> bool {
     match ty {
-        TypeKind::Any | TypeKind::Error => true,
+        TypeKind::Error => true,
         TypeKind::Ref { inner } | TypeKind::MutRef { inner } | TypeKind::RawPtr { inner, .. } => {
             type_contains_unrepresentable_runtime_type(&inner.node)
         }
@@ -13659,6 +13931,7 @@ fn intrinsic_id_by_name(name: &str) -> Option<u16> {
         m.insert("quazi.int.wrapping_sub", 67);
         m.insert("quazi.int.wrapping_mul", 68);
         m.insert("quazi.thread.current", 69);
+        m.insert("quazi.panic.unwind", 70);
         m
     });
     INTRINSIC_MAP.get(name).copied()
@@ -14032,7 +14305,7 @@ fn types_equal(a: &TypeKind, b: &TypeKind) -> bool {
         (Uint8, Uint8) | (Uint16, Uint16) | (Uint32, Uint32) | (Uint64, Uint64) => true,
         (Isize, Isize) | (Usize, Usize) => true,
         (Float16, Float16) | (Float32, Float32) | (Float64, Float64) => true,
-        (Bool, Bool) | (Str, Str) | (Bytes, Bytes) | (Void, Void) | (Any, Any) | (Never, Never) => {
+        (Bool, Bool) | (Str, Str) | (Bytes, Bytes) | (Void, Void) | (Never, Never) => {
             true
         }
         (
@@ -14153,6 +14426,22 @@ mod tests {
             panic!("call");
         };
         (args.clone(), named_args.clone())
+    }
+
+    /// Shared destruction called only from cleanup pads (D-041).
+    fn is_pad_glue(chunk: &Chunk) -> bool {
+        super::is_pad_drop_glue(&chunk.name)
+    }
+
+    /// A chunk's code without its cleanup pads (D-041), which repeat drops
+    /// that run only during an isolated panic.
+    fn body_code(chunk: &Chunk) -> &[crate::bytecode::Instruction] {
+        let end = chunk
+            .code
+            .iter()
+            .position(|instruction| instruction.opcode == Opcode::PadBegin as u8)
+            .unwrap_or(chunk.code.len());
+        &chunk.code[..end]
     }
 
     #[test]
@@ -14638,7 +14927,7 @@ fn main() void {{ const value: i32 = 7; make().observe({invocation}); }}
                 main.code
             );
             assert_eq!(
-                main.code
+                body_code(main)
                     .iter()
                     .filter(|instruction| {
                         instruction.opcode() == Some(Opcode::CallIdx)
@@ -14877,7 +15166,7 @@ fn main() void { show("{}", make_text()); }
             .unwrap();
         let main = chunks.iter().find(|chunk| chunk.name == "main").unwrap();
         assert_eq!(
-            main.code
+            body_code(main)
                 .iter()
                 .filter(|instruction| instruction.opcode == Opcode::CallIdx as u8
                     && chunks
@@ -18031,7 +18320,7 @@ fn main() i32 {
                 .count()
         };
         assert_eq!(
-            chunks.iter().map(free_count).sum::<usize>(),
+            chunks.iter().filter(|chunk| !is_pad_glue(chunk)).map(free_count).sum::<usize>(),
             2,
             "the transferred parameter and immediately-called temporary are each freed once"
         );
@@ -18069,7 +18358,8 @@ fn main() i32 {
         );
         let free_count = chunks
             .iter()
-            .flat_map(|chunk| chunk.code.iter())
+            .filter(|chunk| !is_pad_glue(chunk))
+            .flat_map(|chunk| body_code(chunk).iter())
             .filter(|instruction| {
                 instruction.opcode() == Some(Opcode::Intrinsic)
                     && instruction.ri16().1 == 4
@@ -18093,7 +18383,8 @@ fn main() i32 {
         );
         let free_count = chunks
             .iter()
-            .flat_map(|chunk| chunk.code.iter())
+            .filter(|chunk| !is_pad_glue(chunk))
+            .flat_map(|chunk| body_code(chunk).iter())
             .filter(|instruction| {
                 instruction.opcode() == Some(Opcode::Intrinsic)
                     && instruction.ri16().1 == 4

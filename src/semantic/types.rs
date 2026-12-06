@@ -750,6 +750,9 @@ pub struct SerializationDeriveMetadata {
 
 #[derive(Debug, Clone)]
 pub struct SemanticReport {
+    /// An executable whose every callable has a source body: no QZI
+    /// dependency adds code the compiler does not see (D-041 pad stripping).
+    pub closed_program: bool,
     pub checked_string_abi: Option<CheckedStringAbi>,
     pub type_name_bindings: HashMap<String, ResolvedBinding>,
     pub errors: Vec<SemanticError>,

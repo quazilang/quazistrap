@@ -492,10 +492,7 @@ impl Analyzer {
             .ty
             .as_ref()
             .map(|ty| self.resolve_type_aliases(&substitute_type_kind(ty, &substitution)));
-        if params.iter().enumerate().any(|(index, ty)| {
-            !(self.ownership_type_is_concrete(ty)
-                || (matches!(ty, TypeKind::Any) && symbol.variadic && index + 1 == params.len()))
-        }) || result
+        if params.iter().any(|ty| !self.ownership_type_is_concrete(ty)) || result
             .as_ref()
             .is_some_and(|ty| !self.ownership_type_is_concrete(ty))
         {
@@ -515,11 +512,7 @@ impl Analyzer {
         };
         let variadic = if symbol.variadic {
             let ty = params.last()?;
-            Some(if matches!(ty, TypeKind::Any) {
-                VariadicOwnership::Erased
-            } else {
-                VariadicOwnership::Elements(self.ownership_capability_for_type(ty)?)
-            })
+            Some(VariadicOwnership::Elements(self.ownership_capability_for_type(ty)?))
         } else {
             None
         };
@@ -541,7 +534,7 @@ impl Analyzer {
 
     pub(super) fn ownership_type_is_concrete(&self, ty: &TypeKind) -> bool {
         match ty {
-            TypeKind::Any | TypeKind::Error | TypeKind::FlexibleArray { .. } => false,
+            TypeKind::Error | TypeKind::FlexibleArray { .. } => false,
             TypeKind::Named { name, type_args } => {
                 self.resolve_symbol(name)
                     .is_some_and(|symbol| symbol.kind == SymbolKind::TypeName)

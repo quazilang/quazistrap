@@ -235,23 +235,7 @@ impl Analyzer {
                 ..
             } => {
                 self.current_generic_params.push(generic_params.clone());
-                let erased_format_variadic = attributes.iter().any(|a| a.name == "format")
-                    && params.last().is_some_and(|param| {
-                        param.variadic && matches!(param.ty.node, TypeKind::Any)
-                    });
-                for (index, param) in params.iter().enumerate() {
-                    let allowed_erased_param =
-                        erased_format_variadic && param.variadic && index + 1 == params.len();
-                    if type_contains_any(&param.ty.node) && !allowed_erased_param {
-                        self.push_error(
-                            param.ty.span,
-                            "S14",
-                            format!(
-                                "parameter `{}` uses runtime `any`, but Quazi has no tagged dynamic-value representation; use a concrete type, generic parameter, or `dyn Trait`",
-                                param.name
-                            ),
-                        );
-                    }
+                for param in params {
                     if contains_nested_owned_function_value(
                         &self.resolve_type_aliases(&self.source_type(&param.ty)),
                     ) {
@@ -264,15 +248,6 @@ impl Analyzer {
                             ),
                         );
                     }
-                }
-                if type_contains_any(&return_ty.node) {
-                    self.push_error(
-                        return_ty.span,
-                        "S14",
-                        format!(
-                            "function `{name}` returns runtime `any`, but Quazi has no tagged dynamic-value representation; use a concrete type, generic parameter, or `dyn Trait`"
-                        ),
-                    );
                 }
                 let returned = self.resolve_type_aliases(&self.source_type(return_ty));
                 // A plain `&T` result is allowed when every return derives it
@@ -327,13 +302,10 @@ impl Analyzer {
                             continue;
                         }
                         let resolved = self.resolve_type_aliases(&self.source_type(&param.ty));
-                        let erased_format_param =
-                            erased_format_variadic && matches!(resolved, TypeKind::Any);
                         // Multi-slot elements are packed with their slot
                         // stride; only representations without a fixed
                         // slot count stay out.
-                        if !erased_format_param
-                            && crate::runtime_layout::runtime_value_layout(&resolved)
+                        if crate::runtime_layout::runtime_value_layout(&resolved)
                                 .slot_count()
                                 .is_none()
                         {
@@ -398,11 +370,7 @@ impl Analyzer {
                     let (fixed_params, variadic_element) = match params.last() {
                         Some(last) if last.variadic => {
                             let fixed = &params[..params.len() - 1];
-                            if erased_format_variadic {
-                                (fixed, None)
-                            } else {
-                                (fixed, Some(&last.ty.node))
-                            }
+                            (fixed, Some(&last.ty.node))
                         }
                         _ => (&params[..], None),
                     };
@@ -440,12 +408,6 @@ impl Analyzer {
                 }
                 let fn_is_str_variadic = crate::parser::format::is_format_variadic(params, attributes);
                 for p in params {
-                    if erased_format_variadic && p.variadic && matches!(p.ty.node, TypeKind::Any) {
-                        // `@format ...args: any` is an erased call-site convention.
-                        // The compiler formats each argument before the call, and the
-                        // pseudo-parameter is intentionally unavailable to the body.
-                        continue;
-                    }
                     let ty = self.source_type(&p.ty);
                     let ty = if p.variadic {
                         TypeKind::Slice {
@@ -582,15 +544,6 @@ impl Analyzer {
                 for field in fields {
                     let field_name = &field.name;
                     let field_ty = &field.ty;
-                    if type_contains_any(&field_ty.node) {
-                        self.push_error(
-                            field_ty.span,
-                            "S14",
-                            format!(
-                                "field `{field_name}` in `{name}` uses runtime `any`, which is unsupported without a tagged representation"
-                            ),
-                        );
-                    }
                     if let Some(message) = reference_field_restriction(&self.resolve_type_aliases(&field_ty.node)) {
                         self.push_error(
                             field_ty.span,
@@ -765,15 +718,6 @@ impl Analyzer {
                 attributes,
                 ..
             } => {
-                if type_contains_any(&ty.node) {
-                    self.push_error(
-                        ty.span,
-                        "S14",
-                        format!(
-                            "foreign global `{name}` uses runtime `any`, which has no C ABI representation"
-                        ),
-                    );
-                }
                 let api_attributes: Vec<&Attribute> = attributes
                     .iter()
                     .filter(|attribute| attribute.name == "api")
@@ -828,16 +772,6 @@ impl Analyzer {
                 self.current_generic_params.push(generic_params.clone());
                 for variant in variants {
                     for payload in &variant.payload_types {
-                        if type_contains_any(&payload.node) {
-                            self.push_error(
-                                payload.span,
-                                "S14",
-                                format!(
-                                    "payload `{name}.{}` uses runtime `any`, which is unsupported without a tagged representation",
-                                    variant.name
-                                ),
-                            );
-                        }
                         if let Some(message) = reference_field_restriction(&self.resolve_type_aliases(&payload.node)) {
                             self.push_error(
                                 payload.span,
@@ -887,16 +821,6 @@ impl Analyzer {
                     self.current_generic_params
                         .push(method.generic_params.clone());
                     for param in &method.params {
-                        if type_contains_any(&param.node) {
-                            self.push_error(
-                                param.span,
-                                "S14",
-                                format!(
-                                    "trait method `{name}.{}` uses runtime `any`; use `Self`, a trait generic, or a concrete type",
-                                    method.name
-                                ),
-                            );
-                        }
                         if contains_nested_owned_function_value(
                             &self.resolve_type_aliases(&param.node),
                         ) {
@@ -909,16 +833,6 @@ impl Analyzer {
                                 ),
                             );
                         }
-                    }
-                    if type_contains_any(&method.return_ty.node) {
-                        self.push_error(
-                            method.return_ty.span,
-                            "S14",
-                            format!(
-                                "trait method `{name}.{}` returns runtime `any`; use `Self`, a trait generic, or a concrete type",
-                                method.name
-                            ),
-                        );
                     }
                     // A method with an explicit receiver may return a plain `&T`
                     // derived from it (each implementation's `ret` is checked).
@@ -957,17 +871,6 @@ impl Analyzer {
                 methods,
                 ..
             } => {
-                if type_contains_any(&for_ty.node)
-                    || trait_ty
-                        .as_ref()
-                        .is_some_and(|trait_ty| type_contains_any(&trait_ty.node))
-                {
-                    self.push_error(
-                        item.span,
-                        "S14",
-                        "`any` cannot be used as an implementation target".to_string(),
-                    );
-                }
                 let type_name = crate::semantic::declare::type_kind_base_name(&for_ty.node);
                 let impl_generic_params = self.resolved_impl_generic_parameters(&for_ty.node);
                 self.current_generic_params.push(impl_generic_params);
@@ -1131,15 +1034,6 @@ impl Analyzer {
                 ..
             } => {
                 self.current_generic_params.push(generic_params.clone());
-                if type_contains_any(&aliased_type.node) {
-                    self.push_error(
-                        aliased_type.span,
-                        "S14",
-                        format!(
-                            "type alias `{name}` contains runtime `any`, which is unsupported without a tagged representation"
-                        ),
-                    );
-                }
                 if contains_nested_owned_function_value(
                     &self.resolve_type_aliases(&aliased_type.node),
                 ) {
@@ -1456,7 +1350,6 @@ impl Analyzer {
                 params,
                 return_ty,
                 generic_params,
-                attributes,
                 unsafe_fn,
                 ..
             } = &implementation.node
@@ -1503,13 +1396,7 @@ impl Analyzer {
                 let substituted = substitute_type_kind(param, &substitution);
                 substitute_self_type(&substituted, &for_ty.node)
             }));
-            let erased_format_tail = attributes
-                .iter()
-                .any(|attribute| attribute.name == "format")
-                && params
-                    .last()
-                    .is_some_and(|param| param.variadic && matches!(param.ty.node, TypeKind::Any));
-            let runtime_param_count = params.len() - usize::from(erased_format_tail);
+            let runtime_param_count = params.len();
             let method_binders = self
                 .current_generic_params
                 .iter()
@@ -2132,6 +2019,16 @@ impl Analyzer {
         }
     }
 
+    /// Why a `str` operation is missing: indexing, slicing and the methods
+    /// of `str` are defined by the prelude, which `std = false` omits.
+    fn prelude_hint(&self, receiver: &TypeKind) -> &'static str {
+        if matches!(receiver, TypeKind::Str) && self.resolve_symbol("str.index").is_none() {
+            "; `str` operations come from the prelude, which `std = false` omits (read bytes with an `@intrinsic(\"quazi.str.byte_at\")` declaration)"
+        } else {
+            ""
+        }
+    }
+
     fn validate_ffi_signature(
         &mut self,
         name: &str,
@@ -2177,7 +2074,10 @@ impl Analyzer {
             }
         }
         let resolved_return = self.resolve_type_aliases(&return_ty.node);
+        // `!` crosses as a C `void` function that never returns
+        // (`_Noreturn` / `[[noreturn]]`), e.g. `abort` or `exit`.
         let return_supported = ffi_primitive(&resolved_return)
+            || matches!(resolved_return, TypeKind::Never)
             || matches!(
                 &resolved_return,
                 TypeKind::Named { name, type_args }
@@ -2278,17 +2178,6 @@ impl Analyzer {
                     );
                 }
 
-                if let Some(annotation) = ty
-                    && type_contains_any(&annotation.node)
-                {
-                    self.push_error(
-                        annotation.span,
-                        "S14",
-                        format!(
-                            "variable `{name}` uses runtime `any`, but Quazi has no tagged dynamic-value representation"
-                        ),
-                    );
-                }
                 if declared_ty
                     .as_ref()
                     .or(value_eval.ty.as_ref())
@@ -2380,17 +2269,6 @@ impl Analyzer {
                         "S10",
                         format!(
                             "shared reference `{name}` must be initialized directly from a local, parameter, or existing reference"
-                        ),
-                    );
-                }
-                if let Some(annotation) = ty
-                    && type_contains_any(&annotation.node)
-                {
-                    self.push_error(
-                        annotation.span,
-                        "S14",
-                        format!(
-                            "constant `{name}` uses runtime `any`, but Quazi has no tagged dynamic-value representation"
                         ),
                     );
                 }
@@ -3713,15 +3591,6 @@ impl Analyzer {
                     initialization_condition =
                         Some(self.take_initialization_condition(inner, &inner_eval));
                 }
-                if type_contains_any(&target_ty)
-                    || inner_eval.ty.as_ref().is_some_and(type_contains_any)
-                {
-                    self.push_error(
-                        expr.span,
-                        "S14",
-                        "casts to or from runtime `any` are unsupported because Quazi has no tagged dynamic-value representation".to_string(),
-                    );
-                }
                 let allowed = match inner_eval.ty.as_ref() {
                     Some(src) if Self::is_integer(src) && Self::is_integer(&target_ty) => true,
                     Some(src) if Self::is_float(src) && Self::is_float(&target_ty) => true,
@@ -4064,13 +3933,6 @@ impl Analyzer {
             } => {
                 self.record_ownership_call_site(expr.span, None);
                 for type_arg in type_args {
-                    if type_contains_any(&type_arg.node) {
-                        self.push_error(
-                            type_arg.span,
-                            "S14",
-                            "runtime `any` cannot be used as a generic type argument".to_string(),
-                        );
-                    }
                     if contains_non_string_reference(&self.resolve_type_aliases(&type_arg.node)) {
                         self.push_error(
                             type_arg.span,
@@ -4433,13 +4295,6 @@ impl Analyzer {
                 // is statically dispatched (D-031); dynamic dispatch stays opaque.
                 self.record_method_call_effect(expr.span);
                 for type_arg in type_args {
-                    if type_contains_any(&type_arg.node) {
-                        self.push_error(
-                            type_arg.span,
-                            "S14",
-                            "runtime `any` cannot be used as a generic type argument".to_string(),
-                        );
-                    }
                     if contains_non_string_reference(&self.resolve_type_aliases(&type_arg.node)) {
                         self.push_error(
                             type_arg.span,
@@ -5807,16 +5662,17 @@ impl Analyzer {
                                     Some(ty) => {
                                         Self::is_integer(ty)
                                             || Self::is_float(ty)
-                                            || matches!(ty, TypeKind::Bool | TypeKind::Void)
+                                            || matches!(ty, TypeKind::Bool | TypeKind::Void | TypeKind::Str)
                                     }
                                     None => false,
                                 };
                                 if concrete && let Some(receiver) = &receiver {
-                                    self.push_error(
-                                        expr.span,
-                                        "S04",
-                                        format!("no method `{method}` on type `{receiver}`"),
-                                    );
+                                    let message = if method == "__view" {
+                                        format!("`{receiver}` cannot be sliced{}", self.prelude_hint(receiver))
+                                    } else {
+                                        format!("no method `{method}` on type `{receiver}`{}", self.prelude_hint(receiver))
+                                    };
+                                    self.push_error(expr.span, "S04", message);
                                 }
                                 None
                             }
@@ -6803,6 +6659,17 @@ impl Analyzer {
                             Some(elem_ty.node.clone())
                         }
                         Some(TypeKind::Bytes) => Some(TypeKind::Uint8),
+                        Some(ty)
+                            if Self::is_integer(ty)
+                                || Self::is_float(ty)
+                                || matches!(ty, TypeKind::Bool | TypeKind::Str) =>
+                        {
+                            // `str[i]` is the prelude's `str.index`; without
+                            // it nothing defines indexing for these types.
+                            let hint = self.prelude_hint(ty);
+                            self.push_error(expr.span, "S04", format!("`{ty}` cannot be indexed{hint}"));
+                            None
+                        }
                         _ => None,
                     }
                 };
@@ -6864,7 +6731,7 @@ impl Analyzer {
         match self.resolve_type_aliases(ty) {
             TypeKind::Ref { inner } | TypeKind::MutRef { inner } => {
                 match self.resolve_type_aliases(&inner.node) {
-                    TypeKind::Dyn { .. } | TypeKind::Any | TypeKind::Error => true,
+                    TypeKind::Dyn { .. } | TypeKind::Error => true,
                     other => self.may_hold_dyn_reference(&other, depth + 1),
                 }
             }
@@ -6876,7 +6743,7 @@ impl Analyzer {
             | TypeKind::FlexibleArray { elem_ty } => {
                 self.may_hold_dyn_reference(&elem_ty.node, depth + 1)
             }
-            TypeKind::Any | TypeKind::Error => true,
+            TypeKind::Error => true,
             _ => false,
         }
     }
@@ -10977,7 +10844,6 @@ impl Analyzer {
         let b = self.resolve_type_aliases(b);
         match (&a, &b) {
             (TypeKind::Error, _) | (_, TypeKind::Error) => true,
-            (TypeKind::Any, TypeKind::Any) => true,
             // Never (!) is compatible with any type — diverging arms unify with anything
             (TypeKind::Never, _) | (_, TypeKind::Never) => true,
             // Named type ↔ dyn Trait: specific check before the broad Named fallback.
@@ -11293,7 +11159,6 @@ impl Analyzer {
                     | TypeKind::CFn { .. }
                     | TypeKind::Ref { .. }
                     | TypeKind::MutRef { .. }
-                    | TypeKind::Any
             )
     }
 
@@ -11396,23 +11261,6 @@ fn ffi_integer_bits(ty: &TypeKind) -> Option<usize> {
         TypeKind::Int32 | TypeKind::Uint32 => Some(32),
         TypeKind::Int64 | TypeKind::Uint64 | TypeKind::Isize | TypeKind::Usize => Some(64),
         _ => None,
-    }
-}
-
-fn type_contains_any(ty: &TypeKind) -> bool {
-    match ty {
-        TypeKind::Any => true,
-        TypeKind::Ref { inner } | TypeKind::MutRef { inner } => type_contains_any(&inner.node),
-        TypeKind::RawPtr { inner, .. } => type_contains_any(&inner.node),
-        TypeKind::Array { elem_ty, .. } => type_contains_any(&elem_ty.node),
-        TypeKind::FlexibleArray { elem_ty } => type_contains_any(&elem_ty.node),
-        TypeKind::Slice { elem_ty } => type_contains_any(&elem_ty.node),
-        TypeKind::Named { type_args, .. } => type_args.iter().any(|a| type_contains_any(&a.node)),
-        TypeKind::Fn { params, return_ty } | TypeKind::CFn { params, return_ty } => {
-            params.iter().any(|param| type_contains_any(&param.node))
-                || type_contains_any(&return_ty.node)
-        }
-        _ => false,
     }
 }
 

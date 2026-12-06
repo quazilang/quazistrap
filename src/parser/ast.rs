@@ -295,7 +295,6 @@ pub enum TypeKind {
     /// It suppresses follow-on diagnostics after an earlier error and must not
     /// survive into executable code or a public interface.
     Error,
-    Any,
     Named {
         name: String,
         type_args: Vec<Type>,
@@ -366,7 +365,6 @@ impl std::fmt::Display for TypeKind {
             TypeKind::Bytes => write!(f, "bytes"),
             TypeKind::Void => write!(f, "void"),
             TypeKind::Error => write!(f, "<error>"),
-            TypeKind::Any => write!(f, "any"),
             TypeKind::Named { name, type_args } => {
                 if type_args.is_empty() {
                     write!(f, "{}", name)

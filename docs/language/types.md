@@ -360,12 +360,13 @@ The prelude automatically provides `String`, `Box[T]`, `Array[T]`,
 `Option[T]`, `Result[T, E]`, common traits, `Range`, `fmt`, `PanicInfo`, and
 parse errors. No import is required for these types.
 
-## The `any` keyword
+## No dynamic `any` type
 
-`any` is reserved syntax, not a runtime value type. It is rejected in
-variables, fields, parameters, returns, casts, and generic arguments.
-Functions that format values take `...args: Display`
-([D-024](../decisions/display-variadics.md)).
+Quazi has no dynamic value type; `any` is an ordinary identifier
+([D-010](../decisions/README.md#d-010-runtime-dynamic-values)). Functions
+that format values take `...args: Display`
+([D-024](../decisions/display-variadics.md)); use generics or `dyn Trait`
+for polymorphism.
 
 ## Conversions
 

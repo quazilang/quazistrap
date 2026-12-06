@@ -47,6 +47,19 @@ fn emit_native_object(
     report: Option<&SemanticReport>,
     main_takes_args: bool,
 ) -> Result<ObjectOutput, BackendError> {
+    // A program linked from QZI artifacts keeps its cleanup pads through
+    // code generation (D-041); drop them once the whole program shows that
+    // no panic can be isolated.
+    let mut stripped;
+    let chunks = if chunks.iter().any(|chunk| {
+        chunk.code.iter().any(|instr| instr.opcode == crate::bytecode::opcode::Opcode::SetPad as u8)
+    }) {
+        stripped = chunks.to_vec();
+        crate::bytecode::chunk::strip_unused_pads(&mut stripped);
+        &stripped[..]
+    } else {
+        chunks
+    };
     let main_takes_args = report
         .map(|report| report.main_takes_args)
         .unwrap_or(main_takes_args);
@@ -132,6 +145,9 @@ fn emit_native_object(
     // copies are compared through their canonical function, so folding runs
     // to a fixed point. A folded function's symbol names the first copy.
     // Exported functions keep their own body (a C caller may compare addresses).
+    let unwinding = chunks
+        .iter()
+        .any(|chunk| chunk.code.iter().any(|instr| instr.opcode == crate::bytecode::opcode::Opcode::SetPad as u8));
     let mut encoded = Vec::with_capacity(chunks.len());
     for (chunk_idx, chunk) in chunks.iter().enumerate() {
         let encoder = FnEncoder {
@@ -142,6 +158,7 @@ fn emit_native_object(
             bss_syms: &bss_syms_per_chunk[chunk_idx],
             target,
             rax_slot: Default::default(),
+            unwinding,
         };
         let (fn_bytes, fn_relocs) = encoder.encode()?;
         let is_exported = chunk.export.is_some()

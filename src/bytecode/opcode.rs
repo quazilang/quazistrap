@@ -75,6 +75,12 @@ pub enum Opcode {
     Spawn = 0x53,
     CallCReg = 0x54, // C ABI indirect call: dst, fn register, u16 signature constant
     Trap = 0x55,     // deterministic unrecoverable safety trap (no operands)
+    // D-041 cleanup pads: `SetPad` (RI16, imm = the pad's `PadBegin` index,
+    // 0xFFFF = none) records which pad cleans this frame during an isolated
+    // panic; a pad runs `PadBegin` .. `PadEnd` with the frame's registers.
+    SetPad = 0x56,
+    PadBegin = 0x57,
+    PadEnd = 0x58,
     CallExt = 0x5D,  // call external symbol (FFI/API)
     Syscall = 0x5E, // syscall — RI16: ops[0]=dst, ops[1..2]=const_pool_idx (name or raw num); flags=arg_count
 
@@ -159,6 +165,9 @@ impl Opcode {
             0x53 => Some(Self::Spawn),
             0x54 => Some(Self::CallCReg),
             0x55 => Some(Self::Trap),
+            0x56 => Some(Self::SetPad),
+            0x57 => Some(Self::PadBegin),
+            0x58 => Some(Self::PadEnd),
             0x5D => Some(Self::CallExt),
             0x5E => Some(Self::Syscall),
             0x60 => Some(Self::StrLen),

@@ -37,7 +37,7 @@ The following identifiers are reserved keywords:
 
 The built-in type names `bool`, `str`, `bytes`, `void`, `isize`, `usize`,
 `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `f16`, `f32` and `f64`
-are also keywords. `any` is reserved syntax and is rejected in declarations.
+are also keywords. `any` is an ordinary identifier.
 `self` and `dyn` are ordinary identifiers with a special meaning in receiver
 and type positions.
 

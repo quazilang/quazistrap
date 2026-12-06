@@ -105,8 +105,8 @@ this works with the built-in linker and `qz run --jit`.
 A panic on a `spawn`ed thread is reported (`thread panicked at '...'` and the
 location) and ends only that thread; `join()` then returns
 `Err(ThreadError.Panicked)`. The thread's block, closure and native stack are
-still released by `join`. Quazi does not unwind: destructors pending in the
-frames the panic abandoned do not run, so values they owned leak. A custom
+still released by `join`. The owners live in the frames the panic abandons
+are destroyed before it leaves them ([D-041](../decisions/isolated-panic-cleanup.md)). A custom
 `@panic_handler` is not called for such a panic; it runs only for fatal
 panics (main thread, raw `thread_spawn` callbacks, qoroutine workers), which
 still end the process ([panic](../language/panic.md)). A panic raised while a
@@ -175,8 +175,9 @@ fn main() i32 {
 }
 ```
 
-Values still inside a channel or captured by a thread that panicked are
-leaked, not destroyed (no unwinding).
+Values still inside a channel are destroyed with the channel; the owners
+live in the frames of a thread that panicked are destroyed when the panic
+abandons them (D-041).
 
 ## Synchronization (D-019)
 

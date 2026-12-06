@@ -3505,6 +3505,7 @@ impl Analyzer {
         checkpoint()?;
         self.flush_alias_resolution_errors();
         Ok(SemanticReport {
+            closed_program: self.is_closed_program(),
             checked_string_abi: self.checked_string_abi.clone(),
             type_name_bindings: self.type_name_bindings.clone(),
             errors: std::mem::take(&mut self.errors),
@@ -4397,13 +4398,9 @@ impl Analyzer {
                     .collect::<Option<Vec<_>>>()?;
                 let variadic = if entry.symbol.variadic {
                     let element = resolved_params.last()?;
-                    if matches!(element, TypeKind::Any) {
-                        Some(VariadicOwnership::Erased)
-                    } else {
-                        Some(VariadicOwnership::Elements(
-                            self.ownership_capability_for_type(element)?,
-                        ))
-                    }
+                    Some(VariadicOwnership::Elements(
+                        self.ownership_capability_for_type(element)?,
+                    ))
                 } else {
                     None
                 };
@@ -4574,7 +4571,7 @@ impl Analyzer {
 
     fn ownership_capability_for_type(&self, ty: &TypeKind) -> Option<OwnershipCapability> {
         match ty {
-            TypeKind::Error | TypeKind::Any | TypeKind::FlexibleArray { .. } => None,
+            TypeKind::Error | TypeKind::FlexibleArray { .. } => None,
             TypeKind::Ref { .. } => Some(OwnershipCapability::SharedBorrow),
             TypeKind::MutRef { .. } => Some(OwnershipCapability::ExclusiveBorrow),
             _ if self.bc_is_move_type(ty) => Some(OwnershipCapability::Move),
@@ -10697,32 +10694,32 @@ fn main() void {
     }
 
     #[test]
-    fn runtime_any_is_rejected_in_value_bearing_positions() {
+    fn any_is_an_ordinary_identifier() {
+        // The reserved runtime `any` type is gone: `any` names functions,
+        // methods and variables, and as a type it is an unknown name.
         let report = analyze(
             r#"
-struct Holder { value: any, }
-type Callback = fn(any) i32;
+struct Flags { set: bool, }
+impl Flags { fn any(self: &Flags) bool { ret self.set; } }
 
-fn erase(value: i32) any { ret value; }
-fn consume(value: any) void { ret; }
+fn any(left: bool, right: bool) bool { ret left || right; }
 
-fn main() void {
-    var erased: any = 42;
-    var nested: Option[any] = None;
-    var pointer: *u8 = erased;
-    consume(pointer);
+fn main() i32 {
+    const any_set = any(false, true);
+    const flags = Flags { set: any_set };
+    var count: i32 = 0;
+    if flags.any() { count = 1; }
+    const any = count;
+    ret any;
 }
 "#,
         );
-        let unsupported: Vec<_> = report
-            .errors
-            .iter()
-            .filter(|error| error.code == "S14" && error.message.contains("any"))
-            .collect();
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let unknown = analyze("fn main() void { var value: any = 42; }");
         assert!(
-            unsupported.len() >= 6,
-            "every value-bearing `any` use must be rejected: {:?}",
-            report.errors
+            unknown.errors.iter().any(|error| error.message.contains("any")),
+            "{:?}",
+            unknown.errors
         );
     }
 
@@ -13267,6 +13264,45 @@ fn main() void { }
     }
 
     #[test]
+    fn str_operations_without_prelude_are_rejected() {
+        // `std = false` omits the prelude that defines `str[i]` (a Rune),
+        // slicing and the `str` methods; they compiled into garbage reads.
+        let report = analyze(
+            r#"
+fn main() i32 {
+    const s: str = "Hello";
+    const c = s[1];
+    const v = s[1:3];
+    const n = s.frobnicate();
+    const byte: u8 = 7;
+    const b = byte[0];
+    0
+}
+"#,
+        );
+        let messages: Vec<&str> = report.errors.iter().map(|error| error.message.as_str()).collect();
+        assert!(messages.iter().any(|m| m.starts_with("`str` cannot be indexed; `str` operations come from the prelude")), "{messages:?}");
+        assert!(messages.iter().any(|m| m.starts_with("`str` cannot be sliced")), "{messages:?}");
+        assert!(messages.iter().any(|m| m.starts_with("no method `frobnicate` on type `str`")), "{messages:?}");
+        assert!(messages.iter().any(|m| m.starts_with("`u8` cannot be indexed")), "{messages:?}");
+        let len = analyze("fn main() i32 { const s: str = \"Hi\"; ret s.len() as i32; }");
+        assert!(len.errors.is_empty(), "{:?}", len.errors);
+    }
+
+    #[test]
+    fn ffi_functions_may_return_never() {
+        let report = analyze(
+            r#"
+@api("abort") unsafe fn abort() !;
+@export pub fn fail(code: i32) ! { unsafe { abort(); } }
+fn stop() ! { unsafe { abort(); } }
+fn main() i32 { stop(); }
+"#,
+        );
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+    }
+
+    #[test]
     fn byte_strings_are_immutable() {
         let report = analyze(
             r#"
@@ -13475,8 +13511,11 @@ impl String {
     fn len(self: &String) usize { ret self.len; }
     fn as_str(self: &String) str { ret self.data; }
     fn reverse(self: &String) String { ret String { data: self.data, len: self.len }; }
-    fn parse_i32(self: &String) Result[i32, ParseError] { ret self.data.parse_i32(); }
+    fn parse_i32(self: &String) Result[i32, ParseError] { ret parse_text(self.data); }
 }
+
+// No prelude here: `str` has no methods, so parsing goes through a function.
+fn parse_text(text: str) Result[i32, ParseError] { ret parse_text(text); }
 
 fn main() void {
     var value: String = String { data: "42", len: 2 };

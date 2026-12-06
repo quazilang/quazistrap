@@ -198,7 +198,7 @@ impl Instruction {
         let cop = format!("{op_color}{:<12}\x1b[0m", plain);
 
         match op {
-            Opcode::Nop | Opcode::Ret | Opcode::MemFence | Opcode::Trap => cop,
+            Opcode::Nop | Opcode::Ret | Opcode::MemFence | Opcode::Trap | Opcode::PadBegin | Opcode::PadEnd => cop,
 
             Opcode::Add
             | Opcode::Sub
@@ -337,7 +337,8 @@ impl Instruction {
             | Opcode::Jle
             | Opcode::Ja
             | Opcode::Jb
-            | Opcode::Jmp => {
+            | Opcode::Jmp
+            | Opcode::SetPad => {
                 let (_, t) = self.ri16();
                 format!("{cop}{}", tgt(t))
             }
@@ -448,6 +449,7 @@ impl Instruction {
                     67 => "quazi.int.wrapping_sub",
                     68 => "quazi.int.wrapping_mul",
                     69 => "quazi.thread.current",
+                    70 => "quazi.panic.unwind",
                     _ => "?",
                 };
                 format!(

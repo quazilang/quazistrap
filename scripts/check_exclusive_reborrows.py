@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Check D-038 item 9: binding an exclusive reference read from a `&T!`
+variable or field (`const q = p`, `const p = self.pmm`) reborrows it, as a
+holder storing it does. The source is usable again once the binding is no
+longer used; while the binding is used, the source and the root that holds
+it can be neither used nor borrowed again (`err_*` must fail with S10, `ok_*`
+must build and exit with the given status)."""
+
+import argparse
+import subprocess
+import tempfile
+from pathlib import Path
+
+PRELUDE = """struct Pmm { free: u64, next: u64 }
+fn take(p: &Pmm!) u64 { p.free -= 1; p.next += 1; p.next }
+fn peek(p: &Pmm) u64 { p.free }
+struct Vmm { pmm: &Pmm!, mapped: u64 }
+struct Hold { p: &Pmm! }
+impl Pmm { fn allocate(self: &Pmm!) u64 { take(self) } }
+"""
+
+MAIN = """fn main() i32 {
+    var pmm = Pmm { free: 100, next: 0 };
+    var total: u64 = 0;
+    if true { var v = Vmm { pmm: &pmm!, mapped: 0 }; total += f(&v!); }
+    total += pmm.next;
+    (total % 251) as i32
+}
+"""
+
+CASES = {
+    # take(q)=1, take(p)=2; then main adds next=2.
+    "ok_param_binding": ("fn f(v: &Vmm!) u64 { const p = v.pmm; const q = p; const a = take(q); a + take(p) }", 5),
+    "ok_field_binding": ("fn f(v: &Vmm!) u64 { const p = v.pmm; const a = take(p) + take(p); v.mapped += 1; a + take(v.pmm) }", 9),
+    "ok_var_binding": ("fn f(v: &Vmm!) u64 { var p = v.pmm; const a = take(p); a + v.pmm.allocate() }", 5),
+    "ok_sequential": ("fn f(v: &Vmm!) u64 { const q = v.pmm; const a = take(q); const r = v.pmm; const b = take(r); a + b + take(v.pmm) }", 9),
+    "ok_loop": ("fn f(v: &Vmm!) u64 { var t: u64 = 0; var i: u64 = 0; for i < 3 { const q = v.pmm; t += take(q); i += 1; } t + take(v.pmm) }", 14),
+    "ok_method": ("""impl Vmm { fn grab(self: &Vmm!) u64 { const p = self.pmm; take(p) + p.allocate() } }
+fn f(v: &Vmm!) u64 { v.grab() + v.grab() }""", 14),
+    "err_source_while_live": ("fn f(v: &Vmm!) u64 { const p = v.pmm; const q = p; const a = take(p); a + take(q) }", None),
+    "err_two_bindings": ("fn f(v: &Vmm!) u64 { const p = v.pmm; const a = p; const b = p; take(a) + take(b) }", None),
+    "err_read_while_live": ("fn f(v: &Vmm!) u64 { const p = v.pmm; const q = p; const a = peek(p); a + take(q) }", None),
+    "err_owner_field_while_live": ("fn f(v: &Vmm!) u64 { const p = v.pmm; v.mapped += 1; take(p) }", None),
+    "err_owner_whole_while_live": ("fn g(v: &Vmm) u64 { v.mapped }\nfn f(v: &Vmm!) u64 { const p = v.pmm; const m = g(v); m + take(p) }", None),
+    # A reborrow stored into an outer holder from an inner block or loop
+    # keeps its source frozen after that block ends (review, 2026-12-06).
+    "err_escapes_inner_block": ("""fn f(v: &Vmm!) u64 {
+    var x = Pmm { free: 1, next: 0 };
+    const p = v.pmm; var h = Hold { p: &x! };
+    if true { const q = p; h.p = q; }
+    const a = take(p); a + take(h.p) }""", None),
+    "err_local_owner_field_escapes": ("""fn f(v: &Vmm!) u64 {
+    var x = Pmm { free: 1, next: 0 }; var h = Hold { p: &x! };
+    var w = Vmm { pmm: v.pmm, mapped: 0 };
+    if true { const q = w.pmm; h.p = q; }
+    take(w.pmm) + take(h.p) }""", None),
+    "err_escapes_loop_body": ("""fn f(v: &Vmm!) u64 {
+    const p = v.pmm; var x = Pmm { free: 1, next: 0 }; var h = Hold { p: &x! }; var i: u64 = 0;
+    for i < 2 { const q = p; h.p = q; i += 1; }
+    take(p) + take(h.p) }""", None),
+    "ok_inner_block_ends": ("""fn f(v: &Vmm!) u64 {
+    const p = v.pmm; var t: u64 = 0;
+    if true { const q = p; t = take(q); }
+    t + take(p) }""", 5),
+    "err_field_twice": ("fn f(v: &Vmm!) u64 { const p = v.pmm; const q = v.pmm; take(p) + take(q) }", None),
+}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--qz", type=Path, default=Path("target/release/qz"))
+    qz = str(parser.parse_args().qz.resolve())
+    failures = []
+    with tempfile.TemporaryDirectory(prefix="quazi-exclusive-reborrows-") as directory:
+        root = Path(directory)
+        for name, (function, status) in CASES.items():
+            path = root / f"{name}.qz"
+            path.write_text(PRELUDE + function + "\n" + MAIN)
+            built = subprocess.run([qz, "build", "--silent", "--no-incremental", "--no-color", str(path),
+                                    "-o", str(root / name)], capture_output=True, text=True, timeout=600)
+            text = built.stdout + built.stderr
+            if status is None:
+                if built.returncode == 0 or "error[S10]" not in text:
+                    failures.append(f"{name}: expected S10, got {text[-300:]}")
+                continue
+            if built.returncode != 0:
+                failures.append(f"{name}: build failed: {text[-400:]}")
+                continue
+            run = subprocess.run([str(root / name)], capture_output=True, timeout=60)
+            if run.returncode != status:
+                failures.append(f"{name}: exit {run.returncode}, expected {status}")
+    assert not failures, "\n".join(failures)
+    accepted = sum(status is not None for _, status in CASES.values())
+    print(f"PASS exclusive reborrows: {accepted} reborrowing bindings accepted, "
+          f"{len(CASES) - accepted} conflicting uses rejected with S10")
+
+
+if __name__ == "__main__":
+    main()

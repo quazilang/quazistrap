@@ -64,10 +64,9 @@ becoming 0 (the Rust rules, see [expressions](language/expressions.md#type-casts
 from the end, and slices follow Python spelling: `text[start:end:step]`.
 `String` is the owned growable string from the prelude.
 
-`any` is reserved syntax, not a runtime value type. Quazi currently has no
-tagged dynamic-value representation, so `any` is rejected in variables,
-fields, parameters, returns, casts, and generic arguments. Formatting
-functions take `...args: Display` instead ([D-024](decisions/display-variadics.md)).
+Quazi has no dynamic `any` type (the reserved keyword was removed; `any` is
+an ordinary identifier, [D-010](decisions/README.md#d-010-runtime-dynamic-values)).
+Formatting functions take `...args: Display` ([D-024](decisions/display-variadics.md)).
 Use a generic parameter for static polymorphism,
 `dyn Trait` for trait-object dispatch, or an exact `@repr(C)` callback at a
 foreign boundary.

@@ -2,8 +2,10 @@
 
 Audience: compiler developers.
 
-`qz build -i` (project or explicit source files) writes one format-19 QZI
-(format 19 carries `str` as `{ptr, len}` and each body's multi-slot register
+`qz build -i` (project or explicit source files) writes one format-20 QZI
+(format 20 adds the cleanup-pad opcodes `SetPad`, `PadBegin`, `PadEnd` and
+intrinsic 70, [D-041](../decisions/isolated-panic-cleanup.md); format 19
+carries `str` as `{ptr, len}` and each body's multi-slot register
 blocks, D-030; format 18 added the destroy word of trait objects, see
 [dynamic vtable layouts](dynamic-vtable-layout.md))
 for Linux, Windows and NetBSD from a single compilation. There is no

@@ -2314,7 +2314,6 @@ impl Parser {
             TokenKind::Str => TypeKind::Str,
             TokenKind::Bytes => TypeKind::Bytes,
             TokenKind::Void => TypeKind::Void,
-            TokenKind::Any => TypeKind::Any,
             TokenKind::Ident(name) if name == "dyn" => {
                 // `dyn TraitName` — fat pointer for dynamic dispatch.
                 let trait_tok = self.advance();
@@ -2499,7 +2498,6 @@ impl Parser {
                 | TokenKind::Str
                 | TokenKind::Bytes
                 | TokenKind::Void
-                | TokenKind::Any
                 | TokenKind::Ident(_)
                 | TokenKind::LBracket
                 | TokenKind::Ampersand

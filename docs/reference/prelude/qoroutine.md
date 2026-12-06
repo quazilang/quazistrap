@@ -24,12 +24,13 @@ Task block (512 bytes):
   +0 joinable (2 once finished), +8 result slot, +16 closure, +24 slot index,
   +32 next in queue, +40 worker context, +48 type-erased runner,
   +56 finished flag, +64 task context (272 bytes), +336 panicked flag,
-  +344 preemption hold count, +352 panicking flag.
+  +344 preemption hold count, +352 panicking flag, +360 the stack pointer
+  below which the body's frames lie (D-041 unwinding bound).
 A finished task is published as joinable by its worker only after the
 worker is back on its own stack, so `join` may free the task's stack.
 
 A panic inside a qoroutine prints its message, abandons the qoroutine's
-stack (pending destructors there do not run) and makes `join` return
+stack after destroying the owners pending there (D-041) and makes `join` return
 `Err(QoroutineError.Panicked)`; elsewhere a panic still ends the program.
 
 Preemption (Linux): every worker arms a 10 ms thread timer that sends

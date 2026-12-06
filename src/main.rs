@@ -911,10 +911,42 @@ fn write_api_docs(src_dir: &std::path::Path, package: &str, out_dir: &std::path:
     );
 }
 
+/// `qz fmt` flags; each overrides the project's `[fmt]` setting.
+struct FormatOverrides {
+    indent_width: Option<usize>,
+    tabs: bool,
+    no_spacing: bool,
+    max_blank_lines: Option<usize>,
+    no_break_blocks: bool,
+    no_separate_items: bool,
+}
+
+impl FormatOverrides {
+    fn apply(&self, mut options: formatter::FormatOptions) -> formatter::FormatOptions {
+        if let Some(width) = self.indent_width {
+            options.indent_width = width.clamp(1, 16);
+        }
+        if let Some(lines) = self.max_blank_lines {
+            options.max_blank_lines = lines.min(8);
+        }
+        options.use_tabs |= self.tabs;
+        options.spacing &= !self.no_spacing;
+        options.break_blocks &= !self.no_break_blocks;
+        options.separate_items &= !self.no_separate_items;
+        options
+    }
+}
+
 /// `qz fmt`: lay out the given files, or every source file of the project.
 /// With `check`, only report the files whose layout differs (exit 1).
-fn format_project_sources(check: bool, files: &[String]) {
+/// Options come from the enclosing project's `[fmt]`, then the flags.
+fn format_project_sources(check: bool, files: &[String], overrides: &FormatOverrides) {
     let mut paths = Vec::new();
+    let manifest_options = project::fmt_options_near(Path::new(".")).unwrap_or_else(|e| {
+        eprintln!("\x1b[31;1merror:\x1b[0m {}", e);
+        fail_build();
+    });
+    let options = overrides.apply(manifest_options);
     if files.is_empty() {
         let ctx = load_project_context();
         collect_quazi_files(&ctx.config.src_dir, &mut paths).unwrap_or_else(|e| {
@@ -937,7 +969,7 @@ fn format_project_sources(check: bool, files: &[String]) {
             );
             fail_build();
         });
-        let formatted = match formatter::format_source(&src) {
+        let formatted = match formatter::format_source_with(&src, &options) {
             Ok(formatted) => formatted,
             Err(error) => {
                 eprintln!("\x1b[31;1merror:\x1b[0m {}:{error}", path.display());
@@ -1713,10 +1745,6 @@ fn compiler_main() {
                 ctx.config.link = manifest_link;
                 if let Some(script) = &linker_script {
                     ctx.config.link.script = Some(script.clone());
-                }
-                if target.os == backend::target::Os::None && ctx.config.package.std {
-                    eprintln!("error: freestanding x86_64-none projects require [package] std = false");
-                    fail_build();
                 }
                 ctx.ensure_lockfile().unwrap_or_else(|e| {
                     eprintln!("\x1b[31;1merror:\x1b[0m {}", e);
@@ -2542,8 +2570,25 @@ fn compiler_main() {
             init_project(lib);
         }
 
-        CliCmd::Fmt { check, files } => {
-            format_project_sources(check, &files);
+        CliCmd::Fmt {
+            check,
+            indent_width,
+            tabs,
+            no_spacing,
+            max_blank_lines,
+            no_break_blocks,
+            no_separate_items,
+            files,
+        } => {
+            let overrides = FormatOverrides {
+                indent_width,
+                tabs,
+                no_spacing,
+                max_blank_lines,
+                no_break_blocks,
+                no_separate_items,
+            };
+            format_project_sources(check, &files, &overrides);
         }
 
         CliCmd::Doc {

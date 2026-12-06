@@ -26,12 +26,13 @@
 //   +0 joinable (2 once finished), +8 result slot, +16 closure, +24 slot index,
 //   +32 next in queue, +40 worker context, +48 type-erased runner,
 //   +56 finished flag, +64 task context (272 bytes), +336 panicked flag,
-//   +344 preemption hold count, +352 panicking flag.
+//   +344 preemption hold count, +352 panicking flag, +360 the stack pointer
+//   below which the body's frames lie (D-041 unwinding bound).
 // A finished task is published as joinable by its worker only after the
 // worker is back on its own stack, so `join` may free the task's stack.
 //
 // A panic inside a qoroutine prints its message, abandons the qoroutine's
-// stack (pending destructors there do not run) and makes `join` return
+// stack after destroying the owners pending there (D-041) and makes `join` return
 // `Err(QoroutineError.Panicked)`; elsewhere a panic still ends the program.
 //
 // Preemption (Linux): every worker arms a 10 ms thread timer that sends
@@ -59,6 +60,11 @@ unsafe fn __qo_state() *u8;
 @intrinsic("quazi.context.switch")
 unsafe fn __qo_switch(save: *u8, restore: *u8) void;
 
+// Run the cleanup pads (D-041) of the caller frames below `stop`: the owners
+// live in frames a panic abandons are destroyed before they are left.
+@intrinsic("quazi.panic.unwind")
+unsafe fn __qo_unwind(stop: *u8) void;
+
 @intrinsic("quazi.atomic.add")
 unsafe fn __qo_atomic_add(target: *i64, delta: i64) i64;
 
@@ -77,6 +83,20 @@ unsafe fn __qo_memset(ptr: *u8, value: i32, size: usize) *u8;
 @intrinsic("quazi.sleep_ms")
 fn __qo_sleep_ms(ms: u64) void;
 
+// Let another thread run while spinning. A freestanding image has no
+// scheduler to yield to, so x86_64-none spins without a system call.
+@cfg(target_os = "linux")
+fn __qo_relax() void { __qo_sleep_ms(0); }
+
+@cfg(target_os = "windows")
+fn __qo_relax() void { __qo_sleep_ms(0); }
+
+@cfg(target_os = "netbsd")
+fn __qo_relax() void { __qo_sleep_ms(0); }
+
+@cfg(target_os = "none")
+fn __qo_relax() void {}
+
 @intrinsic("quazi.stack.pointer")
 unsafe fn __qo_stack_pointer() *u8;
 
@@ -92,6 +112,12 @@ pub type __QoWorkerEntry = fn(*u8) u32;
 pub type __QoWorkerEntry = fn(*u8) *u8;
 
 @cfg(target_os = "netbsd")
+@repr(C)
+pub type __QoWorkerEntry = fn(*u8) *u8;
+
+// x86_64-none: the freestanding image supplies any thread runtime itself
+// (`quazi.thread.spawn_arg` is unresolved at link time when used).
+@cfg(target_os = "none")
 @repr(C)
 pub type __QoWorkerEntry = fn(*u8) *u8;
 
@@ -178,6 +204,10 @@ unsafe fn __qo_guard_stacks(arena: *u8, slots: usize) void {
     }
 }
 
+// No page protection without an operating system: stacks are unguarded.
+@cfg(target_os = "none")
+unsafe fn __qo_guard_stacks(_arena: *u8, _slots: usize) void {}
+
 // Give this OS thread an alternate signal stack if it has none, so the
 // crash handler (installed with SA_ONSTACK) can report a stack overflow;
 // returns the stack to pass to `__qo_drop_altstack`, or 0.
@@ -202,6 +232,9 @@ unsafe fn __qo_use_altstack() *u8 {
 }
 
 @cfg(target_os = "windows")
+unsafe fn __qo_use_altstack() *u8 { 0 }
+
+@cfg(target_os = "none")
 unsafe fn __qo_use_altstack() *u8 { 0 }
 
 @cfg(target_os = "netbsd")
@@ -235,6 +268,9 @@ unsafe fn __qo_drop_altstack(stack: *u8) void {
 }
 
 @cfg(target_os = "windows")
+unsafe fn __qo_drop_altstack(_stack: *u8) void {}
+
+@cfg(target_os = "none")
 unsafe fn __qo_drop_altstack(_stack: *u8) void {}
 
 @cfg(target_os = "netbsd")
@@ -275,6 +311,9 @@ unsafe fn __qo_arm_timer() void {}
 @cfg(target_os = "netbsd")
 unsafe fn __qo_arm_timer() void {}
 
+@cfg(target_os = "none")
+unsafe fn __qo_arm_timer() void {}
+
 // A preempting switch leaves SIGURG blocked on this worker: unblock it.
 // `set` is the worker's signal set holding only SIGURG.
 @cfg(target_os = "linux")
@@ -286,6 +325,9 @@ unsafe fn __qo_unblock_preemption(set: *u8) void {
 unsafe fn __qo_unblock_preemption(_set: *u8) void {}
 
 @cfg(target_os = "netbsd")
+unsafe fn __qo_unblock_preemption(_set: *u8) void {}
+
+@cfg(target_os = "none")
 unsafe fn __qo_unblock_preemption(_set: *u8) void {}
 
 fn __qo_task_size() usize { 512 }
@@ -302,6 +344,9 @@ fn __qo_slot_count() usize { 1024 }
 @cfg(target_os = "netbsd")
 fn __qo_slot_count() usize { 1024 }
 
+@cfg(target_os = "none")
+fn __qo_slot_count() usize { 256 }
+
 // While a qoroutine holds a runtime lock or switches voluntarily, the
 // preemption handler must leave it alone.
 unsafe fn __qo_hold() void {
@@ -316,7 +361,7 @@ unsafe fn __qo_unhold() void {
 
 unsafe fn __qo_lock(state: *u8) void {
     __qo_hold();
-    for (__qo_atomic_cas(state as *i64, 0, 1) != 0) { __qo_sleep_ms(0); }
+    for (__qo_atomic_cas(state as *i64, 0, 1) != 0) { __qo_relax(); }
 }
 
 unsafe fn __qo_unlock(state: *u8) void {
@@ -356,7 +401,7 @@ unsafe fn __qo_worker_loop() void {
     __qo_arm_timer();
     for (true) {
         const task = __qo_dequeue();
-        if (task == 0) { __qo_sleep_ms(0); continue; }
+        if (task == 0) { __qo_relax(); continue; }
         *((task + 40) as **u8!) = context;
         __qo_switch(context, task + 64);
         __qo_unblock_preemption(preempt_set);
@@ -389,6 +434,13 @@ pub unsafe fn __qo_worker(_arg: *u8) *u8 {
     ret 0;
 }
 
+@cfg(target_os = "none")
+@export("__quazi_qo_worker")
+pub unsafe fn __qo_worker(_arg: *u8) *u8 {
+    __qo_worker_loop();
+    ret 0;
+}
+
 // First code a qoroutine runs on its own stack; never returns.
 @export("__quazi_qo_entry")
 pub unsafe fn __qo_entry(task: *u8) void {
@@ -406,6 +458,9 @@ pub unsafe fn __qo_entry(task: *u8) void {
 
 unsafe fn __qo_run[T](task: *u8) void {
     const f: fn() T = *((task + 16) as *fn() T);
+    // The body's frames lie below this stack pointer: a panic unwinds them
+    // only (`__qo_abandon_on_panic`), never the runtime's own frames.
+    *((task + 360) as **u8!) = __qo_stack_pointer();
     const value: T = f();
     // The result follows the fixed task record: it may span several words.
     *((task + __qo_task_size()) as *T!) = value;
@@ -436,7 +491,7 @@ unsafe fn __qo_init() void {
         __qo_atomic_cas((state + 24) as *i64, 1, 2);
         for i : 0..4 { __qo_spawn_thread(__qo_worker, 0); }
     }
-    for (__qo_atomic_add((state + 24) as *i64, 0) != 2) { __qo_sleep_ms(0); }
+    for (__qo_atomic_add((state + 24) as *i64, 0) != 2) { __qo_relax(); }
 }
 
 unsafe fn __qo_take_slot() i64 {
@@ -482,7 +537,7 @@ unsafe fn __qo_current() *u8 {
 unsafe fn __qo_yield() void {
     const task = __qo_current();
     if (task == 0) {
-        __qo_sleep_ms(0);
+        __qo_relax();
         ret;
     }
     __qo_hold();
@@ -529,9 +584,11 @@ pub fn __qo_abandon_on_panic() void {
             const record = __qo_isolation();
             if (record == 0) { ret; }
             *((record + 24) as *i64!) = 1;
+            __qo_unwind(*((record + 616) as **u8));
             __qo_leave_isolation(record);
         }
         __qo_hold();
+        __qo_unwind(*((task + 360) as **u8));
         *((task + 336) as *i64!) = 1;
         *((task + 56) as *i64!) = 1;
         __qo_switch(task + 64, *((task + 40) as **u8));
@@ -548,13 +605,14 @@ pub fn __qo_panic_is_isolated() bool {
 // `__qo_isolate(entry, arg)` runs `entry(arg)` so that a panic on the calling
 // OS thread returns to it (result true) instead of ending the process. The
 // body runs on the same thread stack just below the caller's frame, so the
-// thread keeps its guard page; there is no unwinding, so destructors pending
-// in the abandoned frames do not run. Records are found by OS thread id
+// thread keeps its guard page; a panic destroys the owners pending in the
+// abandoned frames (D-041). Records are found by OS thread id
 // (`quazi.thread.current`) in a list under the runtime state:
 //   +72 list lock, +80 list head (innermost record of a thread first).
-// Record (616 bytes): +0 thread id, +8 next, +16 panicking flag, +24 panicked
+// Record (624 bytes): +0 thread id, +8 next, +16 panicking flag, +24 panicked
 // flag, +32 entry, +40 argument, +48 isolation-point context (280 bytes),
-// +328 body context (280 bytes), +608 caller tag.
+// +328 body context (280 bytes), +608 caller tag, +616 the stack pointer
+// below which the body's frames lie (D-041 unwinding bound).
 
 @intrinsic("quazi.thread.current")
 unsafe fn __qo_thread_current() u64;
@@ -586,6 +644,7 @@ pub unsafe fn __qo_isolation_arg(tag: u64) *u8 {
 @export("__quazi_isolated_entry")
 pub unsafe fn __qo_isolated_entry(record: *u8) void {
     const entry: __QoTaskEntry = *((record + 32) as *__QoTaskEntry);
+    *((record + 616) as **u8!) = __qo_stack_pointer();
     entry(*((record + 40) as **u8));
     __qo_leave_isolation(record);
 }
@@ -608,9 +667,9 @@ pub unsafe fn __qo_isolate(entry: __QoTaskEntry, arg: *u8, tag: u64) bool {
     const state = __qo_state();
     // A stack overflow in the body is reported from the alternate stack.
     const altstack: *u8 = __qo_use_altstack();
-    const record: *u8 = __qo_malloc(616);
+    const record: *u8 = __qo_malloc(624);
     if (record == 0) { panic("thread isolation allocation failed"); }
-    __qo_memset(record, 0, 616);
+    __qo_memset(record, 0, 624);
     *((record + 608) as *u64!) = tag;
     *(record as *u64!) = __qo_thread_current();
     *((record + 32) as *__QoTaskEntry!) = entry;
@@ -736,7 +795,7 @@ unsafe fn __qo_channel_stride(block: *u8) usize {
 
 unsafe fn __qo_channel_lock(block: *u8) void {
     __qo_hold();
-    for (__qo_atomic_cas(block as *i64, 0, 1) != 0) { __qo_sleep_ms(0); }
+    for (__qo_atomic_cas(block as *i64, 0, 1) != 0) { __qo_relax(); }
 }
 
 unsafe fn __qo_channel_unlock(block: *u8) void {

@@ -23,11 +23,17 @@ const JUMPS: [Opcode; 11] = [
     Opcode::Jnz,
 ];
 
+/// The instruction a jump (or a `SetPad`, whose pad may run during an
+/// isolated panic, D-041) can transfer control to.
 pub(crate) fn jump_target(instr: &Instruction) -> Option<usize> {
+    let target = u16::from_le_bytes([instr.ops[1], instr.ops[2]]);
+    if instr.opcode == Opcode::SetPad as u8 {
+        return (target != super::chunk::NO_PAD).then_some(target as usize);
+    }
     JUMPS
         .iter()
         .any(|op| instr.opcode == *op as u8)
-        .then(|| u16::from_le_bytes([instr.ops[1], instr.ops[2]]) as usize)
+        .then_some(target as usize)
 }
 
 /// Removes control flow that does nothing: instructions no path reaches,
@@ -70,13 +76,16 @@ pub fn simplify_control_flow(chunk: &mut Chunk) {
         }
         let falls_through = instr.opcode != Opcode::Jmp as u8
             && instr.opcode != Opcode::Ret as u8
-            && instr.opcode != Opcode::Trap as u8;
+            && instr.opcode != Opcode::Trap as u8
+            && instr.opcode != Opcode::PadEnd as u8;
         if falls_through {
             pending.push(index + 1);
         }
     }
     for index in 0..len {
-        if !reachable[index] {
+        // A `PadBegin` marks where the cleanup-pad area starts (D-041), also
+        // when no `SetPad` names that node directly.
+        if !reachable[index] && chunk.code[index].opcode != Opcode::PadBegin as u8 {
             chunk.code[index] = Instruction::nop();
         }
     }
@@ -91,6 +100,62 @@ pub fn simplify_control_flow(chunk: &mut Chunk) {
             next += 1;
         }
         if target == next {
+            chunk.code[index] = Instruction::nop();
+        }
+    }
+    strip_nops_fix_jumps(chunk);
+}
+
+/// Removes `SetPad`s (D-041) that store what the frame's pad slot already
+/// holds on every path: the slot starts empty and only `SetPad` changes it.
+pub fn elim_redundant_pads(chunk: &mut Chunk) {
+    let end = chunk
+        .code
+        .iter()
+        .position(|instr| instr.opcode == Opcode::PadBegin as u8)
+        .unwrap_or(chunk.code.len());
+    if !chunk.code[..end].iter().any(|instr| instr.opcode == Opcode::SetPad as u8) {
+        return;
+    }
+    // Slot value on entry to each instruction: None = not yet reached,
+    // Some(Some(v)) = known v, Some(None) = differs between paths.
+    let mut state: Vec<Option<Option<u16>>> = vec![None; end];
+    state[0] = Some(Some(super::chunk::NO_PAD));
+    let mut pending = vec![0usize];
+    while let Some(index) = pending.pop() {
+        let Some(value) = state[index] else {
+            continue;
+        };
+        let instr = &chunk.code[index];
+        let out = if instr.opcode == Opcode::SetPad as u8 { Some(instr.ri16().1) } else { value };
+        let mut successors = Vec::new();
+        if instr.opcode != Opcode::SetPad as u8
+            && let Some(target) = jump_target(instr)
+        {
+            successors.push(target);
+        }
+        let ends = matches!(Opcode::from_u8(instr.opcode), Some(Opcode::Jmp | Opcode::Ret | Opcode::Trap));
+        if !ends {
+            successors.push(index + 1);
+        }
+        for next in successors {
+            if next >= end {
+                continue;
+            }
+            let merged = match state[next] {
+                None => Some(out),
+                Some(old) if old == out => continue,
+                Some(_) => Some(None),
+            };
+            if state[next] != merged {
+                state[next] = merged;
+                pending.push(next);
+            }
+        }
+    }
+    for index in 0..end {
+        let instr = chunk.code[index];
+        if instr.opcode == Opcode::SetPad as u8 && state[index] == Some(Some(instr.ri16().1)) {
             chunk.code[index] = Instruction::nop();
         }
     }
@@ -145,7 +210,9 @@ fn strip_nops_fix_jumps(chunk: &mut Chunk) {
             || op == Opcode::Ja as u8
             || op == Opcode::Jb as u8
             || op == Opcode::Jz as u8
-            || op == Opcode::Jnz as u8;
+            || op == Opcode::Jnz as u8
+            || (op == Opcode::SetPad as u8
+                && u16::from_le_bytes([instr.ops[1], instr.ops[2]]) != super::chunk::NO_PAD);
         if !is_jump {
             continue;
         }
@@ -377,11 +444,70 @@ pub fn linear_scan_alloc(chunk: &mut Chunk) {
         }
     }
 
-    for instr in &mut chunk.code {
-        super::codegen::remap_instr_regs(instr, |r| *slot_map.get(&r).unwrap_or(&r));
+    // Cleanup pads (D-041) run after the body is over: their inputs keep the
+    // body's slots, and their own registers (a separate live range of the
+    // same numbers) take slots above the body's or, when those run out,
+    // body slots no pad input occupies. Each run of consecutive numbers (an
+    // argument block) moves as a unit to keep its adjacency.
+    let mut pad_max = max_slot;
+    if let Some((start, body)) = &pad_area(&chunk.code) {
+        let start = *start;
+        let area_registers: BTreeSet<u8> = chunk.code[start..].iter().flat_map(instruction_registers).collect();
+        let input_slots: HashSet<u16> = area_registers
+            .iter()
+            .filter(|register| body.contains(register))
+            .map(|register| u16::from(*slot_map.get(register).unwrap_or(register)))
+            .collect();
+        let locals: Vec<u8> = area_registers.iter().copied().filter(|register| !body.contains(register)).collect();
+        let mut map: HashMap<u8, u8> = HashMap::new();
+        let mut taken: HashSet<u16> = HashSet::new();
+        let above = max_slot as u16 + 1;
+        let mut placed = true;
+        let mut run_start = 0;
+        while run_start < locals.len() {
+            let mut run_end = run_start;
+            while run_end + 1 < locals.len() && locals[run_end + 1] == locals[run_end] + 1 {
+                run_end += 1;
+            }
+            let width = (run_end - run_start + 1) as u16;
+            let free = |slot: u16| !input_slots.contains(&slot) && !taken.contains(&slot);
+            let Some(base) = (above..=u8::MAX as u16)
+                .chain(0..above)
+                .find(|base| base + width <= u8::MAX as u16 + 1 && (*base..base + width).all(free))
+            else {
+                placed = false;
+                break;
+            };
+            for (offset, register) in locals[run_start..=run_end].iter().enumerate() {
+                taken.insert(base + offset as u16);
+                map.insert(*register, (base + offset as u16) as u8);
+                pad_max = pad_max.max((base + offset as u16) as u8);
+            }
+            run_start = run_end + 1;
+        }
+        for (index, instr) in chunk.code.iter_mut().enumerate() {
+            if index < start {
+                if !placed && instr.opcode == Opcode::SetPad as u8 {
+                    // No room for the pads: calls name none (an isolated
+                    // panic in this function leaks its owners).
+                    *instr = super::instruction::ri16(Opcode::SetPad, 0, super::chunk::NO_PAD);
+                }
+                super::codegen::remap_instr_regs(instr, |r| *slot_map.get(&r).unwrap_or(&r));
+            } else if placed {
+                super::codegen::remap_instr_regs(instr, |r| {
+                    map.get(&r).copied().unwrap_or_else(|| *slot_map.get(&r).unwrap_or(&r))
+                });
+            } else {
+                *instr = Instruction::nop();
+            }
+        }
+    } else {
+        for instr in &mut chunk.code {
+            super::codegen::remap_instr_regs(instr, |r| *slot_map.get(&r).unwrap_or(&r));
+        }
     }
 
-    chunk.reg_count = max_slot + 1;
+    chunk.reg_count = pad_max + 1;
     chunk.include_reserved_blocks();
 }
 
@@ -498,6 +624,37 @@ fn compute_fixed_pins(chunk: &Chunk) -> HashSet<u8> {
     pinned
 }
 
+/// The cleanup-pad area of a chunk (D-041): from its first `PadBegin` to the
+/// end, and the registers the body (everything before it) mentions.
+fn pad_area(code: &[Instruction]) -> Option<(usize, HashSet<u8>)> {
+    let start = code.iter().position(|instr| instr.opcode == Opcode::PadBegin as u8)?;
+    let body = code[..start].iter().flat_map(instruction_registers).collect();
+    Some((start, body))
+}
+
+/// The body registers a pad entered at `target` may read: every register of
+/// the body mentioned by pad code reachable from it (its chain of parents).
+fn pad_inputs(code: &[Instruction], body: &HashSet<u8>, target: usize) -> HashSet<u8> {
+    let mut inputs = HashSet::new();
+    let mut seen = HashSet::new();
+    let mut pending = vec![target];
+    while let Some(index) = pending.pop() {
+        if index >= code.len() || !seen.insert(index) {
+            continue;
+        }
+        let instr = &code[index];
+        inputs.extend(instruction_registers(instr).into_iter().filter(|register| body.contains(register)));
+        if let Some(next) = jump_target(instr) {
+            pending.push(next);
+        }
+        let ends = matches!(Opcode::from_u8(instr.opcode), Some(Opcode::Jmp | Opcode::PadEnd | Opcode::Ret | Opcode::Trap));
+        if !ends {
+            pending.push(index + 1);
+        }
+    }
+    inputs
+}
+
 fn compute_intervals(chunk: &Chunk) -> HashMap<u8, (usize, usize)> {
     let mut intervals: HashMap<u8, (usize, usize)> = HashMap::new();
 
@@ -506,7 +663,31 @@ fn compute_intervals(chunk: &Chunk) -> HashMap<u8, (usize, usize)> {
         intervals.insert(p, (0, 0));
     }
 
+    // A pad's inputs are read when a call named by its `SetPad` unwinds, so
+    // they live at those sites (and across the call), not where the pad
+    // code sits after the body; pad-local registers are allocated apart.
+    let area = pad_area(&chunk.code);
+    let area_start = area.as_ref().map_or(usize::MAX, |(start, _)| *start);
+    if let Some((_, body)) = &area {
+        for (i, instr) in chunk.code[..area_start].iter().enumerate() {
+            if instr.opcode != Opcode::SetPad as u8 {
+                continue;
+            }
+            let Some(target) = jump_target(instr) else {
+                continue;
+            };
+            for register in pad_inputs(&chunk.code, body, target) {
+                let interval = intervals.entry(register).or_insert((i, i + 1));
+                interval.0 = interval.0.min(i);
+                interval.1 = interval.1.max(i + 1);
+            }
+        }
+    }
+
     for (i, instr) in chunk.code.iter().enumerate() {
+        if i >= area_start {
+            break;
+        }
         if let Some(dst) = instr_def(instr) {
             let e = intervals.entry(dst).or_insert((i, i));
             if i < e.0 {
@@ -585,6 +766,9 @@ pub(crate) fn instr_def(instr: &Instruction) -> Option<u8> {
         | Opcode::Ret
         | Opcode::MemFence
         | Opcode::Trap
+        | Opcode::SetPad
+        | Opcode::PadBegin
+        | Opcode::PadEnd
         | Opcode::Jmp
         | Opcode::Je
         | Opcode::Jne
@@ -623,6 +807,9 @@ pub(crate) fn instr_uses(instr: &Instruction) -> Vec<u8> {
         Opcode::Nop
         | Opcode::MemFence
         | Opcode::Trap
+        | Opcode::SetPad
+        | Opcode::PadBegin
+        | Opcode::PadEnd
         | Opcode::Jmp
         | Opcode::Je
         | Opcode::Jne

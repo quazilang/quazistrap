@@ -161,6 +161,10 @@ struct MoveEnv {
     /// with an entry ends after the last statement that mentions any holder;
     /// a loan without one stays lexical.
     loan_holders: BTreeMap<(BindingId, bool), BTreeSet<(BindingId, String)>>,
+    /// Roots frozen by a reborrowing binding (`const q = p` of a `&T!`):
+    /// their holders carry the exclusive capability itself, so the freeze
+    /// outlives `q`'s scope while such a holder does.
+    reborrow_freezes: BTreeSet<BindingId>,
     /// While a field projection's root is evaluated (`p` in `p.b`), the
     /// accessed first field: a loan of another field does not conflict.
     field_access: Option<u64>,
@@ -180,6 +184,7 @@ impl MoveEnv {
             capture_boundary: None,
             capture_once: false,
             loan_holders: BTreeMap::new(),
+            reborrow_freezes: BTreeSet::new(),
             field_access: None,
         }
     }
@@ -271,6 +276,22 @@ impl MoveEnv {
     /// locals holders too (they may now carry a derived reference or view).
     /// Holders declared in this block and not mentioned by `rest` are done;
     /// a loan left without holders ends here.
+    /// Roots whose loans `binding` holds, transitively: the chain of
+    /// capabilities a reborrow was taken from.
+    fn lenders_of(&self, binding: BindingId) -> BTreeSet<BindingId> {
+        let mut lenders = BTreeSet::new();
+        let mut pending = vec![binding];
+        while let Some(holder) = pending.pop() {
+            for ((root, _), holders) in &self.loan_holders {
+                if holders.iter().any(|(candidate, _)| *candidate == holder) && lenders.insert(*root) {
+                    pending.push(*root);
+                }
+            }
+        }
+        lenders.remove(&binding);
+        lenders
+    }
+
     fn track_loan_holders(
         &mut self,
         stmt: &Stmt,
@@ -382,8 +403,15 @@ impl MoveEnv {
                 self.loan_holders.remove(key);
                 continue;
             }
-            let holders: BTreeSet<(BindingId, String)> =
-                mentioned.iter().filter(|(binding, _)| *binding != key.0).cloned().collect();
+            // A root the loan's own root was borrowed from (`p` reborrows
+            // `r`, `q` reborrows `p`) is reached through the same holders
+            // but cannot hold a loan on its reborrow.
+            let lenders = self.lenders_of(key.0);
+            let holders: BTreeSet<(BindingId, String)> = mentioned
+                .iter()
+                .filter(|(binding, _)| *binding != key.0 && !lenders.contains(binding))
+                .cloned()
+                .collect();
             if fresh {
                 self.loan_holders.insert(*key, holders);
             } else if let Some(existing) = self.loan_holders.get_mut(key)
@@ -436,19 +464,51 @@ impl MoveEnv {
         let exiting_depth = self.scopes.len().saturating_sub(1);
         self.observation_scopes.remove(&exiting_depth);
         self.scopes.pop();
+        // A reborrow freeze taken in the exiting scope survives while a
+        // holder in an outer scope may still carry the capability
+        // (`if c { const q = p; h.p = q; }` leaves `p` reborrowed through
+        // `h`): it then ends with that holder.
+        let surviving: BTreeMap<BindingId, usize> = self
+            .scopes
+            .iter()
+            .enumerate()
+            .flat_map(|(depth, scope)| scope.values().map(move |var| (var.binding, depth)))
+            .collect();
+        let holder_depth = |key: (BindingId, bool)| {
+            if !key.1 || !self.reborrow_freezes.contains(&key.0) {
+                return None;
+            }
+            self.loan_holders
+                .get(&key)
+                .into_iter()
+                .flatten()
+                .filter_map(|(holder, _)| surviving.get(holder).copied())
+                .min()
+        };
+        let mut kept: Vec<((BindingId, bool), usize)> = Vec::new();
+        for scope in &self.scopes {
+            for variable in scope.values() {
+                for (exclusive, loan) in [(false, variable.shared_borrow), (true, variable.exclusive_borrow)] {
+                    if let Some(loan) = loan
+                        && loan.scope_depth >= exiting_depth
+                        && let Some(depth) = holder_depth((variable.binding, exclusive))
+                    {
+                        kept.push(((variable.binding, exclusive), depth));
+                    }
+                }
+            }
+        }
         for scope in &mut self.scopes {
             for variable in scope.values_mut() {
-                if variable
-                    .shared_borrow
-                    .is_some_and(|loan| loan.scope_depth >= exiting_depth)
-                {
-                    variable.shared_borrow = None;
-                }
-                if variable
-                    .exclusive_borrow
-                    .is_some_and(|loan| loan.scope_depth >= exiting_depth)
-                {
-                    variable.exclusive_borrow = None;
+                for (exclusive, loan) in [(false, &mut variable.shared_borrow), (true, &mut variable.exclusive_borrow)] {
+                    if let Some(active) = loan.as_mut()
+                        && active.scope_depth >= exiting_depth
+                    {
+                        match kept.iter().find(|(key, _)| *key == (variable.binding, exclusive)) {
+                            Some((_, depth)) => active.scope_depth = *depth,
+                            None => *loan = None,
+                        }
+                    }
                 }
                 if variable
                     .pending_storage
@@ -1001,7 +1061,7 @@ impl Analyzer {
                 TypeKind::Ref { inner } | TypeKind::MutRef { inner } => {
                     !storage || !matches!(inner.node, TypeKind::Str)
                 }
-                TypeKind::Dyn { .. } | TypeKind::Error | TypeKind::Any => true,
+                TypeKind::Dyn { .. } | TypeKind::Error => true,
                 // A closure holds the views and references it captured
                 // (D-038 item 1).
                 TypeKind::Fn { .. } => !storage,
@@ -2074,8 +2134,11 @@ impl Analyzer {
                         .as_ref()
                         .and_then(|value| self.bc_annotated_type(value))
                 });
+                let reborrow = value
+                    .as_ref()
+                    .is_some_and(|value| self.bc_is_reborrow_binding(var_ty.as_ref(), value));
                 if let Some(v) = value {
-                    self.bc_expr(v, env, true);
+                    self.bc_expr(v, env, !reborrow);
                 }
                 let origins = value
                     .as_ref()
@@ -2091,6 +2154,9 @@ impl Analyzer {
                         origins.expect("initialized binding"),
                         env,
                     );
+                    if reborrow {
+                        self.bc_freeze_reborrowed_capability(name, value, env);
+                    }
                 }
             }
             StmtKind::Const {
@@ -2100,13 +2166,17 @@ impl Analyzer {
                     .as_ref()
                     .map(|t| t.node.clone())
                     .or_else(|| self.bc_annotated_type(value));
-                self.bc_expr(value, env, true);
+                let reborrow = self.bc_is_reborrow_binding(var_ty.as_ref(), value);
+                self.bc_expr(value, env, !reborrow);
                 let origins = self.bc_binding_view_origins(value, env);
                 if let Some(var_ty) = &var_ty {
                     self.bc_record_destructor_root(var_ty);
                 }
                 env.declare(name.clone(), var_ty, stmt.span, 0);
                 self.bc_bind_view_origins(name, value, origins, env);
+                if reborrow {
+                    self.bc_freeze_reborrowed_capability(name, value, env);
+                }
             }
             StmtKind::Return(Some(expr)) => {
                 // The narrow structural field-transfer rule moves ownership of
@@ -4119,6 +4189,27 @@ impl Analyzer {
     }
 
     /// A `&T!` variable or field read as a value (`p`, `t.r`).
+    /// `const q = p` / `const q = self.r` with `p`, `self.r` of type `&T!`:
+    /// the binding reborrows the capability instead of moving it (as a
+    /// holder storing it does), so the source is usable again once `q` is
+    /// no longer used.
+    fn bc_is_reborrow_binding(&self, binding_ty: Option<&TypeKind>, value: &Expr) -> bool {
+        binding_ty.is_some_and(|ty| matches!(self.resolve_type_aliases(ty), TypeKind::MutRef { .. }))
+            && self.bc_is_exclusive_capability(value)
+    }
+
+    /// While a reborrowing binding lives, the capability it came from (and
+    /// the root that holds it) is exclusively borrowed.
+    fn bc_freeze_reborrowed_capability(&self, name: &str, value: &Expr, env: &mut MoveEnv) {
+        let Some(depth) = env.binding_depth(name) else {
+            return;
+        };
+        for root in self.bc_exclusive_roots(&[value], env) {
+            env.reborrow_freezes.insert(root.binding);
+            env.extend_holder_loan(&root, true, value.span, depth);
+        }
+    }
+
     fn bc_is_exclusive_capability(&self, expr: &Expr) -> bool {
         matches!(strip_groups(expr).node, ExprKind::Ident(_) | ExprKind::Field { .. } | ExprKind::Index { .. })
             && self
