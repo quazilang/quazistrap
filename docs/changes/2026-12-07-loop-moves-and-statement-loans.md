@@ -75,5 +75,7 @@ Regressions: `scripts/check_loop_moves.py`, unit test
   `G[fn() i32]`, a generic function's `T = fn() i32`, and `Array[fn() i32]`
   (plan item 42; `remove` takes one out). Closures in fixed arrays and
   slices stay rejected.
+- A closure may be called through a reference: `(*r)()` with
+  `r: &fn() i32`, `(*a.get_ref(0))()` (was S10, "cannot materialize").
 
 Regressions: `scripts/check_closure_fields.py`.

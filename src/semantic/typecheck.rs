@@ -3488,7 +3488,10 @@ impl Analyzer {
                             Some(TypeKind::Ref { inner: t })
                             | Some(TypeKind::MutRef { inner: t }) => {
                                 let pointee = self.resolve_type_aliases(&t.node);
+                                let called_closure = matches!(pointee, TypeKind::Fn { .. })
+                                    && self.deref_callee_span == Some((expr.span.start, expr.span.end));
                                 if !Self::is_autoderef_value(&pointee)
+                                    && !called_closure
                                     && self.place_write_target_span
                                         != Some((expr.span.start, expr.span.end))
                                 {
@@ -3975,8 +3978,18 @@ impl Analyzer {
                 {
                     self.require_initialized(name, &symbol, callee.span);
                 }
+                // Calling a closure through a reference (`(*r)()`) only reads
+                // its environment: the dereference does not materialize it.
+                let mut callee_place = callee.as_ref();
+                while let ExprKind::Group(inner) = &callee_place.node {
+                    callee_place = inner;
+                }
+                let deref_callee = matches!(callee_place.node, ExprKind::Unary { op: UnaryOpKind::Deref, .. })
+                    .then_some((callee_place.span.start, callee_place.span.end));
+                let previous_callee = std::mem::replace(&mut self.deref_callee_span, deref_callee);
                 let indirect_callee = (!matches!(callee.node, ExprKind::Ident(_)))
                     .then(|| self.type_check_expr(callee, reachable));
+                self.deref_callee_span = previous_callee;
                 let contextual_signature = if let ExprKind::Ident(name) = &callee.node {
                     if let Some(resolved) = self.resolve_bare_fn_name(name) {
                         self.resolve_symbol(&resolved).map(|symbol| {

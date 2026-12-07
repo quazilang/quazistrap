@@ -7892,6 +7892,9 @@ impl<'a> FnCompiler<'a> {
             // A field or element of a place (`(c.f)()`, `c.name;`) still
             // belongs to that place.
             ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => self.expr_has_retained_storage(object),
+            // A value read through a reference or pointer (`(*r)()`) belongs
+            // to the referent.
+            ExprKind::Unary { op: UnaryOpKind::Deref, .. } => true,
             // The assignment result aliases the destination after transfer,
             // including indexed and field storage. Discarding the expression
             // must not destroy the owner just deposited in that destination.

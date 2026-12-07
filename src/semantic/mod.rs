@@ -411,6 +411,8 @@ pub struct Analyzer {
     power: PowerFacts,
     /// The place currently being typed for replacement, not a value read.
     place_write_target_span: Option<(usize, usize)>,
+    /// The dereference that is a call's callee (`(*r)()`), being checked.
+    deref_callee_span: Option<(usize, usize)>,
     /// Internal function name → stable native symbol requested by @export.
     pub(super) exported_symbols: HashMap<String, String>,
     /// Resolved Quazi binding name → imported C data symbol metadata.
@@ -2869,6 +2871,7 @@ impl Analyzer {
             arithmetic: ArithmeticFacts::default(),
             power: PowerFacts::default(),
             place_write_target_span: None,
+            deref_callee_span: None,
             exported_symbols: HashMap::new(),
             foreign_globals: HashMap::new(),
         }

@@ -151,6 +151,8 @@ modules and for QZI libraries without sources)
   are tracked like any holder's. Regressions: `check_closure_fields.py`.
 - Plan item 42 (2026-12-07): `Array[fn() T]` owns closures; `remove`
   moves one out borrowing what the elements borrow, not the container.
-- Open (items 8/11): closures in fixed arrays and slices; calling a closure
-  through a shared reference (`(*a.get_ref(0))()`); rebinding inside a
+- Calls through a reference to a closure (`(*r)()`) are accepted
+  (2026-12-07); the dereferenced callee is retained storage in code
+  generation. Copying a closure out of a reference stays S10.
+- Open (items 8/11): closures in fixed arrays and slices; rebinding inside a
   `match` arm ("match expressions cannot produce shared references").

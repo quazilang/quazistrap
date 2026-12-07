@@ -298,8 +298,9 @@ Current closure limitations:
   function's `T`), and `Array[fn() i32]`: take a closure out with `remove`
   (indexing by value is S10, as for any owned element). `fn` values cannot
   be placed inside fixed arrays or slices yet (`[fn() i32; 2]`), nor behind
-  references in declared types (`&fn() i32` fields); a closure cannot be
-  called through a shared reference (`(*a.get_ref(0))()`).
+  references in declared types (`&fn() i32` fields). A closure may be
+  called through a reference (`(*r)()`, `(*a.get_ref(0))()`), but not
+  copied out of it (`const g = *r;` is S10).
 - A function that sends a parameter able to hold borrows to another thread
   cannot be used as a `fn` value.
 - Parameter and return types must match exactly; numeric conversions do not
