@@ -64,13 +64,45 @@ again 10
 drop 10
 h
 """
+GENERIC = r"""import std.io.println;
+struct Tok { id: i32 }
+impl Tok { fn free(self: Tok) void { println("drop {self.id}"); } }
+struct G[T] { v: T }
+fn make(t: Tok) fn() i32 { ret || t.id; }
+fn main() i32 {
+    if true { const o: Option[fn() i32] = Some(make(Tok { id: 1 })); println("opt"); }
+    println("a");
+    if true { const o: Option[fn() i32] = Some(make(Tok { id: 2 })); match o { Some(f): println("m {f()}"), None: println("n") }; }
+    println("b");
+    if true { const g = G { v: make(Tok { id: 3 }) }; println("g {(g.v)()}"); }
+    println("c");
+    println("d");
+    println("e");
+    ret 0;
+}
+"""
+GENERIC_EXPECTED = "opt\ndrop 1\na\nm 2\ndrop 2\nb\ng 3\ndrop 3\nc\nd\ne\n"
+PASSED = r"""import std.io.println;
+struct Tok { id: i32 }
+impl Tok { fn free(self: Tok) void { println("drop {self.id}"); } }
+fn make(t: Tok) fn() i32 { ret || t.id; }
+fn mk(id: i32) Option[fn() i32] { ret Some(make(Tok { id: id })); }
+fn run(o: Option[fn() i32]) i32 { ret match o { Some(f): f(), None: 0 }; }
+fn ident[T](v: T) T { ret v; }
+fn main() i32 { println("run {run(mk(1))}"); const f = ident(make(Tok { id: 2 })); println("id {f()}"); ret 0; }
+"""
+PASSED_EXPECTED = "drop 1\nrun 1\nid 2\ndrop 2\n"
 REJECTED = {
     "borrow": ("struct C { f: fn() i32 }\nfn main() i32 { var x: i32 = 1; const r = &x; const c = C { f: || *r }; x = 2; ret (c.f)(); }\n",
                "while it is shared-borrowed"),
+    "generic_borrow": ("fn main() i32 { var x: i32 = 1; const r = &x; const o: Option[fn() i32] = Some(|| *r); x = 2; ret match o { Some(f): f(), None: 0 }; }\n",
+                       "while it is shared-borrowed"),
     "escape": ("struct C { f: fn() i32 }\nfn mk() C { const x: i32 = 1; const r = &x; ret C { f: || *r }; }\nfn main() i32 { const c = mk(); ret (c.f)(); }\n",
                "does not outlive this function"),
-    "generic": ("struct C { f: Option[fn() i32] }\nfn main() i32 { ret 0; }\n",
-                "can hold a Quazi function value only directly"),
+    "array_field": ("struct C { f: Array[fn() i32] }\nfn main() i32 { ret 0; }\n",
+              "can hold a Quazi function value only directly"),
+    "array_local": ("fn main() i32 { var a: Array[fn() i32] = Array.new(); ret 0; }\n",
+                    "recursive closure cleanup"),
 }
 
 
@@ -93,13 +125,20 @@ def main():
                                 text=True, capture_output=True, timeout=600)
         assert result.returncode == 0, result.stdout + result.stderr
         assert result.stdout == EXPECTED, result.stdout
+        # Plan item 41: generic holders (`Option[fn() T]`, `G[fn() T]`),
+        # parameters, results and generic type arguments own closures.
+        for name, source, expected in (("generic", GENERIC, GENERIC_EXPECTED), ("passed", PASSED, PASSED_EXPECTED)):
+            path = project(root, name, source)
+            result = subprocess.run([qz, "run", "--silent", "--no-incremental"], cwd=path,
+                                    text=True, capture_output=True, timeout=600)
+            assert result.returncode == 0 and result.stdout == expected, (name, result.stdout + result.stderr)
         for name, (source, message) in REJECTED.items():
             path = project(root, name, source)
             check = subprocess.run([qz, "check", "--no-color"], cwd=path, text=True,
                                    capture_output=True, timeout=600)
             output = check.stdout + check.stderr
             assert check.returncode != 0 and message in output, (name, output)
-    print(f"PASS closure fields: closures in struct fields and enum payloads destroyed exactly once; "
+    print(f"PASS closure fields: closures in struct fields, enum payloads and generic holders destroyed exactly once; "
           f"{len(REJECTED)} unsafe or unsupported programs rejected")
 
 

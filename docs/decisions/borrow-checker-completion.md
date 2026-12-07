@@ -145,6 +145,12 @@ modules and for QZI libraries without sources)
   callee (`(c.f)()`) is no longer treated as a temporary (its environment
   was freed while the struct still held it). Regressions:
   `check_closure_fields.py`.
-- Open (items 8/11): closures inside generic containers (`Option[fn() T]`,
-  `Array[fn() T]`); rebinding inside a `match` arm is rejected ("match
-  expressions cannot produce shared references").
+- Plan item 41 (2026-12-07): generic structs and enums (`Option[fn() T]`,
+  `G[fn() T]`) and generic type arguments own closures; their payload and
+  field drops free the environment, and borrows captured by such closures
+  are tracked like any holder's. Regressions: `check_closure_fields.py`.
+- Open (items 8/11): closures in `Array`/contiguous containers and fixed
+  arrays (element reads and `remove` treat the element as a borrow of the
+  container; calls through `&fn` are unsupported); rebinding inside a
+  `match` arm is rejected ("match expressions cannot produce shared
+  references").

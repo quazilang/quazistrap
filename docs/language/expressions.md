@@ -293,9 +293,11 @@ Current closure limitations:
   types.
 - A struct field or enum payload may hold a closure
   (`struct Handler { run: fn() i32 }`, called as `(h.run)()`); the
-  aggregate owns it and destroys its captures once. `fn` values cannot be
-  placed inside arrays or generic containers yet (`Option[fn() i32]`,
-  `Array[fn() i32]`).
+  aggregate owns it and destroys its captures once. Generic holders own
+  closures the same way (`Option[fn() i32]`, `G[fn() i32]`, a generic
+  function's `T`). `fn` values cannot be placed inside arrays, `Array` or
+  other contiguous containers yet (`Array[fn() i32]`, `[fn() i32; 2]`), nor
+  behind references in declared types (`&fn() i32` fields).
 - A function that sends a parameter able to hold borrows to another thread
   cannot be used as a `fn` value.
 - Parameter and return types must match exactly; numeric conversions do not

@@ -7460,7 +7460,8 @@ fn failure() Result[usize, str] {
     }
 
     #[test]
-    fn sum_constructor_payload_closures_are_rejected_until_recursive_cleanup() {
+    fn sum_constructor_payload_closures_are_owned_by_their_holder() {
+        // Plan item 41: `Option[fn(i32) i32]` owns its closure.
         let report = analyze(
             r#"
 fn callback() Option[fn(i32) i32] {
@@ -7468,9 +7469,11 @@ fn callback() Option[fn(i32) i32] {
 }
 "#,
         );
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let report = analyze("struct Many { all: [fn(i32) i32; 2] } fn main() void {}");
         assert!(report.errors.iter().any(|error| {
-            error.code == "S10" && error.message.contains("recursive closure cleanup")
-        }));
+            error.code == "S10" && error.message.contains("function value")
+        }), "{:?}", report.errors);
     }
 
     #[test]
@@ -11679,24 +11682,21 @@ fn main() void {
     #[test]
     fn function_values_cannot_be_nested_or_self_assigned() {
         for source in [
-            // A direct closure field or payload is owned and destroyed by
-            // its aggregate (plan item 39); nested ones are not yet.
-            "struct Holder { callback: Option[fn() i32], } fn main() void {}",
+            // A closure held directly or by a generic struct/enum is owned
+            // by its holder (plan items 39, 41); arrays, contiguous
+            // containers and references cannot destroy it yet.
+            "struct Holder { callback: [fn() i32; 2], } fn main() void {}",
             "enum Holder { Callback(&fn() i32), } fn main() void {}",
-            "fn main() void { var callbacks: Array[fn() i32]; }",
+            "fn main() void { var callbacks: [fn() i32; 2]; }",
             "fn one() i32 { ret 1; } fn main() void { var callback: fn() i32 = one; callback = callback; }",
             "fn one() i32 { ret 1; } fn main() void { var callback: fn() i32 = one; callback = (callback); }",
             "fn one() i32 { ret 1; } fn main() void { var callback: fn() i32 = one; (callback) = callback; }",
-            "fn identity[T](value: T) T { ret value; } fn one() i32 { ret 1; } fn main() void { var callback: fn() i32 = identity[fn() i32](one); }",
-            "trait Invalid { fn callbacks() Array[fn() i32]; } fn main() void {}",
-            "type InvalidAlias = Array[fn() i32]; fn main() void {}",
+            "trait Invalid { fn callbacks() [fn() i32; 2]; } fn main() void {}",
+            "type InvalidAlias = [fn() i32; 2]; fn main() void {}",
             "fn one() i32 { ret 1; } fn main() void { var first: fn() i32 = one; var second: fn() i32 = (first = || 2); }",
             "fn consume(callback: fn() i32) void {} fn conditional(condition: bool) void { var callback: fn() i32 = || 1; if (condition) { consume(callback); } } fn main() void {}",
             "fn consume_bool(callback: fn() i32) bool { ret callback() > 0; } fn conditional(first: bool) void { var callback: fn() i32 = || 1; if (first) {} else if (consume_bool(callback)) {} } fn main() void {}",
             "fn one() i32 { ret 1; } fn main() void { var callback: fn() i32 = one; [callback]; }",
-            "fn one() i32 { ret 1; } fn main() void { var callback: fn() i32 = one; Option.Some(callback); }",
-            "struct Box[T] { value: T, } fn one() i32 { ret 1; } fn main() void { var callback: fn() i32 = one; Box { value: callback }; }",
-            "struct Box[T] { value: T, } impl Box[T] { fn new(value: T) Box[T] { ret Box { value: value }; } } fn one() i32 { ret 1; } fn main() void { var callback: fn() i32 = one; Box.new(callback); }",
         ] {
             let report = analyze(source);
             assert!(

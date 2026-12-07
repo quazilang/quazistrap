@@ -236,7 +236,7 @@ impl Analyzer {
             } => {
                 self.current_generic_params.push(generic_params.clone());
                 for param in params {
-                    if contains_nested_owned_function_value(
+                    if self.unsupported_function_value(
                         &self.resolve_type_aliases(&self.source_type(&param.ty)),
                     ) {
                         self.push_error(
@@ -268,7 +268,7 @@ impl Analyzer {
                         ),
                     );
                 }
-                if contains_nested_owned_function_value(
+                if self.unsupported_function_value(
                     &self.resolve_type_aliases(&self.source_type(return_ty)),
                 ) {
                     self.push_error(
@@ -555,7 +555,7 @@ impl Analyzer {
                     // free it (plan item 39). Closures inside generic
                     // containers (`Option[fn() T]`) are not destroyed yet.
                     let field_resolved = self.resolve_type_aliases(&field_ty.node);
-                    if contains_owned_function_value(&field_resolved) && !matches!(field_resolved, TypeKind::Fn { .. }) {
+                    if self.unsupported_declared_function_value(&field_resolved) {
                         self.push_error(
                             field_ty.span,
                             "S10",
@@ -784,7 +784,7 @@ impl Analyzer {
                             );
                         }
                         let payload_resolved = self.resolve_type_aliases(&payload.node);
-                        if contains_owned_function_value(&payload_resolved) && !matches!(payload_resolved, TypeKind::Fn { .. }) {
+                        if self.unsupported_declared_function_value(&payload_resolved) {
                             self.push_error(
                                 payload.span,
                                 "S10",
@@ -825,7 +825,7 @@ impl Analyzer {
                     self.current_generic_params
                         .push(method.generic_params.clone());
                     for param in &method.params {
-                        if contains_nested_owned_function_value(
+                        if self.unsupported_function_value(
                             &self.resolve_type_aliases(&param.node),
                         ) {
                             self.push_error(
@@ -853,7 +853,7 @@ impl Analyzer {
                             ),
                         );
                     }
-                    if contains_nested_owned_function_value(
+                    if self.unsupported_function_value(
                         &self.resolve_type_aliases(&method.return_ty.node),
                     ) {
                         self.push_error(
@@ -1038,7 +1038,7 @@ impl Analyzer {
                 ..
             } => {
                 self.current_generic_params.push(generic_params.clone());
-                if contains_nested_owned_function_value(
+                if self.unsupported_function_value(
                     &self.resolve_type_aliases(&aliased_type.node),
                 ) {
                     self.push_error(
@@ -2198,7 +2198,7 @@ impl Analyzer {
                 if declared_ty
                     .as_ref()
                     .or(value_eval.ty.as_ref())
-                    .is_some_and(contains_nested_owned_function_value)
+                    .is_some_and(|ty| self.unsupported_function_value(&self.resolve_type_aliases(ty)))
                 {
                     self.push_error(
                         stmt.span,
@@ -2292,7 +2292,7 @@ impl Analyzer {
                 if declared_ty
                     .as_ref()
                     .or(value_eval.ty.as_ref())
-                    .is_some_and(contains_nested_owned_function_value)
+                    .is_some_and(|ty| self.unsupported_function_value(&self.resolve_type_aliases(ty)))
                 {
                     self.push_error(
                         stmt.span,
@@ -2710,7 +2710,7 @@ impl Analyzer {
         };
         if constructs_qualified_sum
             || eval.ty.as_ref().is_some_and(|ty| {
-                contains_nested_owned_function_value(&self.resolve_type_aliases(ty))
+                self.unsupported_function_value(&self.resolve_type_aliases(ty))
             })
         {
             self.push_error(
@@ -3961,7 +3961,7 @@ impl Analyzer {
                                 .to_string(),
                         );
                     }
-                    if contains_owned_function_value(&self.resolve_type_aliases(&type_arg.node)) {
+                    if self.unsupported_declared_function_value(&self.resolve_type_aliases(&type_arg.node)) {
                         self.push_error(
                             type_arg.span,
                             "S10",
@@ -4323,7 +4323,7 @@ impl Analyzer {
                                 .to_string(),
                         );
                     }
-                    if contains_owned_function_value(&self.resolve_type_aliases(&type_arg.node)) {
+                    if self.unsupported_declared_function_value(&self.resolve_type_aliases(&type_arg.node)) {
                         self.push_error(
                             type_arg.span,
                             "S10",
@@ -11677,6 +11677,17 @@ impl Analyzer {
             .is_some_and(|ty| matches!(ty, TypeKind::Never))
     }
 
+    /// See `contains_unsupported_function_value`.
+    fn unsupported_function_value(&self, ty: &TypeKind) -> bool {
+        contains_unsupported_function_value(ty, false, &|name: &str| self.contiguous_element_contracts.contains_key(name))
+    }
+
+    /// Like `unsupported_function_value`, also behind references, raw
+    /// pointers and C function types (declared fields and type arguments).
+    fn unsupported_declared_function_value(&self, ty: &TypeKind) -> bool {
+        contains_unsupported_function_value(ty, true, &|name: &str| self.contiguous_element_contracts.contains_key(name))
+    }
+
     fn is_parameter_reference(&self, expr: &Expr) -> bool {
         let reference_parameter = |name: &str| {
             self.resolve_symbol(name).is_some_and(|symbol| {
@@ -11875,15 +11886,30 @@ fn contains_owned_function_value(ty: &TypeKind) -> bool {
     }
 }
 
-fn contains_nested_owned_function_value(ty: &TypeKind) -> bool {
+/// Whether `ty` holds a Quazi function value where its environment would not
+/// be destroyed (plan items 39 and 41): inside a contiguous container
+/// (`Array[fn() T]`), a fixed array, slice, reference, raw pointer or C
+/// function type. A closure held directly, or as a type argument of a
+/// generic struct or enum (`Option[fn() T]`), is owned and destroyed by its
+/// holder.
+/// `indirect`: a closure behind a reference, raw pointer or C function type
+/// counts too (declared fields, payloads and type arguments); values and
+/// expressions only reach those through unsafe code.
+fn contains_unsupported_function_value(ty: &TypeKind, indirect: bool, contiguous: &dyn Fn(&str) -> bool) -> bool {
     match ty {
         TypeKind::Fn { .. } => false,
+        TypeKind::Named { name, type_args } if contiguous(name) => {
+            type_args.iter().any(|argument| contains_owned_function_value(&argument.node))
+        }
         TypeKind::Named { type_args, .. } => type_args
             .iter()
-            .any(|argument| contains_owned_function_value(&argument.node)),
-        TypeKind::Array { elem_ty, .. }
-        | TypeKind::Slice { elem_ty }
-        | TypeKind::FlexibleArray { elem_ty } => contains_owned_function_value(&elem_ty.node),
+            .any(|argument| contains_unsupported_function_value(&argument.node, indirect, contiguous)),
+        TypeKind::Array { .. } | TypeKind::Slice { .. } | TypeKind::FlexibleArray { .. } => {
+            contains_owned_function_value(ty)
+        }
+        TypeKind::Ref { .. } | TypeKind::MutRef { .. } | TypeKind::RawPtr { .. } | TypeKind::CFn { .. } => {
+            indirect && contains_owned_function_value(ty)
+        }
         _ => false,
     }
 }
