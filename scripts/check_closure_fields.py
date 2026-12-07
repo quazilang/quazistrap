@@ -109,6 +109,33 @@ fn main() i32 {
 }
 """
 THROUGH_EXPECTED = "a 1 1 1\ndrop 1\nx\nb 2\nlen 1\ndrop 2\ny\n"
+FIXED = r"""import std.io.println;
+struct Tok { id: i32 }
+impl Tok { fn free(self: Tok) void { println("drop {self.id}"); } }
+fn make(t: Tok) fn() i32 { ret || t.id; }
+fn main() i32 {
+    if true { const a: [fn() i32; 2] = [make(Tok { id: 1 }), make(Tok { id: 2 })]; println("a {(a[0])()} {(a[1])()}"); }
+    println("x");
+    println("y");
+    if true { var a: [fn() i32; 2] = [make(Tok { id: 3 }), make(Tok { id: 4 })]; a[0] = make(Tok { id: 5 }); println("r {(a[0])()}"); }
+    println("z");
+    ret 0;
+}
+"""
+FIXED_EXPECTED = "a 1 2\ndrop 1\ndrop 2\nx\ny\ndrop 3\nr 5\ndrop 5\ndrop 4\nz\n"
+# `a[i] = value` destroys the replaced element (it leaked before).
+REPLACE = r"""import std.io.println;
+struct Tok { id: i32 }
+impl Tok { fn free(self: Tok) void { println("drop {self.id}"); } }
+fn set(a: &[Tok; 2]!, i: usize, id: i32) void { a[i] = Tok { id: id }; }
+fn main() i32 {
+    if true { var a: [Tok; 2] = [Tok { id: 1 }, Tok { id: 2 }]; var i: usize = 1; a[i] = Tok { id: 3 }; println("dyn"); set(&a!, 0, 4); println("param"); }
+    println("end");
+    if true { var s: [String; 2] = [String.from("a"), String.from("b")]; var k: i32 = 0; for k < 1000 { s[1] = String.from("xyzxyzxyzxyzxyzxyzxyzxyzxyzxyz"); k += 1; } println("{s[0]} {s[1]}"); }
+    ret 0;
+}
+"""
+REPLACE_EXPECTED = "drop 2\ndyn\ndrop 1\nparam\ndrop 4\ndrop 3\nend\na xyzxyzxyzxyzxyzxyzxyzxyzxyzxyz\n"
 PASSED = r"""import std.io.println;
 struct Tok { id: i32 }
 impl Tok { fn free(self: Tok) void { println("drop {self.id}"); } }
@@ -130,10 +157,8 @@ REJECTED = {
                             "cannot materialize"),
     "escape": ("struct C { f: fn() i32 }\nfn mk() C { const x: i32 = 1; const r = &x; ret C { f: || *r }; }\nfn main() i32 { const c = mk(); ret (c.f)(); }\n",
                "does not outlive this function"),
-    "fixed_field": ("struct C { f: [fn() i32; 2] }\nfn main() i32 { ret 0; }\n",
-                    "can hold a Quazi function value only directly"),
-    "fixed_local": ("fn one() i32 { ret 1; }\nfn main() i32 { const a: [fn() i32; 1] = [one]; ret 0; }\n",
-                    "recursive closure cleanup"),
+    "ref_field": ("struct C { f: &fn() i32 }\nfn main() i32 { ret 0; }\n",
+                  "can hold a Quazi function value only directly"),
     "vec_borrow": ("fn main() i32 { var x: i32 = 1; var a: Array[fn() i32] = Array.new(); if true { const r = &x; a.push(|| *r); } const f = a.remove(0); x = 3; ret f(); }\n",
                    "while it is shared-borrowed"),
     "vec_index": ("fn one() i32 { ret 1; }\nfn main() i32 { var a: Array[fn() i32] = Array.new(); a.push(one); const f = a[0]; ret f(); }\n",
@@ -162,7 +187,8 @@ def main():
         assert result.stdout == EXPECTED, result.stdout
         # Plan item 41: generic holders (`Option[fn() T]`, `G[fn() T]`),
         # parameters, results and generic type arguments own closures.
-        for name, source, expected in (("generic", GENERIC, GENERIC_EXPECTED), ("passed", PASSED, PASSED_EXPECTED), ("vec", VEC, VEC_EXPECTED), ("through", THROUGH, THROUGH_EXPECTED)):
+        for name, source, expected in (("generic", GENERIC, GENERIC_EXPECTED), ("passed", PASSED, PASSED_EXPECTED), ("vec", VEC, VEC_EXPECTED), ("through", THROUGH, THROUGH_EXPECTED),
+                                       ("fixed", FIXED, FIXED_EXPECTED), ("replace", REPLACE, REPLACE_EXPECTED)):
             path = project(root, name, source)
             result = subprocess.run([qz, "run", "--silent", "--no-incremental"], cwd=path,
                                     text=True, capture_output=True, timeout=600)
@@ -173,7 +199,7 @@ def main():
                                    capture_output=True, timeout=600)
             output = check.stdout + check.stderr
             assert check.returncode != 0 and message in output, (name, output)
-    print(f"PASS closure fields: closures in struct fields, enum payloads and generic holders and Array destroyed exactly once; "
+    print(f"PASS closure fields: closures in struct fields, enum payloads and generic holders, Array and fixed arrays destroyed exactly once; "
           f"{len(REJECTED)} unsafe or unsupported programs rejected")
 
 

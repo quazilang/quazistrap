@@ -8236,6 +8236,30 @@ impl<'a> FnCompiler<'a> {
         while let ExprKind::Group(inner) = &target.node {
             target = inner;
         }
+        // `a[i] = value` of a fixed array element destroys the element it
+        // replaces (moves out of elements are rejected, so it is always
+        // initialized).
+        if let ExprKind::Index { object, .. } = &target.node {
+            let mut root = object.as_ref();
+            loop {
+                match &root.node {
+                    ExprKind::Group(inner) => root = inner,
+                    ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => root = object,
+                    ExprKind::Ident(_) => break,
+                    _ => return None,
+                }
+            }
+            let container = self.type_of_expr(object).map(|ty| self.resolve_type(&ty));
+            let element = match container {
+                Some(TypeKind::Array { elem_ty, .. }) => elem_ty.node,
+                Some(TypeKind::Ref { inner } | TypeKind::MutRef { inner }) => match self.resolve_type(&inner.node) {
+                    TypeKind::Array { elem_ty, .. } => elem_ty.node,
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            return self.drop_action_for_type(&element);
+        }
         let ExprKind::Field { object, name: field } = &target.node else {
             return None;
         };
@@ -11495,7 +11519,14 @@ impl<'a> FnCompiler<'a> {
                 // semantic pass rejects assigning a field that was moved out,
                 // so the old value is always initialized here).
                 let replaced = self.replaced_field_drop(target).map(|action| {
-                    let old = self.load_lvalue(&address);
+                    let mut old = self.load_lvalue(&address);
+                    // A constant index of a register-held fixed array names
+                    // the element's own register, which the store rewrites.
+                    if matches!(address, LvalueAddr::IndexFixed { literal: Some(_), .. }) {
+                        let copy = self.alloc_reg();
+                        self.chunk.emit(rrr(Opcode::Mov, copy, old, 0));
+                        old = copy;
+                    }
                     (old, action)
                 });
                 // A field moved out on some path (D-038 item 9) holds no

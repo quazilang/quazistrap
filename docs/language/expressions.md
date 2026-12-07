@@ -296,8 +296,9 @@ Current closure limitations:
   aggregate owns it and destroys its captures once. Generic holders own
   closures the same way (`Option[fn() i32]`, `G[fn() i32]`, a generic
   function's `T`), and `Array[fn() i32]`: take a closure out with `remove`
-  (indexing by value is S10, as for any owned element). `fn` values cannot
-  be placed inside fixed arrays or slices yet (`[fn() i32; 2]`), nor behind
+  (indexing by value is S10, as for any owned element), and fixed arrays
+  (`var a: [fn() i32; 2] = [f, g]; a[0] = h;` destroys the replaced
+  closure). `fn` values cannot be placed inside slices, nor behind
   references in declared types (`&fn() i32` fields). A closure may be
   called through a reference (`(*r)()`, `(*a.get_ref(0))()`), but not
   copied out of it (`const g = *r;` is S10).

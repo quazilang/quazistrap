@@ -154,5 +154,9 @@ modules and for QZI libraries without sources)
 - Calls through a reference to a closure (`(*r)()`) are accepted
   (2026-12-07); the dereferenced callee is retained storage in code
   generation. Copying a closure out of a reference stays S10.
-- Open (items 8/11): closures in fixed arrays and slices; rebinding inside a
+- Fixed arrays of closures are accepted (2026-12-07). Assigning a fixed
+  array element (`a[i] = v`) now destroys the element it replaces; it
+  leaked before for every owning element type (a `[Tok; 2]` element
+  replaced by `a[0] = Tok { .. }` never ran `Tok.free`).
+- Open (items 8/11): closures in slices; rebinding inside a
   `match` arm ("match expressions cannot produce shared references").

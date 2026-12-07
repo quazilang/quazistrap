@@ -7473,7 +7473,7 @@ fn callback() Option[fn(i32) i32] {
 "#,
         );
         assert!(report.errors.is_empty(), "{:?}", report.errors);
-        let report = analyze("struct Many { all: [fn(i32) i32; 2] } fn main() void {}");
+        let report = analyze("struct Many { all: &fn(i32) i32 } fn main() void {}");
         assert!(report.errors.iter().any(|error| {
             error.code == "S10" && error.message.contains("function value")
         }), "{:?}", report.errors);
@@ -11688,19 +11688,16 @@ fn main() void {
             // A closure held directly or by a generic struct/enum is owned
             // by its holder (plan items 39, 41); arrays, contiguous
             // containers and references cannot destroy it yet.
-            "struct Holder { callback: [fn() i32; 2], } fn main() void {}",
+            "struct Holder { callback: &fn() i32, } fn main() void {}",
             "enum Holder { Callback(&fn() i32), } fn main() void {}",
-            "fn main() void { var callbacks: [fn() i32; 2]; }",
-            "fn one() i32 { ret 1; } fn main() void { var callback: fn() i32 = one; callback = callback; }",
+                        "fn one() i32 { ret 1; } fn main() void { var callback: fn() i32 = one; callback = callback; }",
             "fn one() i32 { ret 1; } fn main() void { var callback: fn() i32 = one; callback = (callback); }",
             "fn one() i32 { ret 1; } fn main() void { var callback: fn() i32 = one; (callback) = callback; }",
-            "trait Invalid { fn callbacks() [fn() i32; 2]; } fn main() void {}",
-            "type InvalidAlias = [fn() i32; 2]; fn main() void {}",
+            "trait Invalid { fn callbacks() &fn() i32; } fn main() void {}",
             "fn one() i32 { ret 1; } fn main() void { var first: fn() i32 = one; var second: fn() i32 = (first = || 2); }",
             "fn consume(callback: fn() i32) void {} fn conditional(condition: bool) void { var callback: fn() i32 = || 1; if (condition) { consume(callback); } } fn main() void {}",
             "fn consume_bool(callback: fn() i32) bool { ret callback() > 0; } fn conditional(first: bool) void { var callback: fn() i32 = || 1; if (first) {} else if (consume_bool(callback)) {} } fn main() void {}",
-            "fn one() i32 { ret 1; } fn main() void { var callback: fn() i32 = one; [callback]; }",
-        ] {
+                    ] {
             let report = analyze(source);
             assert!(
                 report.errors.iter().any(|error| error.code == "S10"),

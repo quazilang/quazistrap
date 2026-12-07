@@ -11900,9 +11900,9 @@ fn contains_owned_function_value(ty: &TypeKind) -> bool {
 }
 
 /// Whether `ty` holds a Quazi function value where its environment would not
-/// be destroyed (plan items 39, 41, 42): inside a fixed array, slice,
-/// reference, raw pointer or C function type. A closure held directly, or
-/// as a type argument of a generic struct, enum or contiguous container
+/// be destroyed (plan items 39, 41, 42): inside a slice, reference, raw
+/// pointer or C function type. A closure held directly, in a fixed array,
+/// or as a type argument of a generic struct, enum or contiguous container
 /// (`Option[fn() T]`, `Array[fn() T]`), is owned and destroyed by its
 /// holder.
 /// `indirect`: a closure behind a reference, raw pointer or C function type
@@ -11916,7 +11916,10 @@ fn contains_unsupported_function_value(ty: &TypeKind, indirect: bool) -> bool {
         TypeKind::Named { type_args, .. } => type_args
             .iter()
             .any(|argument| contains_unsupported_function_value(&argument.node, indirect)),
-        TypeKind::Array { .. } | TypeKind::Slice { .. } | TypeKind::FlexibleArray { .. } => {
+        // A fixed array owns and destroys its elements (`a[i] = f` destroys
+        // the replaced one).
+        TypeKind::Array { elem_ty, .. } => contains_unsupported_function_value(&elem_ty.node, indirect),
+        TypeKind::Slice { .. } | TypeKind::FlexibleArray { .. } => {
             contains_owned_function_value(ty)
         }
         TypeKind::Ref { .. } | TypeKind::MutRef { .. } | TypeKind::RawPtr { .. } | TypeKind::CFn { .. } => {

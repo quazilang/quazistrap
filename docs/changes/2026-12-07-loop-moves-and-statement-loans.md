@@ -73,8 +73,10 @@ Regressions: `scripts/check_loop_moves.py`, unit test
   statement likewise no longer destroys the place's value.
 - Generic holders own closures too (plan item 41): `Option[fn() i32]`,
   `G[fn() i32]`, a generic function's `T = fn() i32`, and `Array[fn() i32]`
-  (plan item 42; `remove` takes one out). Closures in fixed arrays and
-  slices stay rejected.
+  (plan item 42; `remove` takes one out), and fixed arrays
+  `[fn() i32; 2]`. Closures in slices stay rejected.
+- Fix: `a[i] = value` on a fixed array destroys the element it replaces;
+  for owning elements (`[Tok; 2]`, `[String; 2]`) the old value leaked.
 - A closure may be called through a reference: `(*r)()` with
   `r: &fn() i32`, `(*a.get_ref(0))()` (was S10, "cannot materialize").
 
