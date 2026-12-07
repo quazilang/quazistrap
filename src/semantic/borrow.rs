@@ -1763,10 +1763,11 @@ impl Analyzer {
             if ty.as_ref().is_some_and(|ty| self.is_checked_owned_string(ty)) {
                 return BTreeSet::new();
             }
-            // A closure moves out with its environment (plan item 42): it
-            // borrows what the container's elements borrow, not the
-            // container.
-            if matches!(ty, Some(TypeKind::Fn { .. }))
+            // An owned element moves out with what it owns (a closure's
+            // environment, plan item 42; an aggregate holding closures or
+            // views): it borrows what the container's elements borrow, not
+            // the container. A `str` element keeps its retention path.
+            if ty.as_ref().is_some_and(|ty| !matches!(ty, TypeKind::Str | TypeKind::Slice { .. }))
                 && let ExprKind::MethodCall { object, .. } = &expr.node
                 && let ExprKind::Ident(container) = &strip_groups(object).node
                 && let Some(var) = env.lookup(container)

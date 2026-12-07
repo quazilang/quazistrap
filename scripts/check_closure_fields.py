@@ -153,6 +153,20 @@ fn main() i32 {
 }
 """
 DEREF_EXPECTED = "drop 1\nset 2\ndrop 2\na\ndrop 3\nsetf 4\ndrop 4\nb\n42\n"
+# `remove` moves out any owned element (a struct holding a closure, an
+# `Option[fn]`), borrowing what the elements borrow, not the container.
+REMOVE = r"""import std.io.println;
+struct Tok { id: i32 }
+impl Tok { fn free(self: Tok) void { println("drop {self.id}"); } }
+fn make(t: Tok) fn() i32 { ret || t.id; }
+struct C { f: fn() i32 }
+fn main() i32 {
+    var a: Array[C] = Array.new(); a.push(C { f: make(Tok { id: 1 }) }); const c = a.remove(0); println("c {(c.f)()} {a.len()}");
+    var o: Array[Option[fn() i32]] = Array.new(); o.push(Some(make(Tok { id: 2 }))); const x = o.remove(0); println("o {o.len()}");
+    ret 0;
+}
+"""
+REMOVE_EXPECTED = "c 1 0\no 0\ndrop 2\ndrop 1\n"
 PASSED = r"""import std.io.println;
 struct Tok { id: i32 }
 impl Tok { fn free(self: Tok) void { println("drop {self.id}"); } }
@@ -259,6 +273,8 @@ REJECTED = {
                         "while it is shared-borrowed"),
     "through_materialize": ("fn main() i32 { const f = || 3; const r = &f; const g = *r; ret g(); }\n",
                             "cannot materialize"),
+    "removed_view": ("struct H { v: str }\nfn main() i32 { var s = String.from(\"hello\"); var a: Array[H] = Array.new(); a.push(H { v: s.as_str() }); const h = a.remove(0); s.push_str(\"zz\"); ret h.v.len() as i32; }\n",
+                     "while it is shared-borrowed"),
     "escape": ("struct C { f: fn() i32 }\nfn mk() C { const x: i32 = 1; const r = &x; ret C { f: || *r }; }\nfn main() i32 { const c = mk(); ret (c.f)(); }\n",
                "does not outlive this function"),
     "ref_field": ("struct C { f: &fn() i32 }\nfn main() i32 { ret 0; }\n",
@@ -292,7 +308,7 @@ def main():
         # Plan item 41: generic holders (`Option[fn() T]`, `G[fn() T]`),
         # parameters, results and generic type arguments own closures.
         for name, source, expected in (("generic", GENERIC, GENERIC_EXPECTED), ("passed", PASSED, PASSED_EXPECTED), ("vec", VEC, VEC_EXPECTED), ("through", THROUGH, THROUGH_EXPECTED),
-                                       ("fixed", FIXED, FIXED_EXPECTED), ("replace", REPLACE, REPLACE_EXPECTED), ("deref", DEREF, DEREF_EXPECTED)):
+                                       ("fixed", FIXED, FIXED_EXPECTED), ("replace", REPLACE, REPLACE_EXPECTED), ("deref", DEREF, DEREF_EXPECTED), ("remove", REMOVE, REMOVE_EXPECTED)):
             path = project(root, name, source)
             result = subprocess.run([qz, "run", "--silent", "--no-incremental"], cwd=path,
                                     text=True, capture_output=True, timeout=600)

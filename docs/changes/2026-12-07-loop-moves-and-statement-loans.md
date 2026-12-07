@@ -100,6 +100,11 @@ Regressions: `scripts/check_closure_fields.py`.
 - `x[0].f = v` on a fixed-array element destroys the old field (it leaked).
 - Assigning a whole row of a nested fixed array (`a[1] = [6, 7]`) is a code
   generation error ("not supported yet"); it wrote into the wrong slots.
+- `remove` moves out any owned element of an `Array` (a struct holding a
+  closure or a view, `Option[fn() T]`); it was S10 ("cannot store an
+  aggregate containing string views or references without source
+  result-retention facts"). The removed value borrows what the elements
+  borrow, not the array.
 - Open: the other elements of a fixed-array temporary (`mkarr()[0];`) leak.
 - Fix (D-041): a panic in an isolated qoroutine whose frame holds a fixed
   array of two or more owning elements crashed in cleanup: the pad's scratch
