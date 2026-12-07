@@ -7287,11 +7287,19 @@ impl<'a> FnCompiler<'a> {
         let nodes = std::mem::take(&mut self.pad_nodes);
         // Scratch registers may reuse every number except the frame
         // registers the pads read; a trial emission counts them.
+        // A multi-slot owner (a fixed array) occupies every register of its
+        // block: scratch code must not overwrite a later element before it
+        // is destroyed (it crashed with `[Tok; 2]`).
+        let slots = |action: &DropAction, first: u8| {
+            (0..action.inline_slots()).filter_map(move |offset| u8::try_from(first as usize + offset).ok())
+        };
         let inputs: HashSet<u8> = nodes
             .iter()
             .flat_map(|(_, entry)| match entry {
-                PadEntry::Local(local) => vec![local.reg, local.initialized],
-                PadEntry::Temporary(temp) => vec![temp.slot],
+                PadEntry::Local(local) => {
+                    slots(&local.action, local.reg).chain(std::iter::once(local.initialized)).collect::<Vec<_>>()
+                }
+                PadEntry::Temporary(temp) => slots(&temp.action, temp.slot).collect(),
             })
             .collect();
         let high_water = self.next_reg.max(self.reg_high_water);

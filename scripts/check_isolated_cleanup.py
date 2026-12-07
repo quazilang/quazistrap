@@ -18,6 +18,14 @@ fn consume(t: Token) void { io.println("consumed {t.id}"); }
 """
 
 CASES = {
+    # A fixed array of owning elements: the pad destroys every element (its
+    # scratch registers overwrote the second one, plan item 44).
+    "fixed_array": (
+        TOKEN + """fn risky(n: i32) i32 { const fa: [Token; 3] = [make(100), make(101), make(102)]; if n == 0 { panic("boom"); } ret fa[0].id; }
+fn main() i32 { const r = (qo risky(0)).join(); io.println("joined {r.is_err()}"); ret 0; }
+""",
+        ["free 100", "free 101", "free 102", "joined true"],
+    ),
     "qoroutine": (
         TOKEN + """fn inner(n: i32) i32 { const t = Token { id: n + 100 }; if n > 0 { panic("boom"); } ret t.id; }
 fn work(n: i32) i32 {

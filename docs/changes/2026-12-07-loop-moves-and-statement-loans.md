@@ -100,9 +100,10 @@ Regressions: `scripts/check_closure_fields.py`.
 - `x[0].f = v` on a fixed-array element destroys the old field (it leaked).
 - Assigning a whole row of a nested fixed array (`a[1] = [6, 7]`) is a code
   generation error ("not supported yet"); it wrote into the wrong slots.
-- Open: the other elements of a fixed-array temporary (`mkarr()[0];`) leak;
-  a panic in an isolated qoroutine holding a fixed array of 2+ owning
-  elements crashes in D-041 cleanup.
+- Open: the other elements of a fixed-array temporary (`mkarr()[0];`) leak.
+- Fix (D-041): a panic in an isolated qoroutine whose frame holds a fixed
+  array of two or more owning elements crashed in cleanup: the pad's scratch
+  registers overwrote the later elements before they were destroyed.
 
 ## Analysis scaling (D-038 item 11)
 
