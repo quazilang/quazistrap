@@ -123,5 +123,7 @@ Regressions: `scripts/check_closure_fields.py`.
   the rest of its block: checking time was quadratic in the number of
   functions and in a function's length. A 14,400-line program took 11.7 s
   and now takes 4.3 s; doubling either dimension doubles the time.
+- Code generation looked annotations up the same way; `qz build` of 1,600
+  functions went from 4.9 s to 3.3 s and grows linearly.
 
 Regressions: `scripts/check_analysis_scaling.py`.

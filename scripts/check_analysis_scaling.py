@@ -27,13 +27,13 @@ def program(functions, statements):
     return "\n".join(out) + "\n"
 
 
-def check(qz, root, name, source):
+def check(qz, root, name, source, command=("check", "--no-color")):
     path = root / name
     (path / "src").mkdir(parents=True)
     (path / "quazi.toml").write_text(f'[package]\nname="{name}"\n[build]\nentry="src/main.qz"\n')
     (path / "src/main.qz").write_text(source)
     start = time.monotonic()
-    result = subprocess.run([qz, "check", "--no-color"], cwd=path, text=True, capture_output=True, timeout=900)
+    result = subprocess.run([qz, *command], cwd=path, text=True, capture_output=True, timeout=900)
     elapsed = time.monotonic() - start
     assert result.returncode == 0 and "error" not in result.stdout + result.stderr, (name, result.stdout[-600:])
     return elapsed
@@ -52,11 +52,17 @@ def main():
         # 250 functions of 43 lines exceed one function's 1,000,000-node
         # control-flow limit together.
         check(qz, root, "beyond_one_limit", program(250, 40))
+        # Code generation looked annotations up by linear scans too.
+        build = ("build", "--silent", "--no-incremental")
+        build_small = check(qz, root, "build_small", program(400, 5), build)
+        build_large = check(qz, root, "build_large", program(800, 5), build)
+    assert build_large / build_small < 3.0, (build_small, build_large)
     # Linear growth doubles the time; quadratic quadrupled it. Allow noise.
     assert many_large / many_small < 3.0, (many_small, many_large)
     assert long_large / long_small < 3.0, (long_small, long_large)
     print(f"PASS analysis scaling: 400->800 functions {many_small:.2f}->{many_large:.2f} s, "
-          f"160->320 statements {long_small:.2f}->{long_large:.2f} s; 10,000+ line program accepted")
+          f"160->320 statements {long_small:.2f}->{long_large:.2f} s, build {build_small:.2f}->{build_large:.2f} s; "
+          f"10,000+ line program accepted")
 
 
 if __name__ == "__main__":

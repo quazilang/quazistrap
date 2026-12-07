@@ -254,6 +254,9 @@ fn abi_type_from_layout(
 
 pub struct Codegen<'a> {
     report: &'a SemanticReport,
+    /// Position of the latest annotation of each span in
+    /// `report.annotated_exprs`: lookups by span were linear scans.
+    annotation_positions: HashMap<(usize, usize), usize>,
     resolution_errors: Rc<RefCell<Vec<String>>>,
     /// Chunks compiled from source declarations and the targets each one is
     /// declared for (`u8::MAX`: every target). Read by QZI assembly.
@@ -420,8 +423,13 @@ impl<'a> Codegen<'a> {
                 fn_value_layouts.insert(mono.mangled_name.clone(), layout.clone());
             }
         }
+        let mut annotation_positions = HashMap::new();
+        for (position, annotation) in report.annotated_exprs.iter().enumerate() {
+            annotation_positions.insert((annotation.span.start, annotation.span.end), position);
+        }
         Self {
             named_call_slots: named_call_slots(report),
+            annotation_positions,
             report,
             resolution_errors: Rc::new(RefCell::new(Vec::new())),
             declared_targets: RefCell::new(HashMap::new()),
@@ -2484,6 +2492,7 @@ impl<'a> Codegen<'a> {
             &self.named_call_slots,
             &self.source_files,
             &self.report.annotated_exprs,
+            &self.annotation_positions,
             &self.report.terminal_statements,
             &self.report.match_pattern_tags,
             Rc::clone(&self.resolution_errors),
@@ -3391,6 +3400,7 @@ struct FnCompiler<'a> {
     source_files: &'a [SourceFile],
     /// Expression annotations from semantic analysis (resolved function names, types, etc.)
     annotated_exprs: &'a [crate::semantic::ExprAnnotation],
+    annotation_positions: &'a HashMap<(usize, usize), usize>,
     terminal_statements: &'a std::collections::BTreeSet<(usize, usize)>,
     match_pattern_tags: &'a HashMap<(usize, usize), usize>,
     loop_stack: Vec<LoopFrame>,
@@ -3671,6 +3681,7 @@ impl<'a> FnCompiler<'a> {
         named_call_slots: &'a NamedCallSlots,
         source_files: &'a [SourceFile],
         annotated_exprs: &'a [crate::semantic::ExprAnnotation],
+        annotation_positions: &'a HashMap<(usize, usize), usize>,
         terminal_statements: &'a std::collections::BTreeSet<(usize, usize)>,
         match_pattern_tags: &'a HashMap<(usize, usize), usize>,
         resolution_errors: Rc<RefCell<Vec<String>>>,
@@ -3737,6 +3748,7 @@ impl<'a> FnCompiler<'a> {
             named_call_slots,
             source_files,
             annotated_exprs,
+            annotation_positions,
             terminal_statements,
             match_pattern_tags,
             loop_stack: Vec::new(),
@@ -3883,12 +3895,15 @@ impl<'a> FnCompiler<'a> {
         address
     }
 
+    /// The latest annotation of the span `key`.
+    fn annotation_at(&self, key: (usize, usize)) -> Option<&'a crate::semantic::ExprAnnotation> {
+        let annotations: &'a [crate::semantic::ExprAnnotation] = self.annotated_exprs;
+        self.annotation_positions.get(&key).map(|position| &annotations[*position])
+    }
+
     /// Look up the resolved function name annotation for a span, if any.
     fn inferred_type_args_for_span(&self, span: crate::parser::ast::Span) -> Vec<Type> {
-        self.annotated_exprs
-            .iter()
-            .rev()
-            .find(|ann| ann.span.start == span.start && ann.span.end == span.end)
+        self.annotation_at((span.start, span.end))
             .map(|ann| {
                 ann.inferred_type_args
                     .iter()
@@ -3899,13 +3914,7 @@ impl<'a> FnCompiler<'a> {
     }
 
     fn resolved_fn_for_span(&self, span: crate::parser::ast::Span) -> Option<String> {
-        self.annotated_exprs.iter().rev().find_map(|ann| {
-            if ann.span.start == span.start && ann.span.end == span.end {
-                ann.resolved_fn.clone()
-            } else {
-                None
-            }
-        })
+        self.annotation_at((span.start, span.end)).and_then(|ann| ann.resolved_fn.clone())
     }
 
     fn foreign_global_for_span(
@@ -3913,12 +3922,7 @@ impl<'a> FnCompiler<'a> {
         span: crate::parser::ast::Span,
     ) -> Option<crate::semantic::ForeignGlobalInfo> {
         let resolved = self
-            .annotated_exprs
-            .iter()
-            .rev()
-            .find(|annotation| {
-                annotation.span.start == span.start && annotation.span.end == span.end
-            })?
+            .annotation_at((span.start, span.end))?
             .resolved_global
             .as_ref()?;
         self.foreign_globals.get(resolved).cloned()
@@ -3982,12 +3986,7 @@ impl<'a> FnCompiler<'a> {
         if !self.dyn_coercions_in_progress.insert(key) {
             return None;
         }
-        let trait_name = self
-            .annotated_exprs
-            .iter()
-            .rev()
-            .find(|annotation| (annotation.span.start, annotation.span.end) == key)
-            .and_then(|annotation| annotation.dyn_coercion.clone());
+        let trait_name = self.annotation_at(key).and_then(|annotation| annotation.dyn_coercion.clone());
         let concrete = trait_name.as_ref().and_then(|_| self.type_of_span(key));
         match (trait_name, concrete) {
             (Some(trait_name), Some(TypeKind::Named { name, type_args })) => Some((
@@ -4026,10 +4025,7 @@ impl<'a> FnCompiler<'a> {
     /// argument, to `&dyn Trait`.
     fn is_borrowed_dyn_coercion(&self, expr: &Expr) -> bool {
         let key = (expr.span.start, expr.span.end);
-        self.annotated_exprs
-            .iter()
-            .rev()
-            .find(|annotation| (annotation.span.start, annotation.span.end) == key)
+        self.annotation_at(key)
             .is_some_and(|annotation| annotation.dyn_coercion.is_some())
             && matches!(self.type_of_span(key), Some(TypeKind::Ref { .. }))
     }
@@ -4075,12 +4071,7 @@ impl<'a> FnCompiler<'a> {
     }
 
     fn is_c_abi_function_span(&self, span: crate::parser::ast::Span) -> bool {
-        self.annotated_exprs
-            .iter()
-            .rev()
-            .find(|annotation| {
-                annotation.span.start == span.start && annotation.span.end == span.end
-            })
+        self.annotation_at((span.start, span.end))
             .is_some_and(|annotation| annotation.c_abi_function)
     }
 
@@ -13357,6 +13348,7 @@ impl<'a> FnCompiler<'a> {
                     self.named_call_slots,
                     self.source_files,
                     self.annotated_exprs,
+                    self.annotation_positions,
                     self.terminal_statements,
                     self.match_pattern_tags,
                     Rc::clone(&self.resolution_errors),
@@ -13505,6 +13497,7 @@ impl<'a> FnCompiler<'a> {
                     self.named_call_slots,
                     self.source_files,
                     self.annotated_exprs,
+                    self.annotation_positions,
                     self.terminal_statements,
                     self.match_pattern_tags,
                     Rc::clone(&self.resolution_errors),
