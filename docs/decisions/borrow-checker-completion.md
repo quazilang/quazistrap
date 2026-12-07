@@ -140,6 +140,11 @@ modules and for QZI libraries without sources)
   parameter, `break`-path rebinding, write-through skip on method
   receivers, untracked holders in `for x:` bodies); all fixed with
   regressions in `mod.rs` unit tests.
-- Open (items 8/11): a struct field cannot hold a closure (separate
-  closure-environment rule); rebinding inside a `match` arm is rejected
-  ("match expressions cannot produce shared references").
+- Plan item 39 (2026-12-07): a struct field or enum payload may hold a
+  closure; structural and payload drops free its environment, and a field
+  callee (`(c.f)()`) is no longer treated as a temporary (its environment
+  was freed while the struct still held it). Regressions:
+  `check_closure_fields.py`.
+- Open (items 8/11): closures inside generic containers (`Option[fn() T]`,
+  `Array[fn() T]`); rebinding inside a `match` arm is rejected ("match
+  expressions cannot produce shared references").

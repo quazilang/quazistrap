@@ -551,12 +551,16 @@ impl Analyzer {
                             format!("field `{field_name}` in `{name}` {message}"),
                         );
                     }
-                    if contains_owned_function_value(&self.resolve_type_aliases(&field_ty.node)) {
+                    // A closure field owns its environment: structural drops
+                    // free it (plan item 39). Closures inside generic
+                    // containers (`Option[fn() T]`) are not destroyed yet.
+                    let field_resolved = self.resolve_type_aliases(&field_ty.node);
+                    if contains_owned_function_value(&field_resolved) && !matches!(field_resolved, TypeKind::Fn { .. }) {
                         self.push_error(
                             field_ty.span,
                             "S10",
                             format!(
-                                "field `{field_name}` in `{name}` cannot own a Quazi function value before closure environment destruction is recursive"
+                                "field `{field_name}` in `{name}` can hold a Quazi function value only directly, not inside a reference or generic container, before recursive closure cleanup is implemented"
                             ),
                         );
                     }
@@ -779,13 +783,13 @@ impl Analyzer {
                                 format!("payload `{name}.{}` {message}", variant.name),
                             );
                         }
-                        if contains_owned_function_value(&self.resolve_type_aliases(&payload.node))
-                        {
+                        let payload_resolved = self.resolve_type_aliases(&payload.node);
+                        if contains_owned_function_value(&payload_resolved) && !matches!(payload_resolved, TypeKind::Fn { .. }) {
                             self.push_error(
                                 payload.span,
                                 "S10",
                                 format!(
-                                    "payload `{name}.{}` cannot own a Quazi function value before closure environment destruction is recursive",
+                                    "payload `{name}.{}` can hold a Quazi function value only directly, not inside a reference or generic container, before recursive closure cleanup is implemented",
                                     variant.name
                                 ),
                             );

@@ -11679,8 +11679,10 @@ fn main() void {
     #[test]
     fn function_values_cannot_be_nested_or_self_assigned() {
         for source in [
-            "struct Holder { callback: fn() i32, } fn main() void {}",
-            "enum Holder { Callback(fn() i32), } fn main() void {}",
+            // A direct closure field or payload is owned and destroyed by
+            // its aggregate (plan item 39); nested ones are not yet.
+            "struct Holder { callback: Option[fn() i32], } fn main() void {}",
+            "enum Holder { Callback(&fn() i32), } fn main() void {}",
             "fn main() void { var callbacks: Array[fn() i32]; }",
             "fn one() i32 { ret 1; } fn main() void { var callback: fn() i32 = one; callback = callback; }",
             "fn one() i32 { ret 1; } fn main() void { var callback: fn() i32 = one; callback = (callback); }",

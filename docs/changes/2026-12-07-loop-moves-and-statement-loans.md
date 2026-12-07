@@ -1,4 +1,4 @@
-# Moves inside loops along paths; loans end inside a statement; references in aggregate arguments; rebinding and returning local references
+# Moves inside loops along paths; loans end inside a statement; references in aggregate arguments; rebinding and returning local references; closures in fields
 
 Date: 2026-12-07
 
@@ -60,3 +60,17 @@ Regressions: `scripts/check_loop_moves.py`, unit test
   Result retention follows the binding, so a caller of
   `const r: &i32 = a; ret r;` keeps only `a` borrowed. A binding that may
   point to a local is S10 ("cannot return a reference to `l`").
+
+## Closures in struct fields and enum payloads (plan item 39)
+
+- `struct Handler { run: fn() i32 }` and `enum E { F(fn() i32) }` are
+  accepted (they were S10, "cannot own a Quazi function value"). The
+  aggregate owns the closure: its captures are destroyed once, when the
+  aggregate is, when the field is reassigned, or by whoever moved it out.
+- A field callee `(h.run)()` borrows the field. Before (with the rule
+  lifted), it was treated as a temporary and the environment was freed
+  while the struct still held it; discarding `c.name;` or `xs[0];` as a
+  statement likewise no longer destroys the place's value.
+- Closures inside generic containers (`Option[fn() i32]`) stay rejected.
+
+Regressions: `scripts/check_closure_fields.py`.

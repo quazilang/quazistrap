@@ -291,7 +291,11 @@ Current closure limitations:
 
 - Captures are immutable; closure parameters cannot have reference or view
   types.
-- `fn` values cannot be placed inside arrays or aggregates.
+- A struct field or enum payload may hold a closure
+  (`struct Handler { run: fn() i32 }`, called as `(h.run)()`); the
+  aggregate owns it and destroys its captures once. `fn` values cannot be
+  placed inside arrays or generic containers yet (`Option[fn() i32]`,
+  `Array[fn() i32]`).
 - A function that sends a parameter able to hold borrows to another thread
   cannot be used as a `fn` value.
 - Parameter and return types must match exactly; numeric conversions do not

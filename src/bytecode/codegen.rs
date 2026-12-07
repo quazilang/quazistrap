@@ -6931,8 +6931,9 @@ impl<'a> FnCompiler<'a> {
         visiting: &mut HashSet<String>,
     ) -> Option<DropAction> {
         let resolved = self.resolve_type(ty);
+        // A closure field or payload owns its environment (plan item 39).
         if matches!(resolved, TypeKind::Fn { .. }) {
-            return None;
+            return Some(DropAction::FreeClosureEnv);
         }
         if matches!(resolved, TypeKind::Dyn { .. }) {
             return Some(DropAction::DynObject);
@@ -7888,6 +7889,9 @@ impl<'a> FnCompiler<'a> {
             ExprKind::Group(inner)
             | ExprKind::Cast { expr: inner, .. }
             | ExprKind::Try { expr: inner } => self.expr_has_retained_storage(inner),
+            // A field or element of a place (`(c.f)()`, `c.name;`) still
+            // belongs to that place.
+            ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => self.expr_has_retained_storage(object),
             // The assignment result aliases the destination after transfer,
             // including indexed and field storage. Discarding the expression
             // must not destroy the owner just deposited in that destination.
