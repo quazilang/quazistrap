@@ -163,6 +163,93 @@ fn ident[T](v: T) T { ret v; }
 fn main() i32 { println("run {run(mk(1))}"); const f = ident(make(Tok { id: 2 })); println("id {f()}"); ret 0; }
 """
 PASSED_EXPECTED = "drop 1\nrun 1\nid 2\ndrop 2\n"
+# Review of 2026-12-07: fields reached through references and temporaries
+# are destroyed by their owner only; fields of fixed-array elements are
+# replaced like any field.
+REVIEW = {
+    "callee_through_accessor": (r"""import std.io.println;
+struct Tok { id: i32 }
+impl Tok { fn free(self: Tok) void { println("drop {self.id}"); } }
+fn make(t: Tok) fn() i32 { ret || t.id; }
+struct C { f: fn() i32, g: fn() i32 }
+fn mc(i: i32) C { ret C { f: make(Tok { id: i }), g: make(Tok { id: i + 100 }) }; }
+fn main() void {
+  var a: Array[C] = Array.new();
+  a.push(mc(1));
+  println("{(a.get_ref(0).g)()}");
+  println("{(a.get_ref(0).g)()}");
+  const r = a.get_ref(0);
+  println("{(r.f)()}");
+  println("{(r.f)()}");
+  const c = mc(5);
+  const rc = &c;
+  println("{(rc.f)()}");
+  println("end");
+}
+""", '101\n101\n1\n1\n5\nend\ndrop 105\ndrop 5\ndrop 101\ndrop 1\n'),
+    "callee_through_reference_result": (r"""import std.io.println;
+struct Tok { id: i32 }
+impl Tok { fn free(self: Tok) void { println("drop {self.id}"); } }
+fn make(t: Tok) fn() i32 { ret || t.id; }
+struct C { f: fn() i32, g: fn() i32 }
+fn get(c: &C) &C { ret c; }
+fn main() void {
+  const c = C { f: make(Tok { id: 1 }), g: make(Tok { id: 2 }) };
+  println("{(get(&c).f)()}");
+  println("mid");
+  get(&c).g;
+  println("end");
+}
+""", '1\nmid\nend\ndrop 2\ndrop 1\n'),
+    "discarded_temporary_field": (r"""import std.io.println;
+struct Tok { id: i32 }
+impl Tok { fn free(self: Tok) void { println("drop {self.id}"); } }
+fn make(t: Tok) fn() i32 { ret || t.id; }
+struct C { f: fn() i32, g: fn() i32 }
+struct T2 { a: Tok, b: Tok }
+fn mkc() C { ret C { f: make(Tok { id: 1 }), g: make(Tok { id: 2 }) }; }
+fn mk2() T2 { ret T2 { a: Tok { id: 3 }, b: Tok { id: 4 } }; }
+fn main() void {
+  mkc().f;
+  println("a");
+  mk2().b;
+  println("b");
+}
+""", 'drop 2\ndrop 1\na\ndrop 4\ndrop 3\nb\n'),
+    "temporary_field_callee": (r"""import std.io.println;
+struct Tok { id: i32 }
+impl Tok { fn free(self: Tok) void { println("drop {self.id}"); } }
+fn make(t: Tok) fn() i32 { ret || t.id; }
+struct C { f: fn() i32, g: fn() i32 }
+struct G[T] { v: T }
+fn mkc() C { ret C { f: make(Tok { id: 1 }), g: make(Tok { id: 2 }) }; }
+fn mko() Option[fn() i32] { ret Some(make(Tok { id: 5 })); }
+fn mkg() G[fn() i32] { ret G { v: make(Tok { id: 6 }) }; }
+fn main() void {
+  println("{(mkc().f)()}");
+  println("a");
+  (mkg().v)();
+  println("b");
+  mkg().v;
+  println("c");
+}
+""", '1\ndrop 2\ndrop 1\na\ndrop 6\nb\ndrop 6\nc\n'),
+    "element_field_replace": (r"""import std.io.println;
+struct Tok { id: i32 }
+impl Tok { fn free(self: Tok) void { println("drop {self.id}"); } }
+fn make(t: Tok) fn() i32 { ret || t.id; }
+struct C { f: fn() i32, g: fn() i32 }
+struct T2 { t: Tok }
+fn main() void {
+  var x: [C; 1] = [C { f: make(Tok { id: 5 }), g: make(Tok { id: 6 }) }];
+  x[0].f = make(Tok { id: 7 });
+  println("mid");
+  var y: [T2; 1] = [T2 { t: Tok { id: 1 } }];
+  y[0].t = Tok { id: 2 };
+  println("end");
+}
+""", 'drop 5\nmid\ndrop 1\nend\ndrop 2\ndrop 6\ndrop 7\n'),
+}
 REJECTED = {
     "borrow": ("struct C { f: fn() i32 }\nfn main() i32 { var x: i32 = 1; const r = &x; const c = C { f: || *r }; x = 2; ret (c.f)(); }\n",
                "while it is shared-borrowed"),
@@ -210,6 +297,17 @@ def main():
             result = subprocess.run([qz, "run", "--silent", "--no-incremental"], cwd=path,
                                     text=True, capture_output=True, timeout=600)
             assert result.returncode == 0 and result.stdout == expected, (name, result.stdout + result.stderr)
+        for name, (source, expected) in REVIEW.items():
+            path = project(root, name, source)
+            result = subprocess.run([qz, "run", "--silent", "--no-incremental"], cwd=path,
+                                    text=True, capture_output=True, timeout=600)
+            assert result.returncode == 0 and result.stdout == expected, (name, result.stdout + result.stderr)
+        # A whole row of a nested fixed array cannot be assigned yet (it
+        # was miscompiled into the wrong slots).
+        row = project(root, "row", "fn main() i32 { var a: [[i32; 2]; 2] = [[1, 2], [3, 4]]; a[1] = [6, 7]; ret a[1][0]; }\n")
+        build = subprocess.run([qz, "build", "--silent", "--no-incremental"], cwd=row, text=True,
+                               capture_output=True, timeout=600)
+        assert build.returncode != 0 and "nested fixed-array row" in build.stdout + build.stderr, build.stdout + build.stderr
         for name, (source, message) in REJECTED.items():
             path = project(root, name, source)
             check = subprocess.run([qz, "check", "--no-color"], cwd=path, text=True,

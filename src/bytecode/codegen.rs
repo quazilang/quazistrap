@@ -5174,6 +5174,19 @@ impl<'a> FnCompiler<'a> {
                         },
                     }
                 } else {
+                    // A whole row of a nested fixed array (`a[1] = [6, 7]`)
+                    // spans several slots; this address names one (it wrote
+                    // the row's first value into the wrong element).
+                    if let Some(TypeKind::Array { elem_ty, .. }) = &obj_ty
+                        && crate::runtime_layout::runtime_value_layout(&self.resolve_type(&elem_ty.node))
+                            .slot_count()
+                            .unwrap_or(1)
+                            > 1
+                    {
+                        self.codegen_error.get_or_insert_with(|| {
+                            "assigning a whole nested fixed-array row is not supported yet; assign its elements".to_string()
+                        });
+                    }
                     let array_length = match &obj_ty {
                         Some(TypeKind::Array { len, .. }) => Some(*len),
                         _ => None,
@@ -7889,9 +7902,22 @@ impl<'a> FnCompiler<'a> {
             ExprKind::Group(inner)
             | ExprKind::Cast { expr: inner, .. }
             | ExprKind::Try { expr: inner } => self.expr_has_retained_storage(inner),
-            // A field or element of a place (`(c.f)()`, `c.name;`) still
-            // belongs to that place.
-            ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => self.expr_has_retained_storage(object),
+            // A field belongs to its object: a place (`(c.f)()`, `c.name;`),
+            // a referent (`(get(&c).f)()`) or a temporary struct, which is
+            // destroyed as a whole (`mkc().f;`).
+            ExprKind::Field { object, .. } => {
+                !matches!(object.node, ExprKind::Index { .. }) || self.expr_has_retained_storage(object)
+            }
+            // An element of a place or referent likewise. A fixed-array
+            // temporary (`mkarr()[0]`) is not destroyed as a whole: its
+            // selected element is (the others leak, an open defect).
+            ExprKind::Index { object, .. } => {
+                self.expr_has_retained_storage(object)
+                    || matches!(object.node, ExprKind::Field { .. } | ExprKind::Index { .. } | ExprKind::Unary { .. })
+                    || self.type_of_expr(object).is_some_and(|ty| {
+                        matches!(self.resolve_type(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+                    })
+            }
             // A value read through a reference or pointer (`(*r)()`) belongs
             // to the referent.
             ExprKind::Unary { op: UnaryOpKind::Deref, .. } => true,
@@ -8267,6 +8293,12 @@ impl<'a> FnCompiler<'a> {
                 },
                 _ => return None,
             };
+            // The old value is loaded as one slot: a multi-slot element (a
+            // row of a nested fixed array) is not destroyed here.
+            let element = self.resolve_type(&element);
+            if crate::runtime_layout::runtime_value_layout(&element).slot_count() != Some(1) {
+                return None;
+            }
             return self.drop_action_for_type(&element);
         }
         let ExprKind::Field { object, name: field } = &target.node else {
@@ -8276,7 +8308,8 @@ impl<'a> FnCompiler<'a> {
         loop {
             match &root.node {
                 ExprKind::Group(inner) => root = inner,
-                ExprKind::Field { object, .. } => root = object,
+                // `x[0].f = v`: a field of a fixed array element.
+                ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => root = object,
                 ExprKind::Ident(_) => break,
                 _ => return None,
             }
