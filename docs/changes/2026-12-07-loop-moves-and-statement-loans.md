@@ -105,7 +105,9 @@ Regressions: `scripts/check_closure_fields.py`.
   aggregate containing string views or references without source
   result-retention facts"). The removed value borrows what the elements
   borrow, not the array.
-- Open: the other elements of a fixed-array temporary (`mkarr()[0];`) leak.
+- Indexing a fixed-array temporary (`mkarr()[0];`, `mkarr()[1]()`)
+  destroys the other elements (they leaked). Open: reading a field of the
+  selected element (`mkt()[i].id`) leaks that element.
 - Fix (D-041): a panic in an isolated qoroutine whose frame holds a fixed
   array of two or more owning elements crashed in cleanup: the pad's scratch
   registers overwrote the later elements before they were destroyed.

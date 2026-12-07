@@ -13010,16 +13010,51 @@ impl<'a> FnCompiler<'a> {
                     _ => (None, 1),
                 };
                 let base = self.compile_expr(object);
+                // A fixed array returned by a call (`mkarr()[0]`) is a
+                // temporary: the selected element moves out (or is destroyed
+                // when discarded) and the other ones are destroyed here
+                // (plan item 43). Multi-slot elements are left as before.
+                let mut temporary = object.as_ref();
+                while let ExprKind::Group(inner) = &temporary.node {
+                    temporary = inner;
+                }
+                let sibling_drop = match (&object_value_ty, &temporary.node) {
+                    (Some(TypeKind::Array { len, elem_ty }), ExprKind::Call { .. } | ExprKind::MethodCall { .. })
+                        if element_slots == 1 =>
+                    {
+                        let element = self.resolve_type(&elem_ty.node);
+                        self.drop_action_for_type(&element).map(|action| (*len, action))
+                    }
+                    _ => None,
+                };
                 if let ExprKind::Literal(Literal::Int(n)) = &index.node
                     && let Some(offset) = usize::try_from(*n)
                         .ok()
                         .and_then(|n| n.checked_mul(element_slots))
                         .and_then(|offset| u8::try_from(offset).ok())
                 {
+                    if let Some((len, action)) = &sibling_drop {
+                        for k in (0..*len).filter(|k| *k != *n) {
+                            if let Ok(k) = u8::try_from(k) {
+                                self.emit_drop_action(base + k, action.clone());
+                            }
+                        }
+                    }
                     return base + offset;
                 }
                 // Dynamic index: Lea + scale + Sub + Load of each element slot.
                 let idx = self.compile_value(index);
+                if let Some((len, action)) = &sibling_drop {
+                    for k in 0..*len {
+                        let Ok(k) = u8::try_from(k) else { break };
+                        let here = self.alloc_reg();
+                        self.chunk.emit(ri16(Opcode::MovI, here, k as u16));
+                        self.chunk.emit(rrr(Opcode::Cmp, 0, idx, here));
+                        let skip = self.chunk.emit(ri16(Opcode::Je, 0, 0));
+                        self.emit_drop_action(base + k, action.clone());
+                        self.chunk.patch_jump(skip, self.chunk.len() as u16);
+                    }
+                }
                 if let Some(length) = array_length {
                     let length_reg = self.emit_length_constant(length);
                     self.emit_bounds_guard(idx, length_reg, index.span);

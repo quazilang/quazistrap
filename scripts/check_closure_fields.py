@@ -167,6 +167,28 @@ fn main() i32 {
 }
 """
 REMOVE_EXPECTED = "c 1 0\no 0\ndrop 2\ndrop 1\n"
+# Indexing a fixed-array temporary destroys the other elements (plan item
+# 43); the selected one moves out or is destroyed when discarded or called.
+TEMPARRAY = r"""import std.io.println;
+struct Tok { id: i32 }
+impl Tok { fn free(self: Tok) void { println("drop {self.id}"); } }
+fn make(t: Tok) fn() i32 { ret || t.id; }
+fn mkarr() [fn() i32; 3] { ret [make(Tok { id: 1 }), make(Tok { id: 2 }), make(Tok { id: 3 })]; }
+fn mkt() [Tok; 3] { ret [Tok { id: 4 }, Tok { id: 5 }, Tok { id: 6 }]; }
+fn main() i32 {
+    mkarr()[0];
+    println("a");
+    println("{mkarr()[1]()}");
+    println("b");
+    var i: usize = 2;
+    const t = mkt()[i].id;
+    println("t {t}");
+    mkt()[1];
+    println("end");
+    ret 0;
+}
+"""
+TEMPARRAY_EXPECTED = "drop 2\ndrop 3\ndrop 1\na\ndrop 1\ndrop 3\ndrop 2\n2\nb\ndrop 4\ndrop 5\nt 6\ndrop 4\ndrop 6\ndrop 5\nend\n"
 PASSED = r"""import std.io.println;
 struct Tok { id: i32 }
 impl Tok { fn free(self: Tok) void { println("drop {self.id}"); } }
@@ -308,7 +330,7 @@ def main():
         # Plan item 41: generic holders (`Option[fn() T]`, `G[fn() T]`),
         # parameters, results and generic type arguments own closures.
         for name, source, expected in (("generic", GENERIC, GENERIC_EXPECTED), ("passed", PASSED, PASSED_EXPECTED), ("vec", VEC, VEC_EXPECTED), ("through", THROUGH, THROUGH_EXPECTED),
-                                       ("fixed", FIXED, FIXED_EXPECTED), ("replace", REPLACE, REPLACE_EXPECTED), ("deref", DEREF, DEREF_EXPECTED), ("remove", REMOVE, REMOVE_EXPECTED)):
+                                       ("fixed", FIXED, FIXED_EXPECTED), ("replace", REPLACE, REPLACE_EXPECTED), ("deref", DEREF, DEREF_EXPECTED), ("remove", REMOVE, REMOVE_EXPECTED), ("temporary_array", TEMPARRAY, TEMPARRAY_EXPECTED)):
             path = project(root, name, source)
             result = subprocess.run([qz, "run", "--silent", "--no-incremental"], cwd=path,
                                     text=True, capture_output=True, timeout=600)
