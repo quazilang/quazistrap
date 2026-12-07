@@ -89,3 +89,31 @@ Regressions: `scripts/check_loop_moves.py`, unit test
   `r: &fn() i32`, `(*a.get_ref(0))()` (was S10, "cannot materialize").
 
 Regressions: `scripts/check_closure_fields.py`.
+
+## Review fixes for closures in fields (2026-12-07)
+
+- A field reached through a reference result (`(get(&c).f)()`,
+  `(a.get_ref(0).g)()`) is not destroyed when called or discarded: the
+  environment was freed while the owner still held it.
+- A discarded field of a temporary struct (`mkc().f;`, `mk2().b;`) is
+  destroyed once, with the temporary (it was destroyed twice).
+- `x[0].f = v` on a fixed-array element destroys the old field (it leaked).
+- Assigning a whole row of a nested fixed array (`a[1] = [6, 7]`) is a code
+  generation error ("not supported yet"); it wrote into the wrong slots.
+- Open: the other elements of a fixed-array temporary (`mkarr()[0];`) leak;
+  a panic in an isolated qoroutine holding a fixed array of 2+ owning
+  elements crashes in D-041 cleanup.
+
+## Analysis scaling (D-038 item 11)
+
+- The ownership control-flow limits (1,000,000 nodes / 250,000 blocks /
+  500,000 edges) apply to each function; the whole program may use 64
+  times as much. Before, a program of about 10,000 lines failed with S14
+  ("ownership control flow exceeds its aggregate compiler limit").
+- Type and ownership analysis looked up expression annotations by a linear
+  scan over the whole program, and each statement collected the names of
+  the rest of its block: checking time was quadratic in the number of
+  functions and in a function's length. A 14,400-line program took 11.7 s
+  and now takes 4.3 s; doubling either dimension doubles the time.
+
+Regressions: `scripts/check_analysis_scaling.py`.

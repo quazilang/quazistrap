@@ -739,11 +739,19 @@ impl Default for FlowLimits {
         }
     }
 }
+/// The limits apply to each function's graph; the whole program may use
+/// `PROGRAM_FLOW_FACTOR` times as much, so a large program is not rejected
+/// for its size while a pathological one still is.
+const PROGRAM_FLOW_FACTOR: usize = 64;
+
 struct Budget {
     limits: FlowLimits,
+    /// The current function's graph.
     nodes: usize,
     blocks: usize,
     edges: usize,
+    /// Every finished function's graph.
+    spent: (usize, usize, usize),
 }
 enum FlowError {
     Cancelled,
@@ -763,6 +771,17 @@ impl Budget {
         } else {
             Ok(())
         }
+    }
+    /// Start a function's graph: the previous one counts toward the whole
+    /// program's budget. False when the program exceeds it.
+    fn start_function(&mut self) -> bool {
+        self.spent.0 = self.spent.0.saturating_add(self.nodes);
+        self.spent.1 = self.spent.1.saturating_add(self.blocks);
+        self.spent.2 = self.spent.2.saturating_add(self.edges);
+        (self.nodes, self.blocks, self.edges) = (0, 0, 0);
+        self.spent.0 <= self.limits.nodes.saturating_mul(PROGRAM_FLOW_FACTOR)
+            && self.spent.1 <= self.limits.blocks.saturating_mul(PROGRAM_FLOW_FACTOR)
+            && self.spent.2 <= self.limits.edges.saturating_mul(PROGRAM_FLOW_FACTOR)
     }
     fn depth(&self, depth: usize, span: Span) -> FlowResult<()> {
         if depth > self.limits.depth {
@@ -799,6 +818,7 @@ impl Analyzer {
             nodes: 0,
             blocks: 0,
             edges: 0,
+            spent: (0, 0, 0),
         };
         let mut result = BTreeMap::new();
         let mut expansions = FormatExpansions::new();
@@ -813,7 +833,7 @@ impl Analyzer {
                         self.push_error(
                             item.span,
                             "S14",
-                            "ownership control flow exceeds its aggregate compiler node limit"
+                            "ownership control flow exceeds its per-function compiler node limit"
                                 .into(),
                         );
                         return Ok(BTreeMap::new());
@@ -848,11 +868,22 @@ impl Analyzer {
                 let canonical = target
                     .map(|target| format!("{}.{name}", super::declare::type_kind_base_name(target)))
                     .unwrap_or_else(|| self.retention_source_name(name, attributes, function.span));
+                if !budget.start_function() {
+                    self.push_error(
+                        function.span,
+                        "S14",
+                        format!(
+                            "ownership control flow of the program exceeds its compiler limit ({PROGRAM_FLOW_FACTOR} times {} nodes / {} blocks / {} edges)",
+                            limits.nodes, limits.blocks, limits.edges
+                        ),
+                    );
+                    return Ok(BTreeMap::new());
+                }
                 if budget.charge(canonical.len(), function.span).is_err() {
                     self.push_error(
                         function.span,
                         "S14",
-                        "ownership control flow exceeds its aggregate compiler node limit".into(),
+                        "ownership control flow exceeds its per-function compiler node limit".into(),
                     );
                     return Ok(BTreeMap::new());
                 }
@@ -897,7 +928,7 @@ impl Analyzer {
                         return Ok(BTreeMap::new());
                     }
                     Err(FlowError::Limit(span)) => {
-                        self.push_error(span, "S14", format!("ownership control flow exceeds its aggregate compiler limit ({} nodes / {} blocks / {} edges / {} levels)", limits.nodes, limits.blocks, limits.edges, limits.depth));
+                        self.push_error(span, "S14", format!("ownership control flow of this function exceeds its compiler limit ({} nodes / {} blocks / {} edges / {} levels)", limits.nodes, limits.blocks, limits.edges, limits.depth));
                         return Ok(BTreeMap::new());
                     }
                 }

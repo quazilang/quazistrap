@@ -411,6 +411,11 @@ pub struct Analyzer {
     power: PowerFacts,
     /// The place currently being typed for replacement, not a value read.
     place_write_target_span: Option<(usize, usize)>,
+    /// Position of the latest annotation of each span in `annotated_exprs`
+    /// (`Analyzer::latest_annotation`), extended lazily as annotations are
+    /// pushed; a lookup by span was a linear scan of the whole program's
+    /// annotations.
+    annotation_positions: std::cell::RefCell<(usize, HashMap<(usize, usize), usize>)>,
     /// The dereference that is a call's callee (`(*r)()`), being checked.
     deref_callee_span: Option<(usize, usize)>,
     /// A `match` statement being checked: its value is discarded.
@@ -2874,6 +2879,7 @@ impl Analyzer {
             power: PowerFacts::default(),
             place_write_target_span: None,
             deref_callee_span: None,
+            annotation_positions: std::cell::RefCell::new((0, HashMap::new())),
             discarded_match_span: None,
             exported_symbols: HashMap::new(),
             foreign_globals: HashMap::new(),
@@ -3483,6 +3489,7 @@ impl Analyzer {
         let unused_imports_vec: Vec<String> = self.unused_import_paths.iter().cloned().collect();
 
         let annotated_exprs = std::mem::take(&mut self.annotated_exprs);
+        *self.annotation_positions.borrow_mut() = (0, HashMap::new());
         let binding_declarations = std::mem::take(&mut self.binding_declarations);
         let binding_imports = std::mem::take(&mut self.binding_imports);
         let constant_evaluations = std::mem::take(&mut self.constant_evaluations);
@@ -3794,6 +3801,7 @@ impl Analyzer {
         self.used_import_paths.clear();
         self.unused_import_paths.clear();
         self.annotated_exprs.clear();
+        *self.annotation_positions.borrow_mut() = (0, HashMap::new());
         self.binding_declarations.clear();
         self.binding_imports.clear();
         self.constant_evaluations.clear();

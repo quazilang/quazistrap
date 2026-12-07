@@ -322,8 +322,11 @@ fn source_control_flow_disabled_cfg_is_absent() {
 }
 
 #[test]
-fn source_control_flow_limits_are_aggregate_and_publish_no_partial_map() {
-    let program = parse("fn first() void {} fn second() void {} fn main() void {}");
+fn source_control_flow_limits_apply_per_function_and_publish_no_partial_map() {
+    // The limits apply to each function's graph (the whole program may use
+    // `PROGRAM_FLOW_FACTOR` times as much): one function exceeding them
+    // fails the whole map.
+    let program = parse("fn first() void { if true { first(); } else { first(); } } fn main() void {}");
     for limits in [
         FlowLimits {
             blocks: 3,

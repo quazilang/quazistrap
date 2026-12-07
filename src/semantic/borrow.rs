@@ -153,7 +153,8 @@ pub(super) struct LoopExits {
 pub(super) struct ReleasePoints {
     /// The scope depth of the statement's block.
     depth: usize,
-    /// Every name the later statements of the block mention.
+    /// The current holders' names that later statements of the block
+    /// mention.
     later: BTreeSet<String>,
     points: HashMap<(usize, usize), ReleasePoint>,
 }
@@ -333,7 +334,7 @@ impl MoveEnv {
     fn track_loan_holders(
         &mut self,
         stmt: &Stmt,
-        rest: &[Stmt],
+        later: &HashMap<String, usize>,
         before: &BTreeMap<(BindingId, bool), (String, Span, Option<u64>)>,
         depth: usize,
         receiver_may_store: &dyn Fn(&Expr) -> bool,
@@ -452,10 +453,6 @@ impl MoveEnv {
                 existing.extend(holders);
             }
         }
-        let mut later = Vec::new();
-        for statement in rest {
-            collect_stmt_identifiers(statement, &mut later);
-        }
         let declared_here: BTreeSet<BindingId> =
             self.scopes[depth].values().map(|var| var.binding).collect();
         let mut ended = Vec::new();
@@ -463,7 +460,7 @@ impl MoveEnv {
             if !now.contains_key(key) {
                 continue;
             }
-            holders.retain(|(binding, name)| !declared_here.contains(binding) || later.contains(name));
+            holders.retain(|(binding, name)| !declared_here.contains(binding) || later.contains_key(name));
             if holders.is_empty() {
                 ended.push(*key);
             }
@@ -1263,7 +1260,13 @@ impl Analyzer {
     }
 
     /// The release points of `stmt` (`ReleasePoints`), when it has any.
-    fn bc_release_points(&self, stmt: &Stmt, rest: &[Stmt], depth: usize) -> Option<ReleasePoints> {
+    fn bc_release_points(
+        &self,
+        stmt: &Stmt,
+        later: &HashMap<String, usize>,
+        env: &MoveEnv,
+        depth: usize,
+    ) -> Option<ReleasePoints> {
         let value = match &stmt.node {
             StmtKind::Var { value: Some(value), .. }
             | StmtKind::Const { value, .. }
@@ -1276,11 +1279,16 @@ impl Analyzer {
         if points.len() < 2 {
             return None;
         }
-        let mut later = Vec::new();
-        for statement in rest {
-            collect_stmt_identifiers(statement, &mut later);
-        }
-        Some(ReleasePoints { depth, later: later.into_iter().collect(), points })
+        // Only the current holders' names are looked up later.
+        let later = env
+            .loan_holders
+            .values()
+            .flatten()
+            .map(|(_, name)| name)
+            .filter(|name| later.contains_key(*name))
+            .cloned()
+            .collect();
+        Some(ReleasePoints { depth, later, points })
     }
 
     /// Record `expr` as a release point with the names the statement may
@@ -1399,12 +1407,36 @@ impl Analyzer {
     /// shares its scope with the loop variables).
     fn bc_block_statements(&mut self, block: &Block, env: &mut MoveEnv) {
         let depth = env.scopes.len() - 1;
+        // How often each name occurs in the statements not yet checked:
+        // collecting the rest of the block for every statement was
+        // quadratic in the block's length.
+        let mentions: Vec<Vec<String>> = block
+            .stmts
+            .iter()
+            .map(|statement| {
+                let mut names = Vec::new();
+                collect_stmt_identifiers(statement, &mut names);
+                names
+            })
+            .collect();
+        let mut later: HashMap<String, usize> = HashMap::new();
+        for name in mentions.iter().flatten() {
+            *later.entry(name.clone()).or_default() += 1;
+        }
         for (index, stmt) in block.stmts.iter().enumerate() {
+            for name in &mentions[index] {
+                if let Some(count) = later.get_mut(name) {
+                    *count -= 1;
+                    if *count == 0 {
+                        later.remove(name);
+                    }
+                }
+            }
             let before = env.loan_snapshot();
             let releases = if env.loan_holders.is_empty() {
                 None
             } else {
-                self.bc_release_points(stmt, &block.stmts[index + 1..], depth)
+                self.bc_release_points(stmt, &later, env, depth)
             };
             let pushed = releases.is_some();
             self.bc_release_points.extend(releases);
@@ -1420,7 +1452,7 @@ impl Analyzer {
             };
             env.track_loan_holders(
                 stmt,
-                &block.stmts[index + 1..],
+                &later,
                 &before,
                 depth,
                 &receiver_may_store,
@@ -3949,10 +3981,7 @@ impl Analyzer {
             // A module function used as a value (`refs.id`) is not a place.
             ExprKind::Field { .. }
                 if self
-                    .annotated_exprs
-                    .iter()
-                    .rev()
-                    .find(|annotation| annotation.span.start == expr.span.start && annotation.span.end == expr.span.end)
+                    .latest_annotation(expr.span)
                     .is_some_and(|annotation| annotation.resolved_fn.is_some()) => {}
             ExprKind::Field { object, name } => {
                 // A place `root.a.b` of a partially moved local is readable
@@ -5524,24 +5553,14 @@ impl Analyzer {
 
     fn bc_has_explicit_exclusive_receiver(&self, expr: &Expr) -> bool {
         let resolved = self
-            .annotated_exprs
-            .iter()
-            .rev()
-            .find(|annotation| {
-                annotation.span.start == expr.span.start && annotation.span.end == expr.span.end
-            })
+            .latest_annotation(expr.span)
             .and_then(|annotation| annotation.resolved_fn.as_deref());
         resolved.is_some_and(|name| self.explicit_exclusive_receiver_methods.contains(name))
     }
 
     fn bc_has_consuming_receiver(&self, expr: &Expr) -> bool {
         let resolved = self
-            .annotated_exprs
-            .iter()
-            .rev()
-            .find(|annotation| {
-                annotation.span.start == expr.span.start && annotation.span.end == expr.span.end
-            })
+            .latest_annotation(expr.span)
             .and_then(|annotation| annotation.resolved_fn.as_deref());
         resolved.is_some_and(|name| self.consuming_receiver_methods.contains(name))
             || self

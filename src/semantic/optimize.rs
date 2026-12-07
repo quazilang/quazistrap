@@ -36,7 +36,7 @@ impl Analyzer {
             } => self.can_elide_expression(inner),
             ExprKind::Binary { op, left, right } => {
                 let safe_operation = if matches!(op, BinOpKind::Div | BinOpKind::Mod) {
-                    self.annotated_exprs.iter().rev().find(|annotation| annotation.span == right.span)
+                    self.latest_annotation(right.span)
                         .and_then(|annotation| annotation.const_value.as_ref())
                         .is_some_and(|value| matches!(value, ConstValue::Int(divisor) if *divisor != 0 && *divisor != -1))
                 } else {

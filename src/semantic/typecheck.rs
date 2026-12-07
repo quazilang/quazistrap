@@ -2727,12 +2727,7 @@ impl Analyzer {
     }
 
     fn expression_has_owned_function_type(&self, expr: &Expr) -> bool {
-        self.annotated_exprs
-            .iter()
-            .rev()
-            .find(|annotation| {
-                annotation.span.start == expr.span.start && annotation.span.end == expr.span.end
-            })
+        self.latest_annotation(expr.span)
             .and_then(|annotation| annotation.ty.as_ref())
             .is_some_and(|ty| matches!(self.resolve_type_aliases(ty), TypeKind::Fn { .. }))
             || match &expr.node {
@@ -2923,8 +2918,8 @@ impl Analyzer {
                 }
             }
         }
-        if let Some(annotation) = self.annotated_exprs.iter_mut().rev().find(|ann| ann.span == argument.span) {
-            annotation.ty = Some(completed);
+        if let Some(position) = self.latest_annotation_position(argument.span) {
+            self.annotated_exprs[position].ty = Some(completed);
         }
     }
 
@@ -7327,10 +7322,7 @@ impl Analyzer {
                 continue;
             }
             let ty = self
-                .annotated_exprs
-                .iter()
-                .rev()
-                .find(|annotation| annotation.span == argument.span)
+                .latest_annotation(argument.span)
                 .and_then(|annotation| annotation.ty.clone())
                 .map(|ty| match self.resolve_type_aliases(&ty) {
                     // Formatting reads through references.
@@ -9358,10 +9350,7 @@ impl Analyzer {
             }
         };
         let typed_as_expected = |branch: &Expr| {
-            self.annotated_exprs
-                .iter()
-                .rev()
-                .find(|annotation| annotation.span == branch.span)
+            self.latest_annotation(branch.span)
                 .and_then(|annotation| annotation.ty.as_ref())
                 .is_some_and(|ty| {
                     std::mem::discriminant(&self.resolve_type_aliases(ty))
@@ -9375,10 +9364,7 @@ impl Analyzer {
                     || typed_as_expected(&arm.expr)
                     || matches!(arm.expr.node, ExprKind::Call { .. } | ExprKind::MethodCall { .. })
                         && self
-                            .annotated_exprs
-                            .iter()
-                            .rev()
-                            .find(|annotation| annotation.span == arm.expr.span)
+                            .latest_annotation(arm.expr.span)
                             .is_some_and(|annotation| matches!(annotation.ty, Some(TypeKind::Never)))
                     || self.literal_branches_fit(&arm.expr, expected)
             }),
@@ -9522,10 +9508,7 @@ impl Analyzer {
             ExprKind::Ident(_) | ExprKind::Field { .. } => {
                 if fn_typed(result.ty.as_ref(), self).is_some()
                     && let Some(name) = self
-                        .annotated_exprs
-                        .iter()
-                        .rev()
-                        .find(|annotation| annotation.span == expr.span)
+                        .latest_annotation(expr.span)
                         .and_then(|annotation| annotation.resolved_fn.clone())
                 {
                     self.function_value_uses.push((expr.span, name.clone()));
@@ -9534,10 +9517,7 @@ impl Analyzer {
             }
             ExprKind::Call { callee, .. } => {
                 let callee_ty = self
-                    .annotated_exprs
-                    .iter()
-                    .rev()
-                    .find(|annotation| annotation.span == callee.span)
+                    .latest_annotation(callee.span)
                     .and_then(|annotation| annotation.ty.clone());
                 if let Some(ty) = fn_typed(callee_ty.as_ref(), self) {
                     self.record_function_value_call_site(expr.span, ty);
@@ -9666,12 +9646,7 @@ impl Analyzer {
                     })
                 && self.types_have_same_runtime_shape(&expected_return.node, &actual_return.node);
             let resolved_function = self
-                .annotated_exprs
-                .iter()
-                .rev()
-                .find(|annotation| {
-                    annotation.span.start == expr.span.start && annotation.span.end == expr.span.end
-                })
+                .latest_annotation(expr.span)
                 .and_then(|annotation| annotation.resolved_fn.clone())
                 .or_else(|| match &expr.node {
                     ExprKind::Ident(name) => self.resolve_bare_fn_name(name),
@@ -10522,10 +10497,7 @@ impl Analyzer {
 
     /// Assignment validation must not execute target operands a second time.
     fn assignment_operand_type(&self, expr: &Expr) -> Option<TypeKind> {
-        self.annotated_exprs
-            .iter()
-            .rev()
-            .find(|annotation| annotation.span == expr.span)
+        self.latest_annotation(expr.span)
             .and_then(|annotation| annotation.ty.clone())
     }
 
@@ -11686,11 +11658,34 @@ impl Analyzer {
                 .all(|arm| arm_yields_place_reference(arm) || self.expr_diverges(&arm.expr))
     }
 
+    /// The position of the latest annotation of `span`.
+    pub(super) fn latest_annotation_position(&self, span: crate::parser::ast::Span) -> Option<usize> {
+        let mut index = self.annotation_positions.borrow_mut();
+        let (indexed, positions) = &mut *index;
+        if *indexed > self.annotated_exprs.len() {
+            positions.clear();
+            *indexed = 0;
+        }
+        for (position, annotation) in self.annotated_exprs.iter().enumerate().skip(*indexed) {
+            positions.insert((annotation.span.start, annotation.span.end), position);
+        }
+        *indexed = self.annotated_exprs.len();
+        positions
+            .get(&(span.start, span.end))
+            .copied()
+            .filter(|position| {
+                let found = self.annotated_exprs[*position].span;
+                found.start == span.start && found.end == span.end
+            })
+    }
+
+    /// The latest annotation of `span`.
+    pub(super) fn latest_annotation(&self, span: crate::parser::ast::Span) -> Option<&ExprAnnotation> {
+        self.latest_annotation_position(span).map(|position| &self.annotated_exprs[position])
+    }
+
     fn expr_diverges(&self, expr: &Expr) -> bool {
-        self.annotated_exprs
-            .iter()
-            .rev()
-            .find(|annotation| annotation.span == expr.span)
+        self.latest_annotation(expr.span)
             .and_then(|annotation| annotation.ty.as_ref())
             .is_some_and(|ty| matches!(ty, TypeKind::Never))
     }
@@ -11785,10 +11780,7 @@ impl Analyzer {
     /// (a non-reference value) or a reference derived from a parameter.
     fn is_parameter_derived_argument(&self, argument: &Expr) -> bool {
         let reference = self
-            .annotated_exprs
-            .iter()
-            .rev()
-            .find(|annotation| annotation.span == argument.span)
+            .latest_annotation(argument.span)
             .and_then(|annotation| annotation.ty.as_ref())
             .is_none_or(|ty| {
                 matches!(self.resolve_type_aliases(ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
