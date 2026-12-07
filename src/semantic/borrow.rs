@@ -486,6 +486,38 @@ impl MoveEnv {
         }
     }
 
+    /// At a loop's back edge: point the origins of bindings declared
+    /// outside the loop (scopes below `loop_depth`) that name a root of the
+    /// body (scope `loop_depth` or deeper) at a binding that never exists,
+    /// so the next iteration finds them unavailable even where the body
+    /// declares the same local again. True when any was found.
+    fn kill_body_origins(&mut self, loop_depth: usize) -> bool {
+        let mut found = false;
+        let kill = |origin: &mut ViewOrigin, found: &mut bool| {
+            let root = match origin {
+                ViewOrigin::Owner(root) => Some(root),
+                ViewOrigin::Parameter { reference_root, .. } => reference_root.as_mut(),
+                ViewOrigin::Temporary | ViewOrigin::UnverifiedCall => None,
+            };
+            if let Some(root) = root
+                && root.scope_depth >= loop_depth
+            {
+                root.binding.ordinal = usize::MAX;
+                *found = true;
+            }
+        };
+        for scope in self.scopes.iter_mut().take(loop_depth) {
+            for var in scope.values_mut() {
+                let mut origins: Vec<ViewOrigin> = std::mem::take(&mut var.view_origins).into_iter().collect();
+                for origin in &mut origins {
+                    kill(origin, &mut found);
+                }
+                var.view_origins = origins.into_iter().collect();
+            }
+        }
+        found
+    }
+
     /// End the loan `(root, exclusive)`: its holders are dead.
     fn end_loan(&mut self, (binding, exclusive): (BindingId, bool)) {
         self.loan_holders.remove(&(binding, exclusive));
@@ -2893,11 +2925,19 @@ impl Analyzer {
                         })
                     })
                 });
-                let carried = outer_view
+                // An outer binding that points into the body's own locals at
+                // the back edge (`r = &t` with `t` declared in the body)
+                // dangles on the next iteration: those locals are dead there,
+                // even when the body declares them again (plan item 37,
+                // audit 2026-12-07).
+                let loop_depth = env.scopes.len();
+                let dangling = loop_env.kill_body_origins(loop_depth);
+                let carried = (outer_view
                     && loop_env
                         .loan_snapshot()
                         .into_iter()
-                        .any(|(key, value)| at_entry.get(&key) != Some(&value));
+                        .any(|(key, value)| at_entry.get(&key) != Some(&value)))
+                    || dangling;
                 if carried {
                     let known: BTreeSet<(usize, usize, String)> = self
                         .errors
@@ -2915,7 +2955,8 @@ impl Analyzer {
                     let found: Vec<_> = self.errors.drain(first_new..).collect();
                     for error in found {
                         let conflict = error.message.contains("borrowed")
-                            || error.message.contains("string view");
+                            || error.message.contains("string view")
+                            || error.message.contains("unavailable owner");
                         let key = (error.span.start, error.span.end, error.message.clone());
                         if conflict && !known.contains(&key) {
                             self.errors.push(error);

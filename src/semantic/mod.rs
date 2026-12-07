@@ -8413,6 +8413,7 @@ fn main() void {
             "var x: i32 = 5; var y: i32 = 1; var a: &i32! = &y!; *a = 2; a = &x!; *a = 3; y = 9;",
             "const x: i32 = 5; const y: i32 = 7; const b: &i32 = &y; var a: &i32 = &x; a = b; const v = *a;",
             "var x: i32 = 1; var a: &i32! = &x!; *a = 2; a = &x!; *a = 3;",
+            "const c: i32 = 2; var b: i32 = 1; var r: &i32 = &b; var i: i32 = 0; for i < 3 { const t: i32 = i; r = &t; const v = *r; r = &c; i += 1; } const w = *r;",
         ] {
             let report = analyze(&format!("fn main() void {{ {body} }}"));
             assert!(report.errors.is_empty(), "{body}: {:?}", report.errors);
@@ -8428,6 +8429,12 @@ fn main() void {
             ("var x: i32 = 5; const z: i32 = 0; var a: &i32 = &z; var i: i32 = 0; for i < 3 { if i == 1 { a = &x; break; } i += 1; } x = 3; const v = *a;", "borrowed"),
             ("const z: i32 = 0; var a: &i32 = &z; var i: i32 = 0; for i < 3 { const x: i32 = i; if i == 1 { a = &x; break; } i += 1; } const v = *a;", "unavailable owner"),
             ("var x: i32 = 1; const y: i32 = 2; var a: &i32 = &x; const b: &i32 = a; a = &y; x = 5; const v = *b;", "borrowed"),
+            // Audit 2026-12-07: a body local reached on the next iteration
+            // through an outer rebound reference is dead there, also when
+            // the body declares it again.
+            ("var b: i32 = 1; var r: &i32 = &b; var i: i32 = 0; for i < 3 { const v = *r; const t: i32 = i; r = &t; i += 1; }", "unavailable owner"),
+            ("var b: i32 = 1; var r: &i32 = &b; var i: i32 = 0; for i < 3 { const t: i32 = i; const v = *r; r = &t; i += 1; }", "unavailable owner"),
+            ("var b: i32 = 1; var r: &i32 = &b; var i: i32 = 0; for i < 3 { i += 1; if i == 1 { const t: i32 = i; r = &t; continue; } const v = *r; }", "unavailable owner"),
         ] {
             let report = analyze(&format!("fn main() void {{ {body} }}"));
             assert!(
