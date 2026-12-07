@@ -136,6 +136,23 @@ fn main() i32 {
 }
 """
 REPLACE_EXPECTED = "drop 2\ndyn\ndrop 1\nparam\ndrop 4\ndrop 3\nend\na xyzxyzxyzxyzxyzxyzxyzxyzxyzxyz\n"
+# `*p = value` through `&T!` destroys the replaced value (it leaked before).
+DEREF = r"""import std.io.println;
+struct Tok { id: i32 }
+impl Tok { fn free(self: Tok) void { println("drop {self.id}"); } }
+struct H { t: Tok }
+fn set(p: &Tok!, id: i32) void { *p = Tok { id: id }; }
+fn setf(h: &H!, id: i32) void { h.t = Tok { id: id }; }
+fn main() i32 {
+    if true { var t = Tok { id: 1 }; set(&t!, 2); println("set {t.id}"); }
+    println("a");
+    if true { var h = H { t: Tok { id: 3 } }; setf(&h!, 4); println("setf {h.t.id}"); }
+    println("b");
+    if true { var s = String.from("x"); const p = &s!; var k: i32 = 0; for k < 1000 { *p = String.from("yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"); k += 1; } println("{s.len()}"); }
+    ret 0;
+}
+"""
+DEREF_EXPECTED = "drop 1\nset 2\ndrop 2\na\ndrop 3\nsetf 4\ndrop 4\nb\n42\n"
 PASSED = r"""import std.io.println;
 struct Tok { id: i32 }
 impl Tok { fn free(self: Tok) void { println("drop {self.id}"); } }
@@ -188,7 +205,7 @@ def main():
         # Plan item 41: generic holders (`Option[fn() T]`, `G[fn() T]`),
         # parameters, results and generic type arguments own closures.
         for name, source, expected in (("generic", GENERIC, GENERIC_EXPECTED), ("passed", PASSED, PASSED_EXPECTED), ("vec", VEC, VEC_EXPECTED), ("through", THROUGH, THROUGH_EXPECTED),
-                                       ("fixed", FIXED, FIXED_EXPECTED), ("replace", REPLACE, REPLACE_EXPECTED)):
+                                       ("fixed", FIXED, FIXED_EXPECTED), ("replace", REPLACE, REPLACE_EXPECTED), ("deref", DEREF, DEREF_EXPECTED)):
             path = project(root, name, source)
             result = subprocess.run([qz, "run", "--silent", "--no-incremental"], cwd=path,
                                     text=True, capture_output=True, timeout=600)

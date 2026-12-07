@@ -77,6 +77,9 @@ Regressions: `scripts/check_loop_moves.py`, unit test
   `[fn() i32; 2]`. Closures in slices stay rejected.
 - Fix: `a[i] = value` on a fixed array destroys the element it replaces;
   for owning elements (`[Tok; 2]`, `[String; 2]`) the old value leaked.
+- Fix: `*p = value` through an exclusive reference `p: &T!` destroys the
+  value it replaces; for owning `T` (`String`, a struct with `free`) the old
+  value leaked.
 - A closure may be called through a reference: `(*r)()` with
   `r: &fn() i32`, `(*a.get_ref(0))()` (was S10, "cannot materialize").
 

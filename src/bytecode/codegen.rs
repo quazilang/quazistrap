@@ -8236,6 +8236,15 @@ impl<'a> FnCompiler<'a> {
         while let ExprKind::Group(inner) = &target.node {
             target = inner;
         }
+        // `*p = value` through a safe exclusive reference destroys the value
+        // it replaces (moves out through a dereference are rejected, so the
+        // referent is always initialized). Raw pointers keep C semantics.
+        if let ExprKind::Unary { op: UnaryOpKind::Deref, expr: pointer } = &target.node {
+            return match self.type_of_expr(pointer).map(|ty| self.resolve_type(&ty)) {
+                Some(TypeKind::MutRef { inner }) => self.drop_action_for_type(&inner.node),
+                _ => None,
+            };
+        }
         // `a[i] = value` of a fixed array element destroys the element it
         // replaces (moves out of elements are rejected, so it is always
         // initialized).
