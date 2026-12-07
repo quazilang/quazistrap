@@ -2645,8 +2645,12 @@ impl Analyzer {
             }
             StmtKind::ExprStmt(expr) => {
                 // A call that never returns (`panic(...)`, any `!` function)
-                // ends the path like `ret`.
+                // ends the path like `ret`. A `match` statement discards its
+                // value: arms may yield references (`Some(_): a = &x`).
+                let discarded = matches!(expr.node, ExprKind::Match { .. }).then_some((expr.span.start, expr.span.end));
+                let previous = std::mem::replace(&mut self.discarded_match_span, discarded);
                 let eval = self.type_check_expr(expr, true);
+                self.discarded_match_span = previous;
                 matches!(eval.ty, Some(TypeKind::Never))
             }
             StmtKind::CfgBlock { body, condition } => {
@@ -6308,7 +6312,8 @@ impl Analyzer {
                 // A bare reference result is tracked when every arm yields a
                 // payload bound from a place scrutinee or a lexical reference
                 // (D-038 item 7).
-                if result_ty.as_ref().is_some_and(|ty| match ty {
+                let discarded = self.discarded_match_span == Some((expr.span.start, expr.span.end));
+                if !discarded && result_ty.as_ref().is_some_and(|ty| match ty {
                     TypeKind::Ref { .. } | TypeKind::MutRef { .. } => {
                         contains_non_string_reference(ty) && !self.match_yields_lexical_references(scrutinee, arms)
                     }

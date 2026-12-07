@@ -413,6 +413,8 @@ pub struct Analyzer {
     place_write_target_span: Option<(usize, usize)>,
     /// The dereference that is a call's callee (`(*r)()`), being checked.
     deref_callee_span: Option<(usize, usize)>,
+    /// A `match` statement being checked: its value is discarded.
+    discarded_match_span: Option<(usize, usize)>,
     /// Internal function name → stable native symbol requested by @export.
     pub(super) exported_symbols: HashMap<String, String>,
     /// Resolved Quazi binding name → imported C data symbol metadata.
@@ -2872,6 +2874,7 @@ impl Analyzer {
             power: PowerFacts::default(),
             place_write_target_span: None,
             deref_callee_span: None,
+            discarded_match_span: None,
             exported_symbols: HashMap::new(),
             foreign_globals: HashMap::new(),
         }
@@ -8456,6 +8459,20 @@ fn main() void {
                 report.errors
             );
         }
+    }
+
+    #[test]
+    fn match_statement_arms_may_rebind_references() {
+        let prelude = "enum O { S(i32), N }";
+        let ok = "const x: i32 = 1; const z: i32 = 2; var a: &i32 = &z; const o = O.S(3); match o { O.S(_): a = &x, O.N: a = &z }; const v = *a;";
+        let report = analyze(&format!("{prelude} fn main() void {{ {ok} }}"));
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let bad = "var x: i32 = 1; const z: i32 = 2; var a: &i32 = &z; const o = O.S(3); match o { O.S(_): a = &x, O.N: a = &z }; x = 5; const v = *a;";
+        let report = analyze(&format!("{prelude} fn main() void {{ {bad} }}"));
+        assert!(report.errors.iter().any(|e| e.code == "S10" && e.message.contains("borrowed")), "{:?}", report.errors);
+        let value = "const x: i32 = 1; const z: i32 = 2; var a: &i32 = &z; const o = O.S(3); const r = match o { O.S(_): a = &x, O.N: a = &z }; const v = *r;";
+        let report = analyze(&format!("{prelude} fn main() void {{ {value} }}"));
+        assert!(report.errors.iter().any(|e| e.code == "S10" && e.message.contains("match expressions")), "{:?}", report.errors);
     }
 
     #[test]

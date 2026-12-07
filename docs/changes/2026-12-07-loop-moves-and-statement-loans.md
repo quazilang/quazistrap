@@ -52,6 +52,11 @@ Regressions: `scripts/check_loop_moves.py`, unit test
 - `a = &x!` while `a` itself borrows `x` is accepted: when the new value does
   not read `a`, the old value's loans end before the new one is taken.
 
+- A `match` statement may rebind references in its arms
+  (`match o { Some(_): a = &x, None: a = &z };`); it was S10 ("match
+  expressions cannot produce shared references"). Using the value of such
+  a `match` stays S10.
+
 ## Returning local reference bindings (plan item 40)
 
 - A local reference binding derived from parameters may be returned:

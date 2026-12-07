@@ -160,5 +160,5 @@ modules and for QZI libraries without sources)
   replaced by `a[0] = Tok { .. }` never ran `Tok.free`).
 - `*p = value` through `&T!` destroys the replaced value (2026-12-07); it
   leaked before for every owning `T`.
-- Open (items 8/11): closures in slices; rebinding inside a
-  `match` arm ("match expressions cannot produce shared references").
+- A `match` statement may rebind references in its arms (2026-12-07).
+- Open (items 8/11): closures in slices.
