@@ -12,8 +12,9 @@ var reference: &i32 = &value;
 ```
 
 Reference pointees are invariant, so use the exact target type instead of
-relying on integer widening through a reference. Reference bindings are lexical
-and cannot be rebound. Create a new binding in the narrower scope instead.
+relying on integer widening through a reference. Since 2026-12-07 a `var`
+reference binding may be rebound (`a = &x;`); before, it could not, and a new
+binding in the narrower scope was needed.
 
 Since 2026-11-17 a function may return a plain `&T` that is a reference
 parameter, `&parameter.field` through one, or a reference-returning call made

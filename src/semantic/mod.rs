@@ -8386,6 +8386,95 @@ fn main() void {
     }
 
     #[test]
+    fn reference_variables_may_be_rebound() {
+        // Plan item 37: `a = &x` replaces what `a` borrows; inside a branch
+        // or a loop the new loan lasts as long as `a`.
+        for body in [
+            "var x: i32 = 5; const z: i32 = 1; var a: &i32 = &z; const v = *a; a = &x; const w = *a; x = 7;",
+            "var x: i32 = 5; var y: i32 = 8; var a: &i32 = &x; a = &y; x = 6; const v = *a;",
+            "const x: i32 = 5; const y: i32 = 8; var a: &i32 = &x; var i: i32 = 0; for i < 3 { const v = *a; if i == 0 { a = &y; } else { a = &x; } i += 1; }",
+            "var x: i32 = 5; var y: i32 = 1; var a: &i32! = &y!; *a = 2; a = &x!; *a = 3; y = 9;",
+            "const x: i32 = 5; const y: i32 = 7; const b: &i32 = &y; var a: &i32 = &x; a = b; const v = *a;",
+            "var x: i32 = 1; var a: &i32! = &x!; *a = 2; a = &x!; *a = 3;",
+        ] {
+            let report = analyze(&format!("fn main() void {{ {body} }}"));
+            assert!(report.errors.is_empty(), "{body}: {:?}", report.errors);
+        }
+        for (body, message) in [
+            ("var x: i32 = 5; const z: i32 = 1; var a: &i32 = &z; a = &x; x = 6; const v = *a;", "borrowed"),
+            ("var x: i32 = 5; const z: i32 = 1; var a: &i32 = &z; if x > 0 { a = &x; } x = 6; const v = *a;", "borrowed"),
+            ("var x: i32 = 5; const z: i32 = 1; var a: &i32 = &z; var i: i32 = 0; for i < 2 { const v = *a; x += 1; a = &x; i += 1; }", "borrowed"),
+            ("const z: i32 = 1; var a: &i32 = &z; if true { const x: i32 = 5; a = &x; } const v = *a;", "unavailable owner"),
+            ("var x: i32 = 5; var y: i32 = 1; var a: &i32! = &y!; a = &x!; x = 6; *a = 3;", "borrowed"),
+            // Review of item 37: a rebinding on a `break` path holds after
+            // the loop; copies of the old value keep its loan.
+            ("var x: i32 = 5; const z: i32 = 0; var a: &i32 = &z; var i: i32 = 0; for i < 3 { if i == 1 { a = &x; break; } i += 1; } x = 3; const v = *a;", "borrowed"),
+            ("const z: i32 = 0; var a: &i32 = &z; var i: i32 = 0; for i < 3 { const x: i32 = i; if i == 1 { a = &x; break; } i += 1; } const v = *a;", "unavailable owner"),
+            ("var x: i32 = 1; const y: i32 = 2; var a: &i32 = &x; const b: &i32 = a; a = &y; x = 5; const v = *b;", "borrowed"),
+        ] {
+            let report = analyze(&format!("fn main() void {{ {body} }}"));
+            assert!(
+                report.errors.iter().any(|e| e.code == "S10" && e.message.contains(message)),
+                "{body}: expected `{message}`, got {:?}",
+                report.errors
+            );
+        }
+    }
+
+    #[test]
+    fn local_reference_bindings_may_be_returned() {
+        // Plan item 40: a local reference derived from parameters may be
+        // returned; result retention follows the binding.
+        let pick = "fn pick(a: &i32, b: &i32) &i32 { const r: &i32 = a; ret r; } \
+            fn pick2(a: &i32, b: &i32, c: bool) &i32 { var r: &i32 = a; if c { r = b; } ret r; }";
+        let report = analyze(&format!(
+            "{pick} fn main() void {{ const x: i32 = 1; var y: i32 = 2; const r = pick(&x, &y); y = 5; const v = *r; }}"
+        ));
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let report = analyze(&format!(
+            "{pick} fn main() void {{ const x: i32 = 1; var y: i32 = 2; const r = pick2(&x, &y, true); y = 5; const v = *r; }}"
+        ));
+        assert!(
+            report.errors.iter().any(|e| e.code == "S10" && e.message.contains("borrowed")),
+            "{:?}",
+            report.errors
+        );
+        for source in [
+            "fn f(a: &i32) &i32 { const l: i32 = 3; const r: &i32 = &l; ret r; } fn main() void {}",
+            "fn f(a: &i32, c: bool) &i32 { const l: i32 = 3; var r: &i32 = a; if c { r = &l; } ret r; } fn main() void {}",
+        ] {
+            let report = analyze(source);
+            assert!(
+                report.errors.iter().any(|e| e.code == "S10" && e.message.contains("does not outlive")),
+                "{source}: {:?}",
+                report.errors
+            );
+        }
+    }
+
+    #[test]
+    fn rebound_reference_parameters_cannot_return_locals() {
+        for source in [
+            "fn f(p: &i32) &i32 { var local: i32 = 3; p = &local; ret p; } fn main() void {}",
+            "fn f(p: &i32, q: i32) &i32 { if q > 0 { const l: i32 = q; p = &l; } ret p; } fn main() void {}",
+            "fn f[T](p: &T, q: T) &T { p = &q; ret p; } fn main() void {}",
+        ] {
+            let report = analyze(source);
+            assert!(
+                report.errors.iter().any(|e| e.code == "S10" && e.message.contains("does not outlive this function")),
+                "{source}: {:?}",
+                report.errors
+            );
+        }
+        // A `&str` is the view itself: rebinding it to a local's view of
+        // static data returns that data, not the local.
+        let report = analyze("fn f(p: &str) &str { const local: str = \"a\"; p = &local; ret p; } fn main() void {}");
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let report = analyze("fn f(p: &i32, q: &i32, c: bool) &i32 { if c { p = q; } ret p; } fn main() void {}");
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+    }
+
+    #[test]
     fn references_inside_aggregate_arguments_borrow_through_the_result() {
         // D-038 item 9: a reference result may come out of an aggregate
         // argument built in place; its references keep their roots borrowed.
@@ -9334,7 +9423,7 @@ fn main() i32 {
     }
 
     #[test]
-    fn references_cannot_escape_or_be_rebound() {
+    fn references_cannot_escape_or_be_invalidated() {
         for source in [
             "fn leak() &i32 { var value: i32 = 1; ret &value; }",
             // D-037 stage 2a: shared `&T` fields are allowed, but they
@@ -9344,7 +9433,9 @@ fn main() i32 {
             "struct Holder { value: &i32!, } fn main() void { var x: i32 = 1; const h = Holder { value: &x! }; const y = x; *h.value = y; }",
             "fn main() void { var value: i32 = 1; var items = [&value]; value = 2; const after: i32 = *items[0]; }",
             "fn main() void { var x: i32 = 1; const r = &x; const rr = &r; x = 2; const after: i32 = **rr; }",
-            "fn main() void { var first: i32 = 1; var second: i32 = 2; var reference: &i32 = &first; reference = &second; }",
+            // Rebinding is allowed (plan item 37); using the new referent's
+            // owner while the rebound reference lives is not.
+            "fn main() void { var first: i32 = 1; var second: i32 = 2; var reference: &i32 = &first; reference = &second; second = 3; const after: i32 = *reference; }",
             "fn main() void { var value: i32 = 1; var reference: &i32 = &value; var closure: fn() i32 = || *reference; value = 2; const after: i32 = closure(); }",
             "fn main() void { var value: i32 = 1; var reference: &i32 = &value; value = 2; const after: i32 = *reference; }",
         ] {

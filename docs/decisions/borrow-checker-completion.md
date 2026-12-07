@@ -131,6 +131,15 @@ modules and for QZI libraries without sources)
   `check_struct_release.py`, unit tests
   `reborrow_loans_end_inside_a_statement_after_the_last_use` and
   `references_inside_aggregate_arguments_borrow_through_the_result`.
-- Open, found 2026-12-07 (items 8/11): a shared-reference binding cannot be
-  rebound (`var a: &i32 = &z; a = &x;` is S07), and a struct field cannot
-  hold a closure (separate closure-environment rule).
+- Found 2026-12-07 (items 8/11), done the same day: a `var` reference
+  binding may be rebound (`a = &x;`; the referent loan is extended to the
+  binding, `break` states join after the loop, a returned reference is
+  checked against its referents), and a local reference binding derived
+  from parameters may be returned (result retention follows it). Two
+  read-only reviews found four holes on the way (return of a rebound
+  parameter, `break`-path rebinding, write-through skip on method
+  receivers, untracked holders in `for x:` bodies); all fixed with
+  regressions in `mod.rs` unit tests.
+- Open (items 8/11): a struct field cannot hold a closure (separate
+  closure-environment rule); rebinding inside a `match` arm is rejected
+  ("match expressions cannot produce shared references").

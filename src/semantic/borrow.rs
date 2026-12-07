@@ -142,6 +142,9 @@ pub(super) struct LoopExits {
     /// The states at `continue` statements: they join the end of the body on
     /// the back edge (before a C-style update runs).
     continues: Vec<MoveEnv>,
+    /// The states at `break` statements: what outer references borrow there
+    /// (`if c { a = &x; break; }`) holds after the loop (plan item 37).
+    break_states: Vec<MoveEnv>,
 }
 
 /// The operands of the statement being checked at which loans whose
@@ -462,6 +465,22 @@ impl MoveEnv {
             }
             holders.retain(|(binding, name)| !declared_here.contains(binding) || later.contains(name));
             if holders.is_empty() {
+                ended.push(*key);
+            }
+        }
+        for key in ended {
+            self.end_loan(key);
+        }
+    }
+
+    /// `holder` is overwritten: it no longer holds any loan, and loans
+    /// nothing else holds end. Lexical loans (no holder record) stay.
+    fn forget_holder(&mut self, holder: BindingId) {
+        let mut ended = Vec::new();
+        for (key, holders) in self.loan_holders.iter_mut() {
+            let before = holders.len();
+            holders.retain(|(binding, _)| *binding != holder);
+            if holders.is_empty() && before > 0 {
                 ended.push(*key);
             }
         }
@@ -841,6 +860,47 @@ impl MoveEnv {
         }
     }
 
+    /// Join what the outer bindings borrow on a path leaving a loop
+    /// (`break`) into `self`, the state after the loop: their view origins,
+    /// and the loans that outlive the loop body (taken for an outer holder),
+    /// with their holders. Loans of the body's own scopes ended with it.
+    fn join_exit_borrows(&mut self, state: &MoveEnv) {
+        let outer = self.scopes.len();
+        for (depth, scope) in state.scopes.iter().enumerate().take(outer) {
+            for (name, var) in scope {
+                let root = OwnerRoot { binding: var.binding, name: name.clone(), scope_depth: depth, field: None };
+                let Some(current) = self.root_mut(&root) else {
+                    continue;
+                };
+                current.view_origins.extend(var.view_origins.iter().cloned());
+                for (current_loan, exit_loan) in
+                    [(&mut current.shared_borrow, var.shared_borrow), (&mut current.exclusive_borrow, var.exclusive_borrow)]
+                {
+                    let Some(loan) = exit_loan.filter(|loan| loan.scope_depth < outer) else {
+                        continue;
+                    };
+                    match current_loan {
+                        Some(existing) => {
+                            existing.scope_depth = existing.scope_depth.min(loan.scope_depth);
+                            existing.join_field(loan.field);
+                        }
+                        None => *current_loan = Some(loan),
+                    }
+                }
+            }
+        }
+        let live = self.loan_snapshot();
+        let bindings: BTreeSet<BindingId> =
+            self.scopes.iter().flat_map(|scope| scope.values().map(|var| var.binding)).collect();
+        for (key, holders) in &state.loan_holders {
+            if !live.contains_key(key) {
+                continue;
+            }
+            let entry = self.loan_holders.entry(*key).or_default();
+            entry.extend(holders.iter().filter(|(holder, _)| bindings.contains(holder)).cloned());
+        }
+    }
+
     fn apply_branch_moves(&mut self, branch: &MoveEnv) {
         for (depth, scope) in branch.scopes.iter().enumerate() {
             for (name, var) in scope {
@@ -1149,6 +1209,7 @@ impl Analyzer {
             let reachable = self.bc_loop_iteration(stmt, kind, body, outer, &mut state);
             let pass = self.bc_loop_exits.pop().unwrap_or_default();
             exits.breaks.extend(pass.breaks);
+            exits.break_states.extend(pass.break_states);
             let found: Vec<_> = self.errors.drain(first_new..).collect();
             for mut error in found {
                 let key = (error.span.start, error.span.end, error.message.clone());
@@ -1328,6 +1389,15 @@ impl Analyzer {
 
     fn bc_block(&mut self, block: &Block, env: &mut MoveEnv) {
         env.enter_scope();
+        self.bc_block_statements(block, env);
+        env.exit_scope();
+        env.prune_loan_holders();
+    }
+
+    /// The statements of `block` in the innermost scope of `env`, with
+    /// flow-sensitive loan holders tracked after each one (a `for x:` body
+    /// shares its scope with the loop variables).
+    fn bc_block_statements(&mut self, block: &Block, env: &mut MoveEnv) {
         let depth = env.scopes.len() - 1;
         for (index, stmt) in block.stmts.iter().enumerate() {
             let before = env.loan_snapshot();
@@ -1357,8 +1427,6 @@ impl Analyzer {
                 &closed_function_value,
             );
         }
-        env.exit_scope();
-        env.prune_loan_holders();
     }
 
     /// Whether control leaves the function before reaching the end of `block`.
@@ -2137,6 +2205,23 @@ impl Analyzer {
         self.bc_bind_view_origins(name, value, roots, env);
     }
 
+    /// The origins a binding of type `ty` takes from `value`. A reference
+    /// (`&T`, `&T!`) borrows its referent itself (`const r: &H = &local`),
+    /// not only what that referent views, so the referent cannot be returned
+    /// through it (plan items 37 and 40). A `&str` is the view itself: it
+    /// borrows what the `str` views, not the local holding it.
+    fn bc_declared_binding_origins(&self, ty: Option<&TypeKind>, value: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
+        let mut origins = self.bc_binding_view_origins(value, env);
+        let slot_reference = ty.is_some_and(|ty| match self.resolve_type_aliases(ty) {
+            TypeKind::Ref { inner } | TypeKind::MutRef { inner } => !matches!(inner.node, TypeKind::Str),
+            _ => false,
+        });
+        if slot_reference {
+            origins.extend(self.bc_referent_view_origins(value, env));
+        }
+        origins
+    }
+
     fn bc_binding_view_origins(&self, value: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
         let is_view = self
             .bc_annotated_type(value)
@@ -2297,10 +2382,11 @@ impl Analyzer {
                         loop_env.set_view_origins(var, origins);
                     }
                 }
-                for s in &body.stmts {
-                    self.bc_stmt(s, loop_env);
-                }
+                // Holders are tracked as in any block: `forget_holder`
+                // relies on copies of a rebound reference being holders.
+                self.bc_block_statements(body, loop_env);
                 loop_env.exit_scope();
+                loop_env.prune_loan_holders();
                 self.bc_join_back_edge(body, loop_env)
             }
             ForLoop::CStyle { condition, update, .. } => {
@@ -2517,6 +2603,42 @@ impl Analyzer {
         }
     }
 
+    /// A returned reference must point into what the caller passed: a
+    /// reference parameter rebound to a local (`p = &local; ret p;`) would
+    /// dangle (plan item 37).
+    fn bc_reject_reference_escape(&mut self, value: &Expr, env: &MoveEnv) {
+        // `&str` included: a `&str` parameter could always be rebound.
+        let reference = self
+            .bc_annotated_type(value)
+            .is_some_and(|ty| matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. }));
+        if !reference {
+            return;
+        }
+        let mut referents = self.bc_referent_view_origins(value, env);
+        // A reference read out of a variadic slice (`ret xs[0]`) points to
+        // what the caller passed, not into the call's slice buffer.
+        if matches!(strip_groups(value).node, ExprKind::Index { .. } | ExprKind::Field { .. }) {
+            referents = Self::bc_without_frame_buffers(referents, env);
+        }
+        let escaping: BTreeSet<String> = referents
+            .iter()
+            .filter_map(|origin| match origin {
+                ViewOrigin::Parameter { .. } => None,
+                other => Some(other.storage_root().map_or_else(|| "a local".to_string(), |root| format!("`{}`", root.name))),
+            })
+            .collect();
+        if !escaping.is_empty() {
+            self.push_error(
+                value.span,
+                "S10",
+                format!(
+                    "cannot return a reference to {}: it does not outlive this function",
+                    escaping.into_iter().collect::<Vec<_>>().join(", ")
+                ),
+            );
+        }
+    }
+
     fn bc_reject_view_escape(&mut self, value: &Expr, env: &MoveEnv, destination: &str) {
         // Parameter slots remain symbolic in source helpers. Their callers
         // instantiate retained slots with actual roots and extend lexical loans.
@@ -2559,7 +2681,7 @@ impl Analyzer {
                 }
                 let origins = value
                     .as_ref()
-                    .map(|value| self.bc_binding_view_origins(value, env));
+                    .map(|value| self.bc_declared_binding_origins(var_ty.as_ref(), value, env));
                 if let Some(var_ty) = &var_ty {
                     self.bc_record_destructor_root(var_ty);
                 }
@@ -2585,7 +2707,7 @@ impl Analyzer {
                     .or_else(|| self.bc_annotated_type(value));
                 let reborrow = self.bc_is_reborrow_binding(var_ty.as_ref(), value);
                 self.bc_expr(value, env, !reborrow);
-                let origins = self.bc_binding_view_origins(value, env);
+                let origins = self.bc_declared_binding_origins(var_ty.as_ref(), value, env);
                 if let Some(var_ty) = &var_ty {
                     self.bc_record_destructor_root(var_ty);
                 }
@@ -2601,6 +2723,7 @@ impl Analyzer {
                 let transfers_field = self.bc_can_return_receiver_field(expr, env);
                 if !transfers_field {
                     self.bc_reject_view_escape(expr, env, "return");
+                    self.bc_reject_reference_escape(expr, env);
                 }
                 let captured = self.bc_exclusive_roots(&[expr], env);
                 self.bc_note_exclusive_captures(&captured, env);
@@ -2705,17 +2828,20 @@ impl Analyzer {
                 // A loan created in the body that outlives the iteration is
                 // live on the back edge: check the body once more under it,
                 // keeping only the borrow conflicts this second pass finds.
-                // Only a reassignable view (`str`, or an aggregate holding
-                // views or references, D-037) declared outside the loop can
-                // carry a loan into the next iteration: references cannot be
-                // rebound, and owned values hold no views.
+                // Only a reassignable view (`str`, an aggregate holding views
+                // or references, D-037, or a rebound reference, plan item 37)
+                // declared outside the loop can carry a loan into the next
+                // iteration: owned values hold no views.
                 let mut body_names = Vec::new();
                 for s in &body.stmts {
                     collect_stmt_identifiers(s, &mut body_names);
                 }
                 let outer_view = body_names.iter().any(|name| {
                     outer.lookup(name).is_some_and(|var| {
-                        var.ty.as_ref().is_some_and(|ty| self.bc_is_view_value(&self.resolve_type_aliases(ty)))
+                        var.ty.as_ref().is_some_and(|ty| {
+                            let ty = self.resolve_type_aliases(ty);
+                            self.bc_is_view_value(&ty) || matches!(ty, TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+                        })
                     })
                 });
                 let carried = outer_view
@@ -2735,6 +2861,7 @@ impl Analyzer {
                     self.bc_loop_iteration(stmt, kind, body, &outer, &mut second);
                     if let Some(pass) = self.bc_loop_exits.pop() {
                         exits.breaks.extend(pass.breaks);
+                        exits.break_states.extend(pass.break_states);
                     }
                     let found: Vec<_> = self.errors.drain(first_new..).collect();
                     for error in found {
@@ -2748,12 +2875,21 @@ impl Analyzer {
                 }
                 loop_env.exit_scope();
                 env.apply_branch_moves(&loop_env);
-                // A `break` path leaves the loop with its owners moved.
+                // A `break` path leaves the loop with its owners moved, and
+                // with what its outer references and holders borrow there.
                 for (binding, name, at) in exits.breaks {
                     env.mark_moved_binding(binding, &name, at);
                 }
+                for state in &exits.break_states {
+                    env.join_exit_borrows(state);
+                }
             }
-            StmtKind::Break => self.bc_record_loop_exit(env),
+            StmtKind::Break => {
+                self.bc_record_loop_exit(env);
+                if let Some(exits) = self.bc_loop_exits.last_mut() {
+                    exits.break_states.push(env.clone());
+                }
+            }
             StmtKind::Continue => {
                 if let Some(exits) = self.bc_loop_exits.last_mut() {
                     exits.continues.push(env.clone());
@@ -3159,7 +3295,8 @@ impl Analyzer {
                             .to_string(),
                     );
                 }
-                self.bc_reject_borrowed_write(target, env);
+                // `a = ...` with `a` a reference variable rebinds it.
+                self.bc_reject_borrowed_write_through(target, env, assignment_target_ident(target).is_none());
                 let projected = assignment_target_ident(target).is_none();
                 // `p.a = value` after `p.a` moved out reinitializes that
                 // field (D-038 item 9): the target is not a read of the
@@ -3186,6 +3323,22 @@ impl Analyzer {
                 if let Some(name) = assignment_target_ident(target) {
                     env.reassign_targets.insert(name.to_string());
                 }
+                // Rebinding a reference whose new value does not read it
+                // (`a = &x!` while `a` borrows `x`): the old value is dead
+                // before the new one is taken, so its loans end first.
+                if let Some(name) = assignment_target_ident(target)
+                    && let Some(var) = env.lookup(name)
+                    && var.ty.as_ref().is_some_and(|ty| {
+                        matches!(self.resolve_type_aliases(ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+                    })
+                {
+                    let holder = var.binding;
+                    let mut read = Vec::new();
+                    super::typecheck::collect_expr_identifiers(value, &mut read);
+                    if !read.iter().any(|mentioned| mentioned == name) {
+                        env.forget_holder(holder);
+                    }
+                }
                 // `w.r = p` with `p: &T!` reborrows into the field (D-037).
                 let consumed_value = !(projected && self.bc_is_exclusive_capability(value));
                 self.bc_expr(value, env, consumed_value);
@@ -3203,7 +3356,16 @@ impl Analyzer {
                     }
                     env.reinit(name);
                     if let Some((holder, before)) = env.lookup(name).map(|var| (var.binding, var.view_origins.clone())) {
-                        self.bc_bind_view(name, value, env);
+                        let rebinds_reference = env.lookup(name).and_then(|var| var.ty.as_ref()).is_some_and(|ty| {
+                            matches!(self.resolve_type_aliases(ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+                        });
+                        if rebinds_reference {
+                            let ty = env.lookup(name).and_then(|var| var.ty.clone());
+                            let roots = self.bc_declared_binding_origins(ty.as_ref(), value, env);
+                            self.bc_bind_view_origins(name, value, roots, env);
+                        } else {
+                            self.bc_bind_view(name, value, env);
+                        }
                         // `v = value` replaces what `v` held: borrows only the
                         // old value held end here (D-038 item 9).
                         let kept: BTreeSet<BindingId> = env
@@ -3222,6 +3384,27 @@ impl Analyzer {
                             .collect();
                         for root in released {
                             env.release_holder(&root, holder);
+                        }
+                        // A rebound reference (`a = &x` inside a branch or a
+                        // loop) borrows its new referents for as long as it
+                        // lives, not only for the block of the assignment.
+                        let reference = env.lookup(name).and_then(|var| var.ty.as_ref()).and_then(|ty| {
+                            match self.resolve_type_aliases(ty) {
+                                TypeKind::Ref { inner } if !matches!(inner.node, TypeKind::Str) => Some(false),
+                                TypeKind::MutRef { .. } => Some(true),
+                                _ => None,
+                            }
+                        });
+                        if let Some(exclusive) = reference
+                            && let Some(depth) = env.binding_depth(name)
+                        {
+                            let roots: Vec<OwnerRoot> = env
+                                .lookup(name)
+                                .map(|var| var.view_origins.iter().filter_map(|origin| origin.storage_root().cloned()).collect())
+                                .unwrap_or_default();
+                            for root in roots {
+                                env.extend_holder_loan(&root, exclusive, value.span, depth);
+                            }
                         }
                         let transfers_result = consumed
                             && env
@@ -5885,6 +6068,14 @@ impl Analyzer {
     }
 
     fn bc_reject_borrowed_write(&mut self, target: &Expr, env: &MoveEnv) {
+        self.bc_reject_borrowed_write_through(target, env, true);
+    }
+
+    /// `through`: the write may go through a reference variable `target`
+    /// names. An assignment `a = ...` to a reference variable rebinds it
+    /// instead (plan item 37); its old referents are released by the
+    /// assignment.
+    fn bc_reject_borrowed_write_through(&mut self, target: &Expr, env: &MoveEnv, through: bool) {
         let Some(name) = projection_root_ident(target) else {
             return;
         };
@@ -5899,7 +6090,7 @@ impl Analyzer {
                 )
             })
         });
-        if let Some(variable) = env.lookup(name).filter(|_| !holds_views_by_value) {
+        if let Some(variable) = env.lookup(name).filter(|_| !holds_views_by_value && through) {
             for origin in &variable.view_origins {
                 // An exclusive reference into one field (`&p.a!`) writes only
                 // that field: a shared loan of another field (`&p.b`) is

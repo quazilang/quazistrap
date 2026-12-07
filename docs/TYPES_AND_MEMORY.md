@@ -62,7 +62,7 @@ Safe references have no lifetime syntax: their regions are inferred
 ([D-014](decisions/whole-program-ownership.md), [D-037](decisions/d014-completion.md))
 and whatever cannot be proven safe is rejected. Address-of accepts a named local or
 parameter or a field of one (`&point.y`, `&self.inner.label`), pointee types
-are invariant, and a reference binding cannot be rebound. Shared aggregate references cannot be dereferenced into owned-looking
+are invariant, and rebinding a `var` reference (`a = &x;`) replaces what it borrows. Shared aggregate references cannot be dereferenced into owned-looking
 values because current aggregate storage is address-based and that would create
 a mutable alias. Scalar and representation-identical string reads remain
 available.

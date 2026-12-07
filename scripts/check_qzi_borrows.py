@@ -50,6 +50,10 @@ EXTRA = {
     "ok_inherent_method_spawn_copy": ("import std.thread;\npub struct W { k: i32 }\nimpl W { pub fn go(self: &W, f: fn() i32) i32 { ret thread.spawn(f).unwrap().join().unwrap(); } }\npub fn mkw() W { ret W { k: 1 }; }\n", "import std.io;\nimport refs;\nfn main() i32 { const x: i32 = 3; const w = refs.mkw(); io.println(\"{w.go(|| x)}\"); ret 0; }\n"),
     "ok_released_unretained": ("pub fn first(a: &i32, b: &i32) &i32 { ret a; }\n", "import std.io;\nimport refs;\nfn main() i32 { var a: i32 = 1; var b: i32 = 2; const r = refs.first(&a, &b); b = 9; io.println(\"{*r} {b}\"); ret 0; }\n"),
     "err_retained_kept": ("pub fn first(a: &i32, b: &i32) &i32 { ret a; }\n", "import refs;\nfn main() i32 { var a: i32 = 1; var b: i32 = 2; const r = refs.first(&a, &b); a = 9; ret *r; }\n"),
+    # Plan items 37/40: a returned local reference binding; the certificate
+    # retains only the arguments it may hold.
+    "ok_local_reference_result": ("pub fn pick(a: &i32, b: &i32) &i32 { const r: &i32 = a; ret r; }\npub fn pick2(a: &i32, b: &i32, c: bool) &i32 { var r: &i32 = a; if c { r = b; } ret r; }\n", "import std.io;\nimport refs;\nfn main() i32 { var a: i32 = 1; var b: i32 = 2; const r = refs.pick(&a, &b); b = 9; io.println(\"{*r} {b}\"); ret 0; }\n"),
+    "err_rebound_reference_result": ("pub fn pick(a: &i32, b: &i32) &i32 { const r: &i32 = a; ret r; }\npub fn pick2(a: &i32, b: &i32, c: bool) &i32 { var r: &i32 = a; if c { r = b; } ret r; }\n", "import refs;\nfn main() i32 { var a: i32 = 1; var b: i32 = 2; const r = refs.pick2(&a, &b, true); b = 9; ret *r; }\n"),
     "ok_scalar_through_holder": ("pub struct R { r: &i32 }\npub struct C { n: i32 }\npub fn make(p: &i32) R { ret R { r: p }; }\npub fn mkc() C { ret C { n: 0 }; }\npub fn sum(w: &R, out: &C!) void { out.n = *w.r; }\npub fn val(c: &C) i32 { ret c.n; }\npub fn deref(w: R) i32 { ret *w.r; }\n", "import std.io;\nimport refs;\n\nfn main() i32 { var x: i32 = 7; var c = refs.mkc(); const w = refs.make(&x); x = 3; io.println(\"{refs.val(&c)} {x}\"); ret 0; }\n"),
 }
 

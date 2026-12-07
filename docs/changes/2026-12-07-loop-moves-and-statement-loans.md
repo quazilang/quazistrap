@@ -1,4 +1,4 @@
-# Moves inside loops along paths; loans end inside a statement; references in aggregate arguments
+# Moves inside loops along paths; loans end inside a statement; references in aggregate arguments; rebinding and returning local references
 
 Date: 2026-12-07
 
@@ -33,3 +33,30 @@ Regressions: `scripts/check_loop_moves.py`, unit test
 `reborrow_loans_end_inside_a_statement_after_the_last_use`,
 `references_inside_aggregate_arguments_borrow_through_the_result`,
 `scripts/check_exclusive_reborrows.py`.
+
+## Rebinding references (plan item 37)
+
+- A `var` reference binding may be rebound: `var a: &i32 = &z; a = &x;`
+  (also `&T!` and reference parameters). The old referent is released and
+  the new one stays borrowed while `a` is used, also after an assignment
+  inside a branch or a loop; it was S07 (`cannot be rebound`) before. The
+  new value must have the shape of a reference initializer.
+- A rebinding on a `break` path (`if c { a = &x; break; }`) holds after the
+  loop: the borrows of outer bindings at each `break` join the state after
+  the loop.
+- A returned reference must point into what the caller passed: a reference
+  parameter rebound to a local (`p = &local; ret p;`) is S10 ("cannot
+  return a reference to `local`"). A `&str` is the view itself, so
+  rebinding it to a local `str` returns what that `str` views (static data
+  is fine; a view of a local `String` is S10).
+- `a = &x!` while `a` itself borrows `x` is accepted: when the new value does
+  not read `a`, the old value's loans end before the new one is taken.
+
+## Returning local reference bindings (plan item 40)
+
+- A local reference binding derived from parameters may be returned:
+  `fn pick(a: &i32, b: &i32, c: bool) &i32 { var r: &i32 = a; if c { r = b; } ret r; }`
+  was S10 ("a returned reference must be a reference parameter ...").
+  Result retention follows the binding, so a caller of
+  `const r: &i32 = a; ret r;` keeps only `a` borrowed. A binding that may
+  point to a local is S10 ("cannot return a reference to `l`").

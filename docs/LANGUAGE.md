@@ -248,9 +248,9 @@ Shared references currently use a conservative lexical model:
   (parentheses are fine).
 - A value never converts into a reference, and reference pointee types are
   invariant: `&i32` is not `&u64`.
-- A shared-reference binding cannot be rebound, stored in an owned aggregate,
-  or captured by a closure; a reference derived from a reference parameter may
-  be returned. The referenced owner cannot be mutated,
+- A `var` reference binding may be rebound (`a = &x;`), which replaces what
+  it borrows; a reference derived from a reference parameter may be
+  returned. The referenced owner cannot be mutated,
   moved, or passed to a method while that borrow remains in the function.
 - Indexes, dereferences, calls, and temporary expressions are not yet
   valid address-of operands. These need real place-address lowering.

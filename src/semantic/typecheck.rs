@@ -3905,6 +3905,22 @@ impl Analyzer {
                                 ),
                             );
                         }
+                        // A rebound reference takes a value the borrow checker
+                        // can attribute, like its initializer.
+                        if matches!(
+                            self.resolve_type_aliases(var_ty),
+                            TypeKind::Ref { ref inner } | TypeKind::MutRef { ref inner }
+                                if !matches!(inner.node, TypeKind::Str)
+                        ) && !is_lexical_reference_expr(value)
+                        {
+                            self.push_error(
+                                value.span,
+                                "S10",
+                                format!(
+                                    "reference `{name}` must be rebound directly to a local, parameter, or existing reference"
+                                ),
+                            );
+                        }
                     }
 
                     self.mark_initialized(name);
@@ -10572,23 +10588,11 @@ impl Analyzer {
                     SymbolKind::Function | SymbolKind::TypeName => {
                         self.push_error(target.span, "S07", format!("cannot assign to '{}'", name));
                     }
-                    SymbolKind::Parameter | SymbolKind::Variable { mutable: true } => {
-                        // A reference binding cannot be rebound; a value that
-                        // holds references (`Option[&T]`) can (D-037).
-                        if sym.ty.as_ref().is_some_and(|ty| match self.resolve_type_aliases(ty) {
-                            TypeKind::Ref { inner } => !matches!(inner.node, TypeKind::Str),
-                            TypeKind::MutRef { .. } => true,
-                            _ => false,
-                        }) {
-                            self.push_error(
-                                target.span,
-                                "S07",
-                                format!(
-                                    "shared reference `{name}` cannot be rebound; create a new lexical reference instead"
-                                ),
-                            );
-                        }
-                    }
+                    // A `var` or parameter reference may be rebound (D-038,
+                    // plan item 37): the borrow checker replaces what it
+                    // borrows. Its new value has the shape a reference
+                    // initializer needs.
+                    SymbolKind::Parameter | SymbolKind::Variable { mutable: true } => {}
                 },
             },
             ExprKind::Field { object, name } => {
@@ -11681,9 +11685,20 @@ impl Analyzer {
         let parameter = |name: &str| {
             self.resolve_symbol(name).is_some_and(|symbol| symbol.kind == SymbolKind::Parameter)
         };
+        // A local reference binding (`const r: &i32 = a; ret r;`, plan item
+        // 40): the ownership pass checks that its referents are parameters
+        // (`bc_reject_reference_escape`) and result retention follows it.
+        let reference_local = |name: &str| {
+            self.resolve_symbol(name).is_some_and(|symbol| {
+                matches!(symbol.kind, SymbolKind::Variable { .. })
+                    && symbol.ty.as_ref().is_some_and(|ty| {
+                        matches!(self.resolve_type_aliases(ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+                    })
+            })
+        };
         match &expr.node {
             ExprKind::Group(inner) => self.is_parameter_reference(inner),
-            ExprKind::Ident(name) => reference_parameter(name),
+            ExprKind::Ident(name) => reference_parameter(name) || reference_local(name),
             // A reference stored in a parameter's field (`ret self.r`,
             // `ret holder.r`) borrows what the argument borrows (D-038).
             ExprKind::Field { .. } => addressable_place_root(expr).is_some_and(parameter),

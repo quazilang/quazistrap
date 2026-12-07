@@ -212,13 +212,25 @@ and borrowed `CStr` never gain ownership automatically.
   (field-level loans, below).
 - A value never converts into a reference. Pointee types are invariant:
   `&i32` is not `&u64`.
-- A shared-reference binding cannot be rebound. It may be captured by a
-  closure, stored in a struct field, enum payload or holder such as
-  `Option[&T]` (described below).
+- A `var` reference binding (`&T` or `&T!`) may be rebound: `a = &x;`
+  replaces what `a` borrows. The old referent is free again unless another
+  holder keeps it; the new one stays borrowed while `a` is used, also when
+  the assignment happens inside a branch or a loop (a loop iteration that
+  writes the new referent while `a` still points to it is S10), and it must
+  outlive `a`. The new value has the shape of a reference initializer (a
+  local, a parameter, a field of one, an existing reference or a
+  reference-returning call on them). Rebinding a `&T!` gives up the old
+  capability. A rebinding on a `break` path holds after the loop, and a
+  reference parameter rebound to a local cannot be returned
+  (`p = &local; ret p;` is S10). A reference binding may also be captured by a closure, stored
+  in a struct field, enum payload or holder such as `Option[&T]` (described
+  below).
   A function may return `&T` only when it derives from a parameter: a
   reference parameter, a field of one, a reference stored in a parameter's
-  field (`ret self.r`), or a payload bound from a parameter
-  (`ret match e { Has(r): r, No: d }`); see
+  field (`ret self.r`), a payload bound from a parameter
+  (`ret match e { Has(r): r, No: d }`), or a local reference binding whose
+  referents are such (`var r: &i32 = a; if c { r = b; } ret r;`; the caller
+  keeps borrowed the arguments it may hold); see
   [types and memory](../TYPES_AND_MEMORY.md). A local may likewise be bound
   to a reference read from a holder's field (`const p: &i32 = h.r`) or
   produced by an `if`/`match` whose arms yield such references; the
