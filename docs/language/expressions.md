@@ -295,9 +295,11 @@ Current closure limitations:
   (`struct Handler { run: fn() i32 }`, called as `(h.run)()`); the
   aggregate owns it and destroys its captures once. Generic holders own
   closures the same way (`Option[fn() i32]`, `G[fn() i32]`, a generic
-  function's `T`). `fn` values cannot be placed inside arrays, `Array` or
-  other contiguous containers yet (`Array[fn() i32]`, `[fn() i32; 2]`), nor
-  behind references in declared types (`&fn() i32` fields).
+  function's `T`), and `Array[fn() i32]`: take a closure out with `remove`
+  (indexing by value is S10, as for any owned element). `fn` values cannot
+  be placed inside fixed arrays or slices yet (`[fn() i32; 2]`), nor behind
+  references in declared types (`&fn() i32` fields); a closure cannot be
+  called through a shared reference (`(*a.get_ref(0))()`).
 - A function that sends a parameter able to hold borrows to another thread
   cannot be used as a `fn` value.
 - Parameter and return types must match exactly; numeric conversions do not

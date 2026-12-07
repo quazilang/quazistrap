@@ -72,7 +72,8 @@ Regressions: `scripts/check_loop_moves.py`, unit test
   while the struct still held it; discarding `c.name;` or `xs[0];` as a
   statement likewise no longer destroys the place's value.
 - Generic holders own closures too (plan item 41): `Option[fn() i32]`,
-  `G[fn() i32]`, a generic function's `T = fn() i32`. Closures inside
-  `Array`, other contiguous containers and fixed arrays stay rejected.
+  `G[fn() i32]`, a generic function's `T = fn() i32`, and `Array[fn() i32]`
+  (plan item 42; `remove` takes one out). Closures in fixed arrays and
+  slices stay rejected.
 
 Regressions: `scripts/check_closure_fields.py`.

@@ -1726,11 +1726,27 @@ impl Analyzer {
                         .iter()
                         .any(|attribute| attribute == "contiguous_element_remove")
                 })
-        }) && self
-            .bc_annotated_type(expr)
-            .is_some_and(|ty| self.is_checked_owned_string(&ty))
-        {
-            return BTreeSet::new();
+        }) {
+            let ty = self.bc_annotated_type(expr).map(|ty| self.resolve_type_aliases(&ty));
+            if ty.as_ref().is_some_and(|ty| self.is_checked_owned_string(ty)) {
+                return BTreeSet::new();
+            }
+            // A closure moves out with its environment (plan item 42): it
+            // borrows what the container's elements borrow, not the
+            // container.
+            if matches!(ty, Some(TypeKind::Fn { .. }))
+                && let ExprKind::MethodCall { object, .. } = &expr.node
+                && let ExprKind::Ident(container) = &strip_groups(object).node
+                && let Some(var) = env.lookup(container)
+            {
+                let own = env.owner_root(container).map(|root| root.binding);
+                return var
+                    .view_origins
+                    .iter()
+                    .filter(|origin| origin.storage_root().map(|root| Some(root.binding)) != Some(own))
+                    .cloned()
+                    .collect();
+            }
         }
         // Qualified enum constructors may intentionally lack an expression
         // type annotation. Their payload roots still cross this boundary.

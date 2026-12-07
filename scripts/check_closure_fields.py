@@ -82,6 +82,19 @@ fn main() i32 {
 }
 """
 GENERIC_EXPECTED = "opt\ndrop 1\na\nm 2\ndrop 2\nb\ng 3\ndrop 3\nc\nd\ne\n"
+VEC = r"""import std.io.println;
+struct Tok { id: i32 }
+impl Tok { fn free(self: Tok) void { println("drop {self.id}"); } }
+fn make(t: Tok) fn() i32 { ret || t.id; }
+fn main() i32 {
+    if true { var a: Array[fn() i32] = Array.new(); a.push(make(Tok { id: 1 })); a.push(make(Tok { id: 2 })); println("len {a.len()}"); }
+    println("a");
+    if true { var a: Array[fn() i32] = Array.new(); a.push(make(Tok { id: 3 })); a.push(make(Tok { id: 4 })); const f = a.remove(0); println("rm {f()} {a.len()}"); a.push(make(Tok { id: 5 })); println("len {a.len()}"); }
+    println("b");
+    ret 0;
+}
+"""
+VEC_EXPECTED = "len 2\ndrop 2\ndrop 1\na\nrm 3 1\nlen 2\ndrop 3\ndrop 5\ndrop 4\nb\n"
 PASSED = r"""import std.io.println;
 struct Tok { id: i32 }
 impl Tok { fn free(self: Tok) void { println("drop {self.id}"); } }
@@ -99,10 +112,14 @@ REJECTED = {
                        "while it is shared-borrowed"),
     "escape": ("struct C { f: fn() i32 }\nfn mk() C { const x: i32 = 1; const r = &x; ret C { f: || *r }; }\nfn main() i32 { const c = mk(); ret (c.f)(); }\n",
                "does not outlive this function"),
-    "array_field": ("struct C { f: Array[fn() i32] }\nfn main() i32 { ret 0; }\n",
-              "can hold a Quazi function value only directly"),
-    "array_local": ("fn main() i32 { var a: Array[fn() i32] = Array.new(); ret 0; }\n",
+    "fixed_field": ("struct C { f: [fn() i32; 2] }\nfn main() i32 { ret 0; }\n",
+                    "can hold a Quazi function value only directly"),
+    "fixed_local": ("fn one() i32 { ret 1; }\nfn main() i32 { const a: [fn() i32; 1] = [one]; ret 0; }\n",
                     "recursive closure cleanup"),
+    "vec_borrow": ("fn main() i32 { var x: i32 = 1; var a: Array[fn() i32] = Array.new(); if true { const r = &x; a.push(|| *r); } const f = a.remove(0); x = 3; ret f(); }\n",
+                   "while it is shared-borrowed"),
+    "vec_index": ("fn one() i32 { ret 1; }\nfn main() i32 { var a: Array[fn() i32] = Array.new(); a.push(one); const f = a[0]; ret f(); }\n",
+                  "cannot read an owned contiguous-container element by value"),
 }
 
 
@@ -127,7 +144,7 @@ def main():
         assert result.stdout == EXPECTED, result.stdout
         # Plan item 41: generic holders (`Option[fn() T]`, `G[fn() T]`),
         # parameters, results and generic type arguments own closures.
-        for name, source, expected in (("generic", GENERIC, GENERIC_EXPECTED), ("passed", PASSED, PASSED_EXPECTED)):
+        for name, source, expected in (("generic", GENERIC, GENERIC_EXPECTED), ("passed", PASSED, PASSED_EXPECTED), ("vec", VEC, VEC_EXPECTED)):
             path = project(root, name, source)
             result = subprocess.run([qz, "run", "--silent", "--no-incremental"], cwd=path,
                                     text=True, capture_output=True, timeout=600)
@@ -138,7 +155,7 @@ def main():
                                    capture_output=True, timeout=600)
             output = check.stdout + check.stderr
             assert check.returncode != 0 and message in output, (name, output)
-    print(f"PASS closure fields: closures in struct fields, enum payloads and generic holders destroyed exactly once; "
+    print(f"PASS closure fields: closures in struct fields, enum payloads and generic holders and Array destroyed exactly once; "
           f"{len(REJECTED)} unsafe or unsupported programs rejected")
 
 

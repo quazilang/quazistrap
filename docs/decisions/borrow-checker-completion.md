@@ -149,8 +149,8 @@ modules and for QZI libraries without sources)
   `G[fn() T]`) and generic type arguments own closures; their payload and
   field drops free the environment, and borrows captured by such closures
   are tracked like any holder's. Regressions: `check_closure_fields.py`.
-- Open (items 8/11): closures in `Array`/contiguous containers and fixed
-  arrays (element reads and `remove` treat the element as a borrow of the
-  container; calls through `&fn` are unsupported); rebinding inside a
-  `match` arm is rejected ("match expressions cannot produce shared
-  references").
+- Plan item 42 (2026-12-07): `Array[fn() T]` owns closures; `remove`
+  moves one out borrowing what the elements borrow, not the container.
+- Open (items 8/11): closures in fixed arrays and slices; calling a closure
+  through a shared reference (`(*a.get_ref(0))()`); rebinding inside a
+  `match` arm ("match expressions cannot produce shared references").

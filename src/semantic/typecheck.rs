@@ -11679,13 +11679,13 @@ impl Analyzer {
 
     /// See `contains_unsupported_function_value`.
     fn unsupported_function_value(&self, ty: &TypeKind) -> bool {
-        contains_unsupported_function_value(ty, false, &|name: &str| self.contiguous_element_contracts.contains_key(name))
+        contains_unsupported_function_value(ty, false)
     }
 
     /// Like `unsupported_function_value`, also behind references, raw
     /// pointers and C function types (declared fields and type arguments).
     fn unsupported_declared_function_value(&self, ty: &TypeKind) -> bool {
-        contains_unsupported_function_value(ty, true, &|name: &str| self.contiguous_element_contracts.contains_key(name))
+        contains_unsupported_function_value(ty, true)
     }
 
     fn is_parameter_reference(&self, expr: &Expr) -> bool {
@@ -11887,23 +11887,22 @@ fn contains_owned_function_value(ty: &TypeKind) -> bool {
 }
 
 /// Whether `ty` holds a Quazi function value where its environment would not
-/// be destroyed (plan items 39 and 41): inside a contiguous container
-/// (`Array[fn() T]`), a fixed array, slice, reference, raw pointer or C
-/// function type. A closure held directly, or as a type argument of a
-/// generic struct or enum (`Option[fn() T]`), is owned and destroyed by its
+/// be destroyed (plan items 39, 41, 42): inside a fixed array, slice,
+/// reference, raw pointer or C function type. A closure held directly, or
+/// as a type argument of a generic struct, enum or contiguous container
+/// (`Option[fn() T]`, `Array[fn() T]`), is owned and destroyed by its
 /// holder.
 /// `indirect`: a closure behind a reference, raw pointer or C function type
 /// counts too (declared fields, payloads and type arguments); values and
 /// expressions only reach those through unsafe code.
-fn contains_unsupported_function_value(ty: &TypeKind, indirect: bool, contiguous: &dyn Fn(&str) -> bool) -> bool {
+fn contains_unsupported_function_value(ty: &TypeKind, indirect: bool) -> bool {
     match ty {
         TypeKind::Fn { .. } => false,
-        TypeKind::Named { name, type_args } if contiguous(name) => {
-            type_args.iter().any(|argument| contains_owned_function_value(&argument.node))
-        }
+        // Contiguous containers (`Array[fn() T]`) destroy their elements
+        // and move them out by `remove` (plan item 42).
         TypeKind::Named { type_args, .. } => type_args
             .iter()
-            .any(|argument| contains_unsupported_function_value(&argument.node, indirect, contiguous)),
+            .any(|argument| contains_unsupported_function_value(&argument.node, indirect)),
         TypeKind::Array { .. } | TypeKind::Slice { .. } | TypeKind::FlexibleArray { .. } => {
             contains_owned_function_value(ty)
         }
