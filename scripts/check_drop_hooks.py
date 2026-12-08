@@ -97,8 +97,30 @@ def main():
             'fn main() i32 { const t = hooked.mk(3); println("a"); const n = keep(t); const u = hooked.mk(4); println("b"); ret 0; }\n')
         output = run([qz, "run", *common], consumer)
         assert output == "a\ndrop 3\nb\ndrop 4\n", output
+        # A dependency package's `free` hook is user code: a value of its type
+        # cannot hold a local's view (audit 2026-12-08: the hook read a freed
+        # view because only the standard library's hooks are storage-only).
+        viewed = Path(directory) / "viewed"
+        (viewed / "src").mkdir(parents=True)
+        (viewed / "quazi.toml").write_text('[package]\nname="viewed"\n\n[lib]\npath="src/lib.qz"\n')
+        (viewed / "src/lib.qz").write_text(
+            'import std.io.println;\npub struct Note { text: str }\n'
+            'impl Note { fn free(self: Note) void { println("note {self.text}"); } }\n'
+            'pub fn note(text: str) Note { ret Note { text: text }; }\n')
+        reader = Path(directory) / "reader"
+        (reader / "src").mkdir(parents=True)
+        (reader / "quazi.toml").write_text(
+            f'[package]\nname="reader"\n\n[dependencies]\nviewed = {{ path = "{viewed}" }}\n\n'
+            '[build]\nentry="src/main.qz"\n')
+        (reader / "src/main.qz").write_text(
+            'import viewed;\nfn main() i32 {\n    const s = String.from("hello");\n'
+            '    const n = viewed.note(s.as_str());\n    ret 0;\n}\n')
+        check = subprocess.run([qz, "check", "--no-color"], cwd=reader, text=True, capture_output=True, timeout=600)
+        assert check.returncode != 0, check.stdout + check.stderr
+        assert "runs a `free` hook when destroyed, so it cannot hold a view of `s`" in check.stdout + check.stderr, \
+            check.stdout + check.stderr
     checked = ", valgrind clean" if args.valgrind else ""
-    print("PASS drop hooks: QZI consumers run private hooks, hook then remaining fields, receiver field moves skip the hook, "
+    print("PASS drop hooks: QZI consumers run private hooks, dependency hooks cannot hold local views, hook then remaining fields, receiver field moves skip the hook, "
           f"field destructors behind hooks compiled, `?` keeps parameters, match-arm moves are conditional, partial captures rejected, all-caps type names (`R`) in generic containers destroyed; native and QZI{checked}")
 
 

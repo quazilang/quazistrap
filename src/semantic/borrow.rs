@@ -5654,7 +5654,9 @@ impl Analyzer {
         if self.consuming_receiver_methods.contains(&release)
             && self
                 .resolve_symbol(&release)
-                .is_some_and(|symbol| !self.is_library_span(symbol.span))
+                // A dependency package's hook is user code (audit
+                // 2026-12-08: it read a freed view across packages).
+                .is_some_and(|symbol| !self.is_standard_library_span(symbol.span))
         {
             return true;
         }

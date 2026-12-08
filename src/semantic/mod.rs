@@ -3170,6 +3170,26 @@ impl Analyzer {
         })
     }
 
+    /// Whether `span` lies in the standard library or the prelude (not in a
+    /// dependency package): their storage-only `free` hooks (`String`,
+    /// `Array`) never read borrowed data.
+    pub(super) fn is_standard_library_span(&self, span: Span) -> bool {
+        static ROOTS: std::sync::OnceLock<Vec<std::path::PathBuf>> = std::sync::OnceLock::new();
+        let roots = ROOTS.get_or_init(|| {
+            [crate::loader::find_builtin_std_root(), crate::loader::find_builtin_prelude_root()]
+                .into_iter()
+                .flatten()
+                .filter_map(|root| root.canonicalize().ok())
+                .collect()
+        });
+        self.is_library_span(span)
+            && self.source_files.iter().find(|file| file.contains(span)).is_some_and(|file| {
+                std::path::Path::new(&file.path)
+                    .canonicalize()
+                    .is_ok_and(|path| roots.iter().any(|root| path.starts_with(root)))
+            })
+    }
+
     pub(super) fn is_library_span(&self, span: Span) -> bool {
         self.library_char_ranges
             .iter()
