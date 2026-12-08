@@ -11705,6 +11705,8 @@ fn main() void {
             r#"fn main() void { var text: str = "borrowed"; var view: fn() str = || text; }"#,
             r#"fn main() void { var length: fn(str) usize = |text| text.len(); }"#,
             r#"fn main() void { var same: fn(&i32) &i32 = |value| value; }"#,
+            r#"struct Owned { value: i32, } fn main() void { var make = || Owned { value: 1 }; }"#,
+            r#"fn main() void { var length: fn(String) usize = |text| text.len(); }"#,
         ] {
             let report = analyze(source);
             assert!(report.errors.is_empty(), "{source}: {:?}", report.errors);
@@ -11712,7 +11714,6 @@ fn main() void {
         for source in [
             r#"fn main() void { var bad: fn(i32) &i32 = |value| &value; }"#,
             r#"fn main() void { var value: i32 = 1; var bad: fn() i32 = || ++value; }"#,
-            r#"struct Owned { value: i32, } fn main() void { var bad = || Owned { value: 1 }; }"#,
         ] {
             let report = analyze(source);
             assert!(

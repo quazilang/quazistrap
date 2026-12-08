@@ -3052,7 +3052,10 @@ impl Analyzer {
         });
         for parameter in &parameter_types {
             let resolved = self.resolve_type_aliases(&parameter.node);
-            if !closure_capture_is_plain_copy(&resolved) && !closure_borrowed_value(&resolved) {
+            if !closure_capture_is_plain_copy(&resolved)
+                && !closure_borrowed_value(&resolved)
+                && !closure_owned_value(&resolved)
+            {
                 self.push_error(
                     parameter.span,
                     "S10",
@@ -3062,10 +3065,9 @@ impl Analyzer {
                 );
             }
         }
-        // A `qo` closure's single result moves into its qoroutine's result
-        // slot and out through `join`, so owned named results are allowed.
-        let owned_once_result =
-            |ty: &TypeKind| once && matches!(ty, TypeKind::Named { .. });
+        // An owned result moves to the caller (plan item 48); a `qo`
+        // closure's moves through its qoroutine's result slot and `join`.
+        let owned_once_result = |ty: &TypeKind| closure_owned_value(ty) || once && matches!(ty, TypeKind::Named { .. });
         if !matches!(
             expected_return,
             TypeKind::Error | TypeKind::Void | TypeKind::Never
@@ -11964,6 +11966,21 @@ fn closure_capture_is_plain_copy(ty: &TypeKind) -> bool {
             | TypeKind::RawPtr { .. }
             | TypeKind::CFn { .. }
     )
+}
+
+fn closure_owned_value(ty: &TypeKind) -> bool {
+    // An owned value a closure takes or returns by value (`String`, structs,
+    // enums, generic containers, fixed arrays): the call owns a parameter
+    // and destroys it unless moved; a result moves to the caller. A bare
+    // `fn` value or trait object is not one; closures inside containers
+    // follow `contains_unsupported_function_value` (plan items 39-42).
+    match ty {
+        TypeKind::Named { .. } => !contains_unsupported_function_value(ty, false),
+        TypeKind::Array { elem_ty, .. } => {
+            !matches!(elem_ty.node, TypeKind::Fn { .. }) && !contains_unsupported_function_value(ty, false)
+        }
+        _ => false,
+    }
 }
 
 /// A borrowed value a closure may take as a parameter or return: a shared

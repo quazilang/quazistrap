@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Check plan item 48: closures take and return owned values. A closure
+owns its by-value parameters like a named function: it destroys each one
+exactly once unless the body moves it (also conditionally, or one field of
+it); an owned result moves to the caller. Owned parameters cannot be
+returned as views, moved twice, or (for captures) moved out of the
+closure. Programs run natively and from a QZI library."""
+
+import argparse
+import subprocess
+import tempfile
+from pathlib import Path
+
+PRELUDE = """import std.io.println;
+struct Tok { id: i32 }
+impl Tok { fn free(self: Tok) void { println("drop {self.id}"); } }
+struct P2 { a: Tok, b: Tok }
+fn take(t: Tok) i32 { ret t.id; }
+"""
+
+# name: (main body, expected output)
+VALID = {
+    "param_dropped": ('const f: fn(Tok) i32 = |t| t.id; println("r {f(Tok { id: 1 })}");', "drop 1\nr 1\n"),
+    "result_moved": ('const f: fn(i32) Tok = |n| Tok { id: n }; const t = f(2); println("r {t.id}");', "r 2\ndrop 2\n"),
+    "param_returned": ('const f: fn(Tok) Tok = |t| t; const t = f(Tok { id: 3 }); println("r {t.id}");', "r 3\ndrop 3\n"),
+    "result_discarded": ('const f: fn(i32) Tok = |n| Tok { id: n }; f(4); println("end");', "drop 4\nend\n"),
+    "two_params": ('const f: fn(Tok, Tok) i32 = |a, b| a.id + b.id; println("r {f(Tok { id: 5 }, Tok { id: 6 })}");',
+                   "drop 6\ndrop 5\nr 11\n"),
+    "param_consumed": ('const f: fn(Tok) i32 = |t| take(t); println("r {f(Tok { id: 7 })}");', "drop 7\nr 7\n"),
+    "conditional_move": ('const f: fn(Tok) i32 = |t| if t.id > 1 { take(t) } else { 0 }; '
+                         'println("r {f(Tok { id: 1 })} {f(Tok { id: 2 })}");', "drop 1\ndrop 2\nr 0 2\n"),
+    "field_moved": ('const f: fn(P2) Tok = |p| p.a; const t = f(P2 { a: Tok { id: 1 }, b: Tok { id: 2 } }); '
+                    'println("r {t.id}");', "drop 2\nr 1\ndrop 1\n"),
+    "field_conditional": ('const f: fn(P2) i32 = |p| if p.a.id > 0 { take(p.a) } else { 0 }; '
+                          'println("r {f(P2 { a: Tok { id: 1 }, b: Tok { id: 2 } })}");', "drop 1\ndrop 2\nr 1\n"),
+    "array_param": ('const f: fn(Array[Tok]) usize = |a| a.len(); var a: Array[Tok] = Array.new(); '
+                    'a.push(Tok { id: 1 }); a.push(Tok { id: 2 }); println("r {f(a)}");', "drop 2\ndrop 1\nr 2\n"),
+    "fixed_array_param": ('const f: fn([Tok; 2]) i32 = |a| a[0].id; println("r {f([Tok { id: 1 }, Tok { id: 2 }])}");',
+                          "drop 1\ndrop 2\nr 1\n"),
+    "option_param": ('const f: fn(Option[Tok]) i32 = |o| match o { Some(t): t.id, None: 0 }; '
+                     'println("r {f(Some(Tok { id: 3 }))}");', "drop 3\nr 3\n"),
+    "higher_order": ('const t = apply(|x| x, Tok { id: 4 }); println("r {t.id}");', "r 4\ndrop 4\n"),
+    "string_concat": ('const p = String.from("!"); const f: fn(String) String = |s| s + p.as_str(); '
+                      'const s = f(String.from("abc")); println("{s}");', "abc!\n"),
+}
+
+REJECTED = {
+    "view_of_param": ('const f: fn(String) str = |s| s.as_str();', "does not outlive the call"),
+    "moved_twice": ('const f: fn(Tok) i32 = |t| take(t) + take(t);', "use of moved value 't'"),
+    "moved_argument_reused": ('const t = Tok { id: 5 }; const f: fn(Tok) i32 = |x| x.id; const n = f(t); const m = t.id;',
+                              "use of moved value 't'"),
+    "capture_field_moved": ('const k = P2 { a: Tok { id: 7 }, b: Tok { id: 8 } }; const f: fn(i32) i32 = |n| take(k.a);',
+                            "cannot move `k.a`"),
+}
+
+LIBRARY = "pub fn apply_tok(f: fn(i32) String, n: i32) String { ret f(n); }\n"
+CONSUMER = ("import std.io.println;\nimport closures;\n"
+            "fn main() i32 { const s = closures.apply_tok(|n| String.from(\"v\") + n.to_string().as_str(), 7); "
+            "println(\"{s}\"); ret 0; }\n")
+
+
+def project(root, name, source, dependency=None):
+    path = root / name
+    (path / "src").mkdir(parents=True)
+    dependencies = f'\n[dependencies]\nclosures = {{ path = "{dependency}", type = "qzi" }}\n' if dependency else ""
+    (path / "quazi.toml").write_text(f'[package]\nname="{name}"\n{dependencies}\n[build]\nentry="src/main.qz"\n')
+    (path / "src/main.qz").write_text(source)
+    return path
+
+
+def run(qz, path):
+    return subprocess.run([qz, "run", "--silent", "--no-incremental"], cwd=path, text=True,
+                          capture_output=True, timeout=600)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--qz", type=Path, default=Path("target/release/qz"))
+    qz = str(parser.parse_args().qz.resolve())
+    failures = []
+    with tempfile.TemporaryDirectory(prefix="quazi-closure-signatures-") as directory:
+        root = Path(directory)
+        helper = "fn apply(f: fn(Tok) Tok, t: Tok) Tok { ret f(t); }\n"
+        for name, (body, expected) in VALID.items():
+            result = run(qz, project(root, name, f"{PRELUDE}{helper}fn main() i32 {{ {body} ret 0; }}\n"))
+            if result.returncode != 0 or result.stdout != expected:
+                failures.append(f"{name}: expected {expected!r}, got {(result.stdout + result.stderr)[-400:]!r}")
+        for name, (body, message) in REJECTED.items():
+            result = run(qz, project(root, f"rejected_{name}", f"{PRELUDE}fn main() i32 {{ {body} ret 0; }}\n"))
+            text = result.stdout + result.stderr
+            if "error[S10]" not in text or message not in text:
+                failures.append(f"{name}: expected S10 {message!r}, got {text[-400:]!r}")
+        library = root / "closures"
+        (library / "src").mkdir(parents=True)
+        (library / "quazi.toml").write_text('[package]\nname="closures"\n\n[lib]\npath="src/lib.qz"\n')
+        (library / "src/lib.qz").write_text(LIBRARY)
+        artifact = root / "closures.qzi"
+        built = subprocess.run([qz, "build", "--silent", "--no-incremental", "-o", str(artifact)], cwd=library,
+                               text=True, capture_output=True, timeout=600)
+        assert built.returncode == 0, built.stdout + built.stderr
+        result = run(qz, project(root, "qzi_consumer", CONSUMER, artifact))
+        if result.returncode != 0 or result.stdout != "v7\n":
+            failures.append(f"qzi_consumer: {(result.stdout + result.stderr)[-400:]!r}")
+    assert not failures, "\n".join(failures)
+    print(f"PASS closure signatures: {len(VALID)} owned parameter/result programs destroy each value once, "
+          f"{len(REJECTED)} rejected with S10, QZI library call")
+
+
+if __name__ == "__main__":
+    main()

@@ -290,9 +290,11 @@ cannot be returned; its elements may be.
 Current closure limitations:
 
 - Captures are immutable. Closure parameters and results may be plain
-  scalars, references (`&T`, `&T!`), `str` views and slices; owned
-  parameter and result types (`String`, structs) are not supported yet
-  (a one-shot `qo` closure may return an owned value). A borrowed result
+  scalars, references (`&T`, `&T!`), `str` views, slices and owned values
+  (`String`, structs, enums, generic containers, fixed arrays; not `fn`
+  values or trait objects). A closure owns its by-value parameters like a
+  function: each is destroyed when the call ends unless the body moves it
+  (also one field of it); an owned result moves to the caller. A borrowed result
   may not point into the closure's environment or its by-value parameters
   ([function value ownership](safety.md#function-value-ownership)):
 

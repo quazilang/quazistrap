@@ -13478,7 +13478,34 @@ impl<'a> FnCompiler<'a> {
                         anon.local_types.insert(cap_name.clone(), ty.clone());
                     }
                 }
-                let body_reg = anon.compile_expr(body);
+                // Owned by-value parameters (`|t: Tok|`) belong to the call,
+                // like a named function's: destroyed at exit unless the body
+                // moves them (plan item 48).
+                let parameter_drops: Vec<(String, u8, DropAction)> = params
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, parameter)| {
+                        let action = anon.drop_action_for_type(parameter_types.get(index)?)?;
+                        Some((parameter.clone(), *anon.regs.get(parameter)?, action))
+                    })
+                    .collect();
+                let owns_parameters = !parameter_drops.is_empty();
+                if owns_parameters {
+                    anon.drop_scopes.push(Vec::new());
+                    anon.chunk.pad_tracking = Some(crate::bytecode::chunk::PadTracking::default());
+                    for (parameter, reg, action) in parameter_drops {
+                        anon.register_drop_action(&parameter, reg, action, true);
+                    }
+                    anon.mark_consumed_expr(body);
+                }
+                let mut body_reg = anon.compile_expr(body);
+                if owns_parameters {
+                    // Keep the result out of reach of the parameter cleanup.
+                    let block = anon.reserve_reg_block(result_slots.max(1));
+                    anon.emit_block_copy(block, body_reg, result_slots.max(1));
+                    anon.emit_all_cleanup();
+                    body_reg = block;
+                }
                 if let Some(sret_reg) = sret_reg {
                     // The direct-call return convention: the sret pointer in
                     // r0 (the environment is no longer needed) and the
@@ -13495,6 +13522,10 @@ impl<'a> FnCompiler<'a> {
                         anon.chunk.emit(rrr(Opcode::Mov, 0, body_reg, 0));
                     }
                     anon.chunk.emit(rrr(Opcode::Ret, 0, 0, 0));
+                }
+                if owns_parameters {
+                    anon.emit_cleanup_pads();
+                    anon.drop_scopes.pop();
                 }
                 if let Some(error) = anon.codegen_error.take() {
                     self.codegen_error.get_or_insert(error);

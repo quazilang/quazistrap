@@ -6188,11 +6188,12 @@ impl Analyzer {
         // move inside a loop that does not declare the local must be undone
         // before the iteration ends (`bc_check_back_edge`), so every
         // iteration starts with the field owned.
-        if var.moved_at.is_some()
-            || var.shared_borrow.is_some()
-            || var.exclusive_borrow.is_some()
-            || env.capture_boundary.is_some()
-        {
+        // Inside a closure only its own parameters (declared past the capture
+        // boundary) are owned locals; captures belong to the environment.
+        let captured = env
+            .capture_boundary
+            .is_some_and(|boundary| env.binding_depth(root).is_none_or(|depth| depth < boundary));
+        if var.moved_at.is_some() || var.shared_borrow.is_some() || var.exclusive_borrow.is_some() || captured {
             return false;
         }
         // Generic structs qualify too: code generation compiles each concrete

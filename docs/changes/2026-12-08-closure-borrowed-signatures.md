@@ -16,6 +16,12 @@ Audience: Quazi users ([D-038](../decisions/borrow-checker-completion.md)).
   const bump: fn(&i32!) i32 = |p| *p + 1;
   ```
 
+- Closure parameters and results may also be owned values (`String`,
+  structs, enums, generic containers, fixed arrays): the closure destroys
+  a by-value parameter when the call ends unless the body moves it
+  (`|t| take(t)`, `|p| p.a`, also on one branch); an owned result moves to
+  the caller (`fn(i32) Tok = |n| Tok { id: n }`). `fn` values and trait
+  objects as closure parameters or results remain unsupported.
 - A closure result may borrow what its reference and view parameters and its
   captured references and views borrow, and the enclosing function's
   reference parameters. It may not point into the closure's own environment
@@ -57,7 +63,8 @@ Audience: Quazi users ([D-038](../decisions/borrow-checker-completion.md)).
   borrowed (use after free once `o` grew). Old QZI artifacts with such a
   record fail verification and are treated as uncertified.
 
-Regressions: `scripts/check_indirect_borrows.py` (`*closure_*`),
+Regressions: `scripts/check_closure_signatures.py`,
+`scripts/check_indirect_borrows.py` (`*closure_*`),
 `scripts/check_qzi_borrows.py` (`*closure_*`, `err_named_str_longer`),
 `bytecode::effects::tests::call_arguments_before_a_cleanup_pad_marker_reach_the_result`,
 `semantic::tests::closures_reject_untracked_ownership_and_mutable_captures`.
