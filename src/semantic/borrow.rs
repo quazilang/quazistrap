@@ -2633,7 +2633,18 @@ impl Analyzer {
             return;
         }
         let depth = env.scopes.len().saturating_sub(1);
-        for origin in self.bc_view_origins(value, env) {
+        let mut origins = self.bc_view_origins(value, env);
+        // A reference chosen by an `if`/`match` borrowed its referent only
+        // inside the arm; the call holds it (audit 2026-12-08:
+        // `put(&s!, if c { &s } else { &t })` aliased `s`).
+        if matches!(strip_groups(value).node, ExprKind::Match { .. })
+            && self.bc_annotated_type(value).is_none_or(|ty| {
+                matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+            })
+        {
+            origins.extend(self.bc_referent_view_origins(value, env));
+        }
+        for origin in origins {
             if let Some(root) = origin.storage_root()
                 && let Some(var) = env.root_mut(root)
             {
@@ -4240,7 +4251,16 @@ impl Analyzer {
                 self.bc_expr(inner, env, consumed);
             }
             // Forwarding a variadic parameter reads it.
-            ExprKind::Spread(inner) => self.bc_expr(inner, env, false),
+            // Forwarding `...xs` hands owned elements to the callee (plan
+            // item 49): the tail is moved (audit 2026-12-08: forwarding it
+            // twice, or using it after, freed the elements twice).
+            ExprKind::Spread(inner) => {
+                let owned_elements = self.bc_annotated_type(inner).is_some_and(|ty| {
+                    matches!(self.resolve_type_aliases(&ty), TypeKind::Slice { elem_ty }
+                        if self.bc_is_move_type(&elem_ty.node))
+                });
+                self.bc_expr(inner, env, owned_elements)
+            }
 
             // A module function used as a value (`refs.id`) is not a place.
             ExprKind::Field { .. }
@@ -6325,7 +6345,9 @@ impl Analyzer {
             temporary = inner;
         }
         match &temporary.node {
-            ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Try { .. } => true,
+            // An array literal indexed in place (`[mk(1), mk(2)][i]`, audit
+            // 2026-12-08: its elements leaked) is a temporary too.
+            ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Try { .. } | ExprKind::ArrayLit(_) => true,
             ExprKind::Index { object, indices } => {
                 indices.len() == 1 && self.bc_is_fixed_array_temporary(object)
             }

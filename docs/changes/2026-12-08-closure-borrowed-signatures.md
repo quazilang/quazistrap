@@ -166,3 +166,16 @@ Safe programs that were rejected:
   a call (not `g(x, ...xs)`), and a template formatting function
   (`io.println(template, ...)`) accepts only another formatting tail. Other forms failed in code
   generation; they are S08 now. Forwarding into a generic variadic works.
+
+## Second audit round (2026-12-08)
+
+- Forwarding `...xs` of owned elements moves the tail: forwarding it
+  twice, in a loop, or using it afterwards is S10 (the elements were
+  destroyed twice).
+- A reference chosen by an `if`/`match` and passed to a call keeps its
+  referents borrowed for the call: `put(&s!, if c { &s } else { &t })` is
+  S10 (the callee saw `s` both exclusively and shared).
+- An array literal indexed in place (`[mk(1), mk(2)][1].id`) is a
+  temporary like an array returned by a call: the other elements are
+  destroyed and a view of the selected one is S10 (they leaked). A
+  temporary array's `len()` (`mka().len()`, `[..].len()`) destroys it.

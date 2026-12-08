@@ -8028,7 +8028,9 @@ impl<'a> FnCompiler<'a> {
             temporary = inner;
         }
         match &temporary.node {
-            ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Try { .. } => true,
+            // An array literal indexed in place (`[mk(1), mk(2)][i]`, audit
+            // 2026-12-08: its elements leaked) is a temporary too.
+            ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Try { .. } | ExprKind::ArrayLit(_) => true,
             ExprKind::Index { object, indices } => {
                 indices.len() == 1 && self.is_fixed_array_temporary(object)
             }
@@ -12787,8 +12789,15 @@ impl<'a> FnCompiler<'a> {
                 {
                     // A fixed array's length is part of its type.
                     if matches!(pm, PrimitiveMethod::Len)
-                        && let Some(TypeKind::Array { len, .. }) = resolved_receiver.as_ref()
+                        && let Some(array @ TypeKind::Array { len, .. }) = resolved_receiver.as_ref()
                     {
+                        // A temporary array (`mka().len()`, `[mk(1)].len()`)
+                        // is destroyed here (audit 2026-12-08: it leaked).
+                        if self.is_fixed_array_temporary(object)
+                            && let Some(action) = self.drop_action_for_type(array)
+                        {
+                            self.emit_drop_action(obj, action);
+                        }
                         return self.emit_length_constant(*len);
                     }
                     let obj = self.load_reference_value(obj, self.type_of_expr(object));

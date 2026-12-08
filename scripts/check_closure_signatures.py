@@ -106,6 +106,10 @@ VALID = {
                           'println("r {vsum(|| a.id, || b.id * 10)}"); println("end");', "drop 1\ndrop 2\nr 21\nend\n"),
     "variadic_closures_iterated": ('const a = Tok { id: 4 }; println("r {veach(|| a.id)}");', "drop 4\nr 4\n"),
     "closure_slice_parameter": ('const a = Tok { id: 3 }; println("r {vfirst(|| a.id)}");', "drop 3\nr 3\n"),
+    "array_literal_temporary_indexed": ('const n = [Tok { id: 1 }, Tok { id: 2 }][1].id; println("got {n}");',
+                                        "drop 1\ndrop 2\ngot 2\n"),
+    "array_temporary_len": ('const n = [Tok { id: 1 }, Tok { id: 2 }].len(); println("got {n}");',
+                            "drop 1\ndrop 2\ngot 2\n"),
     "string_concat": ('const p = String.from("!"); const f: fn(String) String = |s| s + p.as_str(); '
                       'const s = f(String.from("abc")); println("{s}");', "abc!\n"),
 }
