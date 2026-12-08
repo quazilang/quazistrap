@@ -84,6 +84,54 @@ fn main() i32 {
 '''
 
 
+# Plan item 43: a fixed array returned by value is a temporary of the full
+# expression; indexing it destroys the other elements, the selected one is
+# destroyed after the statement or moves out; nested and `?` producers too.
+TEMPORARIES = r"""import std.io.println;
+struct Tok { id: i32 }
+impl Tok {
+    fn free(self: Tok) void { println("drop {self.id}"); }
+    fn get(self: &Tok) i32 { ret self.id; }
+}
+fn mkt() [Tok; 3] { ret [Tok { id: 1 }, Tok { id: 2 }, Tok { id: 3 }]; }
+fn mkn() [[Tok; 2]; 2] { ret [[Tok { id: 4 }, Tok { id: 5 }], [Tok { id: 6 }, Tok { id: 7 }]]; }
+fn mkr() Result[[Tok; 3], i32] { ret Ok(mkt()); }
+fn mks() [String; 2] { ret [String.from("aa"), String.from("bbb")]; }
+fn take(t: Tok) i32 { ret t.id; }
+fn row(r: [Tok; 2]) i32 { ret r[1].id; }
+fn tried() Result[i32, i32] { var i: usize = 2; println("r {mkr()?[i].id}"); ret Ok(0); }
+fn main() i32 {
+    var i: usize = 1;
+    println("a {mkt()[i].id} {mkt()[2].get()}");
+    const x = mkt()[0];
+    println("b {x.id} {take(mkt()[i])}");
+    println("c {mkn()[i][0].id}");
+    mkn()[0];
+    println("d {row(mkn()[i])}");
+    const q = mkn()[0];
+    println("e {q[1].id} {mks()[i]}");
+    const t = tried();
+    println("end");
+    ret 0;
+}
+"""
+TEMPORARIES_OUT = 'drop 1\ndrop 3\ndrop 1\ndrop 2\na 2 3\ndrop 3\ndrop 2\ndrop 2\ndrop 3\ndrop 1\ndrop 3\ndrop 2\nb 1 2\ndrop 4\ndrop 5\ndrop 7\nc 6\ndrop 6\ndrop 6\ndrop 7\ndrop 4\ndrop 5\ndrop 4\ndrop 5\ndrop 6\ndrop 7\nd 7\ndrop 6\ndrop 7\ne 5 bbb\ndrop 1\ndrop 2\nr 3\ndrop 3\nend\ndrop 4\ndrop 5\ndrop 1\n'
+# A call returning a reference to an array does not own its elements.
+REF_RESULT = r"""struct Tok { id: i32 }
+fn pick(a: &[Tok; 2]) &[Tok; 2] { ret a; }
+fn take(t: Tok) i32 { ret t.id; }
+fn main() i32 { const arr = [Tok { id: 1 }, Tok { id: 2 }]; ret take(pick(&arr)[0]); }
+"""
+# A view of the selected element of a fixed-array temporary would outlive
+# it (review 2026-12-08: use after free once the element was destroyed).
+TEMP_VIEWS = {
+    "bind": "fn mks() [String; 2] { ret [String.from(\"aa\"), String.from(\"bb\")]; }\nfn main() i32 { const t: str = mks()[1].as_str(); ret t.len() as i32; }\n",
+    "nested": "fn mkn() [[String; 1]; 2] { ret [[String.from(\"a\")], [String.from(\"b\")]]; }\nfn main() i32 { var i: usize = 1; const t: str = mkn()[i][0].as_str(); ret t.len() as i32; }\n",
+    "push": "fn mks() [String; 2] { ret [String.from(\"aa\"), String.from(\"bb\")]; }\nfn main() i32 { var a: Array[str] = Array.new(); a.push(mks()[1].as_str()); ret a.len() as i32; }\n",
+    "field": "struct W { s: str }\nfn mks() [String; 2] { ret [String.from(\"aa\"), String.from(\"bb\")]; }\nfn main() i32 { var i: usize = 0; const w = W { s: mks()[i].as_str() }; ret w.s.len() as i32; }\n",
+}
+
+
 def run(command, cwd, expected=0):
     result = subprocess.run(command, cwd=cwd, text=True, capture_output=True, timeout=600)
     assert result.returncode == expected, (command, result.stdout + result.stderr)
@@ -113,7 +161,8 @@ def main():
         for name, source, expected in (("nested", NESTED, NESTED_OUT), ("owned", OWNED, OWNED_OUT),
                                        ("fields", FIELDS, FIELDS_OUT),
                                        ("variadic", VARIADIC, VARIADIC_OUT),
-                                       ("enums", ENUMS, ENUMS_OUT)):
+                                       ("enums", ENUMS, ENUMS_OUT),
+                                       ("temporaries", TEMPORARIES, TEMPORARIES_OUT)):
             path = project(root, name, source, bool(args.valgrind))
             run([qz, "build", *common, "-o", str(path / "native")], path)
             assert run([str(path / "native")], path) == expected, name
@@ -123,6 +172,13 @@ def main():
             if args.valgrind:
                 run([str(args.valgrind), "--leak-check=full", "--errors-for-leak-kinds=definite",
                      "--error-exitcode=9", str(path / "native")], path)
+        path = project(root, "ref_result", REF_RESULT, False)
+        output = run([qz, "check"], path, expected=1)
+        assert "cannot move out of a field, indexed element" in output, output
+        for name, source in TEMP_VIEWS.items():
+            path = project(root, f"temp_view_{name}", source, False)
+            output = run([qz, "check"], path, expected=1)
+            assert "temporary owner" in output, (name, output)
         path = project(root, "iterate", ITERATE, False)
         output = run([qz, "check"], path, expected=1)
         assert "cannot iterate over a fixed array of `P` by value" in output, output
@@ -132,7 +188,7 @@ def main():
         assert "a raw pointer cannot point at a local `[i32; 4]`" in output, output
     checked = ", valgrind clean" if args.valgrind else ""
     print("PASS fixed arrays: nested layout and indexing, owned literal elements, "
-          f"destruction, owning by-value iteration rejected, inline array fields, multi-slot variadics and loops, enum payloads, fn-value calls, raw derefs, `len()`, raw pointers to local arrays rejected; native and QZI{checked}")
+          f"destruction, owning by-value iteration rejected, temporaries (nested, `?`, moved-out elements; reference results and views of the selected element rejected), inline array fields, multi-slot variadics and loops, enum payloads, fn-value calls, raw derefs, `len()`, raw pointers to local arrays rejected; native and QZI{checked}")
 
 
 if __name__ == "__main__":

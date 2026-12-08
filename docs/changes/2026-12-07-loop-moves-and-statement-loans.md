@@ -106,8 +106,30 @@ Regressions: `scripts/check_closure_fields.py`.
   result-retention facts"). The removed value borrows what the elements
   borrow, not the array.
 - Indexing a fixed-array temporary (`mkarr()[0];`, `mkarr()[1]()`)
-  destroys the other elements (they leaked). Open: reading a field of the
-  selected element (`mkt()[i].id`) leaks that element.
+  destroys the other elements (they leaked). The selected element is a
+  temporary of the full expression: reading its field or calling a method
+  on it (`mkt()[i].id`, `mkt()[i].get()`, `"{mks()[0]}"`) destroys it
+  after the statement (it leaked), and it may move out
+  (`const x = mkt()[0];`, `take(mkt()[i])`; was S10 "cannot move out of
+  ... indexed element"). The same holds for `?` producers (`mkr()?[i].id`)
+  and nested arrays (`mkn()[i][j].id`, `mkn()[i];`, `row(mkn()[i])`),
+  whose other rows leaked.
+- Fix (soundness, 2026-12-08): a view of the selected element
+  (`const t: str = mks()[i].as_str();`) is S10 "borrowed from a temporary
+  owner", like `mk().as_str()`; it read freed memory once the element was
+  destroyed after the statement.
+- Fix (soundness, pre-existing): a view of a temporary owner stored into a
+  container by a method (`a.push(mk().as_str())`) was accepted and read
+  freed memory; it is S10 now. Regressions: `check_aggregate_views.py`
+  (`err_push_temporary_view`), `check_fixed_arrays.py`.
+- Fix (pre-existing): a method storing a reference to or view of the
+  holder's own field into the holder (`h.items.push(&h.x)`,
+  `h.items.push(h.s.as_str())`) is S10 "inside `h` itself", like the field
+  assignment `h.r = &h.x`; afterwards `h.x = 9` or `h.s = ...` was accepted
+  while the stored reference observed (or, for `String`, outlived) it.
+- Fix (soundness): moving an element out through a call that returns a
+  reference to an array (`take(pick(&arr)[i])`) was accepted and freed the
+  element twice; it is S10 now, like any indexed place.
 - Fix (D-041): a panic in an isolated qoroutine whose frame holds a fixed
   array of two or more owning elements crashed in cleanup: the pad's scratch
   registers overwrote the later elements before they were destroyed.
@@ -127,3 +149,19 @@ Regressions: `scripts/check_closure_fields.py`.
   functions went from 4.9 s to 3.3 s and grows linearly.
 
 Regressions: `scripts/check_analysis_scaling.py`.
+
+## Two-phase exclusive borrows (D-038 item 8 audit)
+
+- An exclusive receiver (`self: &T!`) or `&x!` argument is reserved while
+  the call's other arguments run and activated when the call begins. The
+  arguments may read the owner: `a.push(a.len())`, `a.push(*a.get_ref(0))`
+  with a primitive element, `add(&x!, x)`. They were S10.
+- A loan an argument passes into the call still conflicts with the
+  activation (`s.push_str(s.as_str())`, `two(&x!, &x)`), and moving the
+  owner as another argument (`give(&s!, s)`) is reported as a use after
+  move.
+- Dereferencing a call's reference result to copy out a primitive scalar
+  (`*a.get_ref(0)`) ends that result's loan at once instead of at the end
+  of the enclosing call.
+
+Regressions: `loader::tests::exclusive_receivers_and_arguments_are_two_phase`.

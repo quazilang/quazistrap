@@ -175,6 +175,8 @@ impl Tok { fn free(self: Tok) void { println("drop {self.id}"); } }
 fn make(t: Tok) fn() i32 { ret || t.id; }
 fn mkarr() [fn() i32; 3] { ret [make(Tok { id: 1 }), make(Tok { id: 2 }), make(Tok { id: 3 })]; }
 fn mkt() [Tok; 3] { ret [Tok { id: 4 }, Tok { id: 5 }, Tok { id: 6 }]; }
+fn mks() [String; 3] { ret [String.from("aa"), String.from("bbb"), String.from("c")]; }
+fn take(t: Tok) i32 { ret t.id; }
 fn main() i32 {
     mkarr()[0];
     println("a");
@@ -184,11 +186,16 @@ fn main() i32 {
     const t = mkt()[i].id;
     println("t {t}");
     mkt()[1];
+    println("c");
+    const x = mkt()[0];
+    println("x {x.id} {take(mkt()[i])}");
+    println("{mks()[i]} {mks()[1].len()}");
     println("end");
     ret 0;
 }
 """
-TEMPARRAY_EXPECTED = "drop 2\ndrop 3\ndrop 1\na\ndrop 1\ndrop 3\ndrop 2\n2\nb\ndrop 4\ndrop 5\nt 6\ndrop 4\ndrop 6\ndrop 5\nend\n"
+TEMPARRAY_EXPECTED = ("drop 2\ndrop 3\ndrop 1\na\ndrop 1\ndrop 3\ndrop 2\n2\nb\ndrop 4\ndrop 5\ndrop 6\nt 6\n"
+                      "drop 4\ndrop 6\ndrop 5\nc\ndrop 5\ndrop 6\ndrop 4\ndrop 5\ndrop 6\nx 4 6\nc 3\nend\ndrop 4\n")
 PASSED = r"""import std.io.println;
 struct Tok { id: i32 }
 impl Tok { fn free(self: Tok) void { println("drop {self.id}"); } }

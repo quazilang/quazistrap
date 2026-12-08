@@ -2225,6 +2225,18 @@ impl Analyzer {
                     })
                     .collect();
             }
+            // The element selected from a fixed-array temporary
+            // (`mks()[i].as_str()`) is destroyed after the full expression:
+            // storage it owns is a temporary owner (plan item 43).
+            ExprKind::Index { object, .. } if self.bc_is_fixed_array_temporary(object) => {
+                let mut roots = self.bc_view_origins(object, env);
+                if self.bc_annotated_type(expr).is_some_and(|ty| {
+                    self.bc_contains_owned_storage(&self.resolve_type_aliases(&ty), &mut HashSet::new(), &mut 4096)
+                }) {
+                    roots.insert(ViewOrigin::Temporary);
+                }
+                return roots;
+            }
             ExprKind::Index { object, .. } => {
                 return self.bc_owner_origins(object, env);
             }
@@ -2496,6 +2508,14 @@ impl Analyzer {
     }
 
     fn bc_loan_view_argument(&self, value: &Expr, env: &mut MoveEnv) {
+        // A primitive scalar (`*a.get_ref(0)` of `i32`) is a copy: it holds
+        // no address, so it keeps nothing borrowed for the call.
+        if self
+            .bc_annotated_type(value)
+            .is_some_and(|ty| is_primitive_scalar(&self.resolve_type_aliases(&ty)))
+        {
+            return;
+        }
         let depth = env.scopes.len().saturating_sub(1);
         for origin in self.bc_view_origins(value, env) {
             if let Some(root) = origin.storage_root()
@@ -3770,9 +3790,12 @@ impl Analyzer {
                 } else {
                     self.bc_has_consuming_receiver(expr)
                 };
-                if exclusive_receiver {
-                    self.bc_reject_borrowed_write(object, env);
-                }
+                // Two-phase receiver borrow (audit 2026-12-07): an exclusive
+                // receiver is only reserved while the arguments run, so they
+                // may read it (`a.push(a.len())`). The write check and the
+                // loan happen after them; a loan an argument passes into the
+                // call (`a.f(&a)`, `a.push(a.get(0))`) or a move of the
+                // receiver's root then conflicts.
                 // A mutating method can store its view arguments in the
                 // receiver (`items.push(owner.as_str())`): the receiver now
                 // depends on their owners as well.
@@ -3830,10 +3853,14 @@ impl Analyzer {
                     }
                     if shared_receiver {
                         self.bc_mark_shared_receiver_loan(object, env, expr.span);
-                    } else if exclusive_receiver {
-                        self.bc_mark_exclusive_receiver_loan(object, env, expr.span);
                     }
-                    self.bc_loan_view_argument(object, env);
+                    // An exclusive receiver's own view loan starts at its
+                    // activation, after the arguments; registering it here
+                    // would make the activation conflict with itself
+                    // (`self.keys.try_reserve(n)` through `self: &T!`).
+                    if !exclusive_receiver {
+                        self.bc_loan_view_argument(object, env);
+                    }
                     if pending_receiver {
                         self.bc_loan_observation(object, env);
                     }
@@ -3854,6 +3881,10 @@ impl Analyzer {
                         self.bc_expr(arg, env, consumed);
                         self.bc_loan_view_argument(arg, env);
                     }
+                }
+                if exclusive_receiver {
+                    self.bc_activate_exclusive_receiver(object, env, expr.span);
+                    self.bc_loan_view_argument(object, env);
                 }
                 if shared_receiver
                     || exclusive_receiver
@@ -4002,7 +4033,20 @@ impl Analyzer {
                 {
                     self.bc_reject_partial_move(expr);
                 }
-                self.bc_expr(inner, env, false);
+                // `*a.get_ref(0)` of a primitive scalar copies the value out:
+                // the reference result is a temporary whose loan ends here,
+                // not at the end of the enclosing call or statement.
+                let copied_out = self
+                    .bc_annotated_type(expr)
+                    .is_some_and(|ty| is_primitive_scalar(&self.resolve_type_aliases(&ty)))
+                    && matches!(strip_groups(inner).node, ExprKind::Call { .. } | ExprKind::MethodCall { .. });
+                if copied_out {
+                    env.enter_scope();
+                    self.bc_expr(inner, env, false);
+                    env.exit_scope();
+                } else {
+                    self.bc_expr(inner, env, false);
+                }
             }
 
             ExprKind::Unary { expr: inner, .. } => {
@@ -4139,6 +4183,7 @@ impl Analyzer {
                     && self.bc_receiver_is_move_type(expr)
                     && self.bc_is_builtin_index_projection(object)
                     && !env.allows_destructor_projection_move(expr)
+                    && !self.bc_is_fixed_array_temporary(object)
                 {
                     self.bc_reject_partial_move(expr);
                 }
@@ -4385,6 +4430,13 @@ impl Analyzer {
                     .unwrap_or(usize::MAX)
             });
         }
+        // Two-phase exclusive arguments (audit 2026-12-07): `&x!` is only
+        // reserved while the other arguments run, so they may read `x`
+        // (`add(&x!, x)`); it is checked and loaned after them, where a loan
+        // another argument passes into the call, or a move, conflicts.
+        schedule.sort_by_key(|(_, _, argument)| {
+            matches!(strip_groups(argument).node, ExprKind::Unary { op: UnaryOpKind::RefMut, .. })
+        });
         schedule
     }
 
@@ -5500,6 +5552,20 @@ impl Analyzer {
         {
             return;
         }
+        // `h.items.push(&h.x)`: writing `h.x` (or moving `h`) later would
+        // change or free what the stored reference points to.
+        let container = env.owner_root(name).map(|owner| owner.binding);
+        if origins
+            .iter()
+            .any(|origin| matches!(origin, ViewOrigin::Owner(owner) if Some(owner.binding) == container))
+        {
+            self.push_error(
+                target.span,
+                "S10",
+                format!("cannot store a view of or reference to `{name}` inside `{name}` itself"),
+            );
+            return;
+        }
         self.bc_record_stored_views_at(name, target.span, origins, &exclusive, env);
     }
 
@@ -5553,6 +5619,16 @@ impl Analyzer {
                 format!(
                     "cannot store a view of `{local}` through `{name}`: it would outlive this call"
                 ),
+            );
+            return;
+        }
+        // A view of a temporary owner (`a.push(mk().as_str())`) dies with the
+        // statement; the container would keep it (use after free).
+        if origins.contains(&ViewOrigin::Temporary) {
+            self.push_error(
+                at,
+                "S10",
+                format!("cannot store a view of a temporary owner in `{name}`; keep the owner in a local binding"),
             );
             return;
         }
@@ -5944,10 +6020,17 @@ impl Analyzer {
         })
     }
 
+    /// Indexing a built-in sequence, also through a reference to one
+    /// (`pick(&arr)[i]` where `pick` returns `&[T; N]`): the element is a
+    /// place inside the sequence, not an independent owner.
     fn bc_is_builtin_index_projection(&self, object: &Expr) -> bool {
         self.bc_annotated_type(object).as_ref().is_some_and(|ty| {
+            let mut ty = self.resolve_type_aliases(ty);
+            while let TypeKind::Ref { inner } | TypeKind::MutRef { inner } = ty {
+                ty = self.resolve_type_aliases(&inner.node);
+            }
             matches!(
-                self.resolve_type_aliases(ty),
+                ty,
                 TypeKind::Array { .. }
                     | TypeKind::Slice { .. }
                     | TypeKind::FlexibleArray { .. }
@@ -6022,6 +6105,31 @@ impl Analyzer {
             && !self.consuming_receiver_methods.contains(&format!("{name}.free"))
             && !self.repr_c_structs.contains(&name)
             && self.bc_field_chain_movable(parent)
+    }
+
+    /// A fixed array owned by the full expression rather than by a place:
+    /// returned by value from a call (`mkt()`, `mkr()?`) or selected from
+    /// such a temporary (`mkn()[i]`). Its selected element may move out;
+    /// code generation destroys the other elements at the indexing (plan
+    /// item 43). A call returning a reference to an array is not one.
+    fn bc_is_fixed_array_temporary(&self, object: &Expr) -> bool {
+        if !self
+            .bc_annotated_type(object)
+            .is_some_and(|ty| matches!(self.resolve_type_aliases(&ty), TypeKind::Array { .. }))
+        {
+            return false;
+        }
+        let mut temporary = object;
+        while let ExprKind::Group(inner) = &temporary.node {
+            temporary = inner;
+        }
+        match &temporary.node {
+            ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Try { .. } => true,
+            ExprKind::Index { object, indices } => {
+                indices.len() == 1 && self.bc_is_fixed_array_temporary(object)
+            }
+            _ => false,
+        }
     }
 
     fn bc_reject_partial_move(&mut self, expr: &Expr) {
@@ -6136,6 +6244,29 @@ impl Analyzer {
         }
         visiting.remove(name);
         has_action
+    }
+
+    /// The activation of a two-phase exclusive receiver borrow, after the
+    /// arguments: the receiver must still be available and not borrowed by
+    /// anything that lives into the call.
+    fn bc_activate_exclusive_receiver(&mut self, object: &Expr, env: &mut MoveEnv, at: Span) {
+        if let Some(name) = projection_root_ident(object)
+            && let Some(moved_at) = env.lookup(name).and_then(|var| {
+                var.moved_at.or_else(|| var.moved_fields.first().map(|(_, moved_at)| *moved_at))
+            })
+        {
+            self.push_error(
+                object.span,
+                "S10",
+                format!(
+                    "use of moved value '{name}' (moved at {})",
+                    self.loan_label(moved_at)
+                ),
+            );
+            return;
+        }
+        self.bc_reject_borrowed_write(object, env);
+        self.bc_mark_exclusive_receiver_loan(object, env, at);
     }
 
     fn bc_mark_exclusive_receiver_loan(&mut self, object: &Expr, env: &mut MoveEnv, at: Span) {

@@ -144,8 +144,11 @@ through that receiver. The receiver pointee must match the enclosing `impl`
 target. An explicit `self: &T!` receiver may write through its receiver and
 exclusively borrows the owner for the call. A bare move-only receiver transfers
 its cleanup responsibility to the callee. A field of a struct local may move
-out (see Move types); a move-only indexed element or a value reached through a
-safe dereference cannot be moved in any consuming position yet. Scalar
+out (see Move types). The element selected from a fixed array returned by a
+call (`take(make_tokens()[i])`) may move out: the array is a temporary and the
+other elements are destroyed at the indexing. Any other move-only indexed
+element, or a value reached through a safe dereference, cannot be moved in a
+consuming position. Scalar
 projections and whole-owner moves remain valid. Whole-program and cross-call
 effects remain D-014 work.
 A consuming `free(self: T)` hook may consume projections rooted in that
@@ -253,6 +256,12 @@ or parameter, or a field of one, through `&value!`, and assignment through
 `*reference` is allowed.
 The conservative local checker rejects owner reads, moves, mutation, and any
 overlapping shared or exclusive borrow while the loan is live.
+An exclusive borrow taken by a call (an `&x!` argument or a `self: &T!`
+receiver) is two-phase: it is reserved while the other arguments are
+evaluated and starts when the call begins. The other arguments may therefore
+read the owner (`a.push(a.len())`, `add(&x!, x)` with a scalar `x`), but a
+loan one of them passes into the call conflicts: `s.push_str(s.as_str())`,
+`two(&x!, &x)` and moving the owner (`give(&s!, s)`) are S10.
 For a temporary `&value` or `&value!` argument, the checker ends the loan
 after the call when the callee's effects are fully described
 ([D-031](../decisions/effect-driven-loans.md)): a Quazi function, a
@@ -309,7 +318,8 @@ or dropping it is an S10 error, as is returning the value past the referent,
 keeping it in an outer scope, or storing a local's reference through a
 parameter (`out.r = &x`, `out.r = r`, `out.r = t.r`). A reference read back
 out of a field (`t.r`) borrows what `t` borrows. A value cannot hold a view
-of or reference to itself (`s.r = &s.a` is an S10 error). A
+of or reference to itself (`s.r = &s.a` and `s.items.push(&s.a)` are S10
+errors), nor a view of a temporary owner (`a.push(make().as_str())`). A
 callee that stores a reference parameter into a field (`out.r = p`) makes its
 callers keep the argument borrowed. Replacing a field (`c.text = &other`)
 borrows the new referent and releases the old one, unless another field of

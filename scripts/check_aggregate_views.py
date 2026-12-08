@@ -16,6 +16,15 @@ import tempfile
 from pathlib import Path
 
 CASES = {
+    # A view of a temporary owner stored in a container (2026-12-08: was
+    # accepted and read freed memory).
+    "err_push_temporary_view": "import std.io;\nfn mk() String { ret String.from(\"abcdefghijklmnopqrstuvwxyz0123456789\"); }\nfn main() i32 { var a: Array[str] = Array.new(); a.push(mk().as_str()); io.println(\"{a.get(0)}\"); ret 0; }\n",
+    # A method storing a reference to the holder's own field into the holder
+    # (review 2026-12-08: `h.x = 9` was then accepted while the stored
+    # reference observed it).
+    "err_push_self_field_ref": "import std.io;\nstruct H { items: Array[&i32], x: i32 }\nfn main() i32 { var h = H { items: Array.new(), x: 5 }; h.items.push(&h.x); h.x = 9; io.println(\"{*h.items.get(0)}\"); ret 0; }\n",
+    "err_push_self_field_view": "import std.io;\nstruct H { items: Array[str], s: String }\nfn main() i32 { var h = H { items: Array.new(), s: String.from(\"ab\") }; h.items.push(h.s.as_str()); h.s = String.from(\"cd\"); io.println(\"{h.items.get(0)}\"); ret 0; }\n",
+    "ok_push_local_view": "import std.io;\nfn mk() String { ret String.from(\"abc\"); }\nfn main() i32 { const o = mk(); var a: Array[str] = Array.new(); a.push(o.as_str()); io.println(\"{a.get(0)}\"); ret 0; }\n",
     "err_array_push": "import std.io;\nstruct Name { first: str }\nfn main() i32 { var owner = String.from(\"Ada\"); var all: Array[Name] = Array.new(); all.push(Name { first: owner.as_str() }); owner.push_str(\"!\"); io.println(\"{all.len()}\"); ret 0; }\n",
     "err_caller_mutates": "import std.io;\nstruct Name { first: str }\nfn first_word(text: str) Name { ret Name { first: text[0:3] }; }\nfn main() i32 { var owner = String.from(\"Ada Lovelace\"); const n = first_word(owner.as_str()); owner.push_str(\"!\"); io.println(\"{n.first}\"); ret 0; }\n",
     "err_closure": "import std.io;\nstruct Name { first: str }\nfn main() i32 { var owner = String.from(\"Ada\"); const n = Name { first: owner.as_str() }; const show: fn() i32 = || n.first.bytes_len() as i32; owner.push_str(\"!\"); ret show(); }\n",

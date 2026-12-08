@@ -3370,6 +3370,62 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
+    /// Analyze one `main.qz` together with the implicit prelude.
+    fn analyze_with_prelude(prefix: &str, source: &str) -> crate::semantic::SemanticReport {
+        let root = temp_dir(prefix);
+        let main_path = root.join("main.qz");
+        fs::write(&main_path, source).expect("write main source");
+        let result = load_programs(&[main_path]).expect("load program with prelude");
+        let namespaced_paths = result
+            .namespaced_paths
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        let report = crate::analysis::analyze_program_with_source_files(
+            &result.merged_source,
+            &result.program,
+            result.library_fn_names,
+            result.library_char_ranges,
+            result.source_files,
+            namespaced_paths,
+        );
+        let _ = fs::remove_dir_all(root);
+        report
+    }
+
+    #[test]
+    fn exclusive_receivers_and_arguments_are_two_phase() {
+        // Audit 2026-12-07: `&x!` (an explicit argument or an exclusive
+        // method receiver) is reserved while the other arguments run; they
+        // may read `x`, but a loan they pass into the call, or a move,
+        // conflicts with the activation.
+        let prelude = "fn add(a: &i32!, b: i32) void { *a = *a + b; }\nfn two(a: &i32!, b: &i32) void { *a = *b; }\nfn put(s: &String!, v: str) void { s.push_str(v); }\nfn give(s: &String!, v: String) void { s.push_str(v.as_str()); }\n";
+        for body in [
+            "var a: Array[usize] = Array.new(); a.push(1); a.push(a.len());",
+            "var a: Array[i32] = Array.new(); a.push(1); a.push(*a.get_ref(0));",
+            "var x: i32 = 1; add(&x!, x);",
+            "var s = String.from(\"ab\"); s.push_str(if s.len() > 1 { \"x\" } else { \"y\" });",
+        ] {
+            let report = analyze_with_prelude("two_phase", &format!("{prelude}fn main() void {{ {body} }}"));
+            assert!(report.errors.is_empty(), "{body}: {:?}", report.errors);
+        }
+        for body in [
+            "var s = String.from(\"ab\"); s.push_str(s.as_str());",
+            "var a: Array[String] = Array.new(); a.push(String.from(\"x\")); const r = a.get_ref(0); a.push(String.from(\"y\")); const n = r.len();",
+            "var x: i32 = 1; two(&x!, &x);",
+            "var s = String.from(\"ab\"); put(&s!, s.as_str());",
+            "var s = String.from(\"ab\"); give(&s!, s);",
+            "var x: i32 = 1; add(&x!, *(&x!));",
+        ] {
+            let report = analyze_with_prelude("two_phase", &format!("{prelude}fn main() void {{ {body} }}"));
+            assert!(
+                report.errors.iter().any(|error| error.code == "S10"),
+                "{body}: {:?}",
+                report.errors
+            );
+        }
+    }
+
     #[test]
     fn prelude_array_as_ptr_typechecks_as_an_unsafe_element_pointer() {
         let root = temp_dir("quazi_loader_prelude_array_as_ptr");

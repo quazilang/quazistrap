@@ -7944,6 +7944,50 @@ impl<'a> FnCompiler<'a> {
         }
     }
 
+    /// A fixed array owned by the full expression rather than by a place:
+    /// returned by value from a call (`mkt()`, `mkr()?`) or selected from
+    /// such a temporary (`mkn()[i]` of a `[[T; 2]; 2]`). A call returning a
+    /// reference to an array (`pick(&arr)`) is not one.
+    fn is_fixed_array_temporary(&self, expr: &Expr) -> bool {
+        if !matches!(self.type_of_expr(expr), Some(TypeKind::Array { .. })) {
+            return false;
+        }
+        let mut temporary = expr;
+        while let ExprKind::Group(inner) = &temporary.node {
+            temporary = inner;
+        }
+        match &temporary.node {
+            ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Try { .. } => true,
+            ExprKind::Index { object, indices } => {
+                indices.len() == 1 && self.is_fixed_array_temporary(object)
+            }
+            _ => false,
+        }
+    }
+
+    /// The destruction owed by the single-slot owning element selected from
+    /// a fixed-array temporary (`mkt()[i]`); the indexing itself destroys
+    /// the other elements.
+    fn fixed_array_temporary_element_drop(&self, expr: &Expr) -> Option<DropAction> {
+        let ExprKind::Index { object, indices } = &expr.node else {
+            return None;
+        };
+        if indices.len() != 1 || !self.is_fixed_array_temporary(object) {
+            return None;
+        }
+        let Some(TypeKind::Array { elem_ty, .. }) = self.type_of_expr(object) else {
+            return None;
+        };
+        let element = self.resolve_type(&elem_ty.node);
+        let slots = crate::runtime_layout::runtime_value_layout(&element)
+            .slot_count()
+            .unwrap_or(1);
+        if slots != 1 {
+            return None;
+        }
+        self.drop_action_for_type(&element)
+    }
+
     fn expression_owner_sites(
         &self,
         expr: &Expr,
@@ -7951,13 +7995,16 @@ impl<'a> FnCompiler<'a> {
         transfer: bool,
         sites: &mut Vec<((usize, usize), DropAction, bool, bool, bool)>,
     ) {
+        // The element selected from a fixed-array temporary (`mkt()[i].id`,
+        // `"{mks()[0]}"`) is itself a temporary: the indexing destroys the
+        // other elements (plan item 43).
         let producer = matches!(
             expr.node,
             ExprKind::Call { .. }
                 | ExprKind::MethodCall { .. }
                 | ExprKind::StructInit { .. }
                 | ExprKind::Try { .. }
-        );
+        ) || self.fixed_array_temporary_element_drop(expr).is_some();
         match &expr.node {
             ExprKind::Group(inner)
             | ExprKind::Spread(inner)
@@ -13001,22 +13048,23 @@ impl<'a> FnCompiler<'a> {
                     _ => (None, 1),
                 };
                 let base = self.compile_expr(object);
-                // A fixed array returned by a call (`mkarr()[0]`) is a
-                // temporary: the selected element moves out (or is destroyed
-                // when discarded) and the other ones are destroyed here
-                // (plan item 43). Multi-slot elements are left as before.
-                let mut temporary = object.as_ref();
-                while let ExprKind::Group(inner) = &temporary.node {
-                    temporary = inner;
-                }
-                let sibling_drop = match (&object_value_ty, &temporary.node) {
-                    (Some(TypeKind::Array { len, elem_ty }), ExprKind::Call { .. } | ExprKind::MethodCall { .. })
-                        if element_slots == 1 =>
-                    {
+                // A fixed-array temporary (`mkarr()[0]`, `mkn()[i][j]`): the
+                // selected element moves out (or is destroyed when discarded
+                // or after the full expression) and the other ones are
+                // destroyed here (plan item 43).
+                let sibling_drop = match &object_value_ty {
+                    Some(TypeKind::Array { len, elem_ty }) if self.is_fixed_array_temporary(object) => {
                         let element = self.resolve_type(&elem_ty.node);
                         self.drop_action_for_type(&element).map(|action| (*len, action))
                     }
                     _ => None,
+                };
+                let sibling = |k: u64| {
+                    usize::try_from(k)
+                        .ok()
+                        .and_then(|k| k.checked_mul(element_slots))
+                        .and_then(|offset| u8::try_from(offset).ok())
+                        .and_then(|offset| base.checked_add(offset))
                 };
                 if let ExprKind::Literal(Literal::Int(n)) = &index.node
                     && let Some(offset) = usize::try_from(*n)
@@ -13025,9 +13073,9 @@ impl<'a> FnCompiler<'a> {
                         .and_then(|offset| u8::try_from(offset).ok())
                 {
                     if let Some((len, action)) = &sibling_drop {
-                        for k in (0..*len).filter(|k| *k != *n) {
-                            if let Ok(k) = u8::try_from(k) {
-                                self.emit_drop_action(base + k, action.clone());
+                        for k in (0..*len).filter(|k| i128::from(*k) != i128::from(*n)) {
+                            if let Some(reg) = sibling(k) {
+                                self.emit_drop_action(reg, action.clone());
                             }
                         }
                     }
@@ -13037,12 +13085,12 @@ impl<'a> FnCompiler<'a> {
                 let idx = self.compile_value(index);
                 if let Some((len, action)) = &sibling_drop {
                     for k in 0..*len {
-                        let Ok(k) = u8::try_from(k) else { break };
+                        let (Some(reg), Ok(k)) = (sibling(k), u16::try_from(k)) else { break };
                         let here = self.alloc_reg();
-                        self.chunk.emit(ri16(Opcode::MovI, here, k as u16));
+                        self.chunk.emit(ri16(Opcode::MovI, here, k));
                         self.chunk.emit(rrr(Opcode::Cmp, 0, idx, here));
                         let skip = self.chunk.emit(ri16(Opcode::Je, 0, 0));
-                        self.emit_drop_action(base + k, action.clone());
+                        self.emit_drop_action(reg, action.clone());
                         self.chunk.patch_jump(skip, self.chunk.len() as u16);
                     }
                 }

@@ -166,8 +166,10 @@ called through a shared reference and may not write through that receiver. An
 exclusive method may declare `self: &T!`; it borrows the owner exclusively for
 the call and may write through that receiver. A direct inherent call to a bare
 move-only `self: T` receiver consumes a local or temporary owner. A field of
-a struct local can move out (see [place-level moves](safety.md#move-types));
-indexed elements and dereferences cannot.
+a struct local can move out (see [place-level moves](safety.md#move-types)),
+and so can the element selected from a fixed array returned by a call
+(`take(make_tokens()[i])`: the other elements are destroyed); other indexed
+elements and dereferences cannot.
 References never cross a thread boundary: values that move to another
 thread must be `Transfer` ([values that cross
 threads](expressions.md#values-that-cross-threads)).
