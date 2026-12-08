@@ -4049,14 +4049,28 @@ impl Analyzer {
                     _ => None,
                 };
                 self.note_format_template(template_callee.as_deref(), args);
-                let arg_evals = self.type_check_call_arguments(
-                    args,
-                    named_args,
-                    reachable,
-                    contextual_signature
-                        .as_ref()
-                        .map(|(params, names)| (params.as_slice(), names.as_slice())),
-                );
+                // A generic function called without type arguments with a
+                // closure argument (`map(|a| a + 1, 3)`): the closure is
+                // checked after the other arguments fixed its `T`.
+                let generic_closure_call = template_callee
+                    .as_deref()
+                    .filter(|_| type_args.is_empty() && named_args.is_empty())
+                    .filter(|_| args.iter().any(|arg| matches!(arg.node, ExprKind::Closure { .. })))
+                    .and_then(|name| self.resolve_symbol(name))
+                    .filter(|symbol| !symbol.generic_params.is_empty())
+                    .map(|symbol| (symbol.params.clone(), symbol.generic_params.clone()));
+                let arg_evals = if let Some((raw_params, binders)) = generic_closure_call {
+                    self.type_check_generic_closure_arguments(args, reachable, &raw_params, &binders)
+                } else {
+                    self.type_check_call_arguments(
+                        args,
+                        named_args,
+                        reachable,
+                        contextual_signature
+                            .as_ref()
+                            .map(|(params, names)| (params.as_slice(), names.as_slice())),
+                    )
+                };
 
                 if let ExprKind::Ident(name) = &callee.node {
                     // Resolve the name, taking into account namespacing for the current module.
@@ -7151,6 +7165,42 @@ impl Analyzer {
         let mut result = vec![ExprEval::default(); schedule.len()];
         for (_, index, arg, expected) in schedule {
             result[index] = self.type_check_expr_expected(arg, reachable, expected);
+        }
+        result
+    }
+
+    /// Positional arguments of a generic call without type arguments: the
+    /// non-closure arguments first, inferring the generic parameters from
+    /// their types, then each closure against its parameter type with those
+    /// parameters substituted (`map(|a| a + 1, 3)` checks `|a|` as
+    /// `fn(i32) i32`, plan item 48 audit).
+    fn type_check_generic_closure_arguments(
+        &mut self,
+        args: &[Expr],
+        reachable: bool,
+        raw_params: &[TypeKind],
+        binders: &[String],
+    ) -> Vec<ExprEval> {
+        let parameter = |index: usize| raw_params.get(index).or_else(|| raw_params.last());
+        let mut substitution = std::collections::HashMap::new();
+        let mut result = vec![ExprEval::default(); args.len()];
+        for (index, arg) in args.iter().enumerate() {
+            if matches!(arg.node, ExprKind::Closure { .. }) {
+                continue;
+            }
+            let expected = parameter(index)
+                .map(|param| contextual_call_parameter(param, binders, &std::collections::HashMap::new()));
+            result[index] = self.type_check_expr_expected(arg, reachable, expected.as_ref());
+            if let (Some(param), Some(actual)) = (parameter(index), result[index].ty.as_ref()) {
+                infer_type_subst(param, actual, binders, &mut substitution);
+            }
+        }
+        for (index, arg) in args.iter().enumerate() {
+            if !matches!(arg.node, ExprKind::Closure { .. }) {
+                continue;
+            }
+            let expected = parameter(index).map(|param| contextual_call_parameter(param, binders, &substitution));
+            result[index] = self.type_check_expr_expected(arg, reachable, expected.as_ref());
         }
         result
     }

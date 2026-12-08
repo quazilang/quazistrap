@@ -76,3 +76,13 @@ Regressions: `scripts/check_closure_signatures.py`,
   its interface, so consumers never destroyed such values. The hook is now
   a library root and is declared without `pub`. Regression:
   `scripts/check_drop_hooks.py`.
+
+## Generic calls with closure arguments
+
+- A generic function called without type arguments infers its type
+  parameters from the other arguments before checking a closure argument:
+  `map(|a| a + 1, 3)`, `conv(3, |a| a.to_string())` with
+  `fn conv[T, U](x: T, f: fn(T) U) U`, `apply(|a| a, &x)`. Before, the
+  closure saw the unbound `T` ("`+` not valid for T", "expected &T, got
+  &i32"); only `map[i32](...)` worked. Regression:
+  `scripts/check_closure_signatures.py` (`generic_*`).

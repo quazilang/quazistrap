@@ -16,6 +16,10 @@ struct Tok { id: i32 }
 impl Tok { fn free(self: Tok) void { println("drop {self.id}"); } }
 struct P2 { a: Tok, b: Tok }
 fn take(t: Tok) i32 { ret t.id; }
+fn gmap[T](f: fn(T) T, x: T) T { ret f(x); }
+fn gmap2[T](x: T, f: fn(T) T) T { ret f(x); }
+fn conv[T, U](x: T, f: fn(T) U) U { ret f(x); }
+fn gref[T](f: fn(&T) &T, x: &T) &T { ret f(x); }
 """
 
 # name: (main body, expected output)
@@ -40,6 +44,12 @@ VALID = {
     "option_param": ('const f: fn(Option[Tok]) i32 = |o| match o { Some(t): t.id, None: 0 }; '
                      'println("r {f(Some(Tok { id: 3 }))}");', "drop 3\nr 3\n"),
     "higher_order": ('const t = apply(|x| x, Tok { id: 4 }); println("r {t.id}");', "r 4\ndrop 4\n"),
+    # A generic callee without type arguments fixes `T` from the other
+    # arguments before checking the closure.
+    "generic_scalar": ('println("r {gmap(|a| a + 1, 3)} {gmap2(3, |a| a * 2)}");', "r 4 6\n"),
+    "generic_two_params": ('const s = conv(3, |a| a.to_string()); println("{s}");', "3\n"),
+    "generic_owned": ('const t = gmap(|a| a, Tok { id: 5 }); println("r {t.id}");', "r 5\ndrop 5\n"),
+    "generic_reference": ('const x: i32 = 3; const r = gref(|a| a, &x); println("r {*r}");', "r 3\n"),
     "string_concat": ('const p = String.from("!"); const f: fn(String) String = |s| s + p.as_str(); '
                       'const s = f(String.from("abc")); println("{s}");', "abc!\n"),
 }
@@ -49,6 +59,8 @@ REJECTED = {
     "moved_twice": ('const f: fn(Tok) i32 = |t| take(t) + take(t);', "use of moved value 't'"),
     "moved_argument_reused": ('const t = Tok { id: 5 }; const f: fn(Tok) i32 = |x| x.id; const n = f(t); const m = t.id;',
                               "use of moved value 't'"),
+    "generic_reference_mutated": ('var x: i32 = 3; const r = gref(|a| a, &x); x = 4; const v = *r;',
+                                  "cannot mutate `x` while it is shared-borrowed"),
     "capture_field_moved": ('const k = P2 { a: Tok { id: 7 }, b: Tok { id: 8 } }; const f: fn(i32) i32 = |n| take(k.a);',
                             "cannot move `k.a`"),
 }
