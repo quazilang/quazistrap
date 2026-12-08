@@ -86,3 +86,9 @@ Regressions: `scripts/check_closure_signatures.py`,
   closure saw the unbound `T` ("`+` not valid for T", "expected &T, got
   &i32"); only `map[i32](...)` worked. Regression:
   `scripts/check_closure_signatures.py` (`generic_*`).
+
+## Range slicing of arrays
+
+- `a[i:j]` of a fixed array, `Array` or slice is S04 "`[i32; 3]` cannot be
+  sliced" (only text has range slicing, D-034); it failed in code
+  generation before. Array slicing itself waits on a maintainer decision.

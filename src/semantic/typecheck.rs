@@ -5724,7 +5724,20 @@ impl Analyzer {
                                     }
                                     None => false,
                                 };
-                                if concrete && let Some(receiver) = &receiver {
+                                // Range slicing exists only for text (D-034);
+                                // `a[i:j]` of an array reached code generation
+                                // and failed there (plan item 25).
+                                let unsliceable = method == "__view"
+                                    && matches!(
+                                        receiver,
+                                        Some(
+                                            TypeKind::Array { .. }
+                                                | TypeKind::Slice { .. }
+                                                | TypeKind::FlexibleArray { .. }
+                                                | TypeKind::Named { .. }
+                                        )
+                                    );
+                                if (concrete || unsliceable) && let Some(receiver) = &receiver {
                                     let message = if method == "__view" {
                                         format!("`{receiver}` cannot be sliced{}", self.prelude_hint(receiver))
                                     } else {

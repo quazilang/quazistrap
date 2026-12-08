@@ -9433,6 +9433,23 @@ fn main() i32 {
     }
 
     #[test]
+    fn range_slicing_of_arrays_is_a_semantic_error() {
+        // Plan item 25: only text has range slicing (D-034); arrays failed
+        // in code generation ("no direct or trait method resolves `__view`").
+        for body in [
+            "const a = [1, 2, 3]; const s = a[0:2];",
+            "var a: Array[i32] = Array.new(); const s = a[0:1];",
+        ] {
+            let report = analyze(&format!("fn main() void {{ {body} }}"));
+            assert!(
+                report.errors.iter().any(|error| error.code == "S04" && error.message.contains("cannot be sliced")),
+                "{body}: {:?}",
+                report.errors
+            );
+        }
+    }
+
+    #[test]
     fn functions_may_return_fn_types_with_references() {
         // Plan item 48: references in a returned `fn` signature belong to each
         // call; the value's own borrows are its captures.
