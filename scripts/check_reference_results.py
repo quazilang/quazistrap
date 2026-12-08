@@ -161,8 +161,7 @@ INVALID = [
      "fn take(p: P) void {}\n"
      "fn main() i32 { const p = P { y: String.from(\"a\") }; const r = p.r(); take(p); ret r.len() as i32; }",
      "cannot move `p` while it is shared-borrowed"),
-    ("fn f() fn(&i32) &i32 { ret f(); } fn main() void {}",
-     "may return only a plain shared reference"),
+    # (Returning `fn(&i32) &i32` is allowed since plan item 48.)
     # A returned call result must derive from the caller's own reference parameters.
     ("struct I { s: String } impl I { fn r(self: &I) &String { ret &self.s; } }\n"
      "fn f(h: &I) &String { const l = I { s: String.from(\"x\") }; ret l.r(); } fn main() void {}",

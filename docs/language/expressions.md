@@ -289,8 +289,19 @@ cannot be returned; its elements may be.
 
 Current closure limitations:
 
-- Captures are immutable; closure parameters cannot have reference or view
-  types.
+- Captures are immutable. Closure parameters and results may be plain
+  scalars, references (`&T`, `&T!`), `str` views and slices; owned
+  parameter and result types (`String`, structs) are not supported yet
+  (a one-shot `qo` closure may return an owned value). A borrowed result
+  may not point into the closure's environment or its by-value parameters
+  ([function value ownership](safety.md#function-value-ownership)):
+
+  ```quazi
+  const longer: fn(str, str) str = |a, b| if a.len() > b.len() { a } else { b };
+  const owner = String.from("text");
+  const view = owner.as_str();
+  const get: fn() str = || view;     // not `|| owner.as_str()`
+  ```
 - A struct field or enum payload may hold a closure
   (`struct Handler { run: fn() i32 }`, called as `(h.run)()`); the
   aggregate owns it and destroys its captures once. Generic holders own

@@ -13357,7 +13357,30 @@ impl<'a> FnCompiler<'a> {
                 // so we avoid borrowing conflicts with self.output_chunks.
                 let mut temp_chunks = Vec::new();
                 // All closures take hidden env_ptr as r0 for uniform dispatch.
-                let anon_param_count = params.len() + 1;
+                let parameter_types: Vec<TypeKind> = match self.type_of_expr(expr) {
+                    Some(TypeKind::Fn { params: types, .. }) => {
+                        types.iter().map(|ty| self.resolve_type(&ty.node)).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                let result_slots = match self.type_of_expr(expr) {
+                    Some(TypeKind::Fn { return_ty, .. }) => {
+                        crate::runtime_layout::runtime_value_layout(&self.resolve_type(&return_ty.node))
+                            .slot_count()
+                            .unwrap_or(1)
+                    }
+                    _ => 1,
+                };
+                let sret = usize::from(result_slots > 1);
+                let anon_param_count = 1 + sret + (0..params.len())
+                    .map(|index| {
+                        parameter_types
+                            .get(index)
+                            .and_then(|ty| crate::runtime_layout::runtime_value_layout(ty).slot_count())
+                            .unwrap_or(1)
+                            .max(1)
+                    })
+                    .sum::<usize>();
                 let mut anon = FnCompiler::new(
                     &anon_name,
                     anon_param_count,
@@ -13410,12 +13433,31 @@ impl<'a> FnCompiler<'a> {
                 );
                 // Reserve the complete incoming ABI frame before allocating
                 // capture locals or expression temporaries. r0 is the hidden
-                // environment pointer and user parameters occupy r1+.
-                for _ in 0..anon_param_count {
-                    let _ = anon.alloc_reg();
-                }
+                // environment pointer and user parameters occupy r1+, each
+                // with its runtime slot count (`str` and slices take two,
+                // plan item 48).
+                let _ = anon.alloc_reg();
+                // A multi-slot result (`str`, a slice) is written through the
+                // hidden sret pointer that follows the environment.
+                let sret_reg = (sret == 1).then(|| anon.alloc_reg());
                 for (index, parameter) in params.iter().enumerate() {
-                    anon.regs.insert(parameter.clone(), (index + 1) as u8);
+                    let ty = parameter_types.get(index).cloned();
+                    let slots = ty
+                        .as_ref()
+                        .and_then(|ty| crate::runtime_layout::runtime_value_layout(ty).slot_count())
+                        .unwrap_or(1)
+                        .max(1);
+                    let base = if slots > 1 {
+                        let base = anon.reserve_reg_block(slots);
+                        anon.binding_slots.insert(base, slots);
+                        base
+                    } else {
+                        anon.alloc_reg()
+                    };
+                    anon.regs.insert(parameter.clone(), base);
+                    if let Some(ty) = ty {
+                        anon.local_types.insert(parameter.clone(), ty);
+                    }
                 }
                 let capture_layout = self.closure_capture_layout(&captures);
                 for (cap_name, (ty, slots, off)) in captures.iter().zip(&capture_layout) {
@@ -13437,10 +13479,23 @@ impl<'a> FnCompiler<'a> {
                     }
                 }
                 let body_reg = anon.compile_expr(body);
-                if body_reg != 0 {
-                    anon.chunk.emit(rrr(Opcode::Mov, 0, body_reg, 0));
+                if let Some(sret_reg) = sret_reg {
+                    // The direct-call return convention: the sret pointer in
+                    // r0 (the environment is no longer needed) and the
+                    // result block in r1.. (plan item 48).
+                    let block = anon.reserve_reg_block(result_slots);
+                    anon.emit_block_copy(block, body_reg, result_slots);
+                    anon.chunk.emit(rrr(Opcode::Mov, 0, sret_reg, 0));
+                    anon.emit_block_copy(1, block, result_slots);
+                    let mut ret = rrr(Opcode::Ret, 0, 0, 0);
+                    ret.flags = result_slots as u8;
+                    anon.chunk.emit(ret);
+                } else {
+                    if body_reg != 0 {
+                        anon.chunk.emit(rrr(Opcode::Mov, 0, body_reg, 0));
+                    }
+                    anon.chunk.emit(rrr(Opcode::Ret, 0, 0, 0));
                 }
-                anon.chunk.emit(rrr(Opcode::Ret, 0, 0, 0));
                 if let Some(error) = anon.codegen_error.take() {
                     self.codegen_error.get_or_insert(error);
                 }

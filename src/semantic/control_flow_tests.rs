@@ -2327,7 +2327,6 @@ fn relay(pair: &Pair!) void { set(pair); }
 fn outer(pair: &Pair!, other: &Pair) i32 { relay(pair); ret other.left; }
 fn run(callback: fn() i32) i32 { ret callback(); }
 fn wrapper(callback: fn() i32) i32 { ret run(callback); }
-fn main() void {}
 "#;
     let report = Analyzer::new().analyze_program(&parse(source));
     assert!(report.errors.is_empty(), "{:?}", report.errors);

@@ -1551,11 +1551,18 @@ impl Parser {
 
             if self.at(TokenKind::LParen) {
                 let (args, named_args) = self.parse_call_args()?;
+                // A call without arguments ends at its `)`: sharing the
+                // callee's span (`f()` and `f`) made their type annotations
+                // collide (`make()()` read the callee as the result type).
                 let end = named_args
                     .last()
                     .map(|(_, e)| e.span)
                     .or_else(|| args.last().map(|a| a.span))
-                    .unwrap_or(expr.span);
+                    .unwrap_or_else(|| {
+                        self.tokens
+                            .get(self.pos.wrapping_sub(1))
+                            .map_or(expr.span, |close| crate::parser::common::to_ast_span(close.span))
+                    });
                 let span = Span::merge(expr.span, end);
                 expr = Spanned::new(
                     ExprKind::Call {

@@ -1957,6 +1957,11 @@ impl Analyzer {
                     .collect();
                 let constructor = matches!(&callee.node, ExprKind::Ident(variant)
                     if self.bc_is_enum_constructor(expr, variant));
+                // A closure's result may point into its environment or carry
+                // what it captured (plan item 48): it borrows the `fn` value.
+                if !constructor {
+                    roots.extend(self.bc_function_value_callee_origins(expr, callee, env));
+                }
                 if !constructor
                     && self
                         .bc_annotated_type(expr)
@@ -2050,8 +2055,10 @@ impl Analyzer {
     fn bc_borrowed_argument_origins(&self, expr: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
         // An `if`/`match` yielding a reference borrows what any arm's
         // reference borrows (each in its arm's bindings).
+        // (An `if` expression's own annotation may be missing; its arms
+        // decide.)
         if let ExprKind::Match { scrutinee, arms } = &strip_groups(expr).node
-            && self.bc_annotated_type(expr).is_some_and(|ty| {
+            && self.bc_annotated_type(expr).is_none_or(|ty| {
                 matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
             })
         {
@@ -2171,6 +2178,35 @@ impl Analyzer {
         Self::bc_without_frame_buffers(self.bc_owner_origins(container, env), env)
     }
 
+    /// What the result of calling a `fn` value (not a named function) may
+    /// borrow from the callee: what the value itself borrows (a closure's
+    /// captured views and references). A closure result never points into
+    /// its own environment (`bc_reject_closure_result_escape`), so the
+    /// value's storage is not borrowed (plan item 48).
+    fn bc_function_value_callee_origins(
+        &self,
+        call: &Expr,
+        callee: &Expr,
+        env: &MoveEnv,
+    ) -> BTreeSet<ViewOrigin> {
+        if self.bc_resolved_call_name(call).is_some() {
+            return BTreeSet::new();
+        }
+        let callee = strip_groups(callee);
+        // A named function used directly has no environment. (The callee's
+        // own annotation is unreliable here; a local's type comes from its
+        // binding.)
+        if let ExprKind::Ident(name) = &callee.node
+            && !env
+                .lookup(name)
+                .and_then(|var| var.ty.as_ref())
+                .is_some_and(|ty| matches!(self.resolve_type_aliases(ty), TypeKind::Fn { .. }))
+        {
+            return BTreeSet::new();
+        }
+        self.bc_view_origins(callee, env)
+    }
+
     fn bc_owner_origins(&self, expr: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
         match &expr.node {
             ExprKind::Group(inner)
@@ -2281,11 +2317,13 @@ impl Analyzer {
             Some(TypeKind::Ref { .. } | TypeKind::MutRef { .. }) => match &expr.node {
                 ExprKind::MethodCall { object, .. } => self.bc_owner_origins(object, env),
                 ExprKind::Call {
-                    args, named_args, ..
+                    callee, args, named_args, ..
                 } => args
                     .iter()
                     .chain(named_args.iter().map(|(_, arg)| arg))
                     .flat_map(|arg| self.bc_borrowed_argument_origins(arg, env))
+                    // `f()` of a closure `|| &k` points into its environment.
+                    .chain(self.bc_function_value_callee_origins(expr, callee, env))
                     .collect(),
                 _ => BTreeSet::new(),
             },
@@ -2359,11 +2397,25 @@ impl Analyzer {
         // A reference bound from an `if`/`match` (`const r = if c { &p.a }
         // else { &p.b }`) keeps the referents its arms borrowed in their own
         // scopes for as long as the binding lives.
-        if is_reference && matches!(strip_groups(value).node, ExprKind::Match { .. }) {
+        // The same holds for an arm inside a call argument
+        // (`id(if c { &y } else { &x })`, review 2026-12-08): the roots the
+        // result keeps that such an argument supplies.
+        let arm_roots: BTreeSet<ViewOrigin> = match &strip_groups(value).node {
+            ExprKind::Match { .. } => roots.clone(),
+            ExprKind::Call { args, named_args, .. } | ExprKind::MethodCall { args, named_args, .. } => args
+                .iter()
+                .chain(named_args.iter().map(|(_, argument)| argument))
+                .filter(|argument| matches!(strip_groups(argument).node, ExprKind::Match { .. }))
+                .flat_map(|argument| self.bc_borrowed_argument_origins(argument, env))
+                .filter(|origin| roots.contains(origin))
+                .collect(),
+            _ => BTreeSet::new(),
+        };
+        if is_reference {
             let exclusive_reference = binding_type
                 .as_ref()
                 .is_some_and(|ty| matches!(self.resolve_type_aliases(ty), TypeKind::MutRef { .. }));
-            for origin in &roots {
+            for origin in &arm_roots {
                 if let Some(root) = origin.storage_root() {
                     env.extend_holder_loan(root, exclusive_reference, value.span, binding_depth);
                 }
@@ -2760,6 +2812,65 @@ impl Analyzer {
         if !escaping.is_empty() {
             self.push_error(value.span, "S10", format!(
                 "cannot {destination} a borrowed value (string view, reference or closure capturing one): it borrows {}, which does not outlive this function",
+                escaping.join(", ")));
+        }
+    }
+
+    /// A closure's result may borrow what outlives every call of it: what
+    /// its reference parameters and captured views and references borrow,
+    /// and the enclosing function's reference parameters (plan item 48).
+    /// Its by-value parameters, its environment and temporaries do not.
+    fn bc_reject_closure_result_escape(&mut self, body: &Expr, env: &MoveEnv) {
+        let boundary = env.capture_boundary.unwrap_or(0);
+        let mut origins = self.bc_view_origins(body, env);
+        // A returned reference also carries its referent (`|n| &n` points
+        // into the call's own parameter).
+        if self
+            .bc_annotated_type(body)
+            .is_some_and(|ty| matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. }))
+        {
+            origins.extend(self.bc_referent_view_origins(body, env));
+        }
+        // Inside the closure only its parameters (and match bindings) are
+        // declared: a borrowed one (`&T`, `str`, a slice) points to what the
+        // caller passed; a by-value one dies with the call.
+        let borrowed_parameter = |name: &str| {
+            env.lookup(name).and_then(|var| var.ty.as_ref()).is_some_and(|ty| {
+                matches!(
+                    self.resolve_type_aliases(ty),
+                    TypeKind::Ref { .. } | TypeKind::MutRef { .. } | TypeKind::Str | TypeKind::Slice { .. }
+                )
+            })
+        };
+        // A captured variable lives in the closure's environment (copied or
+        // moved there): a result pointing into it would make every call's
+        // result borrow the closure value, which `fn` types cannot express
+        // (`apply(f, &x)` returns `f(x)`). What captured views and
+        // references borrow lies outside and outlives the closure.
+        let mut captured = Vec::new();
+        super::typecheck::collect_expr_identifiers(body, &mut captured);
+        let escaping: Vec<String> = origins
+            .iter()
+            .filter_map(|origin| match origin {
+                ViewOrigin::Parameter { .. } => None,
+                ViewOrigin::Temporary => Some("a temporary".to_string()),
+                ViewOrigin::UnverifiedCall => Some("a call result without result-retention facts".to_string()),
+                other => match other.storage_root() {
+                    Some(root) if root.scope_depth < boundary && captured.contains(&root.name) => {
+                        Some(format!("the closure's own capture `{}`", root.name))
+                    }
+                    Some(root) if root.scope_depth < boundary => None,
+                    Some(root) if borrowed_parameter(&root.name) => None,
+                    Some(root) => Some(format!("`{}`", root.name)),
+                    None => Some("a local".to_string()),
+                },
+            })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if !escaping.is_empty() {
+            self.push_error(body.span, "S10", format!(
+                "cannot return from a closure a borrowed value (string view, reference or closure capturing one): it borrows {}, which does not outlive the call",
                 escaping.join(", ")));
         }
     }
@@ -4283,7 +4394,7 @@ impl Analyzer {
                         index,
                     );
                 }
-                self.bc_reject_view_escape(body, &closure_env, "return from a closure");
+                self.bc_reject_closure_result_escape(body, &closure_env);
                 self.bc_expr(body, &mut closure_env, true);
                 closure_env.exit_scope();
                 {
@@ -5341,6 +5452,17 @@ impl Analyzer {
     /// for `&place` / `&place!` the owner `place` itself.
     fn bc_referent_view_origins(&self, argument: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
         let mut origins = self.bc_view_origins(argument, env);
+        // A reference chosen by an `if` or `match` (`if c { &a } else { &b }`)
+        // refers to what any arm refers to (review 2026-12-08: the arms'
+        // places were dropped, so `id(if c { &y } else { &x })` left `y`
+        // unborrowed and a closure could return `&n` of its parameter).
+        if let ExprKind::Match { scrutinee, arms } = &strip_groups(argument).node {
+            for arm in arms {
+                let arm_env = self.bc_match_arm_env(scrutinee, arm, env);
+                origins.extend(self.bc_referent_view_origins(&arm.expr, &arm_env));
+            }
+            return origins;
+        }
         // A reference returned by a call (`items.push(b.get_ref(0))`,
         // `items.push(pick(&x))`) borrows what that call's result retains.
         if matches!(strip_groups(argument).node, ExprKind::Call { .. } | ExprKind::MethodCall { .. })
@@ -6747,7 +6869,7 @@ fn borrowed(owner: &Owner) str { ret owner.view(); }
             "struct Holder { text: str } fn main() void { var owner = make(); var holder = Holder { text: owner.view() }; owner.free(); var t = holder.text; }",
             // D-038 item 3: an array literal holds views like a struct.
             "fn main() void { var owner = make(); var array = [owner.view()]; owner.free(); sink(array[0]); }",
-            "fn main() void { var owner = make(); var view = owner.view(); var closure: fn() str = || view; }",
+            "fn main() void { var owner = make(); var view = owner.view(); const closure: fn() str = || view; owner.edit(); const again = closure(); }",
             "fn main() void { var closure: fn() str = || make().view(); }",
             "struct Holder { text: str } fn main() void { var holder = Holder { text: \"\" }; holder.text = make().view(); }",
         ] {

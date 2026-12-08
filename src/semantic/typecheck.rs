@@ -259,7 +259,15 @@ impl Analyzer {
                 // result-retention rules, like a struct with a `&T` field.
                 let reference_aggregate = matches!(&returned, TypeKind::Named { .. } | TypeKind::Array { .. })
                     && !contains_untracked_reference(&returned);
-                if contains_non_string_reference(&returned) && !parameter_reference && !reference_aggregate {
+                // A `fn` value's own borrows are its captures, checked when a
+                // closure is returned; references in its signature belong to
+                // each call (plan item 48).
+                let function_value = matches!(&returned, TypeKind::Fn { .. });
+                if contains_non_string_reference(&returned)
+                    && !parameter_reference
+                    && !reference_aggregate
+                    && !function_value
+                {
                     self.push_error(
                         return_ty.span,
                         "S10",
@@ -3044,7 +3052,7 @@ impl Analyzer {
         });
         for parameter in &parameter_types {
             let resolved = self.resolve_type_aliases(&parameter.node);
-            if !closure_capture_is_plain_copy(&resolved) {
+            if !closure_capture_is_plain_copy(&resolved) && !closure_borrowed_value(&resolved) {
                 self.push_error(
                     parameter.span,
                     "S10",
@@ -3062,6 +3070,7 @@ impl Analyzer {
             expected_return,
             TypeKind::Error | TypeKind::Void | TypeKind::Never
         ) && !closure_capture_is_plain_copy(&self.resolve_type_aliases(&expected_return))
+            && !closure_borrowed_value(&self.resolve_type_aliases(&expected_return))
             && !owned_once_result(&self.resolve_type_aliases(&expected_return))
         {
             self.push_error(
@@ -3145,6 +3154,7 @@ impl Analyzer {
             resolved_return,
             TypeKind::Void | TypeKind::Never | TypeKind::Error
         ) && !closure_capture_is_plain_copy(&resolved_return)
+            && !closure_borrowed_value(&resolved_return)
             && !owned_once_result(&resolved_return)
         {
             self.push_error(
@@ -11652,10 +11662,18 @@ impl Analyzer {
     /// Every arm of `match scrutinee` yields a payload its pattern bound from
     /// a named place, a lexical reference, or diverges.
     fn match_yields_lexical_references(&self, scrutinee: &Expr, arms: &[MatchArm]) -> bool {
-        addressable_place_root(scrutinee).is_some()
-            && arms
-                .iter()
-                .all(|arm| arm_yields_place_reference(arm) || self.expr_diverges(&arm.expr))
+        // Arms that bind nothing (`if c { a } else { b }`) cannot reach the
+        // scrutinee's storage: each yields a lexical reference whose origins
+        // the ownership pass joins.
+        let unbound = arms.iter().all(|arm| {
+            crate::parser::ast::pattern_all_bindings(&arm.pattern).is_empty()
+                && (is_lexical_reference_expr(&arm.expr) || self.expr_diverges(&arm.expr))
+        });
+        unbound
+            || addressable_place_root(scrutinee).is_some()
+                && arms
+                    .iter()
+                    .all(|arm| arm_yields_place_reference(arm) || self.expr_diverges(&arm.expr))
     }
 
     /// The position of the latest annotation of `span`.
@@ -11948,6 +11966,16 @@ fn closure_capture_is_plain_copy(ty: &TypeKind) -> bool {
     )
 }
 
+/// A borrowed value a closure may take as a parameter or return: a shared
+/// or exclusive reference, a `str` view or a slice. Its origins are checked
+/// like those of a named function's (plan item 48).
+fn closure_borrowed_value(ty: &TypeKind) -> bool {
+    matches!(
+        ty,
+        TypeKind::Ref { .. } | TypeKind::MutRef { .. } | TypeKind::Str | TypeKind::Slice { .. }
+    )
+}
+
 fn expression_root_ident(expr: &Expr) -> Option<&str> {
     match &expr.node {
         ExprKind::Ident(name) => Some(name),
@@ -12205,7 +12233,11 @@ fn is_lexical_reference_expr(expr: &Expr) -> bool {
         // A payload bound from a named place, or a lexical reference, in
         // every arm (`match e { Has(r) => r, No => &z }`).
         ExprKind::Match { scrutinee, arms } => {
-            addressable_place_root(scrutinee).is_some()
+            // Arms binding nothing (`if c { &a } else { &b }`) yield lexical
+            // references whatever the scrutinee is.
+            arms.iter().all(|arm| {
+                crate::parser::ast::pattern_all_bindings(&arm.pattern).is_empty() && is_lexical_reference_expr(&arm.expr)
+            }) || addressable_place_root(scrutinee).is_some()
                 && arms.iter().all(|arm| arm_yields_place_reference(arm))
         }
         ExprKind::Unary {
@@ -12237,6 +12269,9 @@ fn is_simple_call_argument(expr: &Expr) -> bool {
         ExprKind::StructInit { fields, .. } => fields.iter().all(|(_, field)| is_simple_call_argument(field)),
         ExprKind::ArrayLit(elements) => elements.iter().all(is_simple_call_argument),
         ExprKind::Literal(_) => true,
+        // A closure literal borrows exactly what it captures (`apply(|a| a,
+        // &x)`, plan item 48); the ownership pass reads its captures.
+        ExprKind::Closure { .. } => true,
         _ => addressable_place_root(expr).is_some() || is_lexical_reference_expr(expr),
     }
 }

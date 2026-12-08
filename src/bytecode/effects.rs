@@ -289,13 +289,20 @@ fn step(
     };
     // Pending `CallArg` registers are recovered by scanning backwards from a
     // call to the preceding non-`CallArg` instruction (lowering emits them
-    // contiguously before each call).
+    // contiguously before each call). A cleanup-pad marker (`SetPad`, D-041)
+    // between the arguments and the call moves no value; skipping it keeps
+    // the arguments (2026-12-08: a QZI library's indirect call lost them, so
+    // its certificate missed what the result retains).
     let pending_args = |state: &[Provenance]| {
         let mut masks = Vec::new();
         let mut cursor = index;
-        while cursor > 0 && chunk.code[cursor - 1].opcode == Opcode::CallArg as u8 {
+        while cursor > 0
+            && matches!(chunk.code[cursor - 1].opcode(), Some(Opcode::CallArg | Opcode::SetPad))
+        {
             cursor -= 1;
-            masks.push(at(state, chunk.code[cursor].ops[0]));
+            if chunk.code[cursor].opcode == Opcode::CallArg as u8 {
+                masks.push(at(state, chunk.code[cursor].ops[0]));
+            }
         }
         masks.reverse();
         masks
@@ -609,6 +616,31 @@ fn main() i32 {
     /// D-037 item 5: a value loaded through a parameter is not a direct use
     /// of it, while storing the parameter (or a view returned through a
     /// frame `sret` block) is.
+    #[test]
+    fn call_arguments_before_a_cleanup_pad_marker_reach_the_result() {
+        // A library keeps D-041 pads: `SetPad` sits between a call's
+        // arguments and the call (2026-12-08: the arguments were dropped, so
+        // a QZI `longer(f, a, b)` returning `f(a, b)` certified that its
+        // result retains only `f`).
+        use crate::bytecode::instruction::{ri16, rrr};
+        let mut chunk = Chunk::new("longer");
+        chunk.param_count = 3;
+        chunk.reg_count = 5;
+        chunk.code = vec![
+            rrr(Opcode::FieldLoad, 3, 0, 0),
+            rrr(Opcode::CallArg, 0, 0, 0),
+            rrr(Opcode::CallArg, 1, 0, 0),
+            rrr(Opcode::CallArg, 2, 0, 0),
+            ri16(Opcode::SetPad, 0, 0),
+            rrr(Opcode::CallReg, 4, 3, 0),
+            rrr(Opcode::Ret, 4, 0, 0),
+        ];
+        let effects = chunk_effects(&chunk);
+        for slot in 0..3 {
+            assert!(effects.returned & slot_bit(slot) != 0, "slot {slot}: {effects:?}");
+        }
+    }
+
     #[test]
     fn direct_stores_are_separated_from_loaded_values() {
         let (report, chunks) = build(

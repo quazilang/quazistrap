@@ -434,9 +434,9 @@ retention](../internals/source-result-retention.md) and
 
 Current restrictions:
 
-- Function values cannot be placed inside arrays, structs or enums (no
-  recursive destruction yet); a generic type argument may be a function type
-  (see [types](types.md)).
+- Function values may be struct fields, enum payloads, generic type
+  arguments, `Array` elements and fixed-array elements (see
+  [closures](expressions.md#closures)); not slice elements.
 - Closures capture plain scalars by copy and owned values by move; the
   environment destroys its owned captures. Shared references, `str` views
   and slices (including variadic parameters) are captured by copy, and the
@@ -447,6 +447,19 @@ Current restrictions:
   A closure returned from a function that captured a reference parameter
   borrows the caller's argument. Exclusive (`&T!`) captures and mutable
   captures are rejected.
+- A closure may take and return references and views (`fn(&i32) &i32 =
+  |a| a`, `fn(str, str) str`, `fn(&T!) i32`; plan item 48). Its result may
+  borrow only what outlives the call: its reference and view parameters,
+  what its captured references and views borrow, and the enclosing
+  function's reference parameters. It may not point into the closure's
+  own environment (`|| &k` with a copied `k`, `|| o.as_str()` with a moved
+  `String`) or into its by-value parameters (`|n| &n`); capture a view
+  instead (`const v = o.as_str(); || v`). A call through a `fn` value then
+  borrows what its arguments and the value itself borrow, so
+  `fn apply(f: fn(&i32) &i32, x: &i32) &i32 { ret f(x); }` returns a
+  reference that keeps `x` and `f`'s captured borrows borrowed in the
+  caller. A function may return such a `fn` type
+  (`fn pick() fn(&i32, &i32) &i32`).
 - An outer `fn` owner cannot be moved from only one branch, loop iteration,
   short-circuit operand, or match arm.
 - Function-valued assignments are not themselves transferable.

@@ -1101,12 +1101,12 @@ fn main() void { safe_left[i32](1); bad_left[i32](2); }
 
     #[test]
     fn ownership_graph_preserves_shadowed_indirect_and_missing_calls() {
+        // An open program (no `main`): the targets of `target()` are unknown.
         let report = analyze(
             r#"
 fn target() i32 { ret 1; }
 fn indirect(target: fn() i32) i32 { ret target(); }
 fn broken() void { missing(); }
-fn main() void {}
 "#,
         );
         assert!(report.errors.iter().any(|error| error.code == "S04"));

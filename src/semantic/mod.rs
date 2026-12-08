@@ -9422,10 +9422,6 @@ fn main() i32 {
                 "struct P { y: i32 } impl P { fn y_ref(self: &P) &i32 { ret &self.y; } } fn main() i32 { var p = P { y: 1 }; const r = p.y_ref(); p.y = 2; ret *r; }",
                 "cannot mutate `p` while it is shared-borrowed",
             ),
-            (
-                "fn f() fn(&i32) &i32 { ret f(); } fn main() void {}",
-                "may return only a plain shared reference",
-            ),
         ] {
             let report = analyze(source);
             assert!(
@@ -9434,6 +9430,14 @@ fn main() i32 {
                 report.errors
             );
         }
+    }
+
+    #[test]
+    fn functions_may_return_fn_types_with_references() {
+        // Plan item 48: references in a returned `fn` signature belong to each
+        // call; the value's own borrows are its captures.
+        let report = analyze("fn pick() fn(&i32) &i32 { ret |a| a; } fn main() void {}");
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
     }
 
     #[test]
@@ -11696,10 +11700,18 @@ fn main() void {
             r#"struct Owned { value: i32, } fn main() void { var owned = Owned { value: 1 }; var read: fn() i32 = || owned.value; }"#,
         );
         assert!(owned.errors.is_empty(), "{:?}", owned.errors);
+        // Plan item 48: borrowed parameters and results (`&T`, `str`).
         for source in [
-            r#"fn main() void { var text: str = "borrowed"; var bad: fn() str = || text; }"#,
+            r#"fn main() void { var text: str = "borrowed"; var view: fn() str = || text; }"#,
+            r#"fn main() void { var length: fn(str) usize = |text| text.len(); }"#,
+            r#"fn main() void { var same: fn(&i32) &i32 = |value| value; }"#,
+        ] {
+            let report = analyze(source);
+            assert!(report.errors.is_empty(), "{source}: {:?}", report.errors);
+        }
+        for source in [
+            r#"fn main() void { var bad: fn(i32) &i32 = |value| &value; }"#,
             r#"fn main() void { var value: i32 = 1; var bad: fn() i32 = || ++value; }"#,
-            r#"fn main() void { var bad: fn(str) i32 = |text| 1; }"#,
             r#"struct Owned { value: i32, } fn main() void { var bad = || Owned { value: 1 }; }"#,
         ] {
             let report = analyze(source);

@@ -13,6 +13,33 @@ import tempfile
 from pathlib import Path
 
 CASES = {
+    # Plan item 48: closures with reference and view parameters and results.
+    # A call's result borrows the `fn` value (a closure may return a view of
+    # its environment) and what the value and the arguments borrow.
+    "ok_closure_ref_param": "import std.io;\nfn main() i32 { const f: fn(&i32) i32 = |a| *a + 1; const x: i32 = 4; io.println(\"{f(&x)}\"); ret 0; }\n",
+    "ok_closure_ref_result": "import std.io;\nfn main() i32 { const f: fn(&i32) &i32 = |a| a; const x: i32 = 4; const r = f(&x); io.println(\"{*r}\"); ret 0; }\n",
+    "ok_closure_str_param": "import std.io;\nfn main() i32 { const f: fn(str, str) str = |a, b| if a.len() > b.len() { a } else { b }; const o = String.from(\"abcd\"); const p = String.from(\"xy\"); io.println(\"{f(o.as_str(), p.as_str())}\"); ret 0; }\n",
+    "err_closure_env_view": "import std.io;\nfn mk() fn() str { const o = String.from(\"abc\"); ret || o.as_str(); }\nfn main() i32 { const f = mk(); const s = f(); io.println(\"{s}\"); ret 0; }\n",
+    "ok_closure_field_view": "import std.io;\nstruct H { run: fn() str }\nfn main() i32 { const o = String.from(\"abc\"); const v = o.as_str(); const h = H { run: || v }; const s = (h.run)(); io.println(\"{s}\"); ret 0; }\n",
+    "ok_closure_captured_view": "import std.io;\nfn main() i32 { const o = String.from(\"abc\"); const v = o.as_str(); const f: fn() str = || v; const s = f(); io.println(\"{s}\"); ret 0; }\n",
+    "ok_closure_apply_higher_order": "import std.io;\nfn apply(f: fn(&i32) &i32, x: &i32) &i32 { ret f(x); }\nfn main() i32 { const x: i32 = 3; const r = apply(|a| a, &x); io.println(\"{*r}\"); ret 0; }\n",
+    "err_closure_returns_copied_capture": "import std.io;\nfn main() i32 { const k: i32 = 3; const f: fn() &i32 = || &k; io.println(\"{*f()}\"); ret 0; }\n",
+    # Review 2026-12-08: an `if` yielding references carries every arm's
+    # referent (a closure parameter, an argument of a reference result).
+    "err_closure_if_own_param": "import std.io;\nfn main() i32 { const f: fn(i32, &i32) &i32 = |n, a| if n > 100 { a } else { &n }; const x: i32 = 1; const r = f(7, &x); io.println(\"{*r}\"); ret 0; }\n",
+    "err_closure_if_own_capture": "import std.io;\nfn mk() fn(&i32) &i32 { const k: i32 = 777; ret |a| if *a > 0 { &k } else { a }; }\nfn main() i32 { const x: i32 = 1; const r = mk()(&x); io.println(\"{*r}\"); ret 0; }\n",
+    "err_if_ref_argument_mutated": "import std.io;\nfn id(a: &i32) &i32 { ret a; }\nfn main() i32 { var x: i32 = 1; var y: i32 = 2; const r = id(if x > 0 { &y } else { &x }); y = 50; io.println(\"{*r}\"); ret 0; }\n",
+    "err_if_ref_pushed_outlives": "import std.io;\nfn main() i32 { var xs = String.from(\"xxxx\"); var arr: Array[&String] = Array.new(); if true { var ys = String.from(\"hello world, long enough to heap\"); arr.push(if xs.len() > 0 { &ys } else { &xs }); } io.println(\"{arr.get(0).as_str()}\"); ret 0; }\n",
+    "ok_if_ref_argument": "import std.io;\nfn id(a: &i32) &i32 { ret a; }\nfn main() i32 { const x: i32 = 1; const y: i32 = 2; const r = id(if x > 0 { &y } else { &x }); io.println(\"{*r}\"); ret 0; }\n",
+    "ok_closure_exclusive_param": "import std.io;\nfn main() i32 { var x: i32 = 1; const inc: fn(&i32!) i32 = |p| *p + 1; io.println(\"{inc(&x!)}\"); ret 0; }\n",
+    "err_closure_ref_result_arg": "import std.io;\nfn main() i32 { const f: fn(&i32) &i32 = |a| a; var x: i32 = 4; const r = f(&x); x = 5; io.println(\"{*r}\"); ret 0; }\n",
+    "err_closure_result_outlives_closure": "import std.io;\nfn main() i32 { const k: i32 = 3; var r: &i32 = &k; if true { const f: fn() &i32 = || &k; r = f(); } io.println(\"{*r}\"); ret 0; }\n",
+    "err_closure_result_after_move": "import std.io;\nfn eat(f: fn() &i32) void {}\nfn main() i32 { const k: i32 = 3; const f: fn() &i32 = || &k; const r = f(); eat(f); io.println(\"{*r}\"); ret 0; }\n",
+    "err_closure_result_capture_view": "import std.io;\nfn main() i32 { var o = String.from(\"abc\"); const v = o.as_str(); const f: fn() str = || v; const s = f(); o.push_str(\"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\"); io.println(\"{s}\"); ret 0; }\n",
+    "err_closure_result_temporary_env": "import std.io;\nfn mk() fn() str { const o = String.from(\"abcdefghijklmnopqrstuvwxyz\"); ret || o.as_str(); }\nfn main() i32 { const s = mk()(); io.println(\"{s}\"); ret 0; }\n",
+    "err_closure_returns_own_param": "import std.io;\nfn main() i32 { const f: fn(i32) &i32 = |n| &n; io.println(\"{*f(3)}\"); ret 0; }\n",
+    "err_closure_returns_temporary_view": "import std.io;\nfn main() i32 { const f: fn(str) str = |s| String.from(s).as_str(); const r = f(\"ab\"); io.println(\"{r}\"); ret 0; }\n",
+    "err_closure_str_param_store": "import std.io;\nfn main() i32 { const f: fn(&Array[str]!, str) void = |a, s| a.push(s); var arr: Array[str] = Array.new(); if true { const o = String.from(\"x\"); f(&arr!, o.as_str()); } io.println(\"{arr.get(0)}\"); ret 0; }\n",
     "err_closure_alias": "fn main() i32 { var x: i32 = 3; const r = &x; const f = || *r; const g = f; x = 4; ret g(); }\n",
     "err_closure_excl": "fn main() i32 { var x: i32 = 3; const r = &x; const f = || *r; const m = &x!; *m = 4; ret f(); }\n",
     "err_closure_move_owner": "fn take(s: String) void {}\nfn main() i32 { const o = String.from(\"abc\"); const s = o.as_str(); const f = || s.len(); take(o); ret f() as i32; }\n",

@@ -1,0 +1,63 @@
+# Closures with borrowed parameters and results (D-038 plan item 48)
+
+Date: 2026-12-08
+
+Audience: Quazi users ([D-038](../decisions/borrow-checker-completion.md)).
+
+## Closures
+
+- Closure parameters and results may be references (`&T`, `&T!`), `str`
+  views and slices; before, only plain scalars were allowed ("closure
+  parameters of type `&i32` are unavailable ...").
+
+  ```quazi
+  const same: fn(&i32) &i32 = |a| a;
+  const longer: fn(str, str) str = |a, b| if a.len() > b.len() { a } else { b };
+  const bump: fn(&i32!) i32 = |p| *p + 1;
+  ```
+
+- A closure result may borrow what its reference and view parameters and its
+  captured references and views borrow, and the enclosing function's
+  reference parameters. It may not point into the closure's own environment
+  (`|| &k` with a copied `k`, `|| owner.as_str()` with a moved `owner`) or
+  into a by-value parameter (`|n| &n`): S10. Capture a view instead
+  (`const v = owner.as_str(); || v`). This keeps higher-order functions
+  sound without borrowing the `fn` value itself:
+  `fn apply(f: fn(&i32) &i32, x: &i32) &i32 { ret f(x); }` returns a
+  reference that keeps the caller's `x`, and what `f`'s captures borrow,
+  borrowed.
+- A call through a `fn` value borrows what its arguments and the value
+  borrow; a closure literal may be a call argument of a reference result
+  (`apply(|a| a, &x)`).
+- A function may return a `fn` type with references in its signature
+  (`fn pick() fn(&i32, &i32) &i32`).
+- Multi-slot closure parameters and results (`str`, slices) use the
+  register-block call convention (they failed in code generation).
+
+## `if` expressions yielding references
+
+- `if c { a } else { b }` (and a `match` whose arms bind nothing) may yield
+  a reference when every arm is a lexical reference (`&x`, a reference
+  variable or parameter); before, only a place scrutinee with payload arms
+  qualified ("match expressions cannot produce shared references").
+  Such a reference refers to every arm's referent: as a call argument
+  (`id(if c { &y } else { &x })`) the result keeps both borrowed, and a
+  closure cannot return `if c { a } else { &n }` with a by-value `n`.
+
+## Fixes
+
+- Parser: a call without arguments (`f()`) had the same span as its callee
+  (`f`), so their type annotations collided: `make()()` with a `str` result
+  failed in code generation, and a call of a closure value was analyzed as
+  if the callee had the result type.
+- Soundness (QZI certificates, pre-existing): a library compiled with
+  cleanup pads places a `SetPad` marker between a call's arguments and the
+  call; the certificate analysis dropped those arguments, so
+  `refs.longer(refs.first, o.as_str(), p.as_str())` did not keep `o`
+  borrowed (use after free once `o` grew). Old QZI artifacts with such a
+  record fail verification and are treated as uncertified.
+
+Regressions: `scripts/check_indirect_borrows.py` (`*closure_*`),
+`scripts/check_qzi_borrows.py` (`*closure_*`, `err_named_str_longer`),
+`bytecode::effects::tests::call_arguments_before_a_cleanup_pad_marker_reach_the_result`,
+`semantic::tests::closures_reject_untracked_ownership_and_mutable_captures`.
