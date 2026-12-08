@@ -123,3 +123,6 @@ Safe programs that were rejected:
   (`Option[i32]`, `Option[&T]`): matching one by value in a loop no longer
   moves it. An owning payload (`Option[String]`, `Option[&T!]`) keeps them
   move-only.
+- `const r: &T = p` with `p: &T!` (or a `&T!` field `c.buf`) reborrows it
+  shared instead of moving it: `p` stays readable while `r` lives and
+  writes through it conflict.

@@ -5143,20 +5143,31 @@ impl Analyzer {
     /// the binding reborrows the capability instead of moving it (as a
     /// holder storing it does), so the source is usable again once `q` is
     /// no longer used.
+    /// A binding that reborrows an exclusive capability instead of moving
+    /// it: `const q: &T! = p` (exclusive) or `const r: &T = p` / `= c.buf`
+    /// (shared, audit 2026-12-08: it moved the field).
     fn bc_is_reborrow_binding(&self, binding_ty: Option<&TypeKind>, value: &Expr) -> bool {
-        binding_ty.is_some_and(|ty| matches!(self.resolve_type_aliases(ty), TypeKind::MutRef { .. }))
-            && self.bc_is_exclusive_capability(value)
+        binding_ty.is_some_and(|ty| {
+            matches!(self.resolve_type_aliases(ty), TypeKind::MutRef { .. } | TypeKind::Ref { .. })
+        }) && self.bc_is_exclusive_capability(value)
     }
 
     /// While a reborrowing binding lives, the capability it came from (and
-    /// the root that holds it) is exclusively borrowed.
+    /// the root that holds it) is exclusively borrowed; a shared reborrow
+    /// only shares it (reads stay valid, writes through it conflict).
     fn bc_freeze_reborrowed_capability(&self, name: &str, value: &Expr, env: &mut MoveEnv) {
         let Some(depth) = env.binding_depth(name) else {
             return;
         };
+        let exclusive = env
+            .lookup(name)
+            .and_then(|var| var.ty.as_ref())
+            .is_some_and(|ty| matches!(self.resolve_type_aliases(ty), TypeKind::MutRef { .. }));
         for root in self.bc_exclusive_roots(&[value], env) {
-            env.reborrow_freezes.insert(root.binding);
-            env.extend_holder_loan(&root, true, value.span, depth);
+            if exclusive {
+                env.reborrow_freezes.insert(root.binding);
+            }
+            env.extend_holder_loan(&root, exclusive, value.span, depth);
         }
     }
 

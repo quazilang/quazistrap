@@ -16,6 +16,12 @@ import tempfile
 from pathlib import Path
 
 CASES = {
+    # `const r: &T = p` / `= c.buf` reborrows a `&T!` shared (2026-12-08).
+    "err_shared_reborrow_field_then_write": "import std.io;\nstruct C { buf: &String! }\nfn main() i32 {\n    var s = String.from(\"abcdefghijklmnopqrstuvwxyz0123456789\");\n    var c = C { buf: &s! };\n    const r: &String = c.buf;\n    c.buf.push_str(\"more more more more more more more more more more more more\");\n    const other = String.from(\"XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX\");\n    io.println(\"{r}\");\n    ret 0;\n}\n",
+    "ok_shared_reborrow_variable": "import std.io;\nfn main() i32 { var s = String.from(\"ab\"); const p: &String! = &s!; const r: &String = p; io.println(\"{r} {p}\"); ret 0; }\n",
+    "ok_shared_reborrow_field": "import std.io;\nstruct C { buf: &String! }\nfn main() i32 { var s = String.from(\"ab\"); var c = C { buf: &s! }; const r: &String = c.buf; io.println(\"{r} {c.buf}\"); c.buf.push_str(\"cd\"); io.println(\"{c.buf}\"); ret 0; }\n",
+    "err_shared_reborrow_then_write_through": "import std.io;\nfn main() i32 { var s = String.from(\"ab\"); const p: &String! = &s!; const r: &String = p; p.push_str(\"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\"); io.println(\"{r}\"); ret 0; }\n",
+    "err_shared_reborrow_then_owner_write": "import std.io;\nfn main() i32 { var s = String.from(\"ab\"); const p: &String! = &s!; const r: &String = p; s.push_str(\"z\"); io.println(\"{r}\"); ret 0; }\n",
     # Audit 2026-12-08: safe programs that were rejected.
     "ok_get_ref_computed_index": "import std.io;\nfn main() i32 {\n    var a: Array[String] = Array.new();\n    a.push(String.from(\"abc\"));\n    for i: 0..1 { const s = a.get_ref(i as usize); io.println(\"{s}\"); }\n    ret 0;\n}\n",
     "ok_get_ref_cast_index": "import std.io;\nfn main() i32 {\n    var a: Array[String] = Array.new();\n    a.push(String.from(\"abc\"));\n    for i: 0..a.len() { const s = a.get_ref(i); io.println(\"{s}\"); }\n    const k: usize = 0;\n    const t = a.get_ref(k + 0);\n    io.println(\"{t}\");\n    ret 0;\n}\n",
