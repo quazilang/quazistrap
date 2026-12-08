@@ -21,7 +21,10 @@ Audience: Quazi users ([D-038](../decisions/borrow-checker-completion.md)).
   a by-value parameter when the call ends unless the body moves it
   (`|t| take(t)`, `|p| p.a`, also on one branch); an owned result moves to
   the caller (`fn(i32) Tok = |n| Tok { id: n }`). `fn` values and trait
-  objects as closure parameters or results remain unsupported.
+  objects qualify too (`fn(fn() i32) i32 = |g| g()`, `fn(i32) fn() i32 =
+  |n| || n + 1`, `fn(dyn Get) i32`); a call through a `fn` value needs no
+  result summary, since its result borrows only what the arguments and the
+  value borrow. A closure returning `dyn T` does not convert its body.
 - A closure result may borrow what its reference and view parameters and its
   captured references and views borrow, and the enclosing function's
   reference parameters. It may not point into the closure's own environment
@@ -126,3 +129,8 @@ Safe programs that were rejected:
 - `const r: &T = p` with `p: &T!` (or a `&T!` field `c.buf`) reborrows it
   shared instead of moving it: `p` stays readable while `r` lives and
   writes through it conflict.
+- A closure created inside a closure that may run more than once captures
+  the outer closure's owned captures by reference into its environment;
+  returning it (directly or in a struct) from the outer closure is S10
+  ("the closure's own capture"). Review 2026-12-08: it pointed into a
+  freed environment.

@@ -16,6 +16,10 @@ struct Tok { id: i32 }
 impl Tok { fn free(self: Tok) void { println("drop {self.id}"); } }
 struct P2 { a: Tok, b: Tok }
 fn take(t: Tok) i32 { ret t.id; }
+struct W { f: fn() i32 }
+fn callf(g: fn() i32) i32 { ret g(); }
+trait Get { fn get(self: &Self) i32; }
+impl Get for Tok { fn get(self: &Tok) i32 { ret self.id; } }
 fn gmap[T](f: fn(T) T, x: T) T { ret f(x); }
 fn gmap2[T](x: T, f: fn(T) T) T { ret f(x); }
 fn conv[T, U](x: T, f: fn(T) U) U { ret f(x); }
@@ -50,6 +54,16 @@ VALID = {
     "generic_two_params": ('const s = conv(3, |a| a.to_string()); println("{s}");', "3\n"),
     "generic_owned": ('const t = gmap(|a| a, Tok { id: 5 }); println("r {t.id}");', "r 5\ndrop 5\n"),
     "generic_reference": ('const x: i32 = 3; const r = gref(|a| a, &x); println("r {*r}");', "r 3\n"),
+    # `fn` values and trait objects as closure parameters and results.
+    "fn_parameter": ('const call: fn(fn() i32) i32 = |g| g(); const t = Tok { id: 1 }; println("r {call(|| t.id)}");',
+                     "drop 1\nr 1\n"),
+    "fn_result": ('const mk: fn(i32) fn() i32 = |n| || n + 1; const g = mk(4); println("r {g()}");', "r 5\n"),
+    "fn_result_capturing_view": ('const x: i32 = 5; const r = &x; const mk: fn(i32) fn() i32 = |n| || *r + n; '
+                                 'const g = mk(1); println("r {g()}");', "r 6\n"),
+    "dyn_parameter": ('const use_dyn: fn(dyn Get) i32 = |d| d.get(); println("r {use_dyn(Tok { id: 2 })}");',
+                      "drop 2\nr 2\n"),
+    "inner_closure_used_inside": ('const t = Tok { id: 5 }; const f: fn(i32) i32 = |n| callf(|| t.id + n); '
+                                  'println("r {f(1)} {f(2)}");', "r 6 7\ndrop 5\n"),
     "string_concat": ('const p = String.from("!"); const f: fn(String) String = |s| s + p.as_str(); '
                       'const s = f(String.from("abc")); println("{s}");', "abc!\n"),
 }
@@ -61,6 +75,20 @@ REJECTED = {
                               "use of moved value 't'"),
     "generic_reference_mutated": ('var x: i32 = 3; const r = gref(|a| a, &x); x = 4; const v = *r;',
                                   "cannot mutate `x` while it is shared-borrowed"),
+    "fn_result_outlives_view_owner": ('var o = String.from("abc"); const v = o.as_str(); '
+                                      'const mk: fn(i32) fn() usize = |n| || v.len(); const g = mk(1); '
+                                      'o.push_str("zz"); const n = g();', "cannot mutate `o` while it is shared-borrowed"),
+    "fn_result_escapes_scope": ('var g: fn() usize = || 0 as usize; if true { const o = String.from("abc"); '
+                                'const v = o.as_str(); const mk: fn(i32) fn() usize = |n| || v.len(); g = mk(1); } '
+                                'const n = g();', "would outlive its owner `o`"),
+    # Review 2026-12-08: an inner closure reaches the outer closure's owned
+    # captures through its environment.
+    "inner_closure_escapes_environment": ('var g: fn() i32 = || 0; if true { const t = Tok { id: 5 }; '
+                                          'const mk: fn(i32) fn() i32 = |n| || t.id; g = mk(1); } const n = g();',
+                                          "the closure's own capture `t`"),
+    "inner_closure_in_struct_escapes": ('var w = W { f: || 0 }; if true { const t = Tok { id: 5 }; '
+                                        'const mk: fn(i32) W = |n| W { f: || t.id }; w = mk(1); } const n = (w.f)();',
+                                        "the closure's own capture `t`"),
     "capture_field_moved": ('const k = P2 { a: Tok { id: 7 }, b: Tok { id: 8 } }; const f: fn(i32) i32 = |n| take(k.a);',
                             "cannot move `k.a`"),
 }

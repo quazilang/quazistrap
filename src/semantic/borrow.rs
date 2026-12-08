@@ -1957,12 +1957,17 @@ impl Analyzer {
                     .collect();
                 let constructor = matches!(&callee.node, ExprKind::Ident(variant)
                     if self.bc_is_enum_constructor(expr, variant));
-                // A closure's result may point into its environment or carry
-                // what it captured (plan item 48): it borrows the `fn` value.
-                if !constructor {
+                // A call through a `fn` value: its result may carry what the
+                // value borrows (a closure's captured views) and what the
+                // arguments borrow, nothing else (plan item 48: closure and
+                // function results cannot point into their own frames), so
+                // its roots are known without a summary.
+                let function_value = !constructor && self.bc_is_function_value_call(expr, callee, env);
+                if function_value {
                     roots.extend(self.bc_function_value_callee_origins(expr, callee, env));
                 }
                 if !constructor
+                    && !function_value
                     && self
                         .bc_annotated_type(expr)
                         .is_some_and(|ty| !self.bc_is_string_view(&ty))
@@ -1977,15 +1982,36 @@ impl Analyzer {
                 .flat_map(|(_, value)| self.bc_borrowed_argument_origins(value, env))
                 .collect(),
             // A closure holds what its captured views and references borrow.
+            // Inside another closure that may run more than once, an owned
+            // capture of that closure is captured by reference into its
+            // environment (it cannot move out): the inner closure borrows it
+            // (review 2026-12-08: `|n| || t.id` returned a closure pointing
+            // into the outer environment).
             ExprKind::Closure { params, body, .. } => {
                 let mut names = Vec::new();
                 super::typecheck::collect_expr_identifiers(body, &mut names);
-                names
-                    .iter()
-                    .filter(|name| !params.contains(name))
-                    .filter_map(|name| env.lookup(name))
-                    .flat_map(|var| var.view_origins.iter().cloned())
-                    .collect()
+                let mut roots = BTreeSet::new();
+                for name in names.iter().filter(|name| !params.contains(name)) {
+                    let Some(var) = env.lookup(name) else {
+                        continue;
+                    };
+                    roots.extend(var.view_origins.iter().cloned());
+                    let environment_capture = !env.capture_once
+                        && env
+                            .capture_boundary
+                            .is_some_and(|boundary| env.binding_depth(name).is_some_and(|depth| depth < boundary));
+                    let owned = var.ty.as_ref().is_some_and(|ty| {
+                        self.bc_is_move_type(ty)
+                            || self.bc_contains_owned_storage(&self.resolve_type_aliases(ty), &mut HashSet::new(), &mut 4096)
+                    });
+                    if environment_capture
+                        && owned
+                        && let Some(root) = env.owner_root(name)
+                    {
+                        roots.insert(ViewOrigin::Owner(root));
+                    }
+                }
+                roots
             }
             ExprKind::ArrayLit(elements) => elements
                 .iter()
@@ -2183,6 +2209,26 @@ impl Analyzer {
     /// what the caller passed, not the call's buffer.
     fn bc_element_origins(&self, container: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
         Self::bc_without_frame_buffers(self.bc_owner_origins(container, env), env)
+    }
+
+    /// Whether `call` goes through a `fn` value rather than a named
+    /// function: a local of `fn` type, a field, element or dereference, or a
+    /// call returning a `fn` value.
+    fn bc_is_function_value_call(&self, call: &Expr, callee: &Expr, env: &MoveEnv) -> bool {
+        if self.bc_resolved_call_name(call).is_some() {
+            return false;
+        }
+        match &strip_groups(callee).node {
+            ExprKind::Ident(name) => env
+                .lookup(name)
+                .and_then(|var| var.ty.as_ref())
+                .is_some_and(|ty| matches!(self.resolve_type_aliases(ty), TypeKind::Fn { .. })),
+            ExprKind::Field { .. } | ExprKind::Index { .. } => {
+                projection_root_ident(callee).and_then(|name| env.lookup(name)).is_some()
+            }
+            ExprKind::Unary { op: UnaryOpKind::Deref, .. } | ExprKind::Call { .. } | ExprKind::MethodCall { .. } => true,
+            _ => false,
+        }
     }
 
     /// What the result of calling a `fn` value (not a named function) may

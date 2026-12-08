@@ -12038,6 +12038,9 @@ fn closure_owned_value(ty: &TypeKind) -> bool {
     // `fn` value or trait object is not one; closures inside containers
     // follow `contains_unsupported_function_value` (plan items 39-42).
     match ty {
+        // A `fn` value or trait object owns its environment or value like a
+        // named function's parameter does (plan item 48).
+        TypeKind::Fn { .. } | TypeKind::Dyn { .. } => true,
         TypeKind::Named { .. } => !contains_unsupported_function_value(ty, false),
         TypeKind::Array { elem_ty, .. } => {
             !matches!(elem_ty.node, TypeKind::Fn { .. }) && !contains_unsupported_function_value(ty, false)
