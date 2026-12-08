@@ -111,3 +111,15 @@ Soundness fixes for programs that were accepted and read freed memory:
   parameter or trait object may own storage.
 
 Regressions: `scripts/check_aggregate_views.py` (audit 2026-12-08 cases).
+
+Safe programs that were rejected:
+
+- A reference result of a call with a computed scalar argument
+  (`a.get_ref(i as usize)`, `a.get_ref(k + 1)`) may be bound.
+- A reference out of an `Option[&T]` or `Result[&T, E]` returned by such a
+  call may be bound through `?` or a method (`first(&a)?`,
+  `first(&a).unwrap()`); it keeps `a` borrowed.
+- `Option[T]` and `Result[T, E]` are `Copy` when their arguments are
+  (`Option[i32]`, `Option[&T]`): matching one by value in a loop no longer
+  moves it. An owning payload (`Option[String]`, `Option[&T!]`) keeps them
+  move-only.

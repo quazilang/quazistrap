@@ -3942,6 +3942,16 @@ impl Analyzer {
         self.struct_generic_params
             .insert("Result".to_string(), vec!["T".to_string(), "E".to_string()]);
 
+        // `Option[T]`/`Result[T, E]` are Copy when their arguments are
+        // (`Option[i32]`, `Option[&T]`), like `P[T]` with `impl Copy for
+        // P[T]`; an owning payload keeps them move-only (audit 2026-12-08:
+        // matching `Option[&i32]` in a loop counted as a move).
+        for type_name in ["Option", "Result"] {
+            self.trait_impls
+                .entry(type_name.to_string())
+                .or_default()
+                .insert("Copy".to_string());
+        }
         for type_name in &["Option", "Result"] {
             self.declare(
                 type_name.to_string(),

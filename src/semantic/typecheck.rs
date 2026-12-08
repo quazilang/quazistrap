@@ -12331,8 +12331,13 @@ fn is_lexical_reference_expr(expr: &Expr) -> bool {
             .iter()
             .chain(named_args.iter().map(|(_, arg)| arg))
             .all(is_simple_call_argument),
+        // `first(&a)?`: the reference inside an `Option[&T]`/`Result[&T, E]`
+        // a lexical call returned.
+        ExprKind::Try { expr: inner } => is_lexical_reference_expr(inner),
         ExprKind::MethodCall { object, args, named_args, .. } => {
-            addressable_place_root(object).is_some()
+            (addressable_place_root(object).is_some()
+                || matches!(strip_expr_groups(object).node, ExprKind::Call { .. } | ExprKind::MethodCall { .. })
+                    && is_lexical_reference_expr(object))
                 && args
                     .iter()
                     .chain(named_args.iter().map(|(_, arg)| arg))
@@ -12352,6 +12357,13 @@ fn is_simple_call_argument(expr: &Expr) -> bool {
         // A closure literal borrows exactly what it captures (`apply(|a| a,
         // &x)`, plan item 48); the ownership pass reads its captures.
         ExprKind::Closure { .. } => true,
+        // A computed index or count (`a.get_ref(i as usize)`, `xs.get_ref(k
+        // + 1)`) built from simple parts; a value it produces (an owned
+        // `String` from `s + t`) is a temporary the ownership pass tracks.
+        ExprKind::Cast { expr: inner, .. } | ExprKind::Unary { op: UnaryOpKind::Neg | UnaryOpKind::Not, expr: inner } => {
+            is_simple_call_argument(inner)
+        }
+        ExprKind::Binary { left, right, .. } => is_simple_call_argument(left) && is_simple_call_argument(right),
         _ => addressable_place_root(expr).is_some() || is_lexical_reference_expr(expr),
     }
 }

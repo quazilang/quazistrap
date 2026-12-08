@@ -284,6 +284,9 @@ a bounded call returning an aggregate that holds string views is rejected
 A value of a type parameter moves unless the parameter is bounded by `Copy`
 (D-025): using an owned `T` after passing it by value is rejected (S10).
 Prefer `&T` parameters when a generic body needs the value again.
+`Option[T]` and `Result[T, E]` are `Copy` when all their type arguments are
+(`Option[i32]`, `Option[&T]`, `Result[i32, bool]`); with an owning or
+exclusive payload (`Option[String]`, `Option[&T!]`) they move.
 
 ## Function types
 

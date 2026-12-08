@@ -16,6 +16,16 @@ import tempfile
 from pathlib import Path
 
 CASES = {
+    # Audit 2026-12-08: safe programs that were rejected.
+    "ok_get_ref_computed_index": "import std.io;\nfn main() i32 {\n    var a: Array[String] = Array.new();\n    a.push(String.from(\"abc\"));\n    for i: 0..1 { const s = a.get_ref(i as usize); io.println(\"{s}\"); }\n    ret 0;\n}\n",
+    "ok_get_ref_cast_index": "import std.io;\nfn main() i32 {\n    var a: Array[String] = Array.new();\n    a.push(String.from(\"abc\"));\n    for i: 0..a.len() { const s = a.get_ref(i); io.println(\"{s}\"); }\n    const k: usize = 0;\n    const t = a.get_ref(k + 0);\n    io.println(\"{t}\");\n    ret 0;\n}\n",
+    "ok_option_reference_try": "import std.io;\nfn first(a: &Array[String]) Option[&String] { if a.len() == 0 { ret None; } ret Some(a.get_ref(0)); }\nfn go(a: &Array[String]) Option[usize] {\n    const r = first(a)?;\n    ret Some(r.len());\n}\nfn main() i32 { var a: Array[String] = Array.new(); a.push(String.from(\"abc\")); io.println(\"{go(&a).unwrap()}\"); ret 0; }\n",
+    "ok_option_reference_unwrap": "import std.io;\nfn first(a: &Array[String]) Option[&String] { if a.len() == 0 { ret None; } ret Some(a.get_ref(0)); }\nfn main() i32 { var a: Array[String] = Array.new(); a.push(String.from(\"abc\")); const r = first(&a).unwrap(); io.println(\"{r}\"); ret 0; }\n",
+    "ok_option_reference_match_in_loop": "import std.io;\nfn main() i32 {\n    const x: i32 = 4;\n    const o: Option[&i32] = Some(&x);\n    for i: 0..2 { const n = match o { Some(r): *r, None: 0 }; io.println(\"{n}\"); }\n    ret 0;\n}\n",
+    "ok_option_scalar_match_in_loop": "import std.io;\nfn main() i32 { const o: Option[i32] = Some(4); for i: 0..2 { const n = match o { Some(r): r, None: 0 }; io.println(\"{n}\"); } ret 0; }\n",
+    "err_option_reference_unwrap_mutated": "import std.io;\nfn first(a: &Array[String]) Option[&String] { if a.len() == 0 { ret None; } ret Some(a.get_ref(0)); }\nfn main() i32 { var a: Array[String] = Array.new(); a.push(String.from(\"x\")); const r = first(&a).unwrap(); a.push(String.from(\"y\")); io.println(\"{r}\"); ret 0; }\n",
+    "err_get_ref_cast_index_mutated": "import std.io;\nfn main() i32 { var a: Array[String] = Array.new(); a.push(String.from(\"x\")); var k: i32 = 0; const r = a.get_ref(k as usize); a.push(String.from(\"y\")); io.println(\"{r}\"); ret 0; }\n",
+    "err_option_string_moved_twice": "import std.io;\nfn eat(o: Option[String]) void {}\nfn main() i32 { const o: Option[String] = Some(String.from(\"a\")); eat(o); eat(o); ret 0; }\n",
     # Audit 2026-12-08: views through a holder's `&T!` field, temporary
     # `dyn` values and by-value generic/`dyn` parameters.
     "err_holder_field_view_push": "import std.io;\nstruct C { buf: &String! }\nfn main() i32 {\n    var s = String.from(\"abcdefghijklmnopqrstuvwxyz0123456789\");\n    var c = C { buf: &s! };\n    const v = c.buf.as_str();\n    c.buf.push_str(\"more more more more more more more more more more more more\");\n    const other = String.from(\"XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX\");\n    io.println(\"{v}\");\n    ret 0;\n}\n",

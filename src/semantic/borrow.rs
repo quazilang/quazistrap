@@ -2446,6 +2446,15 @@ impl Analyzer {
         } else {
             "string view binding"
         };
+        // A reference into a temporary owner (`make().get_ref(0)`) dangles
+        // after the statement.
+        if is_reference && roots.contains(&ViewOrigin::Temporary) {
+            self.push_error(
+                value.span,
+                "S10",
+                format!("reference `{name}` would point into a temporary owner; keep the owner in a local binding"),
+            );
+        }
         for origin in roots.iter().filter(|_| is_view) {
             if matches!(origin, ViewOrigin::UnverifiedCall) {
                 self.push_error(value.span, "S10", "cannot store an aggregate containing string views or references without source result-retention facts; rebuild the dependency from source before using this result".to_string());
