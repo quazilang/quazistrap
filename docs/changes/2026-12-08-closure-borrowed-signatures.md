@@ -158,3 +158,7 @@ Safe programs that were rejected:
   `...fs: fn() i32`) and slices of closures may be parameters; elements
   are called in place (`(fs[i])()`) or iterated, and cannot be moved out
   by index.
+- Fix (pre-existing): a local `fn` value shadows a global variadic or
+  `Display` function of the same name; a program declaring `fn f(...)`
+  made the library's `qo`/`thread.spawn` trampolines (which call their
+  parameter `f()`) call the user's `f`.

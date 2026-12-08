@@ -18,6 +18,8 @@ struct P2 { a: Tok, b: Tok }
 fn take(t: Tok) i32 { ret t.id; }
 struct W { f: fn() i32 }
 fn vcount(...xs: Tok) usize { ret xs.len(); }
+fn f(...xs: i32) i32 { ret 99; }
+fn vfive() i32 { ret 5; }
 impl Display for Tok { fn to_string(self: &Tok) String { ret self.id.to_string(); } }
 fn vshow(...ds: Display) void { println("show {ds.len()}"); }
 fn vshow_owned(...xs: Tok) void { vshow(...xs); println("after"); }
@@ -97,6 +99,9 @@ VALID = {
     "variadic_generic": ('vgen(Tok { id: 3 }, Tok { id: 4 }); println("end");', "g 2\ndrop 3\ndrop 4\nend\n"),
     "variadic_panic_in_qoroutine": ('const h = qo vpanic_worker(); println("joined {h.join().is_err()}");',
                                     "it 1\ndrop 1\nit 2\ndrop 2\ndrop 3\njoined true\n"),
+    # A user variadic named like a library `fn` parameter (`f`) is not
+    # called in its place (the qoroutine/thread trampolines call `f()`).
+    "variadic_named_f_with_qo": ('const h = qo vfive(); const a = h.join().unwrap(); println("r {a} {f(1)}");', "r 5 99\n"),
     "variadic_closures": ('const a = Tok { id: 1 }; const b = Tok { id: 2 }; '
                           'println("r {vsum(|| a.id, || b.id * 10)}"); println("end");', "drop 1\ndrop 2\nr 21\nend\n"),
     "variadic_closures_iterated": ('const a = Tok { id: 4 }; println("r {veach(|| a.id)}");', "drop 4\nr 4\n"),

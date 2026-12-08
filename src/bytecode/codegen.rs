@@ -12088,8 +12088,12 @@ impl<'a> FnCompiler<'a> {
                     if call_name == "fmt.format" {
                         return self.compile_variadic_call(call_name, args);
                     }
+                    // A local `fn` value shadows a function of the same name
+                    // (2026-12-08: `f()` of the parameter `f` in the prelude's
+                    // qoroutine trampoline called a user's variadic `f`).
+                    let local_callee = self.regs.contains_key(call_name.as_str());
                     // str_variadic dispatch: auto-coerce args to str at call sites.
-                    if self.str_variadic_fns.contains(call_name.as_str()) && !args.is_empty() {
+                    if !local_callee && self.str_variadic_fns.contains(call_name.as_str()) && !args.is_empty() {
                         if let Some(expanded) = crate::parser::format::expand_format_call_args(args)
                         {
                             // Without arguments nothing formats at run time: the
@@ -12111,11 +12115,11 @@ impl<'a> FnCompiler<'a> {
                             return dst;
                         }
                     }
-                    if self.str_variadic_fns.contains(call_name.as_str()) && !args.is_empty() {
+                    if !local_callee && self.str_variadic_fns.contains(call_name.as_str()) && !args.is_empty() {
                         return self
                             .compile_runtime_format_wrapper(call_name, args, expr.span, None);
                     }
-                    if self.variadic_info_for(call_name.as_str()).is_some() {
+                    if !local_callee && self.variadic_info_for(call_name.as_str()).is_some() {
                         return self.compile_variadic_call(call_name, args);
                     } else if !self.fn_index.contains_key(call_name)
                         && !self.regs.contains_key(call_name)
