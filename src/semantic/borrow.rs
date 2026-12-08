@@ -2144,9 +2144,14 @@ impl Analyzer {
                             .get(&name)
                             .map(|info| info.variant_fields.values().flatten().collect())
                     });
-                let result = type_args
-                    .iter()
-                    .any(|arg| self.bc_contains_owned_storage(&arg.node, visiting, fuel))
+                // A type parameter (`d: T`) may be instantiated with an owner
+                // (audit 2026-12-08: `fn g[T: Get](d: T) str { ret d.get(); }`
+                // returned a view of its own parameter).
+                let unknown = fields.is_none();
+                let result = unknown
+                    || type_args
+                        .iter()
+                        .any(|arg| self.bc_contains_owned_storage(&arg.node, visiting, fuel))
                     || fields.is_some_and(|fields| {
                         fields.into_iter().any(|field| {
                             crate::type_resolution::resolve_type(
@@ -2167,6 +2172,8 @@ impl Analyzer {
             TypeKind::Array { elem_ty, .. } | TypeKind::Slice { elem_ty } => {
                 self.bc_contains_owned_storage(&elem_ty.node, visiting, fuel)
             }
+            // A trait object owns its boxed value.
+            TypeKind::Dyn { .. } => true,
             _ => false,
         }
     }
@@ -2311,7 +2318,9 @@ impl Analyzer {
             .as_ref()
             .map(|ty| self.resolve_type_aliases(ty))
         {
-            Some(ty @ TypeKind::Named { .. }) if self.bc_is_move_type(&ty) => {
+            // A temporary trait object owns its value like a struct does
+            // (`mk().get()` of `fn mk() dyn Get`, audit 2026-12-08).
+            Some(ty @ (TypeKind::Named { .. } | TypeKind::Dyn { .. })) if self.bc_is_move_type(&ty) => {
                 BTreeSet::from([ViewOrigin::Temporary])
             }
             Some(TypeKind::Ref { .. } | TypeKind::MutRef { .. }) => match &expr.node {
@@ -4127,7 +4136,10 @@ impl Analyzer {
                             );
                         }
                         UnaryOpKind::Ref => env.mark_reference_borrowed(name, expr.span, false, field),
-                        UnaryOpKind::RefMut => env.mark_reference_borrowed(name, expr.span, true, field),
+                        UnaryOpKind::RefMut => {
+                            self.bc_reject_writes_into_held_referents(inner, env, expr.span);
+                            env.mark_reference_borrowed(name, expr.span, true, field)
+                        }
                         _ => unreachable!("borrow expression has a reference operator"),
                     }
                 }
@@ -6389,7 +6401,101 @@ impl Analyzer {
             return;
         }
         self.bc_reject_borrowed_write(object, env);
+        self.bc_reject_writes_into_held_referents(object, env, at);
+        self.bc_reject_writes_through_reference_fields(object, env, true);
         self.bc_mark_exclusive_receiver_loan(object, env, at);
+    }
+
+    /// A place reached through a reference-typed field (`c.buf` of
+    /// `buf: &String!`) is written in that reference's referents: a live
+    /// shared loan of a referent conflicts (audit 2026-12-08: a view
+    /// `c.buf.as_str()` survived `c.buf.push_str(..)`). `outermost` also
+    /// counts `place` itself (an exclusive method receiver auto-derefs it).
+    fn bc_reject_writes_through_reference_fields(&mut self, place: &Expr, env: &MoveEnv, outermost: bool) {
+        let Some(name) = projection_root_ident(place) else {
+            return;
+        };
+        let target_span = place.span;
+        let mut current = place;
+        let mut first = true;
+        loop {
+            match &current.node {
+                ExprKind::Group(inner) => current = inner,
+                ExprKind::Unary { op: UnaryOpKind::Deref, expr: inner } => {
+                    first = false;
+                    current = inner;
+                }
+                ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => {
+                    let reference = matches!(current.node, ExprKind::Field { .. })
+                        && (outermost || !first)
+                        && self.bc_annotated_type(current).is_some_and(|ty| {
+                            matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+                        });
+                    if reference {
+                        let mut referents = self.bc_view_origins(current, env);
+                        referents.extend(self.bc_referent_view_origins(current, env));
+                        for origin in referents {
+                            if let Some(root) = origin.storage_root()
+                                && root.name != name
+                                && env.root(root).is_some_and(|var| var.shared_borrow.is_some())
+                            {
+                                self.push_error(
+                                    target_span,
+                                    "S10",
+                                    format!(
+                                        "cannot mutate through `{name}` while a string view or reference borrows owner `{}`",
+                                        root.name
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                    first = false;
+                    current = object;
+                }
+                _ => break,
+            }
+        }
+    }
+
+    /// Exclusive access to a holder of an exclusive reference (`o.reset()`
+    /// with `self: &Out!`, `reset(&o!)`, where `o.r: &In!`) may write into
+    /// that reference's referent: a shared loan of the referent (a view
+    /// `o.view()` still live) conflicts (audit 2026-12-08).
+    fn bc_reject_writes_into_held_referents(&mut self, place: &Expr, env: &MoveEnv, at: Span) {
+        let Some(name) = projection_root_ident(place) else {
+            return;
+        };
+        let Some(holder) = env.lookup(name) else {
+            return;
+        };
+        if holder.ty.as_ref().is_some_and(|ty| {
+            matches!(self.resolve_type_aliases(ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. } | TypeKind::RawPtr { .. })
+        }) {
+            // A reference variable's own write-through checks apply.
+            return;
+        }
+        let held: Vec<OwnerRoot> = holder
+            .view_origins
+            .iter()
+            .filter_map(|origin| origin.storage_root().cloned())
+            .filter(|root| root.name != name)
+            .collect();
+        for root in held {
+            if env
+                .root(&root)
+                .is_some_and(|var| var.exclusive_borrow.is_some() && var.shared_borrow.is_some())
+            {
+                self.push_error(
+                    at,
+                    "S10",
+                    format!(
+                        "cannot exclusively use `{name}` while a string view or reference borrows `{}`, which `{name}` may write through",
+                        root.name
+                    ),
+                );
+            }
+        }
     }
 
     fn bc_mark_exclusive_receiver_loan(&mut self, object: &Expr, env: &mut MoveEnv, at: Span) {
@@ -6444,6 +6550,12 @@ impl Analyzer {
                     );
                 }
             }
+        }
+        // A write through a reference stored in a field (`*c.buf = ..` with
+        // `buf: &String!`) writes into that reference's referents; assigning
+        // the field itself (`c.buf = &t!`) only replaces it.
+        if through {
+            self.bc_reject_writes_through_reference_fields(target, env, false);
         }
         let replaces_storage = assignment_target_ident(target).is_some()
             || self.bc_annotated_type(target).is_some_and(|ty| {

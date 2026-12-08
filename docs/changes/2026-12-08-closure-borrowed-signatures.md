@@ -92,3 +92,22 @@ Regressions: `scripts/check_closure_signatures.py`,
 - `a[i:j]` of a fixed array, `Array` or slice is S04 "`[i32; 3]` cannot be
   sliced" (only text has range slicing, D-034); it failed in code
   generation before. Array slicing itself waits on a maintainer decision.
+
+## Borrow checker audit fixes (D-038 item 11)
+
+Soundness fixes for programs that were accepted and read freed memory:
+
+- A view taken through a holder's exclusive reference field
+  (`struct C { buf: &String! }`: `const v = c.buf.as_str();`) kept its
+  owner borrowed only as `s`, so writing through the same field
+  (`c.buf.push_str(..)`, `*c.buf = ..`) or exclusively using the holder
+  (`o.reset()` with `self: &Out!` writing `self.r.s`) was accepted. Such
+  writes now conflict with a live view or reference of the referent.
+- A view of a temporary trait object (`mk().get()` with `fn mk() dyn Get`,
+  also `mk().unwrap().get()` and `a.push(mk().get())`) is S10 like the same
+  view of a temporary struct.
+- A function returning a view of its own by-value generic or `dyn`
+  parameter (`fn g[T: Get](d: T) str { ret d.get(); }`) is S10: a type
+  parameter or trait object may own storage.
+
+Regressions: `scripts/check_aggregate_views.py` (audit 2026-12-08 cases).
