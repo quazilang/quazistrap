@@ -2718,6 +2718,12 @@ impl Analyzer {
         }
         if let Some(expected) = expected {
             self.contextual_expected_types.push(expected.clone());
+            // A trait object converts the whole expression once, not each arm.
+            if let ExprKind::Match { .. } = &expr.node
+                && !self.resolve_type_aliases(expected).to_string().contains("dyn ")
+            {
+                self.match_expected_types.insert((expr.span.start, expr.span.end), expected.clone());
+            }
         }
         let eval = self.type_check_expr(expr, reachable);
         if expected.is_some() {
@@ -6188,7 +6194,10 @@ impl Analyzer {
                 let mut initialization_match =
                     self.initialization_match(match_scrutinee_ty.as_ref(), &scrutinee_eval);
                 let mut arm_infos = Vec::new();
-                let mut result_ty: Option<TypeKind> = None;
+                let arm_expected = self.match_expected_types.remove(&(expr.span.start, expr.span.end));
+                // In context each arm is checked against the expected type,
+                // which also types an arm such as `None`.
+                let mut result_ty: Option<TypeKind> = arm_expected.clone();
 
                 if arms.is_empty() {
                     self.push_error(expr.span, "S09", "match expression has no arms".to_string());
@@ -6300,7 +6309,7 @@ impl Analyzer {
                         guard_condition.truthy.as_ref().unwrap_or(&fallback),
                     );
                     self.initialization_reachable &= guard_condition.truthy.is_some();
-                    let arm_eval = self.type_check_expr(&arm.expr, reachable);
+                    let arm_eval = self.type_check_expr_expected(&arm.expr, reachable, arm_expected.as_ref());
                     let output = if guard_condition.truthy.is_some() {
                         self.take_initialization_condition(&arm.expr, &arm_eval)
                     } else {

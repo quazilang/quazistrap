@@ -4495,13 +4495,26 @@ impl Analyzer {
                     // the author's `unsafe` responsibility where it is used.
                     let mut reported = BTreeSet::new();
                     for name in &names {
+                        // Borrows (`&T`, views, and `Option`/`Result` of
+                        // them) are checked where a closure crosses a thread
+                        // (D-036); only owned non-`Transfer` values block.
+                        let borrow_only = |ty: &TypeKind| {
+                            let borrowed = |ty: &TypeKind| {
+                                matches!(
+                                    self.resolve_type_aliases(ty),
+                                    TypeKind::RawPtr { .. } | TypeKind::Ref { .. } | TypeKind::Str | TypeKind::Slice { .. }
+                                )
+                            };
+                            borrowed(ty)
+                                || matches!(self.resolve_type_aliases(ty), TypeKind::Named { name, type_args }
+                                    if matches!(name.as_str(), "Option" | "Result")
+                                        && type_args.iter().all(|argument| {
+                                            borrowed(&argument.node) || self.is_transferable_type(&argument.node)
+                                        }))
+                        };
                         let blocked = !params.contains(name)
                             && env.lookup(name).and_then(|var| var.ty.as_ref()).is_some_and(|ty| {
-                                !self.is_transferable_type(ty)
-                                    && !matches!(
-                                        self.resolve_type_aliases(ty),
-                                        TypeKind::RawPtr { .. } | TypeKind::Ref { .. } | TypeKind::Str | TypeKind::Slice { .. }
-                                    )
+                                !self.is_transferable_type(ty) && !borrow_only(ty)
                             });
                         if blocked && reported.insert(name.clone()) {
                             self.push_error(
@@ -4729,18 +4742,29 @@ impl Analyzer {
         {
             return CallArgumentEffect::SharedBorrow;
         }
-        let Some(summary) = self.ownership_signature_index.get(resolved) else {
-            return CallArgumentEffect::Consume;
-        };
-        if !summary.direct_call_eligible {
-            return CallArgumentEffect::Consume;
-        }
         let parameter_names = self.fn_param_names.get(resolved);
         let parameter_index = match named_argument {
             Some(name) => parameter_names
                 .and_then(|names| names.iter().position(|candidate| candidate == name)),
             None => Some(positional_index),
         };
+        // A reference parameter reborrows its argument whatever the callee's
+        // summary (audit 2026-12-08: `fst(p)` with `p: &T!` and
+        // `fn fst(a: &T) &U` moved `p`).
+        let by_reference = |kind: &TypeKind| match self.resolve_type_aliases(kind) {
+            TypeKind::Ref { .. } => Some(CallArgumentEffect::SharedBorrow),
+            TypeKind::MutRef { .. } => Some(CallArgumentEffect::ExclusiveBorrow),
+            _ => None,
+        };
+        let declared = parameter_index
+            .and_then(|index| self.resolve_symbol(resolved)?.params.get(index).cloned())
+            .and_then(|kind| by_reference(&kind));
+        let Some(summary) = self.ownership_signature_index.get(resolved) else {
+            return declared.unwrap_or(CallArgumentEffect::Consume);
+        };
+        if !summary.direct_call_eligible {
+            return declared.unwrap_or(CallArgumentEffect::Consume);
+        }
         let Some(parameter_index) = parameter_index else {
             return CallArgumentEffect::Consume;
         };

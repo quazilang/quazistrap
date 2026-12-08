@@ -179,3 +179,9 @@ Safe programs that were rejected:
   temporary like an array returned by a call: the other elements are
   destroyed and a view of the selected one is S10 (they leaked). A
   temporary array's `len()` (`mka().len()`, `[..].len()`) destroys it.
+- Safe programs that were rejected: a `&T!` argument for a `&T` parameter
+  of a call without a direct summary is reborrowed, not moved
+  (`const r = fst(p);` with `fn fst(a: &T) &U`); a closure may capture an
+  `Option`/`Result` of references (thread crossings are still checked);
+  an `if`/`match` checked against an expected type types each arm with it
+  (`ret if c { None } else { Some(n) }`).
