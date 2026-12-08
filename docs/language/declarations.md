@@ -36,6 +36,10 @@ pub fn sum(first: i32, ...rest: i32) i32 { ... }
 
 A typed final parameter `...name: Type` collects additional arguments. Bare
 `...` in `@api` declarations marks C variadic calling convention.
+The function owns owned arguments of its variadic tail (`...xs: String`):
+`for x : xs` moves each into the loop variable, `...xs` forwards them all,
+and the ones neither consumed nor forwarded are destroyed when the function
+returns. Indexing (`xs[i]`) only borrows an element.
 
 ### Unsafe functions
 

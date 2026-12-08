@@ -17,6 +17,22 @@ impl Tok { fn free(self: Tok) void { println("drop {self.id}"); } }
 struct P2 { a: Tok, b: Tok }
 fn take(t: Tok) i32 { ret t.id; }
 struct W { f: fn() i32 }
+fn vcount(...xs: Tok) usize { ret xs.len(); }
+impl Display for Tok { fn to_string(self: &Tok) String { ret self.id.to_string(); } }
+fn vshow(...ds: Display) void { println("show {ds.len()}"); }
+fn vshow_owned(...xs: Tok) void { vshow(...xs); println("after"); }
+fn vgen[T](...xs: T) void { println("g {xs.len()}"); }
+fn vboom(n: i32) void { if n == 2 { panic("boom"); } }
+fn vpanic(...xs: Tok) i32 { for x : xs { println("it {x.id}"); vboom(x.id); } ret 0; }
+fn vpanic_worker() i32 { ret vpanic(Tok { id: 1 }, Tok { id: 2 }, Tok { id: 3 }); }
+fn vinner(...xs: Tok) usize { ret xs.len(); }
+fn vfwd(...xs: Tok) usize { ret vinner(...xs); }
+fn veat(...xs: Tok) i32 { var s: i32 = 0; for x : xs { s += take(x); } ret s; }
+fn vbreak(...xs: Tok) i32 { for x : xs { if x.id == 1 { break; } } ret 0; }
+fn vsum(...fs: fn() i32) i32 { var t: i32 = 0; for i: 0..fs.len() { t += (fs[i])(); } ret t; }
+fn veach(...fs: fn() i32) i32 { var t: i32 = 0; for f : fs { t += f(); } ret t; }
+fn vslice(fs: [fn() i32]) i32 { ret (fs[0])(); }
+fn vfirst(...fs: fn() i32) i32 { ret vslice(fs); }
 fn callf(g: fn() i32) i32 { ret g(); }
 trait Get { fn get(self: &Self) i32; }
 impl Get for Tok { fn get(self: &Tok) i32 { ret self.id; } }
@@ -66,6 +82,25 @@ VALID = {
                                   'println("r {f(1)} {f(2)}");', "r 6 7\ndrop 5\n"),
     "dyn_result_converted": ('const mk: fn(i32) dyn Get = |n| Tok { id: n }; const d = mk(3); println("r {d.get()}");',
                              "r 3\ndrop 3\n"),
+    # Variadic tails: the callee owns the elements and destroys those a
+    # by-value iteration did not consume (plan item 49; they leaked).
+    "variadic_unconsumed": ('println("r {vcount(Tok { id: 1 }, Tok { id: 2 })}"); println("end");',
+                            "drop 1\ndrop 2\nr 2\nend\n"),
+    "variadic_forwarded": ('println("r {vfwd(Tok { id: 1 }, Tok { id: 2 })}");', "drop 1\ndrop 2\nr 2\n"),
+    "variadic_consumed": ('println("r {veat(Tok { id: 1 }, Tok { id: 2 })}");', "drop 1\ndrop 2\nr 3\n"),
+    "variadic_iteration_break": ('println("r {vbreak(Tok { id: 1 }, Tok { id: 2 }, Tok { id: 3 })}");',
+                                 "drop 1\ndrop 2\ndrop 3\nr 0\n"),
+    "variadic_array_from": ('const a: Array[Tok] = Array.from(Tok { id: 1 }, Tok { id: 2 }); println("n {a.len()}");',
+                            "n 2\ndrop 2\ndrop 1\n"),
+    "variadic_forwarded_to_display": ('vshow_owned(Tok { id: 3 }, Tok { id: 4 }); println("end");',
+                                      "show 2\nafter\ndrop 3\ndrop 4\nend\n"),
+    "variadic_generic": ('vgen(Tok { id: 3 }, Tok { id: 4 }); println("end");', "g 2\ndrop 3\ndrop 4\nend\n"),
+    "variadic_panic_in_qoroutine": ('const h = qo vpanic_worker(); println("joined {h.join().is_err()}");',
+                                    "it 1\ndrop 1\nit 2\ndrop 2\ndrop 3\njoined true\n"),
+    "variadic_closures": ('const a = Tok { id: 1 }; const b = Tok { id: 2 }; '
+                          'println("r {vsum(|| a.id, || b.id * 10)}"); println("end");', "drop 1\ndrop 2\nr 21\nend\n"),
+    "variadic_closures_iterated": ('const a = Tok { id: 4 }; println("r {veach(|| a.id)}");', "drop 4\nr 4\n"),
+    "closure_slice_parameter": ('const a = Tok { id: 3 }; println("r {vfirst(|| a.id)}");', "drop 3\nr 3\n"),
     "string_concat": ('const p = String.from("!"); const f: fn(String) String = |s| s + p.as_str(); '
                       'const s = f(String.from("abc")); println("{s}");', "abc!\n"),
 }

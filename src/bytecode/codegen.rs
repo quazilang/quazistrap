@@ -2529,12 +2529,22 @@ impl<'a> Codegen<'a> {
             fc.regs.insert("__quazi_sret".to_string(), sret_reg);
         }
         let mut parameter_drops = Vec::new();
+        let mut variadic_tail = None;
         for (index, p) in params.iter().enumerate() {
             if p.variadic {
-                fc.bind(p.name.clone());
+                let pointer = fc.bind(p.name.clone());
                 fc.local_types
                     .insert(p.name.clone(), fc.resolve_type(&p.ty.node));
-                fc.bind(format!("__len_{}", p.name));
+                let length = fc.bind(format!("__len_{}", p.name));
+                // The callee owns the packed elements (plan item 49).
+                let element_ty = fc.resolve_type(&p.ty.node);
+                if let Some(element) = fc.drop_action_for_type(&element_ty) {
+                    let element_slots = crate::runtime_layout::runtime_value_layout(&element_ty)
+                        .slot_count()
+                        .and_then(|slots| u8::try_from(slots).ok())
+                        .unwrap_or(1);
+                    variadic_tail = Some((p.name.clone(), pointer, length, element_slots, element));
+                }
             } else {
                 let param_slots = layouts
                     .and_then(|layout| layout.params.get(index))
@@ -2615,6 +2625,17 @@ impl<'a> Codegen<'a> {
             fc.emit_fat_main_args(header);
         }
         // Guards must follow the complete ABI prefix, including variadic slots.
+        if let Some((name, pointer, length, element_slots, element)) = variadic_tail {
+            let consumed = fc.alloc_reg();
+            fc.chunk.emit(ri16(Opcode::MovI, consumed, 0));
+            fc.regs.insert(format!("__consumed_{name}"), consumed);
+            fc.register_drop_action(
+                &format!("__variadic_{name}"),
+                pointer,
+                DropAction::VariadicTail { length, consumed, element_slots, element: Box::new(element) },
+                true,
+            );
+        }
         for (parameter, reg, action, hook) in parameter_drops {
             fc.register_drop_action(&parameter, reg, action, true);
             if let Some(hook) = hook
@@ -3487,6 +3508,15 @@ impl DropAction {
             _ => 1,
         }
     }
+
+    /// Other frame registers the action reads (a variadic tail's length and
+    /// consumed index): cleanup-pad scratch code must not reuse them.
+    fn extra_inputs(&self) -> Vec<u8> {
+        match self {
+            DropAction::VariadicTail { length, consumed, .. } => vec![*length, *consumed],
+            _ => Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -3534,6 +3564,15 @@ enum DropAction {
     /// `element_slots` consecutive registers) in order.
     FixedArray {
         len: u8,
+        element_slots: u8,
+        element: Box<DropAction>,
+    },
+    /// A variadic parameter's owned elements (the callee owns the caller's
+    /// packed block): destroy those from index `consumed` (a register a
+    /// by-value iteration advances) to `length` (plan item 49).
+    VariadicTail {
+        length: u8,
+        consumed: u8,
         element_slots: u8,
         element: Box<DropAction>,
     },
@@ -7295,10 +7334,11 @@ impl<'a> FnCompiler<'a> {
         let inputs: HashSet<u8> = nodes
             .iter()
             .flat_map(|(_, entry)| match entry {
-                PadEntry::Local(local) => {
-                    slots(&local.action, local.reg).chain(std::iter::once(local.initialized)).collect::<Vec<_>>()
-                }
-                PadEntry::Temporary(temp) => slots(&temp.action, temp.slot).collect(),
+                PadEntry::Local(local) => slots(&local.action, local.reg)
+                    .chain(std::iter::once(local.initialized))
+                    .chain(local.action.extra_inputs())
+                    .collect::<Vec<_>>(),
+                PadEntry::Temporary(temp) => slots(&temp.action, temp.slot).chain(temp.action.extra_inputs()).collect(),
             })
             .collect();
         let high_water = self.next_reg.max(self.reg_high_water);
@@ -7331,7 +7371,11 @@ impl<'a> FnCompiler<'a> {
     /// node is a guarded call. `None` keeps the action inline (a hook call
     /// or a storage release is already one instruction sequence).
     fn pad_drop_glue(&mut self, action: &DropAction) -> Option<String> {
-        if action.inline_slots() != 1 || matches!(action, DropAction::Call(_) | DropAction::ReleaseStorage) {
+        // A variadic tail also reads its frame's length and consumed index:
+        // it stays inline.
+        if action.inline_slots() != 1
+            || matches!(action, DropAction::Call(_) | DropAction::ReleaseStorage | DropAction::VariadicTail { .. })
+        {
             return None;
         }
         use std::hash::{Hash, Hasher};
@@ -7435,6 +7479,25 @@ impl<'a> FnCompiler<'a> {
 
     fn emit_drop_action(&mut self, reg: u8, action: DropAction) {
         match action {
+            DropAction::VariadicTail {
+                length,
+                consumed,
+                element_slots,
+                element,
+            } => {
+                let index = self.alloc_reg();
+                self.chunk.emit(rrr(Opcode::Mov, index, consumed, 0));
+                let top = self.chunk.len() as u16;
+                self.chunk.emit(rrr(Opcode::Cmp, 0, index, length));
+                let exit = self.chunk.emit(ri16(Opcode::Jge, 0, 0));
+                let value = self.reserve_reg_block(usize::from(element_slots.max(1)));
+                self.emit_block_element_load(reg, index, usize::from(element_slots.max(1)), value);
+                self.emit_drop_action(value, *element);
+                self.chunk.emit(rrr(Opcode::Inc, index, index, 0));
+                self.chunk.emit(ri16(Opcode::Jmp, 0, top));
+                let end = self.chunk.len() as u16;
+                self.chunk.patch_jump(exit, end);
+            }
             DropAction::FixedArray {
                 len,
                 element_slots,
@@ -9356,6 +9419,20 @@ impl<'a> FnCompiler<'a> {
                                         (ri, Some(rv))
                                     }
                                 };
+                                // A by-value iteration over an owning variadic
+                                // parameter moves each element into the loop
+                                // variable (plan item 49): the iteration owns
+                                // it, and the parameter's cleanup skips it.
+                                let consumed = match (&expr.node, is_borrow) {
+                                    (ExprKind::Ident(vname), false) => {
+                                        self.regs.get(&format!("__consumed_{vname}")).copied()
+                                    }
+                                    _ => None,
+                                };
+                                let element_ty = match &iter_ty {
+                                    Some(TypeKind::Slice { elem_ty }) => Some(self.resolve_type(&elem_ty.node)),
+                                    _ => None,
+                                };
                                 self.chunk.emit(ri16(Opcode::MovI, r_counter, 0));
                                 let loop_top = self.chunk.len() as u16;
                                 self.chunk.emit(rrr(Opcode::Cmp, 0, r_counter, len_reg));
@@ -9363,10 +9440,27 @@ impl<'a> FnCompiler<'a> {
                                 if let Some(r_val) = r_val_opt {
                                     self.emit_block_element_load(base_addr, r_counter, element_slots, r_val);
                                 }
-                                self.loop_stack
-                                    .push(LoopFrame::new(self.drop_scopes.len()));
-                                self.compile_block(body);
+                                let owned_iteration = consumed.is_some();
+                                if let Some(consumed) = consumed {
+                                    self.chunk.emit(rrr(Opcode::Mov, consumed, r_counter, 0));
+                                    self.chunk.emit(rrr(Opcode::Inc, consumed, consumed, 0));
+                                    self.drop_scopes.push(Vec::new());
+                                    if let (Some(r_val), Some(value_var)) = (r_val_opt, vars.last()) {
+                                        self.register_drop_local(value_var, r_val, element_ty.clone());
+                                    }
+                                }
+                                self.loop_stack.push(LoopFrame::new(
+                                    self.drop_scopes.len() - usize::from(owned_iteration),
+                                ));
+                                let exits = self.compile_block(body);
                                 let frame = self.loop_stack.pop().unwrap();
+                                if owned_iteration {
+                                    if !exits {
+                                        self.emit_scope_cleanup();
+                                    }
+                                    self.drop_scopes.pop();
+                                    self.refresh_pad();
+                                }
                                 let continue_pos = self.chunk.len() as u16;
                                 for jmp in &frame.continue_jumps {
                                     self.chunk.patch_jump(*jmp, continue_pos);
@@ -10239,7 +10333,7 @@ impl<'a> FnCompiler<'a> {
             .as_ref()
             .map(|expanded| expanded.args.as_slice())
             .unwrap_or(&args[fixed_count.min(args.len())..]);
-        let (r_ptr, r_len) = if let Some(forwarded) = self.forwarded_variadic(var_args) {
+        let (r_ptr, r_len) = if let Some(forwarded) = self.forwarded_variadic(name, var_args) {
             forwarded
         } else if var_args.is_empty() {
             // Zero variadic args: pass null ptr + count 0.
@@ -10278,7 +10372,7 @@ impl<'a> FnCompiler<'a> {
 
     /// A variadic tail written `...values` forwards the enclosing function's
     /// variadic parameter: its (pointer, count) pair is passed on unchanged.
-    fn forwarded_variadic(&mut self, tail: &[Expr]) -> Option<(u8, u8)> {
+    fn forwarded_variadic(&mut self, callee: &str, tail: &[Expr]) -> Option<(u8, u8)> {
         let [forwarded] = tail else {
             return None;
         };
@@ -10290,6 +10384,17 @@ impl<'a> FnCompiler<'a> {
         };
         let pointer = *self.regs.get(name)?;
         let count = *self.regs.get(&format!("__len_{name}"))?;
+        // The forwarded elements belong to the callee now, when it owns its
+        // tail (not a `Display` variadic, which only reads each value).
+        let callee_owns = !self.str_variadic_fns.contains(callee)
+            && self
+                .fn_value_layouts
+                .get(callee)
+                .and_then(|layout| layout.variadic_element.as_ref())
+                .is_some_and(|element| element.move_kind == crate::runtime_layout::MoveKind::Owned);
+        if callee_owns && let Some(&consumed) = self.regs.get(&format!("__consumed_{name}")) {
+            self.chunk.emit(rrr(Opcode::Mov, consumed, count, 0));
+        }
         Some((pointer, count))
     }
 
@@ -10366,7 +10471,7 @@ impl<'a> FnCompiler<'a> {
         // `fixed` counts the receiver parameter.
         let split = fixed.saturating_sub(1).min(args.len());
         let mut registers: Vec<u8> = args[..split].iter().map(|arg| compile(self, arg)).collect();
-        let (pointer, count) = match self.forwarded_variadic(&args[split..]) {
+        let (pointer, count) = match self.forwarded_variadic(call_target, &args[split..]) {
             Some(forwarded) => forwarded,
             None => self.compile_consuming_variadic_block(&args[split..]),
         };
@@ -11963,6 +12068,12 @@ impl<'a> FnCompiler<'a> {
                         else {
                             return dst;
                         };
+                        // A generic variadic packs its tail like any other
+                        // (2026-12-08: `g(1, 2, 3)` passed the values as
+                        // the slice's pointer and length).
+                        if self.variadic_info_for(&mono_name).is_some() {
+                            return self.compile_variadic_call(&mono_name, args);
+                        }
                         let arg_regs: Vec<u8> = args
                             .iter()
                             .map(|a| {

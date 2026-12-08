@@ -135,3 +135,26 @@ Safe programs that were rejected:
   returning it (directly or in a struct) from the outer closure is S10
   ("the closure's own capture"). Review 2026-12-08: it pointed into a
   freed environment.
+
+## Variadic tails (plan item 49)
+
+- Fix (leak, pre-existing): owned values passed in a variadic tail were
+  never destroyed unless the callee moved each one out
+  (`fn count(...xs: Tok) usize { ret xs.len(); }` leaked every `Tok`). The
+  callee owns the elements: a by-value iteration (`for x : xs`) moves each
+  into the loop variable (destroyed at the end of the iteration unless
+  moved, as `Array.from` does with `push`), and the elements not consumed
+  (none iterated, or those after a `break`) are destroyed when the callee
+  returns, also when a panic abandons an isolated frame (D-041 pads).
+  Forwarding `...xs` passes them on to a callee that owns its tail (not to
+  a `Display` variadic, which only reads them).
+- A `[T]` slice parameter of owning elements borrows them: iterating it by
+  value is S10 (pre-existing double free: the loop moved the caller's
+  elements out).
+- Fix (pre-existing): a call of a generic variadic function
+  (`g(1, 2, 3)` with `fn g[T](...xs: T)`) passed its values instead of
+  the packed slice (`xs.len()` was wrong).
+- Closures may be passed in a variadic tail (`sum(|| 1, || k)` with
+  `...fs: fn() i32`) and slices of closures may be parameters; elements
+  are called in place (`(fs[i])()`) or iterated, and cannot be moved out
+  by index.

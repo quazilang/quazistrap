@@ -9443,6 +9443,16 @@ fn main() i32 {
     }
 
     #[test]
+    fn closures_in_variadic_slices_are_called_in_place() {
+        // A variadic tail of closures: calling an element is fine, moving
+        // one out is not (plan item 49).
+        let ok = analyze("fn sum(...fs: fn() i32) i32 { var t: i32 = 0; for i: 0..fs.len() { t += (fs[i])(); } ret t; }\nfn main() i32 { const k: i32 = 2; ret sum(|| 1, || k); }\n");
+        assert!(ok.errors.is_empty(), "{:?}", ok.errors);
+        let moved = analyze("fn keep(...fs: fn() i32) fn() i32 { ret fs[0]; }\nfn main() void {}\n");
+        assert!(moved.errors.iter().any(|error| error.code == "S10"), "{:?}", moved.errors);
+    }
+
+    #[test]
     fn range_slicing_of_arrays_is_a_semantic_error() {
         // Plan item 25: only text has range slicing (D-034); arrays failed
         // in code generation ("no direct or trait method resolves `__view`").

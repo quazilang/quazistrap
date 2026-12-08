@@ -2543,6 +2543,29 @@ impl Analyzer {
                                         ),
                                     );
                                 }
+                                // A slice borrows its elements; only the
+                                // function's own variadic tail owns them and
+                                // may give each to the loop variable (plan
+                                // item 49; a `[Tok]` parameter iterated by
+                                // value freed the caller's elements).
+                                if let Some(TypeKind::Slice { elem_ty }) = iter_ty
+                                    && crate::runtime_layout::runtime_move_kind(
+                                        &self.resolve_type_aliases(&elem_ty.node),
+                                    ) == crate::runtime_layout::MoveKind::Owned
+                                    && !matches!(&expr.node, ExprKind::Ident(name)
+                                        if self.resolve_symbol(name).is_some_and(|symbol| {
+                                            symbol.kind == SymbolKind::Parameter && symbol.variadic
+                                        }))
+                                {
+                                    self.push_error(
+                                        expr.span,
+                                        "S10",
+                                        format!(
+                                            "cannot iterate over a slice of `{}` by value: it borrows elements that own resources; iterate it by index",
+                                            elem_ty.node
+                                        ),
+                                    );
+                                }
                                 match iter_ty {
                                     Some(TypeKind::Array { elem_ty, .. }) => elem_ty.node.clone(),
                                     Some(TypeKind::Slice { elem_ty }) => elem_ty.node.clone(),
@@ -12007,9 +12030,10 @@ fn contains_unsupported_function_value(ty: &TypeKind, indirect: bool) -> bool {
         // A fixed array owns and destroys its elements (`a[i] = f` destroys
         // the replaced one).
         TypeKind::Array { elem_ty, .. } => contains_unsupported_function_value(&elem_ty.node, indirect),
-        TypeKind::Slice { .. } | TypeKind::FlexibleArray { .. } => {
-            contains_owned_function_value(ty)
-        }
+        // A variadic slice owns its closures (its callee destroys them,
+        // plan item 49); a slice parameter borrows them like a reference.
+        TypeKind::Slice { .. } => indirect && contains_owned_function_value(ty),
+        TypeKind::FlexibleArray { .. } => contains_owned_function_value(ty),
         TypeKind::Ref { .. } | TypeKind::MutRef { .. } | TypeKind::RawPtr { .. } | TypeKind::CFn { .. } => {
             indirect && contains_owned_function_value(ty)
         }

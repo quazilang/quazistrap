@@ -311,7 +311,8 @@ Current closure limitations:
   function's `T`), and `Array[fn() i32]`: take a closure out with `remove`
   (indexing by value is S10, as for any owned element), and fixed arrays
   (`var a: [fn() i32; 2] = [f, g]; a[0] = h;` destroys the replaced
-  closure). `fn` values cannot be placed inside slices, nor behind
+  closure). A variadic tail may carry closures (`...fs: fn() i32`, called
+  as `(fs[i])()` or iterated); `fn` values cannot be placed behind
   references in declared types (`&fn() i32` fields). A closure may be
   called through a reference (`(*r)()`, `(*a.get_ref(0))()`), but not
   copied out of it (`const g = *r;` is S10).
