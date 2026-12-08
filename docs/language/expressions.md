@@ -292,8 +292,7 @@ Current closure limitations:
 - Captures are immutable. Closure parameters and results may be plain
   scalars, references (`&T`, `&T!`), `str` views, slices and owned values
   (`String`, structs, enums, generic containers, fixed arrays, `fn` values,
-  trait objects; a trait-object result must already be a `dyn` value, the
-  body is not converted). A closure owns its by-value parameters like a
+  trait objects; a concrete body converts to a `dyn` result). A closure owns its by-value parameters like a
   function: each is destroyed when the call ends unless the body moves it
   (also one field of it); an owned result moves to the caller. A borrowed result
   may not point into the closure's environment or its by-value parameters

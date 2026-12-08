@@ -3132,8 +3132,16 @@ impl Analyzer {
         self.restore_initialization(&outer_initialization);
         self.initialization_condition = None;
 
+        // A `dyn Trait` result converts a concrete body (`|n| Tok { id: n }`
+        // for `fn(i32) dyn Get`), like a function's `ret`.
+        let converts_to_dyn = matches!(self.resolve_type_aliases(&expected_return), TypeKind::Dyn { .. })
+            && body_eval
+                .ty
+                .clone()
+                .is_some_and(|actual| self.check_expr_compat(body, &expected_return, &actual));
         if let Some(actual) = &body_eval.ty
             && !matches!(expected_return, TypeKind::Error)
+            && !converts_to_dyn
             && !self.types_have_same_runtime_shape(&expected_return, actual)
         {
             self.push_error(

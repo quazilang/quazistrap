@@ -24,7 +24,8 @@ Audience: Quazi users ([D-038](../decisions/borrow-checker-completion.md)).
   objects qualify too (`fn(fn() i32) i32 = |g| g()`, `fn(i32) fn() i32 =
   |n| || n + 1`, `fn(dyn Get) i32`); a call through a `fn` value needs no
   result summary, since its result borrows only what the arguments and the
-  value borrow. A closure returning `dyn T` does not convert its body.
+  value borrow. A closure returning `dyn T` converts a concrete body
+  (`fn(i32) dyn Get = |n| Tok { id: n }`).
 - A closure result may borrow what its reference and view parameters and its
   captured references and views borrow, and the enclosing function's
   reference parameters. It may not point into the closure's own environment

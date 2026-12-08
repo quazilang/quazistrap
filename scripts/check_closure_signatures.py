@@ -64,6 +64,8 @@ VALID = {
                       "drop 2\nr 2\n"),
     "inner_closure_used_inside": ('const t = Tok { id: 5 }; const f: fn(i32) i32 = |n| callf(|| t.id + n); '
                                   'println("r {f(1)} {f(2)}");', "r 6 7\ndrop 5\n"),
+    "dyn_result_converted": ('const mk: fn(i32) dyn Get = |n| Tok { id: n }; const d = mk(3); println("r {d.get()}");',
+                             "r 3\ndrop 3\n"),
     "string_concat": ('const p = String.from("!"); const f: fn(String) String = |s| s + p.as_str(); '
                       'const s = f(String.from("abc")); println("{s}");', "abc!\n"),
 }
