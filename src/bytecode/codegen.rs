@@ -1207,8 +1207,16 @@ impl<'a> Codegen<'a> {
                     } if is_project_item(item.span) => {
                         let type_name = type_kind_base_name(&for_ty.node);
                         for method in methods {
+                            // A `free(self: T)` hook runs from consumers'
+                            // generated cleanup whatever its visibility.
+                            let hook = trait_ty.is_none()
+                                && matches!(&method.node, ItemKind::Fn { name, params, .. }
+                                    if name == "free"
+                                        && params.first().is_some_and(|param| param.name == "self"
+                                            && !matches!(param.ty.node, TypeKind::Ref { .. } | TypeKind::MutRef { .. })));
                             if matches!(&method.node, ItemKind::Fn { pub_fn: true, .. })
                                 || trait_ty.is_some()
+                                || hook
                             {
                                 if let ItemKind::Fn { name, .. } = &method.node {
                                     set.insert(format!("{}.{}", type_name, name));

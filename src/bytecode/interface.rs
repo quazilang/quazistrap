@@ -910,10 +910,23 @@ fn render_public_item(item: &Item, constant_values: &ConstantValues) -> Option<(
             for_ty,
             methods,
         } => {
+            // A `free(self: T)` destructor hook runs wherever the value is
+            // destroyed, also in consumers, whatever its visibility: it is
+            // declared (without `pub`, so not callable there) like a public
+            // method (2026-12-08: a private hook was dropped from the
+            // interface and QZI consumers leaked the value).
+            let is_hook = |method: &Item| {
+                matches!(&method.node, ItemKind::Fn { name, params, .. }
+                    if trait_ty.is_none()
+                        && name == "free"
+                        && params.first().is_some_and(|param| {
+                            param.name == "self" && !matches!(param.ty.node, TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+                        }))
+            };
             let public_methods: Vec<&Item> = methods
                 .iter()
                 .filter(|method| {
-                    matches!(&method.node, ItemKind::Fn { pub_fn: true, .. }) || trait_ty.is_some()
+                    matches!(&method.node, ItemKind::Fn { pub_fn: true, .. }) || trait_ty.is_some() || is_hook(method)
                 })
                 .collect();
             if public_methods.is_empty() {
@@ -935,6 +948,7 @@ fn render_public_item(item: &Item, constant_values: &ConstantValues) -> Option<(
                     attributes,
                     unsafe_fn,
                     c_variadic,
+                    pub_fn,
                     ..
                 } = &method.node
                 {
@@ -943,7 +957,7 @@ fn render_public_item(item: &Item, constant_values: &ConstantValues) -> Option<(
                         output.push_str(line);
                         output.push('\n');
                     }
-                    output.push_str("    pub ");
+                    output.push_str(if *pub_fn || trait_ty.is_some() { "    pub " } else { "    " });
                     if *unsafe_fn {
                         output.push_str("unsafe ");
                     }

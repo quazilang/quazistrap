@@ -68,3 +68,11 @@ Regressions: `scripts/check_closure_signatures.py`,
 `scripts/check_qzi_borrows.py` (`*closure_*`, `err_named_str_longer`),
 `bytecode::effects::tests::call_arguments_before_a_cleanup_pad_marker_reach_the_result`,
 `semantic::tests::closures_reject_untracked_ownership_and_mutable_captures`.
+
+## QZI destructor hooks
+
+- Fix (leak, pre-existing): a QZI library's private `free(self: T)` hook
+  was neither compiled into the library (no library root) nor declared in
+  its interface, so consumers never destroyed such values. The hook is now
+  a library root and is declared without `pub`. Regression:
+  `scripts/check_drop_hooks.py`.

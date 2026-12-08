@@ -75,8 +75,30 @@ def main():
         check = subprocess.run([qz, "check"], cwd=capture, text=True, capture_output=True, timeout=600)
         assert check.returncode != 0, check.stdout + check.stderr
         assert "cannot capture partially moved value 'self'" in check.stdout + check.stderr, check.stdout + check.stderr
+        # A QZI library's private `free` hook runs in its consumers
+        # (2026-12-08: it was left out of the interface and the library, so
+        # consumers never destroyed the values).
+        library = Path(directory) / "hooked"
+        (library / "src").mkdir(parents=True)
+        (library / "quazi.toml").write_text('[package]\nname="hooked"\n\n[lib]\npath="src/lib.qz"\n')
+        (library / "src/lib.qz").write_text(
+            'import std.io.println;\npub struct Tok { id: i32 }\n'
+            'impl Tok { fn free(self: Tok) void { println("drop {self.id}"); } }\n'
+            'pub fn mk(n: i32) Tok { ret Tok { id: n }; }\n')
+        artifact = Path(directory) / "hooked.qzi"
+        run([qz, "build", *common, "-o", str(artifact)], library)
+        consumer = Path(directory) / "consumer"
+        (consumer / "src").mkdir(parents=True)
+        (consumer / "quazi.toml").write_text(
+            f'[package]\nname="consumer"\n\n[dependencies]\nhooked = {{ path = "{artifact}", type = "qzi" }}\n\n'
+            '[build]\nentry="src/main.qz"\n')
+        (consumer / "src/main.qz").write_text(
+            'import std.io.println;\nimport hooked;\nfn keep(t: hooked.Tok) i32 { ret 1; }\n'
+            'fn main() i32 { const t = hooked.mk(3); println("a"); const n = keep(t); const u = hooked.mk(4); println("b"); ret 0; }\n')
+        output = run([qz, "run", *common], consumer)
+        assert output == "a\ndrop 3\nb\ndrop 4\n", output
     checked = ", valgrind clean" if args.valgrind else ""
-    print("PASS drop hooks: hook then remaining fields, receiver field moves skip the hook, "
+    print("PASS drop hooks: QZI consumers run private hooks, hook then remaining fields, receiver field moves skip the hook, "
           f"field destructors behind hooks compiled, `?` keeps parameters, match-arm moves are conditional, partial captures rejected, all-caps type names (`R`) in generic containers destroyed; native and QZI{checked}")
 
 
