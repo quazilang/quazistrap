@@ -16,6 +16,9 @@ import tempfile
 from pathlib import Path
 
 CASES = {
+    "ok_array_literal_none_inferred": "import std.io;\nstruct Tok { id: i32 }\nimpl Tok { fn free(self: Tok) void { io.println(\"drop {self.id}\"); } }\nfn mk() [String; 2] { ret [String.from(\"abcdefghijklmnopqrstuvwxyz0123456789\"), String.from(\"b\")]; }\nfn main() i32 { const s = String.from(\"abcdefghijklmnopqrstuvwxyz0123456789\"); const o = [Some(&s), None]; const v = o[0].unwrap().as_str(); io.println(\"{v}\"); ret 0; }\n",
+    "ok_array_literal_none_first": "import std.io;\nfn main() i32 { const o = [None, Some(3), None]; io.println(\"{o[1].unwrap()} {o[0].is_none()}\"); ret 0; }\n",
+    "err_array_literal_none_reference_owner_mutated": "import std.io;\nfn main() i32 { var s = String.from(\"abc\"); const o = [None, Some(&s)]; s.push_str(\"x\"); io.println(\"{o[1].unwrap()}\"); ret 0; }\n",
     # Audit 2026-12-08 (second round): safe programs that were rejected.
     "ok_exclusive_param_shared_reborrow_call": "import std.io;\nfn fst(a: &Array[String]) &String { ret a.get_ref(0); }\nfn go(a: &Array[String]!) usize { const r = fst(a); const n = r.len(); a.push(String.from(\"x\")); ret n; }\nfn main() i32 { var a: Array[String] = Array.new(); a.push(String.from(\"ab\")); io.println(\"{go(&a!)}\"); ret 0; }\n",
     "ok_exclusive_variable_shared_reborrow_call": "import std.io;\nfn fst(a: &Array[String]) &String { ret a.get_ref(0); }\nfn main() i32 { var a: Array[String] = Array.new(); a.push(String.from(\"ab\")); const p = &a!; const r = fst(p); const n = r.len(); p.push(String.from(\"x\")); io.println(\"{n}\"); ret 0; }\n",

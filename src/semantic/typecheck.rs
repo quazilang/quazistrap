@@ -6507,8 +6507,27 @@ impl Analyzer {
             }
             ExprKind::ArrayLit(elems) => {
                 let mut elem_ty: Option<TypeKind> = None;
-                for elem in elems {
-                    let eval = self.type_check_expr(elem, reachable);
+                // A bare `None` (`[Some(&s), None]`) takes its payload type
+                // from the other elements: it is checked after them.
+                let bare_none = |elem: &Expr| match &elem.node {
+                    ExprKind::Ident(name) => name == "None",
+                    ExprKind::Field { object, name: field, .. } => {
+                        field == "None" && matches!(&object.node, ExprKind::Ident(name) if name == "Option")
+                    }
+                    _ => false,
+                };
+                let ordered: Vec<&Expr> = elems
+                    .iter()
+                    .filter(|elem| !bare_none(elem))
+                    .chain(elems.iter().filter(|elem| bare_none(elem)))
+                    .collect();
+                for elem in ordered {
+                    let eval = if bare_none(elem) && elem_ty.is_some() {
+                        let expected = elem_ty.clone();
+                        self.type_check_expr_expected(elem, reachable, expected.as_ref())
+                    } else {
+                        self.type_check_expr(elem, reachable)
+                    };
                     if let (Some(expected), Some(got)) = (&elem_ty, &eval.ty) {
                         if !self.types_compatible(expected, got) {
                             self.push_error(

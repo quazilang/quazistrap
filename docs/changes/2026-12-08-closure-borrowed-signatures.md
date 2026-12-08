@@ -185,3 +185,5 @@ Safe programs that were rejected:
   `Option`/`Result` of references (thread crossings are still checked);
   an `if`/`match` checked against an expected type types each arm with it
   (`ret if c { None } else { Some(n) }`).
+- An array literal infers a bare `None` element from the others
+  (`[Some(&s), None]`, `[None, Some(3)]`).
