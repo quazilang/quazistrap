@@ -4083,6 +4083,8 @@ impl Analyzer {
                 // A generic function called without type arguments with a
                 // closure argument (`map(|a| a + 1, 3)`): the closure is
                 // checked after the other arguments fixed its `T`.
+                let callee_symbol = template_callee.as_deref().and_then(|name| self.resolve_symbol(name));
+                self.reject_unsupported_spread(callee_symbol.as_ref(), args, named_args);
                 let generic_closure_call = template_callee
                     .as_deref()
                     .filter(|_| type_args.is_empty() && named_args.is_empty())
@@ -5439,6 +5441,8 @@ impl Analyzer {
                                         }
                                     }
                                 }
+                                let module_symbol = sym.clone();
+                                self.reject_unsupported_spread(Some(&module_symbol), args, named_args);
                                 // Apply type substitution to the result and validate the
                                 // physical ABI before recording a specialization.
                                 let generic_call = !type_args.is_empty() || !method_generics.is_empty();
@@ -7213,6 +7217,38 @@ impl Analyzer {
         result
     }
 
+    /// `...values` forwards a variadic parameter as the whole variadic tail
+    /// of a call; a formatting callee accepts only another formatting tail
+    /// (each value already its text), and mixed tails (`g(x, ...xs)` of
+    /// `fn g(...xs: T)`) are not supported. They failed in code generation.
+    fn reject_unsupported_spread(&mut self, callee: Option<&Symbol>, args: &[Expr], named_args: &[(String, Expr)]) {
+        let Some(spread) = args.iter().position(|arg| matches!(arg.node, ExprKind::Spread(_))) else {
+            return;
+        };
+        let forwards_text = matches!(&args[spread].node, ExprKind::Spread(inner)
+            if matches!(&inner.node, ExprKind::Ident(name)
+                if self.resolve_symbol(name).is_some_and(|symbol| {
+                    symbol.attributes.iter().any(|attribute| attribute == "str_variadic")
+                })));
+        let supported = spread + 1 == args.len()
+            && named_args.is_empty()
+            && callee.is_some_and(|symbol| {
+                // A template call (`println(template, ...args)`) expands its
+                // placeholders over the tail; a bare `...ds: Display` tail
+                // takes each forwarded value as it is.
+                let formats = symbol.attributes.iter().any(|attribute| attribute == "str_variadic")
+                    && symbol.params.len() > 1;
+                symbol.variadic && symbol.params.len() == args.len() && (forwards_text || !formats)
+            });
+        if !supported {
+            self.push_error(
+                args[spread].span,
+                "S08",
+                "`...values` forwards a variadic parameter only as the whole variadic tail of a call to a variadic function that does not format its arguments".to_string(),
+            );
+        }
+    }
+
     /// Positional arguments of a generic call without type arguments: the
     /// non-closure arguments first, inferring the generic parameters from
     /// their types, then each closure against its parameter type with those
@@ -7740,6 +7776,10 @@ impl Analyzer {
             sym.params.clone()
         };
 
+        {
+            let symbol = sym.clone();
+            self.reject_unsupported_spread(Some(&symbol), args, &[]);
+        }
         // str_variadic fns with >1 arg cause codegen to inject a call to "format".
         if sym.attributes.contains(&"str_variadic".to_string()) {
             self.add_dependency_edge(DependencyKind::Call, &from, "fmt.format");

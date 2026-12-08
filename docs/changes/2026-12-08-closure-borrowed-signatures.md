@@ -162,3 +162,7 @@ Safe programs that were rejected:
   `Display` function of the same name; a program declaring `fn f(...)`
   made the library's `qo`/`thread.spawn` trampolines (which call their
   parameter `f()`) call the user's `f`.
+- `...values` forwarding is checked: it must be the whole variadic tail of
+  a call (not `g(x, ...xs)`), and a template formatting function
+  (`io.println(template, ...)`) accepts only another formatting tail. Other forms failed in code
+  generation; they are S08 now. Forwarding into a generic variadic works.

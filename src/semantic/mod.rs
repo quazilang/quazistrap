@@ -9453,6 +9453,16 @@ fn main() i32 {
     }
 
     #[test]
+    fn forwarded_variadics_must_be_the_whole_tail() {
+        // `g(x, ...xs)` failed in code generation; forwarding the whole
+        // tail works.
+        let ok = analyze("fn g(...xs: i32) usize { ret xs.len(); }\nfn f(...xs: i32) usize { ret g(...xs); }\nfn main() void {}\n");
+        assert!(ok.errors.is_empty(), "{:?}", ok.errors);
+        let mixed = analyze("fn g(...xs: i32) usize { ret xs.len(); }\nfn f(...xs: i32) usize { ret g(1, ...xs); }\nfn main() void {}\n");
+        assert!(mixed.errors.iter().any(|error| error.code == "S08" && error.message.contains("whole variadic tail")), "{:?}", mixed.errors);
+    }
+
+    #[test]
     fn range_slicing_of_arrays_is_a_semantic_error() {
         // Plan item 25: only text has range slicing (D-034); arrays failed
         // in code generation ("no direct or trait method resolves `__view`").
