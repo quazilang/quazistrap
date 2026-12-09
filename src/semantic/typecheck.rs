@@ -1664,6 +1664,17 @@ impl Analyzer {
                     SymbolKind::Variable { mutable: true } | SymbolKind::Parameter
                 )
             }),
+            // An element of a fixed array place (`sa[0].push_str(..)`), or
+            // of one reached through `&[T; N]!` (plan item 53).
+            ExprKind::Index { object, indices } if indices.len() == 1 => {
+                match self.assignment_operand_type(object).map(|ty| self.resolve_type_aliases(&ty)) {
+                    Some(TypeKind::Array { .. }) => self.is_exclusive_receiver_place(object),
+                    Some(TypeKind::MutRef { inner }) => {
+                        matches!(self.resolve_type_aliases(&inner.node), TypeKind::Array { .. })
+                    }
+                    _ => false,
+                }
+            }
             _ => false,
         }
     }

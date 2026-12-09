@@ -100,6 +100,10 @@ Audience: Quazi users ([D-038](../decisions/borrow-checker-completion.md)).
 - A view of a fixed-array element (`sa[0].as_str()`) borrows the array; it
   was not tracked (use after free after `&sa[0]!` or `sa[0] = ..`).
 
+- `&Self!` methods may be called on an element of a mutable fixed array
+  (`sa[0].push_str("x")`, `a[i].push_str(..)` with `a: &[String; 2]!`);
+  it was S07 "exclusive receiver requires a mutable local variable".
+
 ## Type parameters
 
 - A concrete value is no longer accepted as a type parameter's value (and
