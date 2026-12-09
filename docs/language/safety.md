@@ -435,8 +435,9 @@ retention](../internals/source-result-retention.md) and
 Current restrictions:
 
 - Function values may be struct fields, enum payloads, generic type
-  arguments, `Array` elements and fixed-array elements (see
-  [closures](expressions.md#closures)); not slice elements.
+  arguments, `Array` elements, fixed-array elements and variadic slices (see
+  [closures](expressions.md#closures)); not C function pointer types or C
+  flexible array members.
 - Closures capture plain scalars by copy and owned values by move; the
   environment destroys its owned captures. Shared references, `str` views
   and slices (including variadic parameters) are captured by copy, and the
@@ -445,8 +446,19 @@ Current restrictions:
   be returned past them, or cross a thread boundary (`thread.spawn`, or a
   function that passes its parameter there, also through a QZI library).
   A closure returned from a function that captured a reference parameter
-  borrows the caller's argument. Exclusive (`&T!`) captures and mutable
-  captures are rejected.
+  borrows the caller's argument. Aggregates holding borrows, fixed arrays
+  and other `fn` values are captured like any owned value (D-038 item 8).
+- A closure may capture an exclusive reference (`const p = &x!; || *p = *p +
+  1`, `|v| p.push(v)`): it holds the exclusive loan, so `x` cannot be used
+  until the closure's last use, and each call writes through `p`. Such a
+  closure cannot lend: its result cannot hold borrows (`fn() &i32` is S10),
+  and none of its parameters or captures may be a place that can store a
+  borrow (`&Array[&i32]!`); otherwise a view kept from one call could
+  dangle after the next call grows or replaces the referent. Rebinding a
+  captured variable (`p = &y!`) and other mutable captures are rejected.
+- Exclusive arguments of a call through a `fn` value are borrowed for that
+  call only (`f(&s!); io.println("{s}");`): a closure can keep an argument
+  only in its result or in another argument, which keep the loan.
 - A closure may take and return references and views (`fn(&i32) &i32 =
   |a| a`, `fn(str, str) str`, `fn(&T!) i32`; plan item 48). Its result may
   borrow only what outlives the call: its reference and view parameters,
@@ -460,10 +472,14 @@ Current restrictions:
   reference that keeps `x` and `f`'s captured borrows borrowed in the
   caller. A function may return such a `fn` type
   (`fn pick() fn(&i32, &i32) &i32`).
-- An outer `fn` owner cannot be moved from only one branch, loop iteration,
-  short-circuit operand, or match arm.
+- A `fn` owner may be moved on only one path (a branch, a loop iteration
+  that breaks, a short-circuit operand or a match arm); it is destroyed at
+  scope exit only where it was not moved. `match` and `if` may yield `fn`
+  values (`const f: fn() i32 = if c { || 1 } else { g };`).
+- A reference, slice or raw pointer to a closure only borrows it
+  (`struct H { f: &fn() i32 }`, called as `(*h.f)()`); copying the closure
+  out of the reference (`const g = *r;`) is S10.
 - Function-valued assignments are not themselves transferable.
-- Match expressions cannot currently produce `fn` values.
 
 `@repr(C)` function-pointer aliases are non-owning raw code pointers and do
 not follow these ownership rules.

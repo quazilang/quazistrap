@@ -270,7 +270,9 @@ A closure captures plain scalars by copy and owned values (structs, enums,
 `String`, `Array`) by move: the variable is moved into the closure, which
 borrows it each time it runs and destroys it together with its environment
 (D-023 В14Г). Shared references, `str` views and slices are captured by copy;
-the closure holds their borrows like a struct holding them would
+an aggregate holding borrows (`struct A { r: &i32 }`, `Array[&T]`) is
+captured like any owned value. The closure holds their borrows like a struct
+holding them would
 ([safety](safety.md#function-value-ownership)). Moving a capture out of the
 body is only possible in a one-shot `qo` call; other closures may run more
 than once:
@@ -289,7 +291,12 @@ cannot be returned; its elements may be.
 
 Current closure limitations:
 
-- Captures are immutable. Closure parameters and results may be plain
+- Captures are immutable: a closure cannot assign a captured variable or
+  call its `&T!` methods. Capture an exclusive reference to change the
+  value (`const p = &count!; const bump: fn() void = || *p = *p + 1;`); such
+  a closure cannot return or store borrowed values
+  ([function value ownership](safety.md#function-value-ownership)).
+  Closure parameters and results may be plain
   scalars, references (`&T`, `&T!`), `str` views, slices and owned values
   (`String`, structs, enums, generic containers, fixed arrays, `fn` values,
   trait objects; a concrete body converts to a `dyn` result). A closure owns its by-value parameters like a
@@ -312,15 +319,16 @@ Current closure limitations:
   (indexing by value is S10, as for any owned element), and fixed arrays
   (`var a: [fn() i32; 2] = [f, g]; a[0] = h;` destroys the replaced
   closure). A variadic tail may carry closures (`...fs: fn() i32`, called
-  as `(fs[i])()` or iterated); `fn` values cannot be placed behind
-  references in declared types (`&fn() i32` fields). A closure may be
+  as `(fs[i])()` or iterated). A reference to a closure borrows it, also
+  in declared types (`struct H { f: &fn() i32 }`). A closure may be
   called through a reference (`(*r)()`, `(*a.get_ref(0))()`), but not
   copied out of it (`const g = *r;` is S10).
 - A function that sends a parameter able to hold borrows to another thread
   cannot be used as a `fn` value.
 - Parameter and return types must match exactly; numeric conversions do not
   adapt a function signature.
-- An outer `fn` owner cannot be moved from only one branch of control flow.
+- A `void` closure body may be an assignment (`|v| p.total = v`); an
+  integer literal body takes the declared result type (`fn() usize = || 0`).
 
 See [closures migration](../migrations/closures.md).
 

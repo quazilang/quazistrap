@@ -46,7 +46,10 @@ This completes the model of [D-007](README.md#d-007-concurrency-model-and-termin
   any function, return or assignment, so the check is at its creation
   (tracking closure values per binding was bypassable, review 2026-11-30).
   A bare raw pointer may be passed or captured: dereferencing it takes
-  `unsafe` code.
+  `unsafe` code. Borrows (`&T`, views, slices, also inside a captured
+  aggregate) do not block a capture: the closure becomes a holder of them,
+  and a holder of borrows is rejected where it crosses a thread (2026-12-09,
+  D-038 item 8).
 - `@thread_local` on a struct or enum. The destructor constraint is
   expressed through `@thread_local` on the type whose `free` is
   thread-bound.

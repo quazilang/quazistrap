@@ -243,7 +243,7 @@ impl Analyzer {
                             param.ty.span,
                             "S10",
                             format!(
-                                "parameter `{}` cannot contain a Quazi function value before recursive closure cleanup is implemented",
+                                "parameter `{}` cannot contain a Quazi function value: a closure environment cannot live in a C function pointer type or a C flexible array member",
                                 param.name
                             ),
                         );
@@ -283,7 +283,7 @@ impl Analyzer {
                         return_ty.span,
                         "S10",
                         format!(
-                            "function `{name}` cannot return an aggregate containing a Quazi function value before recursive closure cleanup is implemented"
+                            "function `{name}` cannot return an aggregate containing a Quazi function value: a closure environment cannot live in a C function pointer type or a C flexible array member"
                         ),
                     );
                 }
@@ -568,7 +568,7 @@ impl Analyzer {
                             field_ty.span,
                             "S10",
                             format!(
-                                "field `{field_name}` in `{name}` can hold a Quazi function value only directly, not inside a reference or generic container, before recursive closure cleanup is implemented"
+                                "field `{field_name}` in `{name}` cannot hold a Quazi function value there: a closure environment cannot live in a C function pointer type or a C flexible array member"
                             ),
                         );
                     }
@@ -797,7 +797,7 @@ impl Analyzer {
                                 payload.span,
                                 "S10",
                                 format!(
-                                    "payload `{name}.{}` can hold a Quazi function value only directly, not inside a reference or generic container, before recursive closure cleanup is implemented",
+                                    "payload `{name}.{}` cannot hold a Quazi function value there: a closure environment cannot live in a C function pointer type or a C flexible array member",
                                     variant.name
                                 ),
                             );
@@ -840,7 +840,7 @@ impl Analyzer {
                                 param.span,
                                 "S10",
                                 format!(
-                                    "trait method `{name}.{}` cannot store an owned function value inside a parameter aggregate before recursive cleanup is implemented",
+                                    "trait method `{name}.{}` cannot store an owned function value inside a parameter aggregate: a closure environment cannot live in a C function pointer type or a C flexible array member",
                                     method.name
                                 ),
                             );
@@ -868,7 +868,7 @@ impl Analyzer {
                             method.return_ty.span,
                             "S10",
                             format!(
-                                "trait method `{name}.{}` cannot return an aggregate containing an owned function value before recursive cleanup is implemented",
+                                "trait method `{name}.{}` cannot return an aggregate containing an owned function value: a closure environment cannot live in a C function pointer type or a C flexible array member",
                                 method.name
                             ),
                         );
@@ -1053,7 +1053,7 @@ impl Analyzer {
                         aliased_type.span,
                         "S10",
                         format!(
-                            "type alias `{name}` cannot contain an owned function value before recursive cleanup is implemented"
+                            "type alias `{name}` cannot contain an owned function value: a closure environment cannot live in a C function pointer type or a C flexible array member"
                         ),
                     );
                 }
@@ -2212,14 +2212,16 @@ impl Analyzer {
                         stmt.span,
                         "S10",
                         format!(
-                            "variable `{name}` cannot store a Quazi function value inside an aggregate before recursive closure cleanup is implemented"
+                            "variable `{name}` cannot store a Quazi function value inside an aggregate: a closure environment cannot live in a C function pointer type or a C flexible array member"
                         ),
                     );
                 }
                 if let (Some(ann), Some(val)) = (&declared_ty, &value_eval.ty) {
                     self.request_dyn_vtable_specializations(ann, val);
                     if let Some(v) = value.as_ref() {
-                        if !self.check_expr_compat(v, ann, val) {
+                        if !self.check_expr_compat(v, ann, val)
+                            || (!is_template_operator(v) && self.concrete_value_as_type_parameter(ann, val))
+                        {
                             self.push_error(
                                 stmt.span,
                                 "S01",
@@ -2306,13 +2308,14 @@ impl Analyzer {
                         stmt.span,
                         "S10",
                         format!(
-                            "constant `{name}` cannot store a Quazi function value inside an aggregate before recursive closure cleanup is implemented"
+                            "constant `{name}` cannot store a Quazi function value inside an aggregate: a closure environment cannot live in a C function pointer type or a C flexible array member"
                         ),
                     );
                 }
 
                 if let (Some(ann), Some(val)) = (&declared_ty, &value_eval.ty)
-                    && !self.check_expr_compat(value, ann, val)
+                    && (!self.check_expr_compat(value, ann, val)
+                        || (!is_template_operator(value) && self.concrete_value_as_type_parameter(ann, val)))
                 {
                     self.push_error(
                         stmt.span,
@@ -2368,7 +2371,8 @@ impl Analyzer {
                             );
                         }
                         if let Some(actual) = actual
-                            && !self.check_expr_compat(return_expr, expected, &actual)
+                            && (!self.check_expr_compat(return_expr, expected, &actual)
+                                || (!is_template_operator(return_expr) && self.concrete_value_as_type_parameter(expected, &actual)))
                         {
                             self.push_error(
                                 stmt.span,
@@ -2757,7 +2761,7 @@ impl Analyzer {
             self.push_error(
                 expr.span,
                 "S10",
-                "expressions cannot construct aggregates containing owned function values before recursive cleanup is implemented"
+                "expressions cannot construct aggregates containing owned function values: a closure environment cannot live in a C function pointer type or a C flexible array member"
                     .to_string(),
             );
         }
@@ -2990,6 +2994,7 @@ impl Analyzer {
         expected: Option<&TypeKind>,
     ) -> ExprEval {
         let once = matches!(expr.node, ExprKind::Closure { once: true, .. });
+        let mut captured_types: Vec<(String, TypeKind)> = Vec::new();
         let mut captured_names = Vec::new();
         collect_expr_identifiers(body, &mut captured_names);
         captured_names.sort();
@@ -3006,18 +3011,25 @@ impl Analyzer {
                 && let Some(ty) = symbol.ty.as_ref()
             {
                 let resolved = self.resolve_type_aliases(ty);
+                captured_types.push((name.clone(), resolved.clone()));
                 // Owned single-slot values (structs, enums, String, Array)
                 // move into the closure environment (D-023 В14Г). A `qo`
                 // closure may consume them; others borrow them.
                 let _ = once;
-                let moved_owner = matches!(resolved, TypeKind::Named { .. });
-                // Shared references, `str` views and slices are copied into the
-                // environment; the closure then holds their borrows (D-038
-                // item 1), tracked by the borrow checker.
-                let borrowed_capture = match &resolved {
-                    TypeKind::Ref { .. } | TypeKind::Str | TypeKind::Slice { .. } => true,
-                    _ => false,
-                };
+                // Fixed arrays, `fn` values and trait objects are owners too
+                // (D-038 item 8); a trait object is then rejected by the
+                // `Transfer` capture rule (D-036).
+                let moved_owner = matches!(
+                    resolved,
+                    TypeKind::Named { .. } | TypeKind::Array { .. } | TypeKind::Fn { .. } | TypeKind::Dyn { .. }
+                );
+                // References (`&T`, `&T!`), `str` views and slices are copied
+                // into the environment; the closure then holds their borrows
+                // (D-038 items 1 and 8), tracked by the borrow checker.
+                let borrowed_capture = matches!(
+                    resolved,
+                    TypeKind::Ref { .. } | TypeKind::MutRef { .. } | TypeKind::Str | TypeKind::Slice { .. }
+                );
                 if !closure_capture_is_plain_copy(&resolved) && !moved_owner && !borrowed_capture {
                     self.push_error(
                         expr.span,
@@ -3034,7 +3046,7 @@ impl Analyzer {
                     self.explicit_exclusive_receiver_methods
                         .contains(&format!("{type_name}.{method}"))
                 };
-                if expr_mutates_ident_with(body, &name, &exclusive) {
+                if expr_mutates_ident_with(body, &name, &exclusive, matches!(resolved, TypeKind::MutRef { .. })) {
                     self.push_error(
                         expr.span,
                         "S07",
@@ -3168,9 +3180,25 @@ impl Analyzer {
                 .ty
                 .clone()
                 .is_some_and(|actual| self.check_expr_compat(body, &expected_return, &actual));
+        // An assignment body (`|v| p.n = v`) is a statement: it gives a
+        // `void` closure no value.
+        let assignment_body = matches!(self.resolve_type_aliases(&expected_return), TypeKind::Void)
+            && matches!(
+                body.node,
+                ExprKind::Assign { .. } | ExprKind::CompoundAssign { .. } | ExprKind::IncDec { .. }
+            );
+        // An integer literal body takes the declared integer result type
+        // (`const f: fn() usize = || 0;`), like `ret 0` in a function.
+        let literal_body = body_eval.ty.clone().is_some_and(|actual| {
+            Self::is_integer(&self.resolve_type_aliases(&expected_return))
+                && crate::evaluation::integer_literal_value(body).is_some()
+                && self.check_expr_compat(body, &expected_return, &actual)
+        });
         if let Some(actual) = &body_eval.ty
             && !matches!(expected_return, TypeKind::Error)
             && !converts_to_dyn
+            && !assignment_body
+            && !literal_body
             && !self.types_have_same_runtime_shape(&expected_return, actual)
         {
             self.push_error(
@@ -3204,6 +3232,7 @@ impl Analyzer {
                 ),
             );
         }
+        self.reject_lending_closure(expr.span, &captured_types, &parameter_types, &resolved_return);
         let eval = ExprEval {
             ty: Some(TypeKind::Fn {
                 params: parameter_types,
@@ -3213,6 +3242,80 @@ impl Analyzer {
         };
         self.annotate_expr(expr, &eval, reachable, None);
         eval
+    }
+
+    /// A closure holding an exclusive capability (a captured `&T!`, also
+    /// inside a captured aggregate) changes its referent on every call, so
+    /// nothing borrowed may leave a call: its result cannot hold borrows,
+    /// and no parameter or capture may be a place that can store one (a
+    /// view kept from one call would dangle after the next call grows or
+    /// replaces the referent). The same rule makes Rust's `FnMut` closures
+    /// unable to lend from their state (D-038 item 8).
+    fn reject_lending_closure(
+        &mut self,
+        span: Span,
+        captures: &[(String, TypeKind)],
+        params: &[Spanned<TypeKind>],
+        result: &TypeKind,
+    ) {
+        let Some(exclusive) = captures
+            .iter()
+            .find(|(_, ty)| self.bc_may_hold_exclusive_reference(ty, &mut HashSet::new()))
+            .map(|(name, _)| name.clone())
+        else {
+            return;
+        };
+        let reason = if !matches!(result, TypeKind::Void | TypeKind::Never | TypeKind::Error)
+            && self.bc_may_hold_borrowed_views(result)
+        {
+            Some(format!("return a borrowed value (`{result}`)"))
+        } else if let Some(param) = params.iter().find(|param| self.can_store_borrows(&param.node, &mut HashSet::new())) {
+            Some(format!("take a parameter that can store borrowed values (`{}`)", param.node))
+        } else {
+            captures
+                .iter()
+                .find(|(_, ty)| self.can_store_borrows(ty, &mut HashSet::new()))
+                .map(|(name, ty)| format!("capture `{name}`, which can store borrowed values (`{ty}`)"))
+        };
+        if let Some(reason) = reason {
+            self.push_error(
+                span,
+                "S10",
+                format!(
+                    "a closure capturing the exclusive reference `{exclusive}` cannot {reason}: a later call may change what it points to; return or store owned values"
+                ),
+            );
+        }
+    }
+
+    /// Whether writing through a value of `ty` can store a borrowed value
+    /// somewhere that outlives the write (`&Array[&T]!`, `&Option[str]!`, a
+    /// struct holding such a reference).
+    fn can_store_borrows(&self, ty: &TypeKind, visiting: &mut HashSet<String>) -> bool {
+        match self.resolve_type_aliases(ty) {
+            TypeKind::MutRef { inner } => {
+                self.bc_may_hold_borrowed_views(&inner.node) || self.can_store_borrows(&inner.node, visiting)
+            }
+            TypeKind::Dyn { .. } => true,
+            TypeKind::Ref { inner } => self.can_store_borrows(&inner.node, visiting),
+            TypeKind::Array { elem_ty, .. } | TypeKind::Slice { elem_ty } => self.can_store_borrows(&elem_ty.node, visiting),
+            TypeKind::Named { name, type_args } => {
+                if type_args.iter().any(|argument| self.can_store_borrows(&argument.node, visiting)) {
+                    return true;
+                }
+                if !visiting.insert(name.clone()) {
+                    return false;
+                }
+                let fields: Vec<TypeKind> = self
+                    .struct_defs
+                    .get(&name)
+                    .map(|fields| fields.iter().map(|(_, ty)| ty.clone()).collect())
+                    .or_else(|| self.enums.get(&name).map(|info| info.variant_fields.values().flatten().cloned().collect()))
+                    .unwrap_or_default();
+                fields.iter().any(|field| self.can_store_borrows(field, visiting))
+            }
+            _ => false,
+        }
     }
 
     pub(super) fn type_check_expr(&mut self, expr: &Expr, reachable: bool) -> ExprEval {
@@ -3470,7 +3573,38 @@ impl Analyzer {
 
                 match op {
                     UnaryOpKind::Ref | UnaryOpKind::RefMut => {
-                        let addressable = addressable_place_root(inner).and_then(|name| {
+                        // `&a[i]`: an element of a fixed array place, or of
+                        // a fixed array reached through a reference (plan
+                        // item 53). `Array` elements are borrowed with
+                        // `get_ref` (its `[]` returns a value).
+                        let element_of = match &inner.node {
+                            ExprKind::Index { object, indices } if indices.len() == 1 => {
+                                let object_ty = self
+                                    .assignment_operand_type(object)
+                                    .map(|ty| self.resolve_type_aliases(&ty));
+                                let fixed = |ty: &TypeKind| matches!(self.resolve_type_aliases(ty), TypeKind::Array { .. });
+                                match object_ty {
+                                    Some(TypeKind::Array { .. }) => Some((object.as_ref(), false)),
+                                    Some(TypeKind::Ref { inner } | TypeKind::MutRef { inner }) if fixed(&inner.node) => {
+                                        Some((object.as_ref(), true))
+                                    }
+                                    _ => None,
+                                }
+                            }
+                            _ => None,
+                        };
+                        // `&grid[1][0]`: the place is reached through the
+                        // outer arrays' elements.
+                        let mut place = element_of.map_or(inner.as_ref(), |(object, _)| object);
+                        while let ExprKind::Index { object, indices } = &place.node
+                            && indices.len() == 1
+                            && self
+                                .assignment_operand_type(object)
+                                .is_some_and(|ty| matches!(self.resolve_type_aliases(&ty), TypeKind::Array { .. }))
+                        {
+                            place = object;
+                        }
+                        let addressable = addressable_place_root(place).and_then(|name| {
                             self.resolve_symbol(name).filter(|symbol| {
                                 matches!(
                                     symbol.kind,
@@ -3479,16 +3613,30 @@ impl Analyzer {
                             })
                         });
                         if addressable.is_none() {
+                            let message = if matches!(inner.node, ExprKind::Index { .. }) {
+                                "an element is addressable only in a fixed array (`&a[i]`); borrow an `Array` element with `a.get_ref(i)`"
+                            } else {
+                                "address-of requires a local variable, a parameter, a field of one, or an element of a fixed array; bind a call result or temporary to a local first, and use a reference `p` itself instead of `&*p`"
+                            };
+                            self.push_error(inner.span, "S14", message.to_string());
+                        }
+                        // An element reached through a shared `&[T; N]` is
+                        // read-only; through `&[T; N]!` it may be written.
+                        if matches!(op, UnaryOpKind::RefMut)
+                            && let Some((object, true)) = element_of
+                            && self
+                                .assignment_operand_type(object)
+                                .is_some_and(|ty| matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { .. }))
+                        {
                             self.push_error(
                                 inner.span,
-                                "S14",
-                                "address-of currently requires a local variable, a parameter, or a field of one; indexes, dereferences, calls, and temporaries are not addressable yet"
-                                    .to_string(),
+                                "S07",
+                                "exclusive address-of cannot reach an element through a shared reference `&[T; N]`".to_string(),
                             );
                         }
                         // A field reached through a shared `&T` root is read-only:
                         // `&p.field!` must not mint exclusive access from it.
-                        let through_shared_reference = matches!(&inner.node, ExprKind::Field { .. })
+                        let through_shared_reference = matches!(&place.node, ExprKind::Field { .. })
                             && addressable.as_ref().is_some_and(|symbol| {
                                 symbol.ty.as_ref().is_some_and(|ty| {
                                     matches!(self.resolve_type_aliases(ty), TypeKind::Ref { .. })
@@ -3538,7 +3686,13 @@ impl Analyzer {
                                 let pointee = self.resolve_type_aliases(&t.node);
                                 let called_closure = matches!(pointee, TypeKind::Fn { .. })
                                     && self.deref_callee_span == Some((expr.span.start, expr.span.end));
+                                // A `Copy` value (`@derive(Copy)` structs
+                                // and enums, `Option[i32]`, `[i32; 2]`) is
+                                // copied out; anything owning would be a
+                                // second owner of the referent.
+                                let copy_value = self.is_copy_type(&pointee) || self.is_plain_copy_array(&pointee);
                                 if !Self::is_autoderef_value(&pointee)
+                                    && !copy_value
                                     && !called_closure
                                     && self.place_write_target_span
                                         != Some((expr.span.start, expr.span.end))
@@ -3547,7 +3701,7 @@ impl Analyzer {
                                         expr.span,
                                         "S10",
                                         format!(
-                                            "cannot materialize `{pointee}` through a shared reference before aggregate reference semantics are implemented"
+                                            "cannot copy `{pointee}` out of a reference: it is not `Copy`; use it through the reference (`r.field`, a method) or clone it"
                                         ),
                                     );
                                 }
@@ -4004,20 +4158,13 @@ impl Analyzer {
             } => {
                 self.record_ownership_call_site(expr.span, None);
                 for type_arg in type_args {
-                    if contains_non_string_reference(&self.resolve_type_aliases(&type_arg.node)) {
-                        self.push_error(
-                            type_arg.span,
-                            "S10",
-                            "shared references cannot be generic type arguments before generic lifetimes are tracked"
-                                .to_string(),
-                        );
-                    }
+                    // References are tracked through inferred and explicit
+                    // type arguments alike (`id[&i32](&x)`, D-038 item 8).
                     if self.unsupported_declared_function_value(&self.resolve_type_aliases(&type_arg.node)) {
                         self.push_error(
                             type_arg.span,
                             "S10",
-                            "owned function values cannot be generic type arguments before generic ownership is tracked"
-                                .to_string(),
+                            "a Quazi function value cannot be a type argument inside a C function pointer type or a C flexible array member".to_string(),
                         );
                     }
                 }
@@ -4392,20 +4539,13 @@ impl Analyzer {
                 // is statically dispatched (D-031); dynamic dispatch stays opaque.
                 self.record_method_call_effect(expr.span);
                 for type_arg in type_args {
-                    if contains_non_string_reference(&self.resolve_type_aliases(&type_arg.node)) {
-                        self.push_error(
-                            type_arg.span,
-                            "S10",
-                            "shared references cannot be generic type arguments before generic lifetimes are tracked"
-                                .to_string(),
-                        );
-                    }
+                    // References are tracked through inferred and explicit
+                    // type arguments alike (`id[&i32](&x)`, D-038 item 8).
                     if self.unsupported_declared_function_value(&self.resolve_type_aliases(&type_arg.node)) {
                         self.push_error(
                             type_arg.span,
                             "S10",
-                            "owned function values cannot be generic type arguments before generic ownership is tracked"
-                                .to_string(),
+                            "a Quazi function value cannot be a type argument inside a C function pointer type or a C flexible array member".to_string(),
                         );
                     }
                 }
@@ -6401,17 +6541,6 @@ impl Analyzer {
                         expr.span,
                         "S10",
                         "match expressions cannot produce shared references before branch lifetimes are tracked"
-                            .to_string(),
-                    );
-                }
-                if result_ty
-                    .as_ref()
-                    .is_some_and(|ty| matches!(self.resolve_type_aliases(ty), TypeKind::Fn { .. }))
-                {
-                    self.push_error(
-                        expr.span,
-                        "S10",
-                        "match expressions cannot produce owned function values before path-sensitive ownership is implemented"
                             .to_string(),
                     );
                 }
@@ -9171,6 +9300,21 @@ impl Analyzer {
         }
     }
 
+    /// A fixed array whose elements are plain `Copy` words (numbers, `bool`,
+    /// `str`, shared references, raw pointers, nested such arrays): a block
+    /// copy duplicates it. Arrays of `Copy` structs or enums are not, since
+    /// those values are storage shells.
+    pub(super) fn is_plain_copy_array(&self, ty: &TypeKind) -> bool {
+        match self.resolve_type_aliases(ty) {
+            TypeKind::Array { elem_ty, .. } => match self.resolve_type_aliases(&elem_ty.node) {
+                TypeKind::Array { .. } => self.is_plain_copy_array(&elem_ty.node),
+                TypeKind::Named { .. } | TypeKind::MutRef { .. } => false,
+                other => self.is_copy_type(&other),
+            },
+            _ => false,
+        }
+    }
+
     /// D-036: whether a value of `ty` may move to another thread (`spawn`
     /// closures and results, `Channel[T]`, `qo`). Inferred structurally:
     /// primitives, owned aggregates whose fields, payloads and type arguments
@@ -9183,11 +9327,20 @@ impl Analyzer {
     /// contract makes it transferable when its type arguments are. A generic parameter is transferable only under
     /// a `Transfer` bound.
     pub(super) fn is_transferable_type(&self, ty: &TypeKind) -> bool {
-        self.transferable(ty, &mut HashSet::new())
+        self.transferable(ty, false, &mut HashSet::new())
     }
 
-    fn transferable(&self, ty: &TypeKind, visiting: &mut HashSet<String>) -> bool {
+    /// Whether `ty` is transferable apart from the borrows it holds (`&T`,
+    /// `str`, slices, also inside fields, payloads and type arguments).
+    /// A closure may capture such a value: its borrows are tracked like any
+    /// holder's and checked where the closure crosses a thread (D-036).
+    pub(super) fn is_transferable_apart_from_borrows(&self, ty: &TypeKind) -> bool {
+        self.transferable(ty, true, &mut HashSet::new())
+    }
+
+    fn transferable(&self, ty: &TypeKind, borrows: bool, visiting: &mut HashSet<String>) -> bool {
         match self.resolve_type_aliases(ty) {
+            TypeKind::Ref { .. } | TypeKind::MutRef { .. } | TypeKind::Str | TypeKind::Slice { .. } if borrows => true,
             TypeKind::Bool
             | TypeKind::Int8
             | TypeKind::Int16
@@ -9209,7 +9362,7 @@ impl Analyzer {
             // A closure only captures transferable values (checked where
             // it is created); its result is checked where it runs.
             TypeKind::Fn { .. } => true,
-            TypeKind::Array { elem_ty, .. } => self.transferable(&elem_ty.node, visiting),
+            TypeKind::Array { elem_ty, .. } => self.transferable(&elem_ty.node, borrows, visiting),
             TypeKind::Named { name, type_args } => {
                 if self.current_generic_params.iter().any(|scope| scope.contains(&name)) && type_args.is_empty() {
                     return self.current_generic_bounds().iter().any(|(param, bound)| {
@@ -9220,7 +9373,7 @@ impl Analyzer {
                 if self.thread_local_types.contains(&name) || self.thread_local_types.contains(&leaf) {
                     return false;
                 }
-                if !type_args.iter().all(|argument| self.transferable(&argument.node, visiting)) {
+                if !type_args.iter().all(|argument| self.transferable(&argument.node, borrows, visiting)) {
                     return false;
                 }
                 if !visiting.insert(name.clone()) {
@@ -9251,8 +9404,9 @@ impl Analyzer {
                     match self.resolve_type_aliases(&field) {
                         // The library abstraction owns what its pointers (and
                         // `String`'s view of its own buffer) reach.
-                        TypeKind::RawPtr { .. } | TypeKind::Str => library_owner,
-                        other => self.transferable(&other, visiting),
+                        TypeKind::RawPtr { .. } => library_owner,
+                        TypeKind::Str => library_owner || borrows,
+                        other => self.transferable(&other, borrows, visiting),
                     }
                 });
                 visiting.remove(&name);
@@ -11011,6 +11165,27 @@ impl Analyzer {
         }
     }
 
+    /// A concrete value where a type parameter is expected, or a type
+    /// parameter's value where a concrete type is expected (`fn f[T](v:
+    /// i64, h: T) T { ret v; }` fabricated a pointer from an integer for
+    /// `T = &i32`, 2026-12-09). Operators stay template-checked.
+    pub(super) fn concrete_value_as_type_parameter(&self, expected: &TypeKind, actual: &TypeKind) -> bool {
+        let is_param = |ty: &TypeKind| {
+            matches!(ty, TypeKind::Named { name, type_args } if type_args.is_empty()
+                && self.current_generic_params.iter().any(|params| params.contains(name)))
+        };
+        let expected = self.resolve_type_aliases(expected);
+        let actual = self.resolve_type_aliases(actual);
+        let concrete = |ty: &TypeKind| !is_param(ty) && !matches!(ty, TypeKind::Error | TypeKind::Never);
+        match (is_param(&expected), is_param(&actual)) {
+            (true, false) => concrete(&actual),
+            // A bounded `T` converts to a trait object (`const o: dyn Show =
+            // item;` with `T: Show`), checked by the bound.
+            (false, true) => concrete(&expected) && !matches!(expected, TypeKind::Void | TypeKind::Dyn { .. }),
+            _ => false,
+        }
+    }
+
     pub(super) fn types_compatible(&self, a: &TypeKind, b: &TypeKind) -> bool {
         let a = self.resolve_type_aliases(a);
         let b = self.resolve_type_aliases(b);
@@ -11043,6 +11218,9 @@ impl Analyzer {
                                 .zip(b_args.iter())
                                 .all(|(a, b)| self.generic_type_args_compatible(&a.node, &b.node))))
             }
+            // Template operators (`p + n` with `p: T`) are checked per
+            // instantiation; returns and bindings use
+            // `concrete_value_as_type_parameter` (2026-12-09).
             (TypeKind::Named { name, type_args }, _) | (_, TypeKind::Named { name, type_args })
                 if type_args.is_empty()
                     && self
@@ -11935,6 +12113,17 @@ impl Analyzer {
             {
                 addressable_place_root(inner).is_some_and(reference_parameter)
             }
+            // `&a[i]` of a fixed array behind a reference parameter
+            // (`fn first(a: &[i32; 2]) &i32 { ret &a[0]; }`, plan item 53).
+            ExprKind::Unary { op: UnaryOpKind::Ref | UnaryOpKind::RefMut, expr: inner }
+                if matches!(inner.node, ExprKind::Index { .. }) =>
+            {
+                let mut place = inner.as_ref();
+                while let ExprKind::Index { object, .. } | ExprKind::Field { object, .. } = &strip_expr_groups(place).node {
+                    place = object;
+                }
+                addressable_ident(place).is_some_and(reference_parameter)
+            }
             // A reference-returning call derives its result from its reference
             // arguments and borrowed receiver (checked at its own `ret`).
             ExprKind::Call { args, named_args, .. } => args
@@ -12056,6 +12245,15 @@ fn contains_untracked_reference(ty: &TypeKind) -> bool {
     }
 }
 
+/// An operator expression in a generic body (`a | b` with `a: T`) is checked
+/// per instantiation like a template, not against the declared type here.
+fn is_template_operator(expr: &Expr) -> bool {
+    matches!(
+        strip_expr_groups(expr).node,
+        ExprKind::Binary { .. } | ExprKind::Unary { op: UnaryOpKind::Neg | UnaryOpKind::Not, .. }
+    )
+}
+
 fn contains_owned_function_value(ty: &TypeKind) -> bool {
     match ty {
         TypeKind::Fn { .. } => true,
@@ -12078,15 +12276,13 @@ fn contains_owned_function_value(ty: &TypeKind) -> bool {
     }
 }
 
-/// Whether `ty` holds a Quazi function value where its environment would not
-/// be destroyed (plan items 39, 41, 42): inside a slice, reference, raw
-/// pointer or C function type. A closure held directly, in a fixed array,
-/// or as a type argument of a generic struct, enum or contiguous container
-/// (`Option[fn() T]`, `Array[fn() T]`), is owned and destroyed by its
-/// holder.
-/// `indirect`: a closure behind a reference, raw pointer or C function type
-/// counts too (declared fields, payloads and type arguments); values and
-/// expressions only reach those through unsafe code.
+/// Whether `ty` holds a Quazi function value where its environment cannot
+/// live: inside a C flexible array member, or (`indirect`: declared fields,
+/// payloads and type arguments) a C function pointer type. A closure held
+/// directly, in a fixed array, or as a type argument of a generic struct,
+/// enum or contiguous container (`Option[fn() T]`, `Array[fn() T]`) is owned
+/// and destroyed by its holder (plan items 39, 41, 42); behind a reference,
+/// slice or raw pointer it is borrowed (D-038 item 8).
 fn contains_unsupported_function_value(ty: &TypeKind, indirect: bool) -> bool {
     match ty {
         TypeKind::Fn { .. } => false,
@@ -12100,11 +12296,14 @@ fn contains_unsupported_function_value(ty: &TypeKind, indirect: bool) -> bool {
         TypeKind::Array { elem_ty, .. } => contains_unsupported_function_value(&elem_ty.node, indirect),
         // A variadic slice owns its closures (its callee destroys them,
         // plan item 49); a slice parameter borrows them like a reference.
-        TypeKind::Slice { .. } => indirect && contains_owned_function_value(ty),
+        // Slices, references and raw pointers never own their closures: a
+        // `&fn() i32` or `[fn() i32]` field borrows them like any view
+        // (D-038 item 8, 2026-12-09).
+        TypeKind::Slice { .. } | TypeKind::Ref { .. } | TypeKind::MutRef { .. } | TypeKind::RawPtr { .. } => false,
+        // A C function pointer or a C flexible array member cannot carry a
+        // closure environment across the C ABI.
         TypeKind::FlexibleArray { .. } => contains_owned_function_value(ty),
-        TypeKind::Ref { .. } | TypeKind::MutRef { .. } | TypeKind::RawPtr { .. } | TypeKind::CFn { .. } => {
-            indirect && contains_owned_function_value(ty)
-        }
+        TypeKind::CFn { .. } => indirect && contains_owned_function_value(ty),
         _ => false,
     }
 }
@@ -12195,7 +12394,17 @@ fn expr_mutates_ident_with(
     expr: &Expr,
     target: &str,
     mutating_method: &dyn Fn(&str) -> bool,
+    reference: bool,
 ) -> bool {
+    // Through a captured `&T!` (`reference`), only rebinding the capture
+    // itself mutates it; writes and `&T!` methods change the referent.
+    let rebinds = |place: &Expr| {
+        if reference {
+            matches!(&place.node, ExprKind::Ident(name) if name == target)
+        } else {
+            expression_root_ident(place) == Some(target)
+        }
+    };
     match &expr.node {
         ExprKind::Assign {
             target: place,
@@ -12206,12 +12415,12 @@ fn expr_mutates_ident_with(
             value,
             ..
         } => {
-            expression_root_ident(place) == Some(target)
-                || expr_mutates_ident_with(place, target, mutating_method)
-                || expr_mutates_ident_with(value, target, mutating_method)
+            rebinds(place)
+                || expr_mutates_ident_with(place, target, mutating_method, reference)
+                || expr_mutates_ident_with(value, target, mutating_method, reference)
         }
         ExprKind::IncDec { expr: inner, .. } => {
-            expression_root_ident(inner) == Some(target) || expr_mutates_ident_with(inner, target, mutating_method)
+            rebinds(inner) || expr_mutates_ident_with(inner, target, mutating_method, reference)
         }
         ExprKind::MethodCall {
             object,
@@ -12220,22 +12429,22 @@ fn expr_mutates_ident_with(
             named_args,
             ..
         } => {
-            (expression_root_ident(object) == Some(target) && mutating_method(method))
-                || expr_mutates_ident_with(object, target, mutating_method)
+            (!reference && expression_root_ident(object) == Some(target) && mutating_method(method))
+                || expr_mutates_ident_with(object, target, mutating_method, reference)
                 || args
                     .iter()
-                    .any(|argument| expr_mutates_ident_with(argument, target, mutating_method))
+                    .any(|argument| expr_mutates_ident_with(argument, target, mutating_method, reference))
                 || named_args
                     .iter()
-                    .any(|(_, argument)| expr_mutates_ident_with(argument, target, mutating_method))
+                    .any(|(_, argument)| expr_mutates_ident_with(argument, target, mutating_method, reference))
         }
         ExprKind::Group(inner)
         | ExprKind::Spread(inner)
         | ExprKind::Unary { expr: inner, .. }
         | ExprKind::Cast { expr: inner, .. }
-        | ExprKind::Try { expr: inner } => expr_mutates_ident_with(inner, target, mutating_method),
+        | ExprKind::Try { expr: inner } => expr_mutates_ident_with(inner, target, mutating_method, reference),
         ExprKind::Binary { left, right, .. } => {
-            expr_mutates_ident_with(left, target, mutating_method) || expr_mutates_ident_with(right, target, mutating_method)
+            expr_mutates_ident_with(left, target, mutating_method, reference) || expr_mutates_ident_with(right, target, mutating_method, reference)
         }
         ExprKind::Call {
             callee,
@@ -12243,42 +12452,42 @@ fn expr_mutates_ident_with(
             named_args,
             ..
         } => {
-            expr_mutates_ident_with(callee, target, mutating_method)
+            expr_mutates_ident_with(callee, target, mutating_method, reference)
                 || args
                     .iter()
-                    .any(|argument| expr_mutates_ident_with(argument, target, mutating_method))
+                    .any(|argument| expr_mutates_ident_with(argument, target, mutating_method, reference))
                 || named_args
                     .iter()
-                    .any(|(_, argument)| expr_mutates_ident_with(argument, target, mutating_method))
+                    .any(|(_, argument)| expr_mutates_ident_with(argument, target, mutating_method, reference))
         }
-        ExprKind::Field { object, .. } => expr_mutates_ident_with(object, target, mutating_method),
+        ExprKind::Field { object, .. } => expr_mutates_ident_with(object, target, mutating_method, reference),
         ExprKind::StructInit { fields, .. } => fields
             .iter()
-            .any(|(_, value)| expr_mutates_ident_with(value, target, mutating_method)),
+            .any(|(_, value)| expr_mutates_ident_with(value, target, mutating_method, reference)),
         ExprKind::Match { scrutinee, arms } => {
-            expr_mutates_ident_with(scrutinee, target, mutating_method)
+            expr_mutates_ident_with(scrutinee, target, mutating_method, reference)
                 || arms.iter().any(|arm| {
                     !crate::parser::ast::pattern_all_bindings(&arm.pattern)
                         .iter()
                         .any(|binding| binding == target)
-                        && (expr_mutates_ident_with(&arm.expr, target, mutating_method)
+                        && (expr_mutates_ident_with(&arm.expr, target, mutating_method, reference)
                             || arm
                                 .guard
                                 .as_ref()
-                                .is_some_and(|guard| expr_mutates_ident_with(guard, target, mutating_method)))
+                                .is_some_and(|guard| expr_mutates_ident_with(guard, target, mutating_method, reference)))
                 })
         }
         ExprKind::ArrayLit(elements) => elements
             .iter()
-            .any(|element| expr_mutates_ident_with(element, target, mutating_method)),
+            .any(|element| expr_mutates_ident_with(element, target, mutating_method, reference)),
         ExprKind::Index { object, indices } => {
-            expr_mutates_ident_with(object, target, mutating_method)
+            expr_mutates_ident_with(object, target, mutating_method, reference)
                 || indices
                     .iter()
-                    .any(|index| expr_mutates_ident_with(index, target, mutating_method))
+                    .any(|index| expr_mutates_ident_with(index, target, mutating_method, reference))
         }
         ExprKind::Closure { params, body, .. } => {
-            !params.iter().any(|parameter| parameter == target) && expr_mutates_ident_with(body, target, mutating_method)
+            !params.iter().any(|parameter| parameter == target) && expr_mutates_ident_with(body, target, mutating_method, reference)
         }
         ExprKind::Ident(_) | ExprKind::Literal(_) => false,
     }
@@ -12423,10 +12632,17 @@ fn is_lexical_reference_expr(expr: &Expr) -> bool {
             }) || addressable_place_root(scrutinee).is_some()
                 && arms.iter().all(|arm| arm_yields_place_reference(arm))
         }
+        // `&place`, also `&a[i]` of a fixed array place (plan item 53).
         ExprKind::Unary {
             op: UnaryOpKind::Ref | UnaryOpKind::RefMut,
             expr: inner,
-        } => addressable_place_root(inner).is_some(),
+        } => {
+            let mut place = strip_expr_groups(inner);
+            while let ExprKind::Index { object, .. } = &place.node {
+                place = strip_expr_groups(object);
+            }
+            addressable_place_root(place).is_some()
+        }
         // A reference returned by a call derives from its reference
         // arguments; their roots must be named places so the ownership pass
         // can keep them borrowed.

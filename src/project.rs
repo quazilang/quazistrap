@@ -1880,7 +1880,7 @@ mod certified_dependency_tests {
         ));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("src")).unwrap();
-        let library = "pub struct Pair { left: i32, right: i32 }\npub fn set(pair: &Pair!) void { pair.left = 1; }\npub fn put(value: &i32!, pair: &Pair!) void { pair.left = *value; }\n";
+        let library = "pub struct Pair { left: i32, right: i32 }\npub fn set(pair: &Pair!) void { pair.left = 1; }\npub fn put(value: &i32!, pair: &Pair!) void { pair.left = *value; }\npub struct Slot { r: &i32 }\npub fn keep(value: &i32!, slot: &Slot!) void { }\n";
         let program = crate::parser::Parser::new(crate::lexer::Lexer::new(library).tokenize())
             .parse()
             .unwrap();
@@ -1899,8 +1899,8 @@ mod certified_dependency_tests {
             heap_fixed_array_refs: true,
             modules: vec![QziInterfaceModule {
                 name: "dep".into(),
-                exports: vec!["Pair".into(), "set".into(), "put".into()],
-                source: "pub struct Pair { left: i32, right: i32 }\npub fn set(pair: &Pair!) void;\npub fn put(value: &i32!, pair: &Pair!) void;\n"
+                exports: vec!["Pair".into(), "set".into(), "put".into(), "Slot".into(), "keep".into()],
+                source: "pub struct Pair { left: i32, right: i32 }\npub fn set(pair: &Pair!) void;\npub fn put(value: &i32!, pair: &Pair!) void;\npub struct Slot { r: &i32 }\npub fn keep(value: &i32!, slot: &Slot!) void;\n"
                     .into(),
             }],
         })
@@ -1952,11 +1952,17 @@ mod certified_dependency_tests {
     /// without a certificate the loan is kept and the error asks for a rebuild.
     #[test]
     fn qzi_certificate_decides_temporary_loans() {
-        // Without a certificate `put` might store `&x!` in `*pair`.
-        let main = "import numbers.Pair;\nimport numbers.put;\nfn main() i32 { var x: i32 = 1; var p = Pair { left: 0, right: 0 }; put(&x!, &p!); x = x + 1; ret x + p.left; }\n";
-        let certified = analyze_consumer_source(true, "loan", main);
-        assert!(certified.errors.is_empty(), "{:?}", certified.errors);
-        let uncertified = analyze_consumer_source(false, "loan", main);
+        // A `Pair` of numbers cannot hold the reference: the loan ends after
+        // the call with or without a certificate (2026-12-09: holders are
+        // only values that can hold borrows).
+        let pair = "import numbers.Pair;\nimport numbers.put;\nfn main() i32 { var x: i32 = 1; var p = Pair { left: 0, right: 0 }; put(&x!, &p!); x = x + 1; ret x + p.left; }\n";
+        for certify in [true, false] {
+            let report = analyze_consumer_source(certify, "pair", pair);
+            assert!(report.errors.is_empty(), "{certify}: {:?}", report.errors);
+        }
+        // Without a certificate `keep` might store `&x` in `*slot`.
+        let slot = "import numbers.Slot;\nimport numbers.keep;\nfn main() i32 { const z: i32 = 0; var x: i32 = 1; var s = Slot { r: &z }; keep(&x!, &s!); x = x + 1; ret x + *s.r; }\n";
+        let uncertified = analyze_consumer_source(false, "slot", slot);
         assert!(
             uncertified.errors.iter().any(|error| error.code == "S10"
                 && error.message.contains("without an ownership certificate: rebuild that dependency")),

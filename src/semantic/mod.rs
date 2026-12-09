@@ -7519,10 +7519,9 @@ fn callback() Option[fn(i32) i32] {
 "#,
         );
         assert!(report.errors.is_empty(), "{:?}", report.errors);
+        // A reference to a closure only borrows it (D-038 item 8).
         let report = analyze("struct Many { all: &fn(i32) i32 } fn main() void {}");
-        assert!(report.errors.iter().any(|error| {
-            error.code == "S10" && error.message.contains("function value")
-        }), "{:?}", report.errors);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
     }
 
     #[test]
@@ -9514,19 +9513,40 @@ fn main() i32 {
 
     #[test]
     fn address_of_rejects_non_place_expressions() {
-        for expression in ["&42", "&(value + 1)", "&values[0]", "&Point.missing"] {
+        for expression in ["&42", "&(value + 1)", "&Point.missing"] {
             let source = format!(
                 "struct Point {{ value: i32, }} fn main() void {{ var value: i32 = 1; var point = Point {{ value: 1 }}; var values = [1, 2]; var invalid = {expression}; }}"
             );
             let report = analyze(&source);
             assert!(
                 report.errors.iter().any(|error| {
-                    error.code == "S14" && error.message.contains("address-of currently requires")
+                    error.code == "S14" && error.message.contains("address-of requires")
                 }),
                 "non-place `{expression}` was accepted: {:?}",
                 report.errors
             );
         }
+
+        // An element of a fixed array is a place (plan item 53).
+        let element = analyze("fn shared() void { var values = [1, 2]; var first = &values[0]; } fn exclusive() void { var values = [1, 2]; var second = &values[1]!; *second = 3; } fn main() void {}");
+        assert!(element.errors.is_empty(), "fixed-array element should be addressable: {:?}", element.errors);
+
+        // `&a[i]!` needs a mutable array, and not one behind `&[T; N]`.
+        for source in [
+            "fn f(a: &[i32; 2]) void { const r = &a[0]!; } fn main() void {}",
+            "fn main() void { const a: [i32; 2] = [1, 2]; const r = &a[0]!; }",
+        ] {
+            let report = analyze(source);
+            assert!(report.errors.iter().any(|error| error.code == "S07"), "{source}: {:?}", report.errors);
+        }
+
+        // An `Array` element is borrowed with `get_ref` (its `[]` is a value).
+        let contiguous = analyze("fn main() void { var values: Array[i32] = Array.new(); values.push(1); var first = &values[0]; }");
+        assert!(
+            contiguous.errors.iter().any(|error| error.code == "S14" && error.message.contains("get_ref")),
+            "{:?}",
+            contiguous.errors
+        );
 
         let grouped = analyze("fn main() void { var value: i32 = 1; var reference = &(value); }");
         assert!(
@@ -9592,22 +9612,28 @@ fn main() i32 {
             let report = analyze(&source);
             assert!(
                 report.errors.iter().any(|error| {
-                    error.code == "S10" && error.message.contains("cannot materialize `Counter`")
+                    error.code == "S10" && error.message.contains("cannot copy `Counter` out of a reference")
                 }),
                 "aggregate reference became a mutable alias via `{operation}`: {:?}",
                 report.errors
             );
         }
 
+        // `*r` copies a fixed array of plain words (a block load, checked at
+        // run time by check_copy.py); one of owned values stays S10.
         let fixed_array = analyze(
             "fn main() void { var values = [1, 2]; var reference = &values; var alias: [i32; 2] = *reference; }",
         );
+        assert!(fixed_array.errors.is_empty(), "{:?}", fixed_array.errors);
+        let owned_array = analyze(
+            "fn main() void { var values: [String; 1] = [String.from(\"a\")]; var reference = &values; var alias: [String; 1] = *reference; }",
+        );
         assert!(
-            fixed_array.errors.iter().any(|error| {
-                error.code == "S10" && error.message.contains("cannot materialize")
+            owned_array.errors.iter().any(|error| {
+                error.code == "S10" && error.message.contains("cannot copy `[String; 1]` out of a reference")
             }),
-            "fixed-array reference used a scalar load: {:?}",
-            fixed_array.errors
+            "an owned array was copied out of a reference: {:?}",
+            owned_array.errors
         );
     }
 
@@ -9709,12 +9735,22 @@ fn main() void {}
         let generic = analyze(
             "fn fabricate[T](value: i32) T { ret value; } fn main() void { var bad: &i32 = fabricate[&i32](1); }",
         );
+        // The body itself is wrong: an `i32` is not a `T` (2026-12-09; an
+        // inferred `T = &i32` fabricated a reference before).
         assert!(
             generic.errors.iter().any(|error| {
-                error.code == "S10" && error.message.contains("generic type arguments")
+                error.code == "S01" && error.message.contains("expected T, got i32")
             }),
             "generic reference fabrication was accepted: {:?}",
             generic.errors
+        );
+        let inferred = analyze(
+            "fn fabricate[T](value: i64, hint: T) T { ret value; } fn back[T](value: T) i32 { ret value; } fn main() void { const y: i32 = 5; const bad = fabricate(12345, &y); }",
+        );
+        assert!(
+            inferred.errors.iter().filter(|error| error.code == "S01").count() >= 2,
+            "a concrete value was accepted as a type parameter: {:?}",
+            inferred.errors
         );
 
         let branch_escape = analyze(
@@ -11108,16 +11144,9 @@ fn main() i32 {
             "{:?}",
             stored.errors
         );
-        for (source, message) in [
-            (r#"struct Holder { r: &fn(&i32) &i32 } fn main() void {}"#, "function value"),
-        ] {
-            let report = analyze(source);
-            assert!(
-                report.errors.iter().any(|error| error.code == "S10" && error.message.contains(message)),
-                "{source}: {:?}",
-                report.errors
-            );
-        }
+        // A reference to a closure with borrowed signature borrows it too.
+        let report = analyze(r#"struct Holder { r: &fn(&i32) &i32 } fn main() void {}"#);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
     }
 
     #[test]
@@ -11802,25 +11831,39 @@ fn main() void {
     #[test]
     fn function_values_cannot_be_nested_or_self_assigned() {
         for source in [
-            // A closure held directly or by a generic struct/enum is owned
-            // by its holder (plan items 39, 41); arrays, contiguous
-            // containers and references cannot destroy it yet.
-            "struct Holder { callback: &fn() i32, } fn main() void {}",
-            "enum Holder { Callback(&fn() i32), } fn main() void {}",
+            // A reference to a closure (`&fn() i32` fields, payloads, trait
+            // results) only borrows it (D-038 item 8): see
+            // `function_owners_may_move_on_one_path`. Self-assignment stays S10.
                         "fn one() i32 { ret 1; } fn main() void { var callback: fn() i32 = one; callback = callback; }",
             "fn one() i32 { ret 1; } fn main() void { var callback: fn() i32 = one; callback = (callback); }",
             "fn one() i32 { ret 1; } fn main() void { var callback: fn() i32 = one; (callback) = callback; }",
-            "trait Invalid { fn callbacks() &fn() i32; } fn main() void {}",
             "fn one() i32 { ret 1; } fn main() void { var first: fn() i32 = one; var second: fn() i32 = (first = || 2); }",
-            "fn consume(callback: fn() i32) void {} fn conditional(condition: bool) void { var callback: fn() i32 = || 1; if (condition) { consume(callback); } } fn main() void {}",
-            "fn consume_bool(callback: fn() i32) bool { ret callback() > 0; } fn conditional(first: bool) void { var callback: fn() i32 = || 1; if (first) {} else if (consume_bool(callback)) {} } fn main() void {}",
-                    ] {
+            // Using a `fn` owner after a conditional move.
+            "fn consume(callback: fn() i32) void {} fn conditional(condition: bool) i32 { var callback: fn() i32 = || 1; if (condition) { consume(callback); } ret callback(); } fn main() void {}",
+        ] {
             let report = analyze(source);
             assert!(
                 report.errors.iter().any(|error| error.code == "S10"),
                 "unsound function-value ownership was accepted: {source}\n{:?}",
                 report.errors
             );
+        }
+    }
+
+    #[test]
+    fn function_owners_may_move_on_one_path() {
+        // Path-sensitive cleanup destroys a `fn` owner only where it was not
+        // moved (D-038 item 8, 2026-12-09); `match`/`if` may yield `fn` values.
+        for source in [
+            "fn consume(callback: fn() i32) void {} fn conditional(condition: bool) void { var callback: fn() i32 = || 1; if (condition) { consume(callback); } } fn main() void {}",
+            "fn consume_bool(callback: fn() i32) bool { ret callback() > 0; } fn conditional(first: bool) void { var callback: fn() i32 = || 1; if (first) {} else if (consume_bool(callback)) {} } fn main() void {}",
+            "fn pick(k: i32) fn() i32 { const f: fn() i32 = || 1; const g: fn() i32 = || 2; ret match k { 1: f, _: g }; } fn main() void {}",
+            "struct Holder { callback: &fn() i32, } fn main() void {}",
+            "enum Holder { Callback(&fn() i32), } fn main() void {}",
+            "trait Valid { fn callbacks(self: &Self) &fn() i32; } fn main() void {}",
+        ] {
+            let report = analyze(source);
+            assert!(report.errors.is_empty(), "safe conditional `fn` move rejected: {source}\n{:?}", report.errors);
         }
     }
 

@@ -252,6 +252,7 @@ tests or examples establishing behavior.
 - [2026-12-06: `!` across the C boundary; `std = true` on x86_64-none; `&T!` reborrows; `qz fmt` options; no `any`](2026-12-06-ffi-never-and-freestanding-std.md)
 - [2026-12-07: Moves inside loops along paths; loans end inside a statement; references in aggregate arguments; rebinding and returning local references; closures in fields; analysis scaling](2026-12-07-loop-moves-and-statement-loans.md)
 - [2026-12-08: Closures with borrowed parameters and results; `if` expressions yielding references; QZI certificate fix](2026-12-08-closure-borrowed-signatures.md)
+- [2026-12-09: Closure captures (`&T!`, holders, closures, fixed arrays), `fn` value moves and `match` results, `*r` of `Copy` values, `&a[i]`, type parameter and borrow soundness fixes](2026-12-09-borrow-holder-captures.md)
 - [2026-12-01: match arms use `:` (D-039)](2026-12-01-match-arm-colon.md)
 - [2026-12-01: environment variables use the `QZ_` prefix](2026-12-01-environment-variables.md)
 - [2026-12-01: modules of a QZI library can be imported](2026-12-01-qzi-module-imports.md)

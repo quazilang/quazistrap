@@ -108,7 +108,10 @@ CASES = {
     "err_ref_callee_stores_shared": "struct R { r: &i32 }\nfn keep(out: &R!, p: &i32) void { out.r = p; }\nfn main() i32 { const y: i32 = 0; var w = R { r: &y }; var x: i32 = 7; keep(&w!, &x); x = 3; ret *w.r; }\n",
     "err_ref_free_hook_ref_ref": "import std.io;\nstruct D { r: &i32 }\nimpl D { fn free(self: D) void { io.println(\"{*self.r}\"); } }\nfn main() i32 { var x: i32 = 1; const d = D { r: &x }; ret 0; }\n",
     "err_ref_moved_holder": "struct R { r: &i32 }\nfn main() i32 { var x: i32 = 7; const v = R { r: &x }; const m = v; x = 1; ret *m.r; }\n",
-    "err_ref_nested_ref_field": "struct W { r: &fn(&i32) &i32 }\nfn main() i32 { ret 0; }\n",
+    # A `&fn(&i32) &i32` field borrows the closure (D-038 item 8, 2026-12-09).
+    "ok_ref_nested_ref_field": "import std.io;\nstruct W { r: &fn(&i32) &i32 }\nfn main() i32 { const g: fn(&i32) &i32 = |a| a; const w = W { r: &g }; const x: i32 = 1; const r = (*w.r)(&x); io.println(\"{*r}\"); ret 0; }\n",
+    "err_ref_nested_ref_field": "import std.io;\nstruct W { r: &fn(&i32) &i32 }\nfn main() i32 { const g: fn(&i32) &i32 = |a| a; const w = W { r: &g }; var x: i32 = 1; const r = (*w.r)(&x); x = 2; io.println(\"{*r}\"); ret 0; }\n",
+    "err_ref_nested_ref_field_capture": "import std.io;\nstruct W { r: &fn(&i32) &i32 }\nfn main() i32 { var k: i32 = 5; const rk = &k; const g: fn(&i32) &i32 = |a| rk; const w = W { r: &g }; const x: i32 = 1; const r = (*w.r)(&x); k = 2; io.println(\"{*r}\"); ret 0; }\n",
     "err_ref_return_local_ref": "struct R { r: &i32 }\nfn make() R { const x: i32 = 5; ret R { r: &x }; }\nfn main() i32 { const v = make(); ret *v.r; }\n",
     "err_ref_return_param_ref_mutate": "import std.io;\nstruct R { r: &i32 }\nfn wrap(p: &i32) R { ret R { r: p }; }\nfn main() i32 { var x: i32 = 7; const v = wrap(&x); x = 1; io.println(\"{*v.r}\"); ret 0; }\n",
     "err_ref_scope_field": "struct R { r: &i32 }\nfn main() i32 { const z: i32 = 0; var v = R { r: &z }; if true { const x: i32 = 5; v.r = &x; } ret *v.r; }\n",
@@ -141,7 +144,10 @@ CASES = {
     "ok_ref_alias_param": "import std.io;\nstruct S { r: &i32, q: &i32 }\nfn alias(s: &S!) void { s.r = s.q; }\nfn main() i32 { const a: i32 = 1; const b: i32 = 2; var s = S { r: &a, q: &b }; alias(&s!); io.println(\"{*s.r}\"); ret 0; }\n",
     "ok_view_copy_param": "import std.io;\nstruct H { v: str, w: str }\nfn set(h: &H!) void { h.v = h.w; }\nfn main() i32 { var h = H { v: \"a\", w: \"b\" }; set(&h!); io.println(\"{h.v}\"); ret 0; }\n",
     "err_excl_alias_field": "struct W { r: &i32! }\nfn main() i32 { var x: i32 = 1; const w = W { r: &x! }; const a = w.r; const b = w.r; *a = 2; ret *b; }\n",
-    "err_excl_closure": "struct W { r: &i32! }\nfn main() i32 { var x: i32 = 1; const w = W { r: &x! }; const f = || *w.r; ret f(); }\n",
+    # A closure may capture a holder of `&T!` (D-038 item 8, 2026-12-09);
+    # it keeps the exclusive loan while it lives.
+    "ok_excl_closure": "struct W { r: &i32! }\nfn main() i32 { var x: i32 = 1; const w = W { r: &x! }; const f = || *w.r; ret f() - 1; }\n",
+    "err_excl_closure": "struct W { r: &i32! }\nfn main() i32 { var x: i32 = 1; const w = W { r: &x! }; const f = || *w.r; x = 2; ret f(); }\n",
     "err_excl_copy": "struct W { r: &i32! }\nfn main() i32 { var x: i32 = 1; const w = W { r: &x! }; const v = w; *w.r = 2; ret *v.r; }\n",
     "err_excl_cursor_bad": "import std.io;\nstruct Cursor { buf: &String!, n: i32 }\nimpl Cursor { fn put(self: &Cursor!, t: str) void { self.buf.push_str(t); } }\nfn main() i32 { var s = String.from(\"a\"); var c = Cursor { buf: &s!, n: 0 }; c.put(\"b\"); io.println(\"{s}\"); c.put(\"c\"); ret 0; }\n",
     "err_excl_drop_owner": "struct Cursor { buf: &String! }\nfn eat(s: String) void {}\nfn main() i32 { var s = String.from(\"a\"); const c = Cursor { buf: &s! }; eat(s); c.buf.push_str(\"x\"); ret 0; }\n",

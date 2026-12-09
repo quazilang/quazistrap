@@ -117,6 +117,43 @@ fn main() i32 {
 """
 TEMPORARIES_OUT = 'drop 1\ndrop 3\ndrop 1\ndrop 2\na 2 3\ndrop 3\ndrop 2\ndrop 2\ndrop 3\ndrop 1\ndrop 3\ndrop 2\nb 1 2\ndrop 4\ndrop 5\ndrop 7\nc 6\ndrop 6\ndrop 6\ndrop 7\ndrop 4\ndrop 5\ndrop 4\ndrop 5\ndrop 6\ndrop 7\nd 7\ndrop 6\ndrop 7\ne 5 bbb\ndrop 1\ndrop 2\nr 3\ndrop 3\nend\ndrop 4\ndrop 5\ndrop 1\n'
 # A call returning a reference to an array does not own its elements.
+# `&a[i]` of a fixed array (plan item 53, 2026-12-09): register blocks,
+# arrays inline in struct fields (tagged ascending words), nested arrays,
+# `str` elements (a shared `&str` is the view), through `&[T; N]`/`&[T; N]!`.
+ELEMENT_REFS = r"""import std.io;
+struct H { arr: [i32; 3], names: [str; 2], grid: [[i32; 2]; 2] }
+fn show(r: &i32) i32 { ret *r; }
+fn showv(r: &str) usize { ret r.len(); }
+fn shows(r: &String) usize { ret r.len(); }
+fn bump(r: &i32!) void { *r = *r + 10; }
+fn setv(r: &str!) void { *r = "replaced value"; }
+fn via(a: &[i32; 3], i: usize) i32 { ret show(&a[i]); }
+fn set(a: &[i32; 3]!, i: usize) void { bump(&a[i]!); }
+fn row(g: &[i32; 2]) i32 { ret g[0] + g[1]; }
+fn main() i32 {
+    var a: [i32; 3] = [1, 2, 3];
+    var i: usize = 2;
+    io.println("{show(&a[0])} {show(&a[i])}");
+    bump(&a[1]!);
+    const s = String.from("hello world, owned string");
+    var views: [str; 2] = [s.as_str(), "xy"];
+    setv(&views[1]!);
+    const strs: [String; 2] = [String.from("abc"), String.from("defgh")];
+    var h = H { arr: [7, 8, 9], names: ["n1", "name2"], grid: [[1, 2], [3, 4]] };
+    bump(&h.arr[0]!);
+    setv(&h.names[0]!);
+    set(&a!, 0);
+    const grid: [[i32; 2]; 2] = [[1, 2], [3, 4]];
+    io.println("{a[0]} {a[1]} {showv(&views[0])} {views[1]}");
+    io.println("{shows(&strs[1])} {show(&h.arr[2])} {h.arr[0]} {h.names[0]}");
+    io.println("{showv(&h.names[1])} {via(&a, 2)} {show(&grid[1][0])}");
+    io.println("{row(&grid[1])} {show(&h.grid[1][1])} {row(&h.grid[0])}");
+    const r = &a[2];
+    io.println("{*r}");
+    ret 0;
+}
+"""
+ELEMENT_REFS_OUT = "1 3\n11 12 25 replaced value\n5 9 17 replaced value\n5 3 3\n7 4 3\n3\n"
 REF_RESULT = r"""struct Tok { id: i32 }
 fn pick(a: &[Tok; 2]) &[Tok; 2] { ret a; }
 fn take(t: Tok) i32 { ret t.id; }
@@ -162,7 +199,8 @@ def main():
                                        ("fields", FIELDS, FIELDS_OUT),
                                        ("variadic", VARIADIC, VARIADIC_OUT),
                                        ("enums", ENUMS, ENUMS_OUT),
-                                       ("temporaries", TEMPORARIES, TEMPORARIES_OUT)):
+                                       ("temporaries", TEMPORARIES, TEMPORARIES_OUT),
+                                       ("element_refs", ELEMENT_REFS, ELEMENT_REFS_OUT)):
             path = project(root, name, source, bool(args.valgrind))
             run([qz, "build", *common, "-o", str(path / "native")], path)
             assert run([str(path / "native")], path) == expected, name

@@ -137,11 +137,18 @@ model:
   (`&&T`) and slices of references are tracked the same way.
 - The referenced owner cannot be mutated or moved while the borrow exists.
   A method declared with a read-only `self: &T` receiver is permitted.
-- Indexes, dereferences, and temporaries are not valid address-of
-  operands.
+- An element of a fixed array is a place: `&a[i]`, `&a[i]!`, `&h.arr[i]`,
+  `&grid[1][0]`, also through `&[T; N]` (`&a[i]!` only through
+  `&[T; N]!`). The index is bounds-checked and the reference borrows the
+  whole array. An `Array` element is borrowed with `a.get_ref(i)` (its `[]`
+  returns a value). A call result or temporary is not addressable: bind it
+  to a local first; for a reference `p` write `p`, not `&*p`.
 - Pointee types are invariant: `&i32` is not `&u64`.
-- Dereferencing a shared reference works for scalar pointees. Aggregate
-  pointees require immutable receiver semantics.
+- Dereferencing a reference copies a `Copy` pointee out: scalars,
+  `@derive(Copy)` structs and enums, `Option[i32]`, fixed arrays of plain
+  `Copy` words such as `[i32; 2]` (`const q = *r;`). An owning pointee (`String`, a closure, a
+  struct with owned fields) cannot be copied out (S10): use it through the
+  reference (`r.field`, a method).
 - `str`/`&str` are the representation-identical string-view exception.
 - A match on `&Enum` or `&Enum!` may inspect variant discriminants and bind
   payloads that are `Copy` (numbers, `bool`, `str`, references, raw
@@ -280,6 +287,10 @@ type parameters (`fn first[T](self: &Shelf[A], x: T) T`) are inferred from
 its arguments or given explicitly (`shelf.first[bool](true)`). Known limit:
 a bounded call returning an aggregate that holds string views is rejected
 (S10) because no result-retention facts exist for it.
+
+Inside a generic body a type parameter `T` is its own type: a concrete
+value is not a `T` and a `T` is not a concrete type (`fn f[T](v: i32) T {
+ret v; }` is S01 "expected T, got i32").
 
 A value of a type parameter moves unless the parameter is bounded by `Copy`
 (D-025): using an owned `T` after passing it by value is rejected (S10).

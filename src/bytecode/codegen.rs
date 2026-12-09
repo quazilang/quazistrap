@@ -6045,6 +6045,112 @@ impl<'a> FnCompiler<'a> {
         value
     }
 
+    /// The address of a place: `&local`, `&place.field` (a slot in its
+    /// struct's storage) or `&a[i]` of a fixed array (plan item 53).
+    fn compile_place_address(&mut self, op: &UnaryOpKind, inner: &Expr) -> u8 {
+        if let ExprKind::Index { object, indices } = &inner.node
+            && let [index] = indices.as_slice()
+            && let Some(address) = self.fixed_array_element_address(op, object, index)
+        {
+            return address;
+        }
+        if matches!(&inner.node, ExprKind::Field { .. })
+            && (matches!(op, UnaryOpKind::RefMut)
+                || !self.type_of_expr(inner).as_ref().is_some_and(is_string_view_type))
+        {
+            // `&place.field`: the address of the field's slot in
+            // its struct's storage.
+            let ExprKind::Field { object, name } = &inner.node else {
+                unreachable!("matched a field place");
+            };
+            let slots = self.value_slot_count(inner);
+            let repr_c = matches!(
+                self.aggregate_type_of_span((object.span.start, object.span.end)),
+                Some(TypeKind::Named { name: struct_name, .. }) if self.repr_c_structs.contains(&struct_name)
+            );
+            if self.bit_field_layout(object, name).is_some()
+                || self.ffi_field_access(object, name).0 != MemWidth::Qword
+                || (slots != 1 && repr_c)
+            {
+                self.codegen_error.get_or_insert_with(|| {
+                    format!("cannot take the address of field `{name}`: only whole-word fields of ordinary structs are addressable")
+                });
+                return 0;
+            }
+            let object_reg = self.compile_aggregate_object(object);
+            let offset = self.field_offset(object, name);
+            let distance = self.alloc_reg();
+            self.chunk.emit(ri16(Opcode::MovI, distance, offset));
+            let address = self.alloc_reg();
+            self.chunk.emit(rrr(Opcode::Add, address, object_reg, distance));
+            if slots > 1 {
+                // A multi-slot field (a fat `str`, an inline fixed
+                // array) lies in ascending words: tag the reference
+                // (`fixed_array_reference_layout`).
+                let tag = self.emit_u64_constant(1);
+                self.chunk.emit(rrr(Opcode::Or, address, address, tag));
+            }
+            return address;
+        }
+        let src = self.compile_expr(inner);
+        // A shared `&str` is the view itself (D-030 `{ptr, len}`).
+        let inner_ty = self.type_of_expr(inner).or_else(|| match &inner.node {
+            ExprKind::Ident(name) => self.local_types.get(name).cloned(),
+            _ => None,
+        });
+        if matches!(op, UnaryOpKind::Ref)
+            && inner_ty.as_ref().is_some_and(is_string_view_type)
+        {
+            return src;
+        }
+        let dst = self.alloc_reg();
+        let slots = self.value_slot_count(inner);
+        let block_length = self.qzi_u8(slots, "reference value slot count");
+        self.chunk.emit(mem_lea_block(src, dst, 0, block_length));
+        dst
+    }
+
+    /// `&a[i]`: the reference to a fixed array's element, from the array's
+    /// own reference (a register block descends, heap storage ascends with
+    /// the low tag bit, `fixed_array_reference_layout`); bounds-checked.
+    fn fixed_array_element_address(&mut self, op: &UnaryOpKind, object: &Expr, index: &Expr) -> Option<u8> {
+        let object_ty = self.type_of_expr(object).map(|ty| self.resolve_type(&ty))?;
+        let (array_ty, through_reference) = match object_ty {
+            TypeKind::Ref { inner } | TypeKind::MutRef { inner } => (self.resolve_type(&inner.node), true),
+            other => (other, false),
+        };
+        let TypeKind::Array { elem_ty, len } = array_ty else {
+            return None;
+        };
+        // A shared `&str` is the view itself (D-030): load the element.
+        if matches!(op, UnaryOpKind::Ref) && is_string_view_type(&self.resolve_type(&elem_ty.node)) {
+            return None;
+        }
+        let reference = if through_reference {
+            self.compile_value(object)
+        } else {
+            self.compile_place_address(op, object)
+        };
+        let element_slots = crate::runtime_layout::runtime_value_layout(&self.resolve_type(&elem_ty.node))
+            .slot_count()
+            .unwrap_or(1)
+            .max(1);
+        let idx = self.compile_value(index);
+        let length = self.emit_length_constant(len);
+        self.emit_bounds_guard(idx, length, index.span);
+        let (base, stride) = self.fixed_array_reference_layout(reference);
+        let element = self.emit_u64_constant(element_slots as u64);
+        let offset = self.alloc_reg();
+        self.chunk.emit(rrr(Opcode::Mul, offset, idx, stride));
+        self.chunk.emit(rrr(Opcode::Mul, offset, offset, element));
+        // A multi-slot element keeps the array's layout tag (the offset is a
+        // multiple of 8); a single-slot reference is an untagged address.
+        let start = if element_slots > 1 { reference } else { base };
+        let address = self.alloc_reg();
+        self.chunk.emit(rrr(Opcode::Add, address, start, offset));
+        Some(address)
+    }
+
     /// References to multi-slot values (fixed arrays, fat `str`) address
     /// slot zero. An aligned pointer has descending stack slots (a register
     /// block). A set low bit marks ascending heap slots (struct fields,
@@ -9150,6 +9256,12 @@ impl<'a> FnCompiler<'a> {
                 true
             }
             StmtKind::ExprStmt(expr) => {
+                // A discarded `match` result is destroyed here, so an arm
+                // yielding an outer owner (`match k { 1: a, _: b };`) moves
+                // it (review 2026-12-09: it was destroyed twice).
+                if matches!(expr.node, ExprKind::Match { .. }) && !self.expr_has_retained_storage(expr) {
+                    self.mark_consumed_expr(expr);
+                }
                 let result = self.compile_expr(expr);
                 self.cleanup_discarded_owned_value(expr, result);
                 false
@@ -11010,9 +11122,16 @@ impl<'a> FnCompiler<'a> {
             if matches!(&object.node, ExprKind::Ident(enum_name)
                 if !self.regs.contains_key(enum_name)
                     && self.enum_defs.get(enum_name).is_some_and(|variants| variants.contains_key(name))));
+        // A bare variant (`None`) is a fresh value, not a place: copying it
+        // leaked the original shell (review 2026-12-09, `Option[i32]`).
+        let bare_constructor = matches!(&expr.node, ExprKind::Ident(name) if !self.regs.contains_key(name));
         let copied_place = consumed
             && !variant_constructor
-            && matches!(expr.node, ExprKind::Ident(_) | ExprKind::Field { .. })
+            && !bare_constructor
+            && matches!(
+                expr.node,
+                ExprKind::Ident(_) | ExprKind::Field { .. } | ExprKind::Unary { op: UnaryOpKind::Deref, .. }
+            )
             && self
                 .type_of_expr(expr)
                 .is_some_and(|ty| self.is_copy_aggregate(&ty));
@@ -11341,66 +11460,7 @@ impl<'a> FnCompiler<'a> {
                     unreachable!("unary operand");
                 };
                 match op {
-                    UnaryOpKind::Ref | UnaryOpKind::RefMut
-                        if matches!(&inner.node, ExprKind::Field { .. })
-                            && (matches!(op, UnaryOpKind::RefMut)
-                                || !self
-                                    .type_of_expr(inner)
-                                    .as_ref()
-                                    .is_some_and(is_string_view_type)) =>
-                    {
-                        // `&place.field`: the address of the field's slot in
-                        // its struct's storage.
-                        let ExprKind::Field { object, name } = &inner.node else {
-                            unreachable!("matched a field place");
-                        };
-                        let slots = self.value_slot_count(inner);
-                        let repr_c = matches!(
-                            self.aggregate_type_of_span((object.span.start, object.span.end)),
-                            Some(TypeKind::Named { name: struct_name, .. }) if self.repr_c_structs.contains(&struct_name)
-                        );
-                        if self.bit_field_layout(object, name).is_some()
-                            || self.ffi_field_access(object, name).0 != MemWidth::Qword
-                            || (slots != 1 && repr_c)
-                        {
-                            self.codegen_error.get_or_insert_with(|| {
-                                format!("cannot take the address of field `{name}`: only whole-word fields of ordinary structs are addressable")
-                            });
-                            return 0;
-                        }
-                        let object_reg = self.compile_aggregate_object(object);
-                        let offset = self.field_offset(object, name);
-                        let distance = self.alloc_reg();
-                        self.chunk.emit(ri16(Opcode::MovI, distance, offset));
-                        let address = self.alloc_reg();
-                        self.chunk.emit(rrr(Opcode::Add, address, object_reg, distance));
-                        if slots > 1 {
-                            // A multi-slot field (a fat `str`, an inline fixed
-                            // array) lies in ascending words: tag the reference
-                            // (`fixed_array_reference_layout`).
-                            let tag = self.emit_u64_constant(1);
-                            self.chunk.emit(rrr(Opcode::Or, address, address, tag));
-                        }
-                        address
-                    }
-                    UnaryOpKind::Ref | UnaryOpKind::RefMut => {
-                        let src = self.compile_expr(inner);
-                        // A shared `&str` is the view itself (D-030 `{ptr, len}`).
-                        let inner_ty = self.type_of_expr(inner).or_else(|| match &inner.node {
-                            ExprKind::Ident(name) => self.local_types.get(name).cloned(),
-                            _ => None,
-                        });
-                        if matches!(op, UnaryOpKind::Ref)
-                            && inner_ty.as_ref().is_some_and(is_string_view_type)
-                        {
-                            return src;
-                        }
-                        let dst = self.alloc_reg();
-                        let slots = self.value_slot_count(inner);
-                        let block_length = self.qzi_u8(slots, "reference value slot count");
-                        self.chunk.emit(mem_lea_block(src, dst, 0, block_length));
-                        dst
-                    }
+                    UnaryOpKind::Ref | UnaryOpKind::RefMut => self.compile_place_address(op, inner),
                     UnaryOpKind::Deref => {
                         let ptr = self.compile_expr(inner);
                         let pointer_ty = self.type_of_expr(inner).or_else(|| match &inner.node {
@@ -12212,6 +12272,12 @@ impl<'a> FnCompiler<'a> {
                 } else {
                     // Indirect call: callee is an expression (variable, closure, etc.)
                     let callee_type = self.type_of_expr(callee);
+                    // A temporary callee is destroyed after the call, so a
+                    // `match`/`if` arm yielding an outer owner moves it
+                    // (`(if c { f } else { g })()`): its drop flag clears.
+                    if !self.expr_has_retained_storage(callee) {
+                        self.mark_consumed_expr(callee);
+                    }
                     let fn_reg = self.compile_value(callee);
                     let arg_regs: Vec<u8> = args
                         .iter()

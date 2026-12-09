@@ -161,4 +161,32 @@ modules and for QZI libraries without sources)
 - `*p = value` through `&T!` destroys the replaced value (2026-12-07); it
   leaked before for every owning `T`.
 - A `match` statement may rebind references in its arms (2026-12-07).
-- Open (items 8/11): closures in slices.
+- Closures in slices (variadic tails) done 2026-12-08 (plan item 49).
+- Item 8 (2026-12-09): closures capture aggregates holding borrows,
+  fixed arrays, other `fn` values and exclusive references (`&T!`); before,
+  these were S10 "until owned and borrowed capture lifetimes are
+  implemented" or "not `Transfer`". A closure holding an exclusive
+  capability cannot lend (no borrowed result, no parameter or capture that
+  can store a borrow), the same restriction as Rust's `FnMut`; without it a
+  view from one call dangled after the next (found by probes). Calls
+  through `fn` values are no longer opaque boundaries: a Quazi `fn` value
+  keeps an argument only in its result or another argument, so exclusive
+  argument loans end after the call (`f(&s!); use(s)` was rejected). Also:
+  a dependency package's `free` hook is user code (a value of its type
+  could hold a freed view). Regressions: `check_indirect_borrows.py`
+  (`*capture_*`, `*lending_closure_*`), `check_qzi_borrows.py`
+  (`*exclusive_*_lib`, `*holder_capture_lib`), `check_drop_hooks.py`.
+  A read-only review found 7 holes, all fixed: a captured `&T!` is now an
+  exclusive reborrow of its variable; an operand carrying an exclusive
+  capability (closure, `W { r: p }`, `W { r: &a! }`) conflicts with other
+  operands of the same call or literal using its root (pre-existing for
+  aggregates); a holder's reference field passed as an argument stores
+  into its referent (pre-existing); a `fn`-value call stores the value's
+  own borrows into exclusive arguments (pre-existing). Regressions:
+  `check_indirect_borrows.py` (`err_review_*`, `*carried_*`,
+  `*store_through_*`).
+- Item 8 (2026-12-09, continued): `fn` owners move on one path (the S10
+  was stale), `match`/`if` yield `fn` values (codegen: a temporary callee
+  moves its arm's owner), `&fn`/slices/raw pointers of closures in declared
+  types borrow; `*r` copies `Copy` values (and fixed arrays of plain `Copy`
+  words; whether such arrays are `Copy` themselves is asked as В49). Remaining "not yet" diagnostics are plan item 53.
