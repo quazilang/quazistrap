@@ -8521,7 +8521,7 @@ fn main() void {
         assert!(report.errors.iter().any(|e| e.code == "S10" && e.message.contains("borrowed")), "{:?}", report.errors);
         let value = "const x: i32 = 1; const z: i32 = 2; var a: &i32 = &z; const o = O.S(3); const r = match o { O.S(_): a = &x, O.N: a = &z }; const v = *r;";
         let report = analyze(&format!("{prelude} fn main() void {{ {value} }}"));
-        assert!(report.errors.iter().any(|e| e.code == "S10" && e.message.contains("match expressions")), "{:?}", report.errors);
+        assert!(report.errors.iter().any(|e| e.code == "S10" && e.message.contains("own pattern binding")), "{:?}", report.errors);
     }
 
     #[test]
@@ -9041,9 +9041,8 @@ fn main() void {
             let report = analyze(source);
             assert!(
                 report.errors.iter().any(|error| error.code == "S10"
-                    && error.message.contains(
-                        "cannot move out of a field, indexed element, or safe dereference"
-                    )),
+                    && (error.message.contains("cannot move an element out of a collection by index")
+                        || error.message.contains("cannot move a value out of a reference"))),
                 "partial move was accepted: {:?}",
                 report.errors
             );
@@ -9373,7 +9372,7 @@ impl Outer { fn take(self: Outer) Item { ret self.item; } }
             assert!(
                 report.errors.iter().any(|error| {
                     error.code == "S10"
-                        && (error.message.contains("cannot move out of a field")
+                        && (error.message.contains("cannot move this field out")
                             || error.message.contains("a field moves out of a local struct only"))
                 }),
                 "unsupported receiver projection was accepted: {source}\n{:?}",
@@ -9595,7 +9594,7 @@ fn main() i32 {
             let report = analyze(source);
             assert!(
                 report.errors.iter().any(|error| {
-                    error.code == "S07" && error.message.contains("shared references")
+                    error.code == "S07" && error.message.contains("through a shared reference")
                 }),
                 "method dispatch through a shared reference was accepted: {source}\n{:?}",
                 report.errors
@@ -9758,7 +9757,7 @@ fn main() void {}
         );
         assert!(
             branch_escape.errors.iter().any(|error| {
-                error.code == "S10" && error.message.contains("match expressions")
+                error.code == "S10" && error.message.contains("own pattern binding")
             }),
             "match-arm reference escaped its binding: {:?}",
             branch_escape.errors

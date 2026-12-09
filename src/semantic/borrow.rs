@@ -6562,8 +6562,21 @@ impl Analyzer {
         }
     }
 
+    /// A move out of a place whose owner could not be destroyed afterwards
+    /// (D-038 item 8: permanent rules, not missing features).
     fn bc_reject_partial_move(&mut self, expr: &Expr) {
-        self.push_error(expr.span, "S10", "cannot move out of a field, indexed element, or safe dereference before place-level moves and structural destruction are implemented".to_string());
+        let message = match &strip_groups(expr).node {
+            ExprKind::Unary { op: UnaryOpKind::Deref, .. } => {
+                "cannot move a value out of a reference: the referent still owns it; use it through the reference or move the owner"
+            }
+            ExprKind::Index { .. } => {
+                "cannot move an element out of a collection by index: the remaining elements would lose their owner; borrow it (`&a[i]`, `get_ref`), take it out with `remove`, or move the whole collection"
+            }
+            _ => {
+                "cannot move this field out: its owner has a `free` hook, is a C struct, or is reached through an index or reference, so it must stay whole; borrow the field or move the whole value"
+            }
+        };
+        self.push_error(expr.span, "S10", message.to_string());
     }
 
     /// The first place-level move exception is deliberately confined to a
@@ -7061,7 +7074,7 @@ fn borrowed(owner: &Owner) str { ret owner.view(); }
             report
                 .errors
                 .iter()
-                .any(|error| error.code == "S10" && error.message.contains("cannot move out")),
+                .any(|error| error.code == "S10" && error.message.contains("cannot move this field out")),
             "{:?}",
             report.errors
         );

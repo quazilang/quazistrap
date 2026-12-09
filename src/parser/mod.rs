@@ -1727,6 +1727,36 @@ impl Parser {
                         self.restore(method_checkpoint);
                     }
 
+                    // `module.Type { field: value }`: a struct literal of a
+                    // type reached through its module (plan item 53).
+                    if let ExprKind::Ident(module) = &expr.node
+                        && name.starts_with(|c: char| c.is_ascii_uppercase())
+                        && self.at(TokenKind::LBrace)
+                        && !self.in_scrutinee
+                        && ((matches!(self.peek_n(1).kind, TokenKind::RBrace) && !self.in_condition)
+                            || (matches!(self.peek_n(1).kind, TokenKind::Ident(_))
+                                && matches!(self.peek_n(2).kind, TokenKind::Colon)))
+                    {
+                        let qualified = format!("{module}.{name}");
+                        self.advance(); // consume {
+                        let mut fields = Vec::new();
+                        while !self.at(TokenKind::RBrace) && !self.at(TokenKind::Eof) {
+                            let fname = self.parse_ident()?;
+                            self.expect(TokenKind::Colon)?;
+                            let val = self.parse_expr()?;
+                            fields.push((fname, val));
+                            if self.at(TokenKind::Comma) {
+                                self.advance();
+                            } else {
+                                break;
+                            }
+                        }
+                        let end = self.expect(TokenKind::RBrace)?.span;
+                        let span = Span::merge(expr.span, to_ast_span(end));
+                        expr = Spanned::new(ExprKind::StructInit { name: qualified, fields }, span);
+                        continue;
+                    }
+
                     let span = Span::merge(expr.span, to_ast_span(name_tok.span));
                     expr = Spanned::new(
                         ExprKind::Field {
@@ -2689,6 +2719,20 @@ mod tests {
         let tokens = lexer.tokenize();
         let mut parser = Parser::new_with_source(tokens, src);
         parser.parse().expect_err("source should fail to parse")
+    }
+
+    #[test]
+    fn module_qualified_struct_literal() {
+        // `geo.Point { x: 1, y: 2 }` (plan item 53); a lowercase field read
+        // followed by a block (`if a == m.limit {`) stays a field.
+        let program = parse_program("fn main() void { const p = geo.Point { x: 1, y: 2 }; if a == m.limit { } }");
+        let StmtKind::Const { value, .. } = &body(&program, 0).stmts[0].node else {
+            panic!("expected a const");
+        };
+        assert!(
+            matches!(&value.node, ExprKind::StructInit { name, fields } if name == "geo.Point" && fields.len() == 2),
+            "{value:?}"
+        );
     }
 
     fn body(program: &Program, index: usize) -> &Block {

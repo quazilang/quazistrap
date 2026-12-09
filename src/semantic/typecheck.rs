@@ -2199,7 +2199,7 @@ impl Analyzer {
                         stmt.span,
                         "S10",
                         format!(
-                            "variable `{name}` cannot own a value containing shared references before lifetimes are tracked"
+                            "variable `{name}` cannot hold a reference inside a C flexible array member or a C callback result: the borrow checker cannot see through C storage"
                         ),
                     );
                 }
@@ -2295,7 +2295,7 @@ impl Analyzer {
                         stmt.span,
                         "S10",
                         format!(
-                            "constant `{name}` cannot own a value containing shared references before lifetimes are tracked"
+                            "constant `{name}` cannot hold a reference inside a C flexible array member or a C callback result: the borrow checker cannot see through C storage"
                         ),
                     );
                 }
@@ -3035,7 +3035,7 @@ impl Analyzer {
                         expr.span,
                         "S10",
                         format!(
-                            "closure cannot capture `{name}` of type `{resolved}` until owned and borrowed capture lifetimes are implemented"
+                            "closure cannot capture `{name}` of type `{resolved}`: a closure captures numbers, `bool`, references, views, slices, raw pointers and owned values"
                         ),
                     );
                 }
@@ -3051,7 +3051,7 @@ impl Analyzer {
                         expr.span,
                         "S07",
                         format!(
-                            "closure cannot mutate captured variable `{name}` until mutable capture environments are implemented"
+                            "closure cannot mutate captured variable `{name}`: captures are immutable; capture an exclusive reference and write through it (`const p = &{name}!; || *p = ...`)"
                         ),
                     );
                 }
@@ -3101,7 +3101,7 @@ impl Analyzer {
                     parameter.span,
                     "S10",
                     format!(
-                        "closure parameters of type `{resolved}` are unavailable until closure argument ownership is implemented"
+                        "closure parameters of type `{resolved}` are not supported (a closure parameter is a number, `bool`, reference, view, slice, raw pointer or an owned value)"
                     ),
                 );
             }
@@ -3120,7 +3120,7 @@ impl Analyzer {
                 expr.span,
                 "S10",
                 format!(
-                    "closure return type `{expected_return}` is unavailable until closure result ownership is implemented"
+                    "closure return type `{expected_return}` is not supported (a closure returns a number, `bool`, reference, view, slice, raw pointer or an owned value)"
                 ),
             );
         }
@@ -3228,7 +3228,7 @@ impl Analyzer {
                 body.span,
                 "S10",
                 format!(
-                    "closure return type `{return_ty}` is unavailable until closure result ownership is implemented"
+                    "closure return type `{return_ty}` is not supported (a closure returns a number, `bool`, reference, view, slice, raw pointer or an owned value)"
                 ),
             );
         }
@@ -5193,8 +5193,9 @@ impl Analyzer {
                                 "method `{method}` takes an exclusive receiver (`&Self!`); call it through `&value!`, not a shared reference"
                             )
                         } else {
-                            "method calls through shared references are unavailable until methods distinguish shared and mutable receivers"
-                                .to_string()
+                            format!(
+                                "method `{method}` takes `self` by value, so it cannot be called through a shared reference; declare `self: &Self` for a read-only method"
+                            )
                         };
                         self.push_error(object.span, "S07", message);
                     }
@@ -6540,7 +6541,7 @@ impl Analyzer {
                     self.push_error(
                         expr.span,
                         "S10",
-                        "match expressions cannot produce shared references before branch lifetimes are tracked"
+                        "this `match` would yield a reference into an arm's own pattern binding, which ends with the arm; yield a reference stored in the payload, a reference to a named place, or bind the value to a local first"
                             .to_string(),
                     );
                 }
@@ -12341,9 +12342,9 @@ fn closure_owned_value(ty: &TypeKind) -> bool {
         // named function's parameter does (plan item 48).
         TypeKind::Fn { .. } | TypeKind::Dyn { .. } => true,
         TypeKind::Named { .. } => !contains_unsupported_function_value(ty, false),
-        TypeKind::Array { elem_ty, .. } => {
-            !matches!(elem_ty.node, TypeKind::Fn { .. }) && !contains_unsupported_function_value(ty, false)
-        }
+        // A fixed array owns and destroys its elements, closures included
+        // (plan item 42).
+        TypeKind::Array { .. } => !contains_unsupported_function_value(ty, false),
         _ => false,
     }
 }
@@ -12595,6 +12596,9 @@ fn arm_yields_place_reference(arm: &MatchArm) -> bool {
     let bindings = crate::parser::ast::pattern_all_bindings(&arm.pattern);
     match &strip_expr_groups(&arm.expr).node {
         ExprKind::Ident(name) if bindings.contains(name) => true,
+        // A reference stored in a binding's field (`Some(h): h.r`): the
+        // reference itself, which never points into its holder.
+        ExprKind::Field { .. } if addressable_place_root(&arm.expr).is_some_and(|root| bindings.iter().any(|binding| binding == root)) => true,
         _ => {
             let root = match &strip_expr_groups(&arm.expr).node {
                 ExprKind::Unary { op: UnaryOpKind::Ref | UnaryOpKind::RefMut, expr: place } => addressable_place_root(place),

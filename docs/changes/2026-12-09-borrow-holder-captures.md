@@ -74,6 +74,19 @@ Audience: Quazi users ([D-038](../decisions/borrow-checker-completion.md)).
   inferred ones; they were S10 "shared references cannot be generic type
   arguments".
 
+## Other language changes
+
+- A struct literal may name its type through a module:
+  `geometry.Point { x: 1, y: 2 }` (it was a parse error "expected ;").
+- Closures may take and return fixed arrays of closures
+  (`fn([fn() i32; 2]) i32`).
+- Several diagnostics that said "not yet" / "until ... is implemented" now
+  state the permanent rule and a fix: moving out of a reference or of an
+  indexed element, a by-value method through `&T`, a `match` yielding a
+  reference into its own pattern binding (a reference stored in a binding's
+  field, `Some(h): h.r`, is accepted now), closure captures and capture
+  mutation (capture `&n!` to write), references inside C storage.
+
 ## Type parameters
 
 - A concrete value is no longer accepted as a type parameter's value (and

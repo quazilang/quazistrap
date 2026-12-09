@@ -38,6 +38,8 @@ EXTRA = {
     "ok_exclusive_param_lib": ("pub fn twice(f: fn() void) void { f(); f(); }\npub fn counter(p: &i32!) fn() void { ret || *p = *p + 1; }\npub fn apply(f: fn(&String!) void, s: &String!) void { f(s); }\npub fn call(f: fn() i32) i32 { ret f(); }\n", "import std.io;\nimport refs;\nfn main() i32 { var s = String.from(\"a\"); refs.apply(|o| o.push_str(\"b\"), &s!); refs.apply(|o| o.push_str(\"c\"), &s!); io.println(\"{s}\"); ret 0; }\n"),
     "ok_holder_capture_lib": ("pub fn twice(f: fn() void) void { f(); f(); }\npub fn counter(p: &i32!) fn() void { ret || *p = *p + 1; }\npub fn apply(f: fn(&String!) void, s: &String!) void { f(s); }\npub fn call(f: fn() i32) i32 { ret f(); }\n", "import std.io;\nimport refs;\nstruct A { r: &i32 }\nfn main() i32 { const x: i32 = 4; const a = A { r: &x }; io.println(\"{refs.call(|| *a.r)}\"); ret 0; }\n"),
     "err_holder_capture_lib": ("pub fn twice(f: fn() void) void { f(); f(); }\npub fn counter(p: &i32!) fn() void { ret || *p = *p + 1; }\npub fn apply(f: fn(&String!) void, s: &String!) void { f(s); }\npub fn call(f: fn() i32) i32 { ret f(); }\n", "import refs;\nstruct A { r: &i32 }\nfn main() i32 { var f: fn() i32 = || 0; if true { const y: i32 = 5; const a = A { r: &y }; f = || *a.r; } ret refs.call(f); }\n"),
+    # A module-qualified struct literal of a QZI type (plan item 53).
+    "ok_qualified_struct_literal": ("pub struct Pt { x: i32, y: i32 }\npub fn sum(p: Pt) i32 { ret p.x + p.y; }\n", "import std.io;\nimport refs;\nfn main() i32 { const p = refs.Pt { x: 2, y: 3 }; io.println(\"{refs.sum(p)}\"); ret 0; }\n"),
     # Plan item 48: closures with borrowed parameters and results cross a
     # QZI boundary; the library's results retain the arguments' and the
     # closure's borrows.

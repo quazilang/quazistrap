@@ -212,7 +212,7 @@ def main():
                      "--error-exitcode=9", str(path / "native")], path)
         path = project(root, "ref_result", REF_RESULT, False)
         output = run([qz, "check"], path, expected=1)
-        assert "cannot move out of a field, indexed element" in output, output
+        assert "cannot move an element out of a collection by index" in output, output
         for name, source in TEMP_VIEWS.items():
             path = project(root, f"temp_view_{name}", source, False)
             output = run([qz, "check"], path, expected=1)

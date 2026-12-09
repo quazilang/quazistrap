@@ -94,7 +94,8 @@ Standard-library resolution checks the compiler's manifest directory for
 
 Every type spelling is resolved in the source file that contains it. This
 applies to signatures, fields, enum payloads, aliases, local annotations,
-casts, generic arguments, struct literals, static calls such as `Point.new()`,
+casts, generic arguments, struct literals (also namespaced:
+`geometry.Point { x: 1, y: 2 }`), static calls such as `Point.new()`,
 and enum patterns such as `Color.Red`. A type name is visible when it is:
 
 - declared in the same file, with or without `pub`;
