@@ -128,7 +128,9 @@ model:
 - A `var` reference binding may be rebound (`a = &x;`): it then borrows its
   new referent and releases the old one ([safety](safety.md)); closures may
   capture reference bindings (the closure then holds the borrow). A function may return a reference derived
-  from a reference parameter ([safety](safety.md)).
+  from a reference parameter ([safety](safety.md)), also an exclusive one:
+  `fn n_mut(self: &W!) &i32! { ret &self.n!; }` keeps the argument
+  exclusively borrowed while the result is used.
 - References may be stored in struct fields, enum payloads and holders such
   as `Option[&T]`, `Array[&T]` and generic structs; the referent (or just the
   referenced field) stays borrowed while the holder is used, and the holder

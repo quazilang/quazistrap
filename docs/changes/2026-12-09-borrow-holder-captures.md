@@ -87,6 +87,19 @@ Audience: Quazi users ([D-038](../decisions/borrow-checker-completion.md)).
   field, `Some(h): h.r`, is accepted now), closure captures and capture
   mutation (capture `&n!` to write), references inside C storage.
 
+- A function or method may return an exclusive reference derived from an
+  exclusive parameter (`fn second(a: &[i32; 2]!) &i32! { ret &a[1]!; }`);
+  it was S10 "may return only a plain shared reference". The caller keeps
+  the argument exclusively borrowed while the result is used (also through
+  QZI libraries).
+
+- A `match` on a temporary that carries exclusive capabilities
+  (`match Some(p)`, `match Some(f(&w!))`) and a `for` over such a temporary
+  (`for r : [f(&w!)]`) keep their roots exclusively borrowed in the arms and
+  the loop body; they were accepted and aliased (use after free).
+- A view of a fixed-array element (`sa[0].as_str()`) borrows the array; it
+  was not tracked (use after free after `&sa[0]!` or `sa[0] = ..`).
+
 ## Type parameters
 
 - A concrete value is no longer accepted as a type parameter's value (and

@@ -252,7 +252,9 @@ impl Analyzer {
                 let returned = self.resolve_type_aliases(&self.source_type(return_ty));
                 // A plain `&T` result is allowed when every return derives it
                 // from a reference parameter (checked at each `ret`, D-014).
-                let parameter_reference = matches!(&returned, TypeKind::Ref { inner }
+                // An exclusive `&T!` result reborrows an exclusive parameter
+                // like a returned holder of one (plan item 53).
+                let parameter_reference = matches!(&returned, TypeKind::Ref { inner } | TypeKind::MutRef { inner }
                     if !contains_untracked_reference(&inner.node));
                 // An aggregate holding references (`Option[&T]`, `Holder[&T]`,
                 // `Array[&T]`) is checked by the borrow checker's escape and

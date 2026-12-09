@@ -2371,9 +2371,13 @@ impl Analyzer {
                     }
                     // A struct or trait object owns storage a result may point
                     // into (`d.get()` returning `&self.n`).
+                    // A fixed array owns its elements' storage too
+                    // (`sa[0].as_str()`, review 2026-12-09).
                     if var.ty.as_ref().is_some_and(|ty| {
                         let resolved = self.resolve_type_aliases(ty);
-                        matches!(resolved, TypeKind::Named { .. } | TypeKind::Dyn { .. })
+                        (matches!(resolved, TypeKind::Named { .. } | TypeKind::Dyn { .. })
+                            || matches!(resolved, TypeKind::Array { .. })
+                                && self.bc_contains_owned_storage(&resolved, &mut HashSet::new(), &mut 4096))
                             && self.bc_is_move_type(&resolved)
                     }) {
                         return BTreeSet::from([ViewOrigin::Owner(
@@ -2577,6 +2581,20 @@ impl Analyzer {
         // A holder taking a capability from another holder or a `&T!`
         // variable (`const v = W { r: w.r }`) freezes that source.
         if is_view && !is_reference {
+            for root in &exclusive {
+                env.extend_holder_loan(root, true, value.span, binding_depth);
+            }
+        }
+        // An exclusive reference returned by a call (`const r = second(&a!)`)
+        // keeps the exclusive capabilities the result retains (plan item 53).
+        let exclusive_binding = env
+            .lookup(name)
+            .and_then(|variable| variable.ty.as_ref())
+            .is_some_and(|ty| matches!(self.resolve_type_aliases(ty), TypeKind::MutRef { .. }));
+        if is_reference
+            && exclusive_binding
+            && matches!(strip_groups(value).node, ExprKind::Call { .. } | ExprKind::MethodCall { .. })
+        {
             for root in &exclusive {
                 env.extend_holder_loan(root, true, value.span, binding_depth);
             }
@@ -3193,6 +3211,17 @@ impl Analyzer {
                 }
                 let mut loop_env = env.clone();
                 loop_env.enter_scope();
+                // A temporary iterable carrying exclusive capabilities
+                // (`for r : [arr_of(&w!)]`) keeps their roots exclusively
+                // borrowed through the loop (review 2026-12-09).
+                if let ForLoop::Each { iter: ForIter::Iter(iterable), .. } = kind
+                    && !is_place_expr(iterable)
+                {
+                    let depth = loop_env.scopes.len() - 1;
+                    for root in self.bc_exclusive_roots(&[iterable], env) {
+                        loop_env.extend_holder_loan(&root, true, iterable.span, depth);
+                    }
+                }
                 // Initialization runs once; its owners persist across iterations.
                 if let ForLoop::CStyle {
                     init: Some(init), ..
@@ -3661,6 +3690,13 @@ impl Analyzer {
             }
 
             ExprKind::Assign { target, value } => {
+                // `*s_of(&c!) = c.s`: the target carries `c`'s exclusive
+                // capability while the value uses `c` (review 2026-12-09).
+                if let ExprKind::Unary { op: UnaryOpKind::Deref, expr: reference } = &strip_groups(target).node
+                    && matches!(strip_groups(reference).node, ExprKind::Call { .. } | ExprKind::MethodCall { .. })
+                {
+                    self.bc_reject_aliased_carried_capabilities(&[reference.as_ref(), value.as_ref()], false, env);
+                }
                 if consumed
                     && let Some(name) = assignment_target_ident(target)
                     && env.lookup(name).is_some_and(|variable| {
@@ -4519,8 +4555,21 @@ impl Analyzer {
                 self.bc_loan_observation(scrutinee, env);
                 // Each arm body is checked in an independent clone; then merge.
                 let base_env = env.clone();
+                // A temporary scrutinee carrying exclusive capabilities
+                // (`match Some(arr_of(&w!))`, `match Some(p)`) hands them to
+                // the arm bindings: their roots stay exclusively borrowed in
+                // every arm (review 2026-12-09).
+                let carried = if is_place_expr(scrutinee) {
+                    BTreeSet::new()
+                } else {
+                    self.bc_exclusive_roots(&[scrutinee.as_ref()], &base_env)
+                };
                 for arm in arms {
                     let mut arm_env = self.bc_match_arm_env(scrutinee, arm, &base_env);
+                    let depth = arm_env.scopes.len() - 1;
+                    for root in &carried {
+                        arm_env.extend_holder_loan(root, true, scrutinee.span, depth);
+                    }
                     // Guard expression is checked in the arm's scope (bindings available).
                     if let Some(guard) = &arm.guard {
                         self.bc_expr(guard, &mut arm_env, false);
