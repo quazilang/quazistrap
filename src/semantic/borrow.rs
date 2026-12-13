@@ -2896,11 +2896,36 @@ impl Analyzer {
     }
 
     /// The first-level field of a `root.a.b` place (`a`) as a loan bit, or
-    /// `None` when the place is the root itself or reaches it through an
-    /// index or dereference.
+    /// the element of a local fixed array selected by a constant index
+    /// (`a[1]`, `a[1].f`, `a[1][0]` -> bit 1; plan C2); `None` when the place
+    /// is the root itself or reaches it through a computed index or a
+    /// dereference.
     fn bc_root_field(&self, place: &Expr, env: &MoveEnv) -> Option<u64> {
-        let (root, path) = field_place(strip_groups(place))?;
-        Some(self.bc_field_bit(env, &root, path.split('.').next().unwrap_or(&path)))
+        if let Some((root, path)) = field_place(strip_groups(place)) {
+            return Some(self.bc_field_bit(env, &root, path.split('.').next().unwrap_or(&path)));
+        }
+        match &strip_groups(place).node {
+            ExprKind::Field { object, .. } => self.bc_root_field(object, env),
+            ExprKind::Index { object, indices } => match &strip_groups(object).node {
+                ExprKind::Ident(root) => self.bc_element_bit(env, root, indices),
+                // `s.arr[i]` stays within field `arr`; `a[0][j]` within `a[0]`.
+                _ => self.bc_root_field(object, env),
+            },
+            _ => None,
+        }
+    }
+
+    /// The loan bit of `root[index]` when `root` is a local fixed array (not
+    /// a reference to one) and the index is an integer literal: elements are
+    /// disjoint storage. Indexes past 63 share bit 63, which only adds
+    /// conflicts.
+    fn bc_element_bit(&self, env: &MoveEnv, root: &str, indices: &[Expr]) -> Option<u64> {
+        let [index] = indices else { return None };
+        let ExprKind::Literal(Literal::Int(index)) = strip_groups(index).node else {
+            return None;
+        };
+        let ty = env.lookup(root)?.ty.as_ref()?;
+        matches!(self.resolve_type_aliases(ty), TypeKind::Array { .. }).then(|| 1 << index.min(63))
     }
 
     /// Evaluate the object of `object.field`; when it is a root variable the
@@ -2930,8 +2955,14 @@ impl Analyzer {
                 env.field_access = saved;
             }
             ExprKind::Index { object, indices } => {
+                let saved = env.field_access;
+                env.field_access = match &strip_groups(object).node {
+                    ExprKind::Ident(root) => self.bc_element_bit(env, root, indices),
+                    _ => None,
+                };
                 self.bc_expr(object, env, false);
                 self.bc_loan_observation(object, env);
+                env.field_access = saved;
                 for index in indices {
                     self.bc_expr(index, env, false);
                 }
@@ -4527,9 +4558,15 @@ impl Analyzer {
                 {
                     self.bc_reject_partial_move(expr);
                 }
+                let saved = env.field_access;
+                env.field_access = match &strip_groups(object).node {
+                    ExprKind::Ident(root) => self.bc_element_bit(env, root, indices),
+                    _ => None,
+                };
                 self.bc_expr(object, env, false);
                 env.enter_observation_scope();
                 self.bc_loan_observation(object, env);
+                env.field_access = saved;
                 for idx in indices {
                     self.bc_expr(idx, env, false);
                 }

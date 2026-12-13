@@ -7095,6 +7095,20 @@ impl<'a> FnCompiler<'a> {
         if matches!(resolved, TypeKind::Dyn { .. }) {
             return Some(DropAction::DynObject);
         }
+        // A fixed array of owning elements stored inline in the aggregate:
+        // destroy each element in place (plan C1).
+        if let TypeKind::Array { elem_ty, len } = &resolved {
+            let element_ty = self.resolve_type(&elem_ty.node);
+            let element = self.structural_field_drop_action(&element_ty, visiting)?;
+            let element_slots = crate::runtime_layout::runtime_value_layout(&element_ty)
+                .slot_count()
+                .and_then(|slots| u8::try_from(slots).ok())?;
+            return Some(DropAction::FixedArray {
+                len: u8::try_from(*len).ok()?,
+                element_slots,
+                element: Box::new(element),
+            });
+        }
         let TypeKind::Named { name, type_args } = resolved else {
             return None;
         };

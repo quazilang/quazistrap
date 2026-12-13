@@ -154,6 +154,147 @@ fn main() i32 {
 }
 """
 ELEMENT_REFS_OUT = "1 3\n11 12 25 replaced value\n5 9 17 replaced value\n5 3 3\n7 4 3\n3\n"
+# Struct fields holding fixed arrays of owning elements inline (plan C1):
+# drops, element and whole-field replacement, field moves, nested and enum
+# payload arrays, containers, closures, conditional moves.
+OWNED_FIELDS = r"""import std.io.println;
+struct Names { id: i32, names: [String; 2], tail: i32 }
+fn make(a: str, b: str) Names { ret Names { id: 1, names: [a.to_string(), b.to_string()], tail: 9 }; }
+fn consume(n: Names) i32 { ret n.id + n.tail; }
+fn main() i32 {
+    const n = make("a", "b");
+    println("{} {} {} {}", n.id, n.names[0], n.names[1], n.tail);
+    var m = make("c", "d");
+    m.names[0] = "x".to_string();
+    m.names = ["y".to_string(), "z".to_string()];
+    println("{} {}", m.names[0], m.names[1]);
+    const moved = m;
+    println("{}", consume(moved));
+    const k = make("p", "q");
+    const arr = k.names;
+    println("{}", arr[1]);
+    0
+}
+"""
+OWNED_FIELDS_OUT = "1 a b 9\ny z\n10\nq\n"
+OWNED_FIELDS_WIDE = r"""import std.io.println;
+struct Names { id: i32, names: [String; 2] }
+struct Outer { tag: String, inner: Names, more: [Names; 2] }
+enum E { Two([String; 2]), None2 }
+impl Names {
+    fn first(self: &Names) str { ret self.names[0].as_str(); }
+    fn shout(self: &Names!) { self.names[1].push_str("!"); }
+}
+fn mk(a: str) Names { ret Names { id: 1, names: [a.to_string(), "z".to_string()] }; }
+fn pick(c: bool) i32 {
+    const n = mk("c");
+    if c { const t = n; ret t.id; }
+    ret 0;
+}
+fn main() i32 {
+    var n = mk("a");
+    n.shout();
+    println("{} {}", n.first(), n.names[1]);
+    const o = Outer { tag: "t".to_string(), inner: mk("i"), more: [mk("m0"), mk("m1")] };
+    println("{} {} {}", o.tag, o.inner.names[0], o.more[1].names[0]);
+    const e = E.Two(["p".to_string(), "q".to_string()]);
+    match e { E.Two(a): println("{}", a[1]), E.None2: println("none") };
+    const opt: Option[Names] = Some(mk("o"));
+    match opt { Some(v): println("{}", v.names[0]), None: println("-") };
+    var arr: Array[Names] = Array.new();
+    arr.push(mk("x"));
+    arr.push(mk("y"));
+    println("{}", arr.len());
+    const f = || n.names[0].len();
+    println("{}", f());
+    println("{} {}", pick(true), pick(false));
+    const r = &o.more[0];
+    println("{}", r.names[1]);
+    0
+}
+"""
+OWNED_FIELDS_WIDE_OUT = "a z!\nt i m1\nq\no\n2\n1\n1 0\nz\n"
+OWNED_FIELD_ERRORS = {
+    "cannot move an element out of a collection by index": "const s = n.names[0];",
+    "use of moved field `n.names`": "const a = n.names;\n    println(\"{}\", n.names[0]);",
+    "cannot move `n` while it is shared-borrowed": "const r = &n.names[0];\n    const m = n;\n    println(\"{}\", r.len());",
+}
+OWNED_FIELD_ERROR_TEMPLATE = """import std.io.println;
+struct Names { id: i32, names: [String; 2] }
+fn main() i32 {
+    const n = Names { id: 1, names: ["a".to_string(), "b".to_string()] };
+    BODY
+    0
+}
+"""
+# Loans of distinct constant-index elements of a local fixed array are
+# disjoint (plan C2): `&a[0]!` with `&a[1]!`, writes to other elements,
+# element fields of struct fields, nested rows, closures holding one element.
+ELEMENT_LOANS = r"""import std.io.println;
+fn bump(a: &i32!, b: &i32!) { *a = *a + 1; *b = *b + 2; }
+fn main() i32 {
+    var a: [i32; 3] = [1, 2, 3];
+    const p = &a[0]!;
+    const q = &a[1]!;
+    *p = 10;
+    *q = 20;
+    bump(&a[0]!, &a[2]!);
+    a[1] = a[1] + 1;
+    const r = &a[0]!;
+    a[2] = 5;
+    *r = *r + 1;
+    println("{} {} {}", a[0], a[1], a[2]);
+    0
+}
+"""
+ELEMENT_LOANS_OUT = "12 21 5\n"
+ELEMENT_LOANS_MORE = r"""import std.io.println;
+struct S { arr: [i32; 2], n: i32 }
+fn main() i32 {
+    var s = S { arr: [1, 2], n: 3 };
+    const p = &s.arr[0]!;
+    s.n = 4;
+    *p = 7;
+    var names: [String; 3] = ["a".to_string(), "b".to_string(), "c".to_string()];
+    const r = &names[0];
+    names[1].push_str("!");
+    names[2] = "z".to_string();
+    println("{} {} {} {} {}", s.arr[0], s.n, r, names[1], names[2]);
+    var m: [[i32; 2]; 2] = [[1, 2], [3, 4]];
+    const q = &m[0][1]!;
+    m[1][0] = 30;
+    *q = 20;
+    println("{} {}", m[0][1], m[1][0]);
+    0
+}
+"""
+ELEMENT_LOANS_MORE_OUT = "7 4 a b! z\n20 30\n"
+ELEMENT_LOANS_CLOSURE = r"""import std.io.println;
+fn main() i32 {
+    var a: [i32; 2] = [1, 2];
+    const p = &a[0]!;
+    const f = || *p + 1;
+    a[1] = 5;
+    println("{} {}", f(), a[1]);
+    const r = &a[1];
+    a[0] = 9;
+    println("{} {}", *r, a[0]);
+    0
+}
+"""
+ELEMENT_LOANS_CLOSURE_OUT = "2 5\n5 9\n"
+# The same element, a computed index, the whole array, or another element
+# of the same struct field or row still conflict.
+ELEMENT_LOAN_ERRORS = {
+    "same_index": ("const p = &a[0]!; const q = &a[0]!; *p = 1; *q = 2;", "cannot exclusively borrow `a` while it is already borrowed"),
+    "computed_index": ("const p = &a[0]!; const q = &a[i]!; *p = 1; *q = 2;", "cannot exclusively borrow `a` while it is already borrowed"),
+    "write_same": ("const p = &a[0]!; a[0] = 5; *p = 1;", "cannot mutate `a` while it is exclusively borrowed"),
+    "move_whole": ("const p = &a[0]!; const b = take(a); *p = b;", "cannot use `a` while it is exclusively borrowed"),
+    "shared_write": ("const s = &a[2]; a[2] = 7; const x = *s; i = x as usize;", "cannot mutate `a` while it is shared-borrowed"),
+    "element_then_whole": ("const p = &a[0]!; const q = &a!; *p = 1; q[1] = 2;", "cannot exclusively borrow `a` while it is already borrowed"),
+    "same_row": ("var m: [[i32; 2]; 2] = [[1, 2], [3, 4]]; const p = &m[0][0]!; const q = &m[0][1]!; *p = 9; *q = 8;", "cannot exclusively borrow `m` while it is already borrowed"),
+}
+ELEMENT_LOAN_ERROR_TEMPLATE = "fn take(a: [i32; 3]) i32 { ret a[0]; }\nfn main() i32 {\n    var a: [i32; 3] = [1, 2, 3];\n    var i: usize = 1;\n    BODY\n    0\n}\n"
 REF_RESULT = r"""struct Tok { id: i32 }
 fn pick(a: &[Tok; 2]) &[Tok; 2] { ret a; }
 fn take(t: Tok) i32 { ret t.id; }
@@ -200,7 +341,12 @@ def main():
                                        ("variadic", VARIADIC, VARIADIC_OUT),
                                        ("enums", ENUMS, ENUMS_OUT),
                                        ("temporaries", TEMPORARIES, TEMPORARIES_OUT),
-                                       ("element_refs", ELEMENT_REFS, ELEMENT_REFS_OUT)):
+                                       ("element_refs", ELEMENT_REFS, ELEMENT_REFS_OUT),
+                                       ("owned_fields", OWNED_FIELDS, OWNED_FIELDS_OUT),
+                                       ("owned_fields_wide", OWNED_FIELDS_WIDE, OWNED_FIELDS_WIDE_OUT),
+                                       ("element_loans", ELEMENT_LOANS, ELEMENT_LOANS_OUT),
+                                       ("element_loans_more", ELEMENT_LOANS_MORE, ELEMENT_LOANS_MORE_OUT),
+                                       ("element_loans_closure", ELEMENT_LOANS_CLOSURE, ELEMENT_LOANS_CLOSURE_OUT)):
             path = project(root, name, source, bool(args.valgrind))
             run([qz, "build", *common, "-o", str(path / "native")], path)
             assert run([str(path / "native")], path) == expected, name
@@ -210,6 +356,14 @@ def main():
             if args.valgrind:
                 run([str(args.valgrind), "--leak-check=full", "--errors-for-leak-kinds=definite",
                      "--error-exitcode=9", str(path / "native")], path)
+        for index, (message, body) in enumerate(OWNED_FIELD_ERRORS.items()):
+            path = project(root, f"owned_field_error_{index}", OWNED_FIELD_ERROR_TEMPLATE.replace("BODY", body), False)
+            output = run([qz, "check"], path, expected=1)
+            assert message in output, (message, output)
+        for name, (body, message) in ELEMENT_LOAN_ERRORS.items():
+            path = project(root, f"element_loan_{name}", ELEMENT_LOAN_ERROR_TEMPLATE.replace("BODY", body), False)
+            output = run([qz, "check"], path, expected=1)
+            assert message in output, (name, output)
         path = project(root, "ref_result", REF_RESULT, False)
         output = run([qz, "check"], path, expected=1)
         assert "cannot move an element out of a collection by index" in output, output
@@ -226,7 +380,7 @@ def main():
         assert "a raw pointer cannot point at a local `[i32; 4]`" in output, output
     checked = ", valgrind clean" if args.valgrind else ""
     print("PASS fixed arrays: nested layout and indexing, owned literal elements, "
-          f"destruction, owning by-value iteration rejected, temporaries (nested, `?`, moved-out elements; reference results and views of the selected element rejected), inline array fields, multi-slot variadics and loops, enum payloads, fn-value calls, raw derefs, `len()`, raw pointers to local arrays rejected; native and QZI{checked}")
+          f"destruction, owning by-value iteration rejected, temporaries (nested, `?`, moved-out elements; reference results and views of the selected element rejected), inline array fields (also of owning elements), disjoint loans of constant-index elements, multi-slot variadics and loops, enum payloads, fn-value calls, raw derefs, `len()`, raw pointers to local arrays rejected; native and QZI{checked}")
 
 
 if __name__ == "__main__":

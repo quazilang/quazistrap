@@ -166,9 +166,12 @@ CASES = {
     "ok_qualified_method": "import std.io.println;\nstruct Bx { f: String }\nimpl Bx { fn cb(self: &Bx) &String { ret &self.f; } }\nfn main() i32 { const b = Bx { f: String.from(\"abc\") }; const r = Bx.cb(&b); println(\"{}\", r.len()); ret 0; }\n",
     "err_some_id_local_scalar": "fn id(a: &i32) &i32 { ret a; }\nfn ff() Option[&i32] { const x: i32 = 3; ret Some(id(&x)); }\nfn main() i32 { ret *ff().unwrap(); }\n",
     "err_some_id_local_string": "fn id(a: &String) &String { ret a; }\nfn ff() Option[&String] { const x = String.from(\"a\"); ret Some(id(&x)); }\nfn main() i32 { ret ff().unwrap().len() as i32; }\n",
-    # `&a[i]` of a fixed array borrows the array (plan item 53).
-    "err_elem_ref_mutate_array": "import std.io;\nfn show(r: &i32) i32 { ret *r; }\nfn main() i32 { var a: [i32; 2] = [1, 2]; const r = &a[0]; a[1] = 5; io.println(\"{*r}\"); ret 0; }\n",
-    "err_elem_ref_two_exclusive": "import std.io;\nfn show(r: &i32) i32 { ret *r; }\nfn two(x: &i32!, y: &i32!) void {}\nfn main() i32 { var a: [i32; 2] = [1, 2]; two(&a[0]!, &a[1]!); ret 0; }\n",
+    # `&a[i]` of a fixed array borrows the element for a literal index of a
+    # local array (plan C2), otherwise the whole array (plan item 53).
+    "ok_elem_ref_mutate_other_element": "import std.io;\nfn show(r: &i32) i32 { ret *r; }\nfn main() i32 { var a: [i32; 2] = [1, 2]; const r = &a[0]; a[1] = 5; io.println(\"{*r}\"); ret 0; }\n",
+    "ok_elem_ref_two_exclusive": "import std.io;\nfn show(r: &i32) i32 { ret *r; }\nfn two(x: &i32!, y: &i32!) void {}\nfn main() i32 { var a: [i32; 2] = [1, 2]; two(&a[0]!, &a[1]!); ret 0; }\n",
+    "err_elem_ref_mutate_array": "import std.io;\nfn show(r: &i32) i32 { ret *r; }\nfn main() i32 { var a: [i32; 2] = [1, 2]; const r = &a[0]; a[0] = 5; io.println(\"{*r}\"); ret 0; }\n",
+    "err_elem_ref_two_exclusive": "import std.io;\nfn show(r: &i32) i32 { ret *r; }\nfn two(x: &i32!, y: &i32!) void {}\nfn main() i32 { var a: [i32; 2] = [1, 2]; two(&a[1]!, &a[1]!); ret 0; }\n",
     "err_elem_ref_escape": "fn first() &i32 { const a: [i32; 2] = [1, 2]; ret &a[0]; }\nfn main() i32 { ret *first(); }\n",
     "err_elem_ref_escape_scope": "import std.io;\nfn show(r: &i32) i32 { ret *r; }\nfn main() i32 { const z: i32 = 0; var r: &i32 = &z; if true { const a: [i32; 2] = [1, 2]; r = &a[1]; } io.println(\"{*r}\"); ret 0; }\n",
     "err_elem_ref_move_string": "import std.io;\nfn show(r: &i32) i32 { ret *r; }\nfn eat(s: [String; 1]) void {}\nfn main() i32 { const a: [String; 1] = [String.from(\"x\")]; const r = &a[0]; eat(a); io.println(\"{r}\"); ret 0; }\n",

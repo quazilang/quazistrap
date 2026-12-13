@@ -93,6 +93,23 @@ const SIDE: usize = 3;
 struct Grid { cells: [i32; SIDE * SIDE] }
 ```
 
+A fixed array is stored inline in a struct field or enum payload, also when
+its elements own resources (`names: [String; 2]`). Destroying the struct
+destroys each element; `s.names[i] = v` destroys the replaced element and
+`s.names = [..]` the replaced array; the whole field may be moved out
+(`const a = s.names;`, after which `s.names` is unavailable), but a single
+element cannot be moved out by index (borrow it with `&s.names[i]`).
+
+```quazi
+struct Names { id: i32, names: [String; 2] }
+fn label(n: &Names) usize { ret n.names[0].len() + n.names[1].len(); }
+fn main() i32 {
+    var n = Names { id: 1, names: ["a".to_string(), "bc".to_string()] };
+    n.names[0] = "xyz".to_string();
+    ret label(&n) as i32;
+}
+```
+
 ### Slices
 
 `[T]` — an unsized borrowed view of a contiguous sequence. Used as function
@@ -141,8 +158,13 @@ model:
   A method declared with a read-only `self: &T` receiver is permitted.
 - An element of a fixed array is a place: `&a[i]`, `&a[i]!`, `&h.arr[i]`,
   `&grid[1][0]`, also through `&[T; N]` (`&a[i]!` only through
-  `&[T; N]!`). The index is bounds-checked and the reference borrows the
-  whole array. An `Array` element is borrowed with `a.get_ref(i)` (its `[]`
+  `&[T; N]!`). The index is bounds-checked. With an integer-literal index
+  on a local array the reference borrows only that element, so `&a[0]!` and
+  `&a[1]!` may be live together and `a[1] = v` is allowed while `&a[0]`
+  lives; a computed index (`&a[i]`), a reference to the array, or a field
+  array (`&s.arr[0]` borrows the whole field `arr`) borrows the whole array.
+  Nested rows count by their first index (`&m[0][1]!` with `&m[1][0]!`).
+  An `Array` element is borrowed with `a.get_ref(i)` (its `[]`
   returns a value). A call result or temporary is not addressable: bind it
   to a local first; for a reference `p` write `p`, not `&*p`.
 - Pointee types are invariant: `&i32` is not `&u64`.
