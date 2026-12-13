@@ -8154,10 +8154,47 @@ impl Analyzer {
                         arg_expr.span,
                         "S08",
                         format!(
-                            "arg {}: passing fixed-size array {} to slice parameter {} is not yet supported",
-                            i + 1, at, param_ty
+                            "arg {}: a slice parameter {} borrows its elements; pass `&` of the fixed-size array {} to lend it",
+                            i + 1, param_ty, at
                         ),
                     );
+                    continue;
+                }
+                // `&a` of a fixed array lends it as a `[T]` (plan C15): the
+                // slice borrows `a` for the call like any `&a` argument.
+                if let TypeKind::Slice { elem_ty: slice_elem } = self.resolve_type_aliases(param_ty)
+                    && let TypeKind::Ref { inner } = self.resolve_type_aliases(at)
+                    && let TypeKind::Array { elem_ty: array_elem, len } = self.resolve_type_aliases(&inner.node)
+                {
+                    // Only a local array's own elements sit in the slot
+                    // blocks a slice reads; an array in a struct field, an
+                    // `Array` element or behind a reference may be packed
+                    // (review 2026-12-13: `&st.arr` read garbage).
+                    if !self.is_local_fixed_array_place(arg_expr) {
+                        self.push_error(
+                            arg_expr.span,
+                            "S08",
+                            format!(
+                                "arg {}: only a local fixed-size array (`&a`, `&a[i]` of a nested array) can be lent as a slice {}; copy the elements into a local array or an `Array` first",
+                                i + 1, param_ty
+                            ),
+                        );
+                    } else if self.resolve_type_aliases(&slice_elem.node).to_string() == self.resolve_type_aliases(&array_elem.node).to_string() {
+                        if let Some(annotation) = self
+                            .annotated_exprs
+                            .iter_mut()
+                            .rev()
+                            .find(|annotation| annotation.span == arg_expr.span)
+                        {
+                            annotation.slice_coercion = Some(len);
+                        }
+                    } else {
+                        self.push_error(
+                            arg_expr.span,
+                            "S08",
+                            format!("arg {}: expected {}, got {}", i + 1, param_ty, at),
+                        );
+                    }
                     continue;
                 }
                 if matches!(param_ty, TypeKind::Array { .. })
@@ -8797,6 +8834,7 @@ impl Analyzer {
             auto_deref: false,
             c_abi_function: false,
             dyn_coercion: None,
+            slice_coercion: None,
             inferred_type_args: Vec::new(),
         });
 
@@ -8837,6 +8875,7 @@ impl Analyzer {
             auto_deref: false,
             c_abi_function: false,
             dyn_coercion: None,
+            slice_coercion: None,
             inferred_type_args: Vec::new(),
         });
     }
@@ -9332,6 +9371,33 @@ impl Analyzer {
     }
 
     /// Whether values of `ty` are duplicated rather than moved (`Copy`).
+    /// `&a` or `&a[i]...` where `a` is a local variable or parameter that
+    /// holds a fixed array itself (not a reference to one): its elements are
+    /// register-slot blocks, the layout a `[T]` slice reads.
+    fn is_local_fixed_array_place(&self, expr: &Expr) -> bool {
+        let ExprKind::Unary { op: UnaryOpKind::Ref, expr: place } = &expr.node else {
+            return false;
+        };
+        let mut place = place.as_ref();
+        loop {
+            match &place.node {
+                ExprKind::Group(inner) => place = inner,
+                ExprKind::Index { object, indices } if indices.len() == 1 => place = object,
+                ExprKind::Ident(name) => {
+                    return self
+                        .scopes
+                        .iter()
+                        .skip(1)
+                        .rev()
+                        .find_map(|scope| scope.get(name))
+                        .and_then(|symbol| symbol.ty.as_ref())
+                        .is_some_and(|ty| matches!(self.resolve_type_aliases(ty), TypeKind::Array { .. }));
+                }
+                _ => return false,
+            }
+        }
+    }
+
     /// D-043: `a[i:j]` of an array copies its elements, so they must be
     /// `Copy`; a step (`a[i:j:k]`) is not available for arrays.
     fn check_array_slice_elements(&mut self, object: Option<&TypeKind>, method: &str, span: Span) {
@@ -10752,6 +10818,7 @@ impl Analyzer {
                             auto_deref: false,
                             c_abi_function: false,
                             dyn_coercion: None,
+                            slice_coercion: None,
                             inferred_type_args: Vec::new(),
                         });
                     }

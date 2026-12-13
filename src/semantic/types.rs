@@ -320,6 +320,9 @@ pub struct ExprAnnotation {
     /// The concrete value is used where `dyn <trait>` is expected: codegen
     /// wraps it in a trait object for this trait.
     pub dyn_coercion: Option<String>,
+    /// `&a` of a fixed array `[T; N]` passed where `[T]` is expected (plan
+    /// C15): codegen pairs the array's address with this length `N`.
+    pub slice_coercion: Option<u64>,
     /// Generic arguments inferred for a call written without explicit ones
     /// (`id(5)` for `fn id[T](x: T) T`); codegen selects that specialization.
     pub inferred_type_args: Vec<TypeKind>,

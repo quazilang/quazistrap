@@ -11691,11 +11691,14 @@ fn main() i32 {
             report
                 .errors
                 .iter()
-                .any(|e| e.message.contains("passing fixed-size array")
-                    && e.message.contains("slice parameter")),
+                .any(|e| e.message.contains("slice parameter")
+                    && e.message.contains("pass `&` of the fixed-size array")),
             "expected clear array-to-slice error, got {:?}",
             report.errors
         );
+        // `&arr` lends the array as a slice (plan C15 stage B1).
+        let lent = analyze("fn sum(s: [i32]) i32 { ret 0; }\nfn main() i32 { var arr = [1, 2, 3]; ret sum(&arr); }\n");
+        assert!(lent.errors.is_empty(), "{:?}", lent.errors);
     }
 
     #[test]

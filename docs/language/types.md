@@ -117,6 +117,14 @@ parameters for arrays and for variadic parameters (`...xs: T`). A slice
 borrows its storage: a variadic slice belongs to the call and cannot be
 returned or captured by a returned closure.
 
+A fixed array is lent as a slice with `&`: `total(&a)` passes `a: [T; N]` to
+a `[T]` parameter (the address of its elements and `N`). The slice borrows
+`a` like any `&a` argument, so `a` cannot change while a slice the call
+returns is alive, and such a slice cannot outlive `a`. Passing `a` itself is
+S08 with a hint to write `&a`. Only a local array variable or parameter (or
+a row `&g[i]` of one) can be lent this way: an array in a struct field, behind
+a reference or in an `Array` element is S08 (copy it into a local first).
+
 ### `Array[T]`
 
 Owned growable collection from the prelude. Supports `push`, `get`, `set`,

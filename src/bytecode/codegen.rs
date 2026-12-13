@@ -11186,6 +11186,18 @@ impl<'a> FnCompiler<'a> {
             temp.produced = true;
             temp.value_reg = Some(reg);
         }
+        // `&a` of a fixed array lent as `[T]` (plan C15): a slice is the
+        // element block's address and its length.
+        if let Some(length) = self
+            .annotation_at((expr.span.start, expr.span.end))
+            .and_then(|annotation| annotation.slice_coercion)
+        {
+            let slice = self.reserve_reg_block(2);
+            self.chunk.emit(rrr(Opcode::Mov, slice, reg, 0));
+            let length = self.qzi_u16_from_u64(length, "fixed array length");
+            self.chunk.emit(ri16(Opcode::MovI, slice + 1, length));
+            reg = slice;
+        }
         if let Some((name, type_args, trait_name, borrowed)) = self.claim_dyn_coercion(expr) {
             if borrowed {
                 reg = self.borrowed_dyn_reference(expr, reg, &name, &type_args, &trait_name);
