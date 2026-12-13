@@ -75,7 +75,7 @@ safety rule now driven by them, the remaining Ownership requirements
 "Transitive fixed-point call-effect solver" and "Verified QZI-only ownership
 certificates" are credited (Ownership 16/16; plan 98.9%, remaining 0.3%:
 the built-in linker's native Windows matrix). The same day the maintainer
-required D-014 to be completed before self-hosting
+required D-014 to be completed
 ([D-037](decisions/d014-completion.md)): five requirements were added
 (borrowed values in structs and enums, field-level provenance, aggregate
 moves and returns, borrows through indirect calls, certificates for them),

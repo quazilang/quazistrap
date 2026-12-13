@@ -262,12 +262,12 @@ Decided and implemented 2026-11-30: [`+` on text returns an owned `String`; `Add
 
 Decided 2026-11-30: [transferability is inferred structurally and transitively; verified contracts for safe abstractions; `@thread_local`; no `Arc` in the core (В42А)](thread-transfer.md).
 
-## D-037: D-014 completion before self-hosting
+## D-037: D-014 completion requirements
 
-Decided 2026-11-30: [borrowed values in structs and enums, field-level provenance, aggregate moves/returns, indirect calls and QZI certificates must be done before self-hosting](d014-completion.md).
+Decided 2026-11-30: [borrowed values in structs and enums, field-level provenance, aggregate moves/returns, indirect calls and QZI certificates are required for D-014 to be complete](d014-completion.md).
 
 
-## D-038: no known borrow-checker limitations before self-hosting
+## D-038: no known borrow-checker limitations
 
 Decided 2026-12-01: [closures with borrows, nested references, slices and arrays of references, `fn` types with borrows, disjoint fields, holder field overwrite, returning field references, full tracking and QZI certificates for all, plus a full audit](borrow-checker-completion.md).
 
@@ -285,3 +285,23 @@ Decided 2026-12-01: [the Windows column of the linker matrix runs under Wine; na
 ## D-041: isolated panics destroy abandoned owners
 
 Decided 2026-12-01: [a panic that ends only a qoroutine or a spawned thread destroys the owners live in the frames it abandons, through landing pads](isolated-panic-cleanup.md).
+
+
+## D-042: methods without `pub` are file-private
+
+Decided 2026-12-13: [private methods are visible only in their file; generated cleanup always runs `free` hooks, explicit calls of another file's private `free` are errors (В46А)](method-visibility.md).
+
+
+## D-043: range slicing of arrays and slices
+
+Decided 2026-12-13: [`a[i:j]` on `[T; N]`, `Array[T]` and `[T]` is a bounds-checked zero-copy slice borrowing the container; no step (В47А)](array-slicing.md).
+
+
+## D-044: closures do not mutate captured variables implicitly
+
+Decided 2026-12-13: [mutation through captures uses an explicit `&n!`; direct assignment to a capture is a permanent error (В48В)](mutable-captures.md).
+
+
+## D-045: fixed arrays of `Copy` elements are `Copy`
+
+Decided 2026-12-13: [`[T; N]` is `Copy` when `T` is, including `@derive(Copy)` aggregates; QZI ownership format changes (В49А)](copy-arrays.md).

@@ -1,10 +1,10 @@
-# D-037: D-014 must be completed before self-hosting
+# D-037: D-014 completion requirements
 
 Decided 2026-11-30 by the maintainer.
 
 [D-014](whole-program-ownership.md) (whole-program ownership without lifetime
 annotations) is **not complete** until all of the following are implemented
-and verified, and the compiler does not move on to self-hosting before that:
+and verified:
 
 1. **Borrowed values inside structs and enums.** References (`&T`, `&T!`),
    `str` and other borrowed views may be fields and payloads. Their regions

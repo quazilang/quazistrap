@@ -1,4 +1,4 @@
-# D-038: no known borrow-checker limitations before self-hosting
+# D-038: no known borrow-checker limitations
 
 Decided 2026-12-01 by the maintainer. Extends
 [D-037](d014-completion.md): the bootstrap's borrow checker and the D-014

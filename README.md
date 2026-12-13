@@ -62,18 +62,15 @@ fn main() i32 {
 Quazi is young and experimental: it is fit for experiments and tools, not
 yet for production systems.
 
-**Plan completion: 99.2%.** **Remaining work: 0.8%.**
+Readiness is reported as three separate measures, not one percentage.
 
-| Plan item | Implemented requirements | Complete | Remaining |
-| --- | --- | --- | --- |
-| Borrow checker without known limitations ([D-038](docs/decisions/borrow-checker-completion.md)) | 8/11 | 72.7% | 27.3% |
+| Measure | Status |
+| --- | --- |
+| Implementation | Original compiler checklist complete except the borrow checker plan item ([D-038](docs/decisions/borrow-checker-completion.md)): 49/54 D-038 items closed (open: 8 full tracking, 10 QZI certificates, 11 full audit, 25 array slicing, 53 remaining "not yet" diagnostics) |
+| Verification | Every closed item has positive and negative regressions and passed the full suite (`cargo test`, `scripts/check_*.py`, std tests and valgrind); the independent full borrow-checker audit (item 11) has not run yet |
+| Production-readiness blockers | Borrow checker not fully audited; QZI certificates not shown to cover every D-038 construct; Windows verified under Wine only, not on a real Windows system |
 
-Each plan item weighs the same; the figures measure checklist coverage, not
-remaining effort.
-
-The borrow checker is a plan item since D-038 (2026-12-01) and gates
-self-hosting; open: complete tracking audit, QZI certificates for
-everything, full audit with performance checks. Detailed notes and port reports: [docs/STATUS.md](docs/STATUS.md).
+Detailed notes and port reports: [docs/STATUS.md](docs/STATUS.md).
 
 ## Getting started
 
