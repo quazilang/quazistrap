@@ -68,7 +68,7 @@ Readiness is reported as three separate measures, not one percentage.
 | --- | --- |
 | Implementation | Original compiler checklist complete except the borrow checker plan item ([D-038](docs/decisions/borrow-checker-completion.md)): 49/54 D-038 items closed (open: 8 full tracking, 10 QZI certificates, 11 full audit, 25 array slicing, 53 remaining "not yet" diagnostics) |
 | Verification | Every closed item has positive and negative regressions and passed the full suite (`cargo test`, `scripts/check_*.py`, std tests and valgrind); the independent full borrow-checker audit (item 11) has not run yet |
-| Production-readiness blockers | Borrow checker not fully audited; QZI certificates not shown to cover every D-038 construct; native Windows (tiny11 VM) verified for the linker matrix only; the std suite and std target matrices have not run on real Windows yet |
+| Production-readiness blockers | Borrow checker not fully audited; QZI certificates not shown to cover every D-038 construct; native Windows (tiny11 VM) runs the linker matrix, the codec matrix (`check_deserialize.py --windows-run`), the whole std suite and every std target matrix |
 
 Detailed notes and port reports: [docs/STATUS.md](docs/STATUS.md).
 

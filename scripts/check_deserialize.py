@@ -218,6 +218,9 @@ def main():
     parser.add_argument("--wine", type=Path, help="also run the matrix as a Windows executable")
     parser.add_argument("--netbsd-run",
                         help="command prefix that runs a NetBSD executable (the matrix runs there)")
+    parser.add_argument("--windows-run",
+                        help="command prefix that runs a Windows executable on a real Windows "
+                        "machine (the workspace's tiny11 VM: \"python3 win-vm/vm.py exec\")")
     args = parser.parse_args()
     qz = str(args.qz.resolve())
     with tempfile.TemporaryDirectory(prefix="quazi-deserialize-") as directory:
@@ -268,12 +271,18 @@ def main():
         assert coff.returncode == 0, coff.stdout + coff.stderr
         assert (root / "matrix.obj").read_bytes()[:2] == b"\x64\x86"
         targets = "native, QZI-only, COFF"
-        if args.wine:
-            exe = root / "matrix.exe"
+        exe = root / "matrix.exe"
+        if args.wine or args.windows_run:
             build = subprocess.run([qz, "build", str(matrix_qzi), "--silent", "--target",
                                     "x86_64-windows", "-o", str(exe)], cwd=root, text=True,
                                    capture_output=True, timeout=600)
             assert build.returncode == 0, build.stdout + build.stderr
+        if args.windows_run:
+            run = subprocess.run([*shlex.split(args.windows_run), str(exe)], text=True,
+                                 capture_output=True, timeout=600)
+            assert run.stdout.replace("\r\n", "\n") == MATRIX_EXPECTED, run.stdout + run.stderr
+            targets += ", Windows (native)"
+        if args.wine:
             env = dict(os.environ, WINEDEBUG="-all")
             run = subprocess.run([str(args.wine), str(exe)], text=True, capture_output=True,
                                  timeout=600, env=env)
