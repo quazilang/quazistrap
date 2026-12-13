@@ -19,4 +19,9 @@ arrays (and their rows `&g[i]`) qualify: arrays in struct fields, behind
 references or in `Array` elements may be stored packed, so review found the
 slice reading garbage there; those forms are S08.
 
+Stage B2 (same day): `a[i:j]` of a local fixed array or a `[T]` slice (a
+variadic or slice parameter) copies into a new `Array[T]` through the prelude
+`__slice_copy[E: Copy]`; it was "cannot be sliced". Arrays in fields or
+behind references are S04, non-`Copy` elements S10.
+
 Regression: `scripts/check_array_slicing.py` (libc allocator, valgrind).

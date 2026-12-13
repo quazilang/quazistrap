@@ -5825,7 +5825,7 @@ impl<'a> FnCompiler<'a> {
     fn generic_storage_intrinsic_slots(&self, name: &str) -> Option<usize> {
         if !matches!(
             name,
-            "array.__ptr_load" | "array.__ptr_store" | "box.__box_read" | "box.__box_write"
+            "array.__ptr_load" | "array.__ptr_read" | "array.__ptr_store" | "box.__box_read" | "box.__box_write"
         ) {
             return None;
         }
@@ -5849,7 +5849,7 @@ impl<'a> FnCompiler<'a> {
         };
         let opcode = match name {
             "array.__ptr_store" | "box.__box_write" => Opcode::ArrayStore,
-            "array.__ptr_load" | "box.__box_read" => Opcode::ArrayLoad,
+            "array.__ptr_load" | "array.__ptr_read" | "box.__box_read" => Opcode::ArrayLoad,
             _ => return false,
         };
         match opcode {
@@ -9705,17 +9705,20 @@ impl<'a> FnCompiler<'a> {
                                         "Array.len".to_string()
                                     }
                                 };
+                                // `Array.index` loads the element in place
+                                // (`get` gives a `Copy` aggregate its own
+                                // storage, which the loop variable never frees).
                                 let get_target = if type_kinds.is_empty() {
-                                    "Array.get".to_string()
+                                    "Array.index".to_string()
                                 } else {
                                     let mangled = crate::semantic::typecheck::mangle_monomorphized(
-                                        "Array.get",
+                                        "Array.index",
                                         &type_kinds,
                                     );
                                     if self.fn_index.contains_key(&mangled) {
                                         mangled
                                     } else {
-                                        "Array.get".to_string()
+                                        "Array.index".to_string()
                                     }
                                 };
                                 let arr_reg = self.compile_expr(expr);
@@ -10156,6 +10159,55 @@ impl<'a> FnCompiler<'a> {
         actual_type_owns(ty, &self.bound_names, &self.type_subst, &|name| {
             self.struct_defs.contains_key(name) || self.enum_defs.contains_key(name)
         })
+    }
+
+    /// `object[i:j]` for a local fixed array or a `[T]` slice (D-043): pass
+    /// the elements as a slice (block address and length) to the prelude
+    /// `__slice_copy[T]` specialization the analyzer requested.
+    fn compile_fixed_or_slice_view(&mut self, object: &Expr, args: &[Expr]) -> Option<u8> {
+        let object_ty = self.type_of_expr(object).map(|ty| self.resolve_type(&ty))?;
+        let (element, length) = match &object_ty {
+            TypeKind::Array { elem_ty, len } => (self.resolve_type(&elem_ty.node), Some(*len)),
+            TypeKind::Slice { elem_ty } => (self.resolve_type(&elem_ty.node), None),
+            _ => return None,
+        };
+        // The analyzer requested the specialization under the helper's
+        // canonical (module-qualified) name.
+        let helper = self
+            .monomorphizations
+            .iter()
+            .map(|mono| mono.fn_name.as_str())
+            .find(|name| name.rsplit('.').next() == Some("__slice_copy"))?
+            .to_string();
+        let target = self.require_monomorphized_name(&helper, &[Spanned::new(element, object.span)])?;
+        let slice = match length {
+            Some(length) => {
+                let block = self.compile_expr(object);
+                let element_slots = self.sequence_element_slots(Some(&object_ty));
+                let block_length = self.fixed_array_block_length(length.saturating_mul(element_slots as u64));
+                let slice = self.reserve_reg_block(2);
+                self.chunk.emit(mem_lea_block(block, slice, 0, block_length));
+                let length = self.qzi_u16_from_u64(length, "fixed array length");
+                self.chunk.emit(ri16(Opcode::MovI, slice + 1, length));
+                slice
+            }
+            None => {
+                let value = self.compile_value(object);
+                self.load_reference_value(value, self.type_of_expr(object))
+            }
+        };
+        let mut bases = vec![slice];
+        for argument in args {
+            bases.push(self.compile_value(argument));
+        }
+        let result_slots = self
+            .fn_value_layouts
+            .get(&target)
+            .and_then(|layout| layout.result.layout.slot_count())
+            .unwrap_or(1);
+        let dst = self.reserve_reg_block(result_slots);
+        self.emit_call_by_name(&target, &bases, dst);
+        Some(dst)
     }
 
     /// Emit a call to a named function. `arg_bases` carries one base register
@@ -11141,6 +11193,21 @@ impl<'a> FnCompiler<'a> {
         self.expression_depth += 1;
         let reg = self.compile_expr_inner(expr);
         let mut reg = self.emit_autoderef_load(expr.span, reg);
+        // `__ptr_read` leaves the element in place, so a `Copy` aggregate
+        // read out of a container gets its own storage shell. `Array.index`
+        // loads a place for `a[i]`; called as a method its result is owned.
+        let element_read = match &expr.node {
+            ExprKind::Call { .. } => Some("array.__ptr_read"),
+            ExprKind::MethodCall { .. } => Some("Array.index"),
+            _ => None,
+        };
+        if let Some(element_read) = element_read
+            && self.resolved_fn_for_span(expr.span).as_deref() == Some(element_read)
+            && let Some(ty) = self.type_of_expr(expr)
+            && self.is_copy_aggregate(&ty)
+        {
+            reg = self.emit_struct_copy(reg, &ty);
+        }
         // `Enum.Variant` is a constructor, not a place: its fresh value moves.
         let variant_constructor = matches!(&expr.node, ExprKind::Field { object, name }
             if matches!(&object.node, ExprKind::Ident(enum_name)
@@ -11154,7 +11221,10 @@ impl<'a> FnCompiler<'a> {
             && !bare_constructor
             && matches!(
                 expr.node,
-                ExprKind::Ident(_) | ExprKind::Field { .. } | ExprKind::Unary { op: UnaryOpKind::Deref, .. }
+                ExprKind::Ident(_)
+                    | ExprKind::Field { .. }
+                    | ExprKind::Unary { op: UnaryOpKind::Deref, .. }
+                    | ExprKind::Index { .. }
             )
             && self
                 .type_of_expr(expr)
@@ -12359,6 +12429,13 @@ impl<'a> FnCompiler<'a> {
                     };
                     &merged_owned
                 };
+                // D-043 stage B2: `a[i:j]` of a local fixed array or a `[T]`
+                // slice calls the prelude `__slice_copy[T]` with the slice.
+                if method == "__view"
+                    && let Some(dst) = self.compile_fixed_or_slice_view(object, args)
+                {
+                    return dst;
+                }
                 // Sema also resolves a namespaced file's own module calls
                 // (`thread.thread_spawn()` inside `std.thread`). Such a module
                 // is not imported into itself, so retain the resolved target as
@@ -13730,6 +13807,12 @@ impl<'a> FnCompiler<'a> {
                     for (parameter, reg, action) in parameter_drops {
                         anon.register_drop_action(&parameter, reg, action, true);
                     }
+                    anon.mark_consumed_expr(body);
+                } else if anon.type_of_expr(body).is_some_and(|ty| anon.is_copy_aggregate(&ty)) {
+                    // The result leaves the closure like a `ret` value: a
+                    // `Copy` aggregate place (`|i| v[i]`, `|| p`) needs its
+                    // own storage, or the caller and the captured value share
+                    // one shell (review 2026-12-13: double free).
                     anon.mark_consumed_expr(body);
                 }
                 let mut body_reg = anon.compile_expr(body);

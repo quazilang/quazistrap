@@ -24,6 +24,12 @@ fn __ptr_store[T](base: *u8, idx: usize, val: T) void;
 @intrinsic("quazi.array.load")
 fn __ptr_load[T](base: *u8, idx: usize) T;
 
+// Internal: a copy of base[idx] that leaves the element in place. A `Copy`
+// aggregate gets its own storage (a bitwise load shared the element's shell,
+// which was then freed twice).
+@intrinsic("quazi.array.load")
+fn __ptr_read[T](base: *u8, idx: usize) T;
+
 // Why an array could not reserve storage.
 pub enum ArrayReserveError {
     // The allocator could not provide the requested storage.
@@ -32,24 +38,22 @@ pub enum ArrayReserveError {
     CapacityOverflow,
 }
 
-// D-043: copies of `count` elements from `base[start..end]` into a new array
-// (shared by `Array.__view` and the slicing of fixed arrays and `[T]`).
-unsafe fn __array_copy_range[E](base: *u8, count: usize, start_value: isize, end_value: isize,
+// Compiler target for `a[start:end]` of a local fixed array or a `[T]`
+// slice (D-043): a new array holding copies of the elements, with the bounds
+// rules of `Array.__view`.
+pub fn __slice_copy[E: Copy](items: [E], start_value: isize, end_value: isize,
     start_omitted: bool, end_omitted: bool) Array[E] {
+    const count: isize = items.len() as isize;
     var start: isize = start_value;
     var end: isize = end_value;
     if (start_omitted) { start = 0; }
-    if (end_omitted) { end = count as isize; }
-    if (start < 0 || end < start || end > count as isize) {
+    if (end_omitted) { end = count; }
+    if (start < 0 || end < start || end > count) {
         panic("slice index out of range");
     }
     var result: Array[E] = Array.empty();
-    const length: usize = (end - start) as usize;
-    if (length == 0) { ret result; }
-    if (result.try_reserve(length).is_err()) { panic("slice: allocation failed"); }
     for index: (start as usize)..(end as usize) {
-        __ptr_store[E](result.ptr, result.len, __ptr_load[E](base, index));
-        result.len = result.len + 1;
+        result.push(items[index]);
     }
     ret result;
 }
@@ -125,7 +129,7 @@ impl Array[T] {
         if (idx >= self.len) {
             panic("index out of bounds");
         }
-        ret __ptr_load(self.ptr, idx);
+        ret __ptr_read(self.ptr, idx);
     }
 
     // A shared reference to the element at `idx`; panics when `idx >= len()`.
@@ -159,10 +163,21 @@ impl Array[T] {
     // of the elements `start..end`. Bounds are checked: an omitted start is 0,
     // an omitted end is `len()`, and `0 <= start <= end <= len()` must hold
     // or the call panics. The compiler accepts the slice only for `Copy`
-    // elements, so the bitwise copies own nothing.
+    // elements; `get` gives each copy its own storage.
     pub fn __view(self: &Array[T], start_value: isize, end_value: isize,
         start_omitted: bool, end_omitted: bool) Array[T] {
-        unsafe { ret __array_copy_range(self.ptr, self.len, start_value, end_value, start_omitted, end_omitted); }
+        var start: isize = start_value;
+        var end: isize = end_value;
+        if (start_omitted) { start = 0; }
+        if (end_omitted) { end = self.len as isize; }
+        if (start < 0 || end < start || end > self.len as isize) {
+            panic("slice index out of range");
+        }
+        var result: Array[T] = Array.empty();
+        for index: (start as usize)..(end as usize) {
+            result.push(self.get(index));
+        }
+        ret result;
     }
 
     // The number of elements.
@@ -197,7 +212,12 @@ impl Array[T] {
 impl Index[usize, T] for Array[T] {
     // `array[i]`: the element at `i`; panics when out of range.
     pub fn index(self: &Array[T], i: usize) T {
-        ret self.get(i);
+        // `a[i]` is a place: the compiler copies a `Copy` aggregate only when
+        // the element is consumed, so this load leaves the shell shared.
+        if (i >= self.len) {
+            panic("index out of bounds");
+        }
+        ret __ptr_load(self.ptr, i);
     }
 }
 

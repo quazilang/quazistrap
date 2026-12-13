@@ -135,7 +135,10 @@ the elements `i..j`; it does not borrow `a`, so `a` may change or move while
 the copy lives, and the copy may be returned. Bounds are checked at run time
 (`0 <= i <= j <= len`, otherwise a panic "slice index out of range"). The
 elements must be `Copy` (`Array[String]` slicing is S10); a step
-(`a[i:j:k]`) is S04. Slicing a fixed array or a `[T]` is not available yet. `unsafe as_ptr()` exposes a borrowed pointer to the first
+(`a[i:j:k]`) is S04. The same `a[i:j]` forms copy a local fixed array
+`[T; N]` (or a row `g[i]` of one) and a `[T]` slice into a new `Array[T]`, with
+the same bounds and `Copy` rules; a fixed array in a struct field or behind a
+reference cannot be sliced (S04: copy it into a local first). `unsafe as_ptr()` exposes a borrowed pointer to the first
 contiguous element for FFI-style APIs; it is invalidated by reallocation,
 freeing, or owner cleanup. Callers must not access past `len()` elements and
 must preserve valid initialized values and ownership invariants when writing

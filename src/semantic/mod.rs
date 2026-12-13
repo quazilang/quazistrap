@@ -9659,21 +9659,19 @@ fn main() i32 {
     }
 
     #[test]
-    fn range_slicing_of_fixed_arrays_is_a_semantic_error() {
+    fn range_slicing_of_non_local_fixed_arrays_is_a_semantic_error() {
         // Plan item 25: slicing must never reach code generation unresolved.
-        // D-043 stage A slices `Array[T]` (prelude `Array.__view`, see
-        // scripts/check_array_slicing.py); fixed arrays and `[T]` are C15
-        // stage B and stay a semantic error until then.
-        for body in [
-            "const a = [1, 2, 3]; const s = a[0:2];",
-        ] {
-            let report = analyze(&format!("fn main() void {{ {body} }}"));
-            assert!(
-                report.errors.iter().any(|error| error.code == "S04" && error.message.contains("cannot be sliced")),
-                "{body}: {:?}",
-                report.errors
-            );
-        }
+        // D-043 slices local fixed arrays and `[T]` through the prelude
+        // `__slice_copy` (scripts/check_array_slicing.py); an array in a
+        // field may be packed, so slicing it is S04.
+        let report = analyze(
+            "struct S { arr: [i32; 3] }\nfn main() void { const s = S { arr: [1, 2, 3] }; const t = s.arr[0:2]; }",
+        );
+        assert!(
+            report.errors.iter().any(|error| error.code == "S04" && error.message.contains("only a local fixed-size array")),
+            "{:?}",
+            report.errors
+        );
     }
 
     #[test]

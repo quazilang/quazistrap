@@ -12,10 +12,14 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-PRELUDE = ("import std.io.println;\nfn tail(a: &Array[i64]) Array[i64] { ret a[1:]; }\n"
+PRELUDE = ("import std.io.println;\n@derive(Copy)\nstruct P { a: i64, b: i64 }\nfn tail(a: &Array[i64]) Array[i64] { ret a[1:]; }\n"
            "fn total(xs: [i32]) i32 { var t: i32 = 0; for x : xs { t = t + x; } ret t; }\n"
            "fn chars(xs: [String]) usize { var t: usize = 0; for i: 0..xs.len() { t = t + xs[i].len(); } ret t; }\n"
-           "fn same(xs: [i32]) [i32] { ret xs; }\n")
+           "fn same(xs: [i32]) [i32] { ret xs; }\n"
+           "struct Holder { arr: [i32; 3] }\n"
+           "fn head(xs: [i32]) usize { const s = xs[2:1]; ret s.len(); }\n"
+           "fn head2(xs: [i32]) i32 { const h = xs[:2]; ret h[0] + h[1]; }\n"
+           "fn rest(...xs: i64) i64 { const r = xs[1:]; ret r[0] + r[1]; }\n")
 
 VALID = {
     "middle": ('var a: Array[i32] = Array.from(1, 2, 3, 4); const s = a[1:3]; println("{s.len()} {s[0]} {s[1]}");',
@@ -31,6 +35,27 @@ VALID = {
                         'const s = a[i:j]; println("{s[1]}");', "3\n"),
     # `&a` lends a fixed array as `[T]` (C15 stage B1).
     "fixed_as_slice": ('var a: [i32; 3] = [1, 2, 3]; a[2] = 40; println("{total(&a)}");', "43\n"),
+    # `a[i:j]` of a local fixed array or a `[T]` slice copies (stage B2).
+    "fixed_slice": ('var a: [i32; 4] = [1, 2, 3, 4]; const s = a[1:3]; a[1] = 9; '
+                    'println("{s[0]} {s[1]} {s.len()} {a[1]}");', "2 3 2 9\n"),
+    "fixed_open_bounds": ('const a: [i64; 3] = [5, 6, 7]; const h = a[:1]; const t = a[1:]; const w = a[:]; '
+                          'println("{h.len()} {t[1]} {w.len()}");', "1 7 3\n"),
+    "slice_param_slice": ('const a: [i32; 3] = [4, 5, 6]; println("{head2(&a)}");', "9\n"),
+    "variadic_slice": ('println("{rest(10, 20, 30)}");', "50\n"),
+    "row_slice": ('const g: [[i32; 2]; 2] = [[1, 2], [3, 4]]; const r = g[1][1:]; println("{r[0]}");', "4\n"),
+    # Review 2026-12-13: a multi-word `Copy` element copied out of a
+    # container shared the element's storage and was freed twice.
+    "copy_struct_elements": ('const f: [P; 2] = [P { a: 1, b: 2 }, P { a: 3, b: 4 }]; '
+                             'var v: Array[P] = Array.new(); v.push(f[1]); v.push(f[0]); '
+                             'const x = f[1]; const y = v[0]; const z = v.get(1); const w = v.index(0); '
+                             'const s = v[0:2]; const t = f[0:1]; var u: i64 = 0; for p : &v { u = u + p.a; } '
+                             'for p : v { u = u + p.b; } '
+                             'println("{x.a} {y.b} {z.a} {w.b} {s[1].b} {t[0].b} {u}");', "3 4 1 4 2 2 10\n"),
+    "copy_closure_results": ('var v: Array[P] = Array.empty(); v.push(P { a: 1, b: 2 }); const p0 = P { a: 5, b: 6 }; '
+                             'const at: fn(usize) P = |i| v[i]; const own: fn() P = || p0; const c = at(0); const d = own(); '
+                             'println("{c.a} {d.b}");', "1 6\n"),
+    "copy_option_elements": ('const f: [Option[i32]; 2] = [Some(4), None]; const s = f[0:2]; const o = f[0]; '
+                             'println("{s.len()} {match o { Some(x): x, None: 0 }}");', "2 4\n"),
     "nested_row_and_loop": ('var g: [[i32; 2]; 2] = [[1, 2], [3, 4]]; var t: i32 = total(&g[1]); '
                             'for row : &g { t = t + total(&row); } println("{t}");', "17\n"),
     "owning_fixed_as_slice": ('const a: [String; 2] = [String.from("ab"), String.from("cde")]; '
@@ -38,6 +63,8 @@ VALID = {
 }
 
 PANICS = {
+    "fixed_end_past_len": "const a: [i32; 2] = [1, 2]; const s = a[1:5];",
+    "slice_start_after_end": "const a: [i32; 3] = [1, 2, 3]; const s = head(&a);",
     "end_past_length": "const a: Array[i32] = Array.from(1, 2); const s = a[:5];",
     "start_after_end": "const a: Array[i32] = Array.from(1, 2, 3); const s = a[2:1];",
     "negative_start": "const a: Array[i32] = Array.from(1, 2, 3); const s = a[-1:];",
@@ -53,6 +80,8 @@ FIELD = ("fn total(xs: [i32]) i32 { ret xs[0]; }\nstruct S { arr: [i32; 3] }\n"
 REFERENCE = ("fn total(xs: [i32]) i32 { ret xs[0]; }\nfn g(r: &[i32; 3]) i32 { ret total(r); }\n"
              "fn main() i32 { const a: [i32; 3] = [1, 2, 3]; ret g(&a); }\n")
 
+OWNING_PARAM = ("fn f(xs: [String]) usize { const s = xs[1:]; ret s.len(); }\nfn main() i32 { ret 0; }\n")
+
 REJECTED = {
     "owning_elements": ('var a: Array[String] = Array.new(); a.push(String.from("x")); const s = a[0:1];',
                         "S10", "is not `Copy`"),
@@ -64,6 +93,9 @@ REJECTED = {
     # Review 2026-12-13: arrays in fields, behind references or in `Array`
     # elements may be packed; only local arrays are lent as slices.
     "field_array_as_slice": (FIELD, "S08", "only a local fixed-size array"),
+    "field_array_sliced": ("const s = Holder { arr: [1, 2, 3] }; const t = s.arr[0:2];", "S04", "only a local fixed-size array"),
+    "owning_fixed_sliced": ('const a: [String; 1] = [String.from("x")]; const s = a[0:1];', "S10", "is not `Copy`"),
+    "owning_slice_param_sliced": (OWNING_PARAM, "S10", "is not `Copy`"),
     "reference_as_slice": (REFERENCE, "S08", "only a local fixed-size array"),
     "array_element_as_slice": ("var v: Array[[i32; 2]] = Array.new(); v.push([1, 2]); const n = total(v.get_ref(0));",
                                "S08", "only a local fixed-size array"),
@@ -120,7 +152,7 @@ def main():
             if built.returncode == 0 or f"error[{code}]" not in text or message not in text:
                 failures.append(f"rejected {name}: expected {code} {message!r}, got {text[-300:]!r}")
     assert not failures, "\n".join(failures)
-    print(f"PASS array slicing: {len(VALID)} Array[T] slices and fixed arrays lent as [T] (valgrind: {'yes' if valgrind else 'no'}), "
+    print(f"PASS array slicing: {len(VALID)} Array[T], fixed-array and [T] slices copy, fixed arrays lent as [T] (valgrind: {'yes' if valgrind else 'no'}), "
           f"{len(PANICS)} out-of-range bounds panic, {len(REJECTED)} rejected")
 
 

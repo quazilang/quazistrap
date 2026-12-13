@@ -5955,10 +5955,18 @@ impl Analyzer {
                                     }
                                     None => false,
                                 };
+                                // D-043 stage B2: a local fixed array or a
+                                // `[T]` slice copies through the prelude
+                                // `__slice_copy[E]` (codegen passes the slice).
+                                let sliced = if method == "__view" {
+                                    self.fixed_or_slice_view(object, object_eval.ty.as_ref(), expr.span)
+                                } else {
+                                    None
+                                };
                                 // Range slicing exists only for text (D-034);
                                 // `a[i:j]` of an array reached code generation
                                 // and failed there (plan item 25).
-                                let unsliceable = method == "__view"
+                                let unsliceable = sliced.is_none() && method == "__view"
                                     && matches!(
                                         receiver,
                                         Some(
@@ -5974,7 +5982,7 @@ impl Analyzer {
                                     && matches!(&receiver, Some(TypeKind::Array { .. } | TypeKind::Slice { .. }))
                                     || method == "__slice"
                                         && matches!(&receiver, Some(TypeKind::Named { name, .. }) if name == "Array");
-                                if (concrete || unsliceable) && !array_step && let Some(receiver) = &receiver {
+                                if (concrete || unsliceable) && sliced.is_none() && !array_step && let Some(receiver) = &receiver {
                                     let message = if method == "__view" {
                                         format!("`{receiver}` cannot be sliced{}", self.prelude_hint(receiver))
                                     } else {
@@ -5982,7 +5990,7 @@ impl Analyzer {
                                     };
                                     self.push_error(expr.span, "S04", message);
                                 }
-                                None
+                                sliced
                             }
                         };
                         (builtin_ty, None)
@@ -8952,7 +8960,7 @@ impl Analyzer {
             .cloned()
             .unwrap_or_else(|| "__program__".to_string());
         let arguments = vec![element.clone()];
-        for method in ["len", "get", "remove"] {
+        for method in ["len", "index", "remove"] {
             let generic = format!("Array.{method}");
             let target = mangle_monomorphized(&generic, &arguments);
             let generic_params = self.generic_params_for_function(&generic);
@@ -9371,6 +9379,56 @@ impl Analyzer {
     }
 
     /// Whether values of `ty` are duplicated rather than moved (`Copy`).
+    /// D-043 stage B2: the type of `object[i:j]` when `object` is a `[T]`
+    /// slice or a local fixed array with `Copy` elements: `Array[T]`, built by
+    /// the prelude `__slice_copy[T]` (requested here). `None` leaves the
+    /// "cannot be sliced" diagnostic (`Copy` was checked by
+    /// `check_array_slice_elements`).
+    fn fixed_or_slice_view(&mut self, object: &Expr, object_ty: Option<&TypeKind>, span: Span) -> Option<TypeKind> {
+        let (element, fixed) = match self.resolve_type_aliases(object_ty?) {
+            TypeKind::Array { elem_ty, .. } => (elem_ty.node.clone(), true),
+            TypeKind::Slice { elem_ty } => (elem_ty.node.clone(), false),
+            // Through a reference the array's layout is unknown (packed in
+            // a field or an `Array` element).
+            _ => return None,
+        };
+        if !self.is_copy_type(&element) {
+            return None;
+        }
+        if fixed {
+            let borrowed = Spanned::new(
+                ExprKind::Unary { op: UnaryOpKind::Ref, expr: Box::new(object.clone()) },
+                object.span,
+            );
+            if !self.is_local_fixed_array_place(&borrowed) {
+                self.push_error(
+                    span,
+                    "S04",
+                    "only a local fixed-size array can be sliced; copy the elements into a local array or an `Array` first".to_string(),
+                );
+                return Some(TypeKind::Named { name: "Array".to_string(), type_args: vec![Spanned::new(element, span)] });
+            }
+        }
+        let name = self.resolve_bare_fn_name("__slice_copy").unwrap_or_else(|| "__slice_copy".to_string());
+        let symbol = self.resolve_symbol(&name)?.clone();
+        let type_args = vec![element.clone()];
+        let subst: HashMap<String, TypeKind> = HashMap::from([("E".to_string(), element.clone())]);
+        let params: Vec<TypeKind> = symbol.params.iter().map(|param| substitute_type_kind(param, &subst)).collect();
+        let result = symbol.ty.as_ref().map(|ty| substitute_type_kind(ty, &subst))?;
+        self.record_fn_value_layout(&name, &type_args, &params, Some(&result), false, span);
+        let mono_name = mangle_monomorphized(&name, &type_args);
+        if !self.has_monomorphization(&name, &type_args, &mono_name) {
+            self.monomorphizations.push(MonomorphizationInfo {
+                fn_name: name.clone(),
+                type_args,
+                mangled_name: mono_name.clone(),
+            });
+        }
+        let from = self.current_function.last().cloned().unwrap_or_else(|| "__program__".to_string());
+        self.add_dependency_edge(DependencyKind::Call, &from, &mono_name);
+        Some(result)
+    }
+
     /// `&a` or `&a[i]...` where `a` is a local variable or parameter that
     /// holds a fixed array itself (not a reference to one): its elements are
     /// register-slot blocks, the layout a `[T]` slice reads.
