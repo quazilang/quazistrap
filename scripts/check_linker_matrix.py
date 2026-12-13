@@ -5,7 +5,10 @@ Every program is linked three ways and executed where that output runs:
 
 - Linux ELF from the built-in linker, run natively;
 - Linux ELF from the external GNU `ld` (when installed), run natively;
-- Windows PE32+ from the built-in linker, run under Wine (`--wine`);
+- Windows PE32+ from the built-in linker, run under Wine (`--wine`) and/or
+  natively by `--windows-run CMD` (a command prefix that runs a Windows
+  executable on real Windows, e.g. the workspace's tiny11 VM:
+  `--windows-run "python3 ../win-vm/vm.py exec"`);
 - NetBSD ELF from the built-in NetBSD linker, run by `--netbsd-run CMD` (a
   command prefix that runs a NetBSD executable, e.g. on a NetBSD machine).
 
@@ -183,12 +186,14 @@ def normalize(stdout):
     return stdout.decode(errors="replace").replace("\r\n", "\n")
 
 
-def check(qz, wine, root, netbsd_run=None):
+def check(qz, wine, root, netbsd_run=None, windows_run=None):
     variants = [("linux-builtin", ["--target", "x86_64-linux", "--linker", "builtin"], None)]
     if shutil.which("ld"):
         variants.append(("linux-ld", ["--target", "x86_64-linux", "--linker", "ld"], None))
     if wine:
         variants.append(("windows-builtin", ["--target", "x86_64-windows"], [str(wine)]))
+    if windows_run:
+        variants.append(("windows-native", ["--target", "x86_64-windows"], windows_run))
     if netbsd_run:
         variants.append(("netbsd-builtin", ["--target", "x86_64-netbsd"], netbsd_run))
 
@@ -230,10 +235,12 @@ def main():
     parser.add_argument("--qz", type=Path, default=Path("target/debug/qz"))
     parser.add_argument("--wine", type=Path, help="Wine executable for the Windows column")
     parser.add_argument("--netbsd-run", help="command prefix that runs a NetBSD executable")
+    parser.add_argument("--windows-run", help="command prefix that runs a Windows executable natively")
     args = parser.parse_args()
     netbsd_run = shlex.split(args.netbsd_run) if args.netbsd_run else None
     with tempfile.TemporaryDirectory(prefix="quazi-linker-matrix-") as directory:
-        check(args.qz.resolve(), args.wine, Path(directory), netbsd_run)
+        windows_run = shlex.split(args.windows_run) if args.windows_run else None
+        check(args.qz.resolve(), args.wine, Path(directory), netbsd_run, windows_run)
 
 
 if __name__ == "__main__":

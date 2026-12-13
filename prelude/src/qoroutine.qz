@@ -577,6 +577,13 @@ pub fn __qo_enter_panic() bool {
 // Called by the panic handler after the message is printed: inside a
 // qoroutine, mark it panicked and leave its stack for good; on an isolated OS
 // thread (`__qo_isolate`), return to the isolation point; elsewhere return.
+// Take ownership of the closure stored at `slot` and destroy it (its
+// environment's drop glue runs for captures not moved out yet). The value
+// type does not matter: destruction depends only on the environment.
+unsafe fn __qo_drop_closure(slot: *u8) void {
+    const _closure: fn() void = *(slot as *fn() void);
+}
+
 pub fn __qo_abandon_on_panic() void {
     unsafe {
         const task = __qo_current();
@@ -589,6 +596,12 @@ pub fn __qo_abandon_on_panic() void {
         }
         __qo_hold();
         __qo_unwind(*((task + 360) as **u8));
+        // The unwinding bound lies inside `__qo_run`, so neither its `f`
+        // nor `__qo_entry`'s runner is destroyed by a cleanup pad. Destroy
+        // both as closures: captures a panicking argument left unmoved
+        // (`qo work(t, boom())`) are destroyed with the environment.
+        __qo_drop_closure(task + 16);
+        __qo_drop_closure(task + 48);
         *((task + 336) as *i64!) = 1;
         *((task + 56) as *i64!) = 1;
         __qo_switch(task + 64, *((task + 40) as **u8));

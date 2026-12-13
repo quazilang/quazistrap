@@ -26,6 +26,15 @@ fn main() i32 { const r = (qo risky(0)).join(); io.println("joined {r.is_err()}"
 """,
         ["free 100", "free 101", "free 102", "joined true"],
     ),
+    # A struct field holding a fixed array of owning elements inline (plan
+    # C1): the pad destroys the struct and each element.
+    "inline_array_field": (
+        TOKEN + """struct Pair { id: i32, toks: [Token; 2] }
+fn risky(n: i32) i32 { const p = Pair { id: n, toks: [make(200), make(201)] }; if n == 0 { panic("boom"); } ret p.id; }
+fn main() i32 { const r = (qo risky(0)).join(); io.println("joined {r.is_err()}"); ret 0; }
+""",
+        ["free 200", "free 201", "joined true"],
+    ),
     "qoroutine": (
         TOKEN + """fn inner(n: i32) i32 { const t = Token { id: n + 100 }; if n > 0 { panic("boom"); } ret t.id; }
 fn work(n: i32) i32 {
@@ -57,6 +66,15 @@ fn main() i32 { const r = thread.spawn(|| body()); const j = r.unwrap().join(); 
         ["scope 2", "free 2", "free 100", "free 10", "free 101", "free 11", "free 102", "free 12",
          "free 103", "free 13", "free 1", "joined true"],
     ),
+    # A panicking qoroutine whose call moved an owned argument out of the
+    # closure: the callee's pad destroys it, the runtime frees both closure
+    # environments (they leaked).
+    "qo_owned_argument": (
+        TOKEN + """fn work(t: Token, n: i32) i32 { if n > 0 { panic("work"); } ret t.id; }
+fn main() i32 { const a = (qo work(make(300), 1)).join(); const b = (qo work(make(301), 0)).join(); io.println("joined {a.is_err()} {b.unwrap()}"); ret 0; }
+""",
+        ["free 300", "free 301", "joined true 301"],
+    ),
     "owned_collections": (
         TOKEN + """fn fill() i32 {
     var items: Array[Token] = Array.new();
@@ -77,6 +95,52 @@ fn main() i32 { const h = qo work(); io.println("value {h.join().unwrap()}"); re
         ["free 5", "value 5"],
     ),
 }
+
+# Allocations the qoroutine runtime keeps for the whole process (worker
+# threads, their alternate signal stacks, the stack arena); everything else
+# must be freed, also after isolated panics.
+RUNTIME_SUPPRESSIONS = """{
+   qo_runtime_init
+   Memcheck:Leak
+   match-leak-kinds: definite,possible
+   ...
+   fun:qoroutine___qo_init
+}
+{
+   qo_worker_altstack
+   Memcheck:Leak
+   match-leak-kinds: definite
+   ...
+   fun:qoroutine___qo_worker_loop
+}
+"""
+
+# Under memcheck with libc's allocator: no invalid access, double free
+# (a panicking `thread.spawn` closure was freed by its cleanup pad and again
+# by `__thread_entry`) or leak (a panicking `qo` leaked both closure
+# environments and the panic report's line number).
+def check_valgrind(qz, valgrind, root, failures):
+    suppressions = root / "runtime.supp"
+    suppressions.write_text(RUNTIME_SUPPRESSIONS)
+    for name, (source, expected) in CASES.items():
+        project = root / f"vg_{name}"
+        (project / "src").mkdir(parents=True)
+        (project / "quazi.toml").write_text(
+            f'[package]\nname="vg_{name}"\n[build]\nentry="src/main.qz"\n'
+            '[target.x86_64-linux.link]\nlibc = true\n')
+        (project / "src/main.qz").write_text(source)
+        built = subprocess.run([qz, "build", "--silent", "--no-incremental", "-o", str(project / "native")],
+                               cwd=project, capture_output=True, text=True, timeout=600)
+        if built.returncode != 0:
+            failures.append(f"valgrind {name}: build failed: {built.stdout}{built.stderr}")
+            continue
+        run = subprocess.run([str(valgrind), "-q", "--leak-check=full", "--errors-for-leak-kinds=definite",
+                              f"--suppressions={suppressions}", "--error-exitcode=9", str(project / "native")],
+                             capture_output=True, text=True, timeout=300)
+        lines = [line for line in run.stdout.splitlines() if line]
+        if run.returncode != 0 or lines != expected:
+            failures.append(f"valgrind {name}: exit {run.returncode}, got {lines}\n{run.stderr[-4000:]}")
+
 
 # The isolating `thread.spawn` lives in a QZI library; the program itself
 # starts no thread, so only the linked whole may decide to drop its pads.
@@ -119,7 +183,9 @@ def check_qzi_isolation(qz, root, failures):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qz", type=Path, default=Path("target/release/qz"))
-    qz = str(parser.parse_args().qz.resolve())
+    parser.add_argument("--valgrind", type=Path, help="valgrind executable (memcheck run with libc)")
+    args = parser.parse_args()
+    qz = str(args.qz.resolve())
     failures = []
     with tempfile.TemporaryDirectory(prefix="quazi-isolated-cleanup-") as directory:
         root = Path(directory)
@@ -136,9 +202,12 @@ def main():
             if run.returncode != 0 or lines != expected:
                 failures.append(f"{name}: exit {run.returncode}, got {lines}, expected {expected}")
         check_qzi_isolation(qz, root, failures)
+        if args.valgrind:
+            check_valgrind(qz, args.valgrind, root, failures)
     assert not failures, "\n".join(failures)
+    checked = ", valgrind clean" if args.valgrind else ""
     print(f"PASS isolated cleanup: {len(CASES)} programs and a QZI-linked isolation destroy "
-          "abandoned owners exactly once (D-041)")
+          f"abandoned owners exactly once (D-041){checked}")
 
 
 if __name__ == "__main__":
