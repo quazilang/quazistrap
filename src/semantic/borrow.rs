@@ -985,6 +985,22 @@ fn assignment_target_ident(expr: &Expr) -> Option<&str> {
     }
 }
 
+/// The place of an explicit borrow receiver (`(&w!)` in `(&w!).f()`, `&w`
+/// in `(&w).f()`), else the receiver itself.
+fn explicit_borrow_receiver(object: &Box<Expr>) -> &Box<Expr> {
+    match &object.node {
+        ExprKind::Group(inner) => {
+            let place = explicit_borrow_receiver(inner);
+            if std::ptr::eq(place, inner) { object } else { place }
+        }
+        ExprKind::Unary {
+            op: UnaryOpKind::Ref | UnaryOpKind::RefMut,
+            expr: inner,
+        } if assignment_root_ident(inner).is_some() => inner,
+        _ => object,
+    }
+}
+
 fn projection_root_ident(expr: &Expr) -> Option<&str> {
     match &expr.node {
         ExprKind::Ident(name) => Some(name),
@@ -4124,6 +4140,11 @@ impl Analyzer {
                 named_args,
                 ..
             } => {
+                // `(&w!).n_mut()` borrows `w` for the call exactly as the
+                // automatic receiver borrow of `w.n_mut()` does; checking the
+                // explicit `&w!` as a value first made the receiver
+                // activation conflict with that same loan (C3).
+                let object = explicit_borrow_receiver(object);
                 self.bc_check_contiguous_element_value_read(expr, object);
                 // A `dyn` call's receiver mode comes from the trait method's
                 // declared `self` (there is no resolved callee to ask).
@@ -4168,7 +4189,10 @@ impl Analyzer {
                 {
                     self.bc_reject_borrowed_thread_arguments(expr, env);
                     let mut exclusive_slots = self.bc_exclusive_argument_slots(expr, &method_arguments);
-                    exclusive_slots.push(self.bc_has_explicit_exclusive_receiver(expr));
+                    exclusive_slots.push(
+                        self.bc_has_explicit_exclusive_receiver(expr)
+                            || self.exclusive_bound_calls.contains(&(expr.span.start, expr.span.end)),
+                    );
                     let operands: Vec<&Expr> =
                         method_arguments.iter().copied().chain(std::iter::once(object.as_ref())).collect();
                     self.bc_reject_aliased_exclusive_arguments(&operands, &exclusive_slots);
@@ -4238,6 +4262,19 @@ impl Analyzer {
                 if exclusive_receiver {
                     self.bc_activate_exclusive_receiver(object, env, expr.span);
                     self.bc_loan_view_argument(object, env);
+                }
+                // `t.bump()` on a bounded `T` whose trait method takes
+                // `self: &Self!` writes the receiver: after the arguments (as
+                // the two-phase borrow of a resolved method), it must not be
+                // borrowed by anything still live (review 2026-12-13: a live
+                // `&t`, a reference from `t.get()` or an argument `&t` saw the
+                // mutation). The impl is unknown here, so nothing else is
+                // assumed about it.
+                if !exclusive_receiver
+                    && self.exclusive_bound_calls.contains(&(expr.span.start, expr.span.end))
+                    && let Some(name) = projection_root_ident(object)
+                {
+                    self.bc_reject_loaned_write(object, name, env);
                 }
                 if shared_receiver
                     || exclusive_receiver
@@ -6962,6 +6999,12 @@ impl Analyzer {
                 "cannot replace `{name}` while an evaluated operand needs its storage (observed at {})",
                 self.loan_label(loan.at)));
         }
+        self.bc_reject_loaned_write(target, name, env);
+    }
+
+    /// A write of `target` (rooted at `name`) while a live shared or
+    /// exclusive loan of the written part exists.
+    fn bc_reject_loaned_write(&mut self, target: &Expr, name: &str, env: &MoveEnv) {
         // Writing `p.b` does not touch a loan of `p.a` (field-level loans).
         let written = self.bc_root_field(target, env);
         if let Some(borrowed_at) = env

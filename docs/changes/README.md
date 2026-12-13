@@ -256,6 +256,7 @@ tests or examples establishing behavior.
 - [2026-12-13: Struct fields may hold fixed arrays of owning elements; disjoint element loans](2026-12-13-inline-owning-array-fields.md)
 - [2026-12-13: Isolated panics: no double free on threads, no leaks in qoroutines](2026-12-13-isolated-panic-memory.md)
 - [2026-12-13: A formatting tail is not a type context for its values](2026-12-13-format-tail-argument-context.md)
+- [2026-12-13: Explicit receiver borrows; bounded `&Self!` receivers check live borrows](2026-12-13-explicit-receiver-borrows.md)
 - [2026-12-01: match arms use `:` (D-039)](2026-12-01-match-arm-colon.md)
 - [2026-12-01: environment variables use the `QZ_` prefix](2026-12-01-environment-variables.md)
 - [2026-12-01: modules of a QZI library can be imported](2026-12-01-qzi-module-imports.md)

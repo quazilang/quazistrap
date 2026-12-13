@@ -4,7 +4,9 @@ variable or field (`const q = p`, `const p = self.pmm`) reborrows it, as a
 holder storing it does. The source is usable again once the binding is no
 longer used; while the binding is used, the source and the root that holds
 it can be neither used nor borrowed again (`err_*` must fail with S10, `ok_*`
-must build and exit with the given status)."""
+must build and exit with the given status). Also an explicit receiver
+borrow `(&x!).m()` (C3), and calls on a bounded `T` through a trait method
+taking `self: &Self!`."""
 
 import argparse
 import subprocess
@@ -16,7 +18,14 @@ fn take(p: &Pmm!) u64 { p.free -= 1; p.next += 1; p.next }
 fn peek(p: &Pmm) u64 { p.free }
 struct Vmm { pmm: &Pmm!, mapped: u64 }
 struct Hold { p: &Pmm! }
-impl Pmm { fn allocate(self: &Pmm!) u64 { take(self) } }
+impl Pmm { fn allocate(self: &Pmm!) u64 { take(self) } fn next_mut(self: &Pmm!) &u64! { &self.next! } }
+trait Counter { fn bump(self: &Self!) u64; fn peek(self: &Self) u64; fn get(self: &Self) &u64; fn put(self: &Self!, other: &Self) u64; }
+impl Counter for Pmm {
+    fn bump(self: &Pmm!) u64 { self.next += 1; self.next }
+    fn peek(self: &Pmm) u64 { self.next }
+    fn get(self: &Pmm) &u64 { &self.next }
+    fn put(self: &Pmm!, other: &Pmm) u64 { self.next = 5; other.next }
+}
 """
 
 MAIN = """fn main() i32 {
@@ -70,6 +79,19 @@ fn f(v: &Vmm!) u64 { v.grab() + v.grab() }""", 14),
 fn rl(s: &String) u64 { 1 }
 fn eat(s: String) u64 { 1 }
 fn f(v: &Vmm!) u64 { var x = String.from("heap string"); const r: &String = &x; const n = sv(x.as_str(), rl(r) + eat(x)); n }""", None),
+    # An explicit receiver borrow `(&x!).m()` is the automatic one of
+    # `x.m()` (C3): accepted, and the result keeps `x` exclusively borrowed.
+    "ok_explicit_receiver": ("fn f(v: &Vmm!) u64 { var x = Pmm { free: 5, next: 0 }; const r = (&x!).next_mut(); *r = 7; x.next + (&x!).allocate() }", 15),
+    "err_explicit_receiver_result_live": ("fn f(v: &Vmm!) u64 { var x = Pmm { free: 5, next: 0 }; const r = (&x!).next_mut(); x.next = 1; *r = 7; *r }", None),
+    "err_explicit_receiver_twice": ("fn f(v: &Vmm!) u64 { var x = Pmm { free: 5, next: 0 }; const r = (&x!).next_mut(); const s = (&x!).next_mut(); *r = 1; *s = 2; 0 }", None),
+    # A bounded `T` whose trait method takes `self: &Self!` borrows the
+    # receiver exclusively for the call, after the arguments (review
+    # 2026-12-13: live shared borrows saw the mutation).
+    "ok_bounded_receiver": ("fn g[T: Counter](t: T) u64 { var u = t; const a = u.bump(); const b = (&u!).bump(); a + b + (&u).peek() + u.peek() }\nfn f(v: &Vmm!) u64 { g(Pmm { free: 0, next: 0 }) }", 7),
+    "err_bounded_receiver_shared_live": ("fn g[T: Counter](t: T) u64 { var u = t; const r = &u; u.bump(); r.peek() }\nfn f(v: &Vmm!) u64 { g(Pmm { free: 0, next: 0 }) }", None),
+    "err_bounded_receiver_result_live": ("fn g[T: Counter](t: T) u64 { var u = t; const a = u.get(); u.bump(); *a }\nfn f(v: &Vmm!) u64 { g(Pmm { free: 0, next: 0 }) }", None),
+    "err_bounded_receiver_explicit": ("fn g[T: Counter](t: T) u64 { var u = t; const a = (&u).get(); (&u!).bump(); *a }\nfn f(v: &Vmm!) u64 { g(Pmm { free: 0, next: 0 }) }", None),
+    "err_bounded_receiver_argument_alias": ("fn g[T: Counter](t: T) u64 { var u = t; u.put(&u) }\nfn f(v: &Vmm!) u64 { g(Pmm { free: 0, next: 0 }) }", None),
     "err_field_twice": ("fn f(v: &Vmm!) u64 { const p = v.pmm; const q = v.pmm; take(p) + take(q) }", None),
 }
 

@@ -5196,6 +5196,14 @@ impl Analyzer {
                             format!(
                                 "method `{method}` takes an exclusive receiver (`&Self!`); call it through `&value!`, not a shared reference"
                             )
+                        } else if object_eval
+                            .ty
+                            .as_ref()
+                            .is_some_and(|ty| matches!(self.resolve_type_aliases(ty), TypeKind::MutRef { .. }))
+                        {
+                            format!(
+                                "method `{method}` takes `self` by value, so it cannot be called through a reference; call it on the value itself (it moves), or declare `self: &Self!` to change it in place"
+                            )
                         } else {
                             format!(
                                 "method `{method}` takes `self` by value, so it cannot be called through a shared reference; declare `self: &Self` for a read-only method"
@@ -8966,6 +8974,12 @@ impl Analyzer {
                     });
                 if by_value {
                     self.consuming_bound_calls.insert((span.start, span.end));
+                } else if signature
+                    .params
+                    .first()
+                    .is_some_and(|ty| matches!(self.resolve_type_aliases(ty), TypeKind::MutRef { .. }))
+                {
+                    self.exclusive_bound_calls.insert((span.start, span.end));
                 }
                 self.bounded_trait_calls.insert((span.start, span.end));
                 if let Some(function) = self.current_function.last().cloned() {
@@ -12675,8 +12689,14 @@ fn is_lexical_reference_expr(expr: &Expr) -> bool {
         ExprKind::Try { expr: inner } => is_lexical_reference_expr(inner),
         ExprKind::MethodCall { object, args, named_args, .. } => {
             (addressable_place_root(object).is_some()
-                || matches!(strip_expr_groups(object).node, ExprKind::Call { .. } | ExprKind::MethodCall { .. })
-                    && is_lexical_reference_expr(object))
+                // `(&w!).n_mut()`: an explicit borrow of a named place as the
+                // receiver is the same as the automatic one of `w.n_mut()`.
+                || matches!(
+                    strip_expr_groups(object).node,
+                    ExprKind::Call { .. }
+                        | ExprKind::MethodCall { .. }
+                        | ExprKind::Unary { op: UnaryOpKind::Ref | UnaryOpKind::RefMut, .. }
+                ) && is_lexical_reference_expr(object))
                 && args
                     .iter()
                     .chain(named_args.iter().map(|(_, arg)| arg))

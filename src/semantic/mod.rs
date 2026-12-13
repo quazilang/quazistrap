@@ -348,6 +348,9 @@ pub struct Analyzer {
     /// checked on its own, so such a result can only retain its receiver and
     /// arguments, never an unverified source.
     pub(super) bounded_trait_calls: std::collections::HashSet<(usize, usize)>,
+    /// Spans of bounded calls whose trait method takes `self: &Self!`: the
+    /// borrow pass rejects them while the receiver is borrowed.
+    pub(super) exclusive_bound_calls: std::collections::HashSet<(usize, usize)>,
     /// Spans of `T.method(...)` calls to `@associated` trait methods. Their
     /// implementations may not retain arguments in their results, so these
     /// results are fresh owners.
@@ -2857,6 +2860,7 @@ impl Analyzer {
             bound_method_calls: HashMap::new(),
             consuming_bound_calls: std::collections::HashSet::new(),
             bounded_trait_calls: std::collections::HashSet::new(),
+            exclusive_bound_calls: std::collections::HashSet::new(),
             associated_trait_calls: std::collections::HashSet::new(),
             associated_impl_methods: Vec::new(),
             bound_checked_monos: HashSet::new(),
@@ -3893,6 +3897,7 @@ impl Analyzer {
         self.bound_method_calls.clear();
         self.consuming_bound_calls.clear();
         self.bounded_trait_calls.clear();
+        self.exclusive_bound_calls.clear();
         self.associated_trait_calls.clear();
         self.associated_impl_methods.clear();
         self.bound_checked_monos.clear();
@@ -5642,6 +5647,23 @@ fn value(choice: Choice) i32 {
         let result_end = source.find("\"wrong\"").unwrap() + "\"wrong\"".len();
 
         assert_eq!(mismatch.span.end, result_end);
+    }
+
+    #[test]
+    fn by_value_method_through_exclusive_reference_names_the_reference_kind() {
+        let source = r#"
+struct W { n: i32 }
+impl W { fn take(self: W) i32 { self.n } }
+fn main() i32 { var w: W = W { n: 1 }; ret (&w!).take(); }
+"#;
+        let report = analyze(source);
+        let error = report
+            .errors
+            .iter()
+            .find(|error| error.message.contains("takes `self` by value"))
+            .expect("by-value receiver through a reference");
+        assert!(!error.message.contains("shared reference"), "{}", error.message);
+        assert!(error.message.contains("&Self!"), "{}", error.message);
     }
 
     #[test]
@@ -9508,6 +9530,27 @@ fn main() i32 {
         // call; the value's own borrows are its captures.
         let report = analyze("fn pick() fn(&i32) &i32 { ret |a| a; } fn main() void {}");
         assert!(report.errors.is_empty(), "{:?}", report.errors);
+    }
+
+    #[test]
+    fn address_of_each_rejected_form_gets_its_hint() {
+        // C4: indexes of an `Array`, dereferences, calls and temporaries are
+        // permanent S14 rules; each message names the form to use instead.
+        let cases = [
+            ("var a: Array[i32] = Array.new(); a.push(1); const r = &a[0];", "a.get_ref(i)"),
+            ("var x: i32 = 1; const p = &x; const r = &*p;", "instead of `&*p`"),
+            ("const r = &one();", "bind a call result or temporary to a local first"),
+            ("var x: i32 = 1; const r = &(x + 1);", "bind a call result or temporary to a local first"),
+        ];
+        for (body, hint) in cases {
+            let source = format!("fn one() i32 {{ 1 }} fn main() void {{ {body} }}");
+            let report = analyze(&source);
+            assert!(
+                report.errors.iter().any(|error| error.code == "S14" && error.message.contains(hint)),
+                "`{body}` lacks the hint `{hint}`: {:?}",
+                report.errors
+            );
+        }
     }
 
     #[test]
