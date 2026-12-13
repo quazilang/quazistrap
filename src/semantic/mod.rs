@@ -5105,6 +5105,11 @@ impl Analyzer {
     }
 
     pub(super) fn push_error(&mut self, span: Span, code: &'static str, message: String) {
+        // Hidden D-044 capture references (`n'17`) read as `n`.
+        let message = match crate::parser::captures::display_message(&message) {
+            std::borrow::Cow::Borrowed(_) => message,
+            std::borrow::Cow::Owned(shown) => shown,
+        };
         self.errors.push(SemanticError {
             code,
             message,
@@ -12028,13 +12033,15 @@ fn main() void {
             r#"fn main() void { var same: fn(&i32) &i32 = |value| value; }"#,
             r#"struct Owned { value: i32, } fn main() void { var make = || Owned { value: 1 }; }"#,
             r#"fn main() void { var length: fn(String) usize = |text| text.len(); }"#,
+            // D-044: a closure mutates a captured `var` through `&value!`.
+            r#"fn main() void { var value: i32 = 1; var bump: fn() i32 = || ++value; }"#,
         ] {
             let report = analyze(source);
             assert!(report.errors.is_empty(), "{source}: {:?}", report.errors);
         }
         for source in [
             r#"fn main() void { var bad: fn(i32) &i32 = |value| &value; }"#,
-            r#"fn main() void { var value: i32 = 1; var bad: fn() i32 = || ++value; }"#,
+            r#"fn main() void { const value: i32 = 1; var bad: fn() i32 = || ++value; }"#,
         ] {
             let report = analyze(source);
             assert!(

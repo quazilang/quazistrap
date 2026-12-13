@@ -289,13 +289,38 @@ returned past it, and cannot reach another thread. A variadic parameter's
 slice belongs to the call, so a closure capturing it (or the slice itself)
 cannot be returned; its elements may be.
 
+A closure may change a captured `var` ([D-044](../decisions/mutable-captures.md)):
+
+```quazi
+var count: i32 = 0;
+const bump: fn() void = || count += 1;
+bump();
+bump();
+// `count` is usable again after the closure's last use: 2
+```
+
+Assigning the variable (also `count.field = ..`, `count[i] += ..`, `++count`)
+or borrowing it exclusively in the body (`|| push_all(&items!)`,
+`|| (&items!).push(x)`) makes the closure take `&count!` where it is
+created. While the closure is live, `count` is exclusively borrowed: using
+it outside the closure is S10 ("borrowed at" points at the closure). Such a
+closure holds an exclusive reference, so it cannot return or store borrowed
+values, cannot reach another thread and cannot outlive `count`
+([function value ownership](safety.md#function-value-ownership)). A
+`const` or parameter cannot be changed by a closure (S07). Captures the body
+only reads are copied (or moved, for owners) when the closure is created.
+
 Current closure limitations:
 
-- Captures are immutable: a closure cannot assign a captured variable or
-  call its `&T!` methods. Capture an exclusive reference to change the
-  value (`const p = &count!; const bump: fn() void = || *p = *p + 1;`); such
-  a closure cannot return or store borrowed values
-  ([function value ownership](safety.md#function-value-ownership)).
+- A method with an exclusive receiver called directly on a captured variable
+  (`|| items.push(x)`) is S07: write `(&items!).push(x)`, which borrows
+  `items` for the closure's lifetime. The explicit form
+  (`const p = &count!; || *p = *p + 1`) keeps working.
+- The implicit `&count!` is taken at the start of the statement that creates
+  the closure, so the statement's other uses of `count` conflict with it
+  (`f(count, || count += 1)` is S10), and so do two mutating closures in one
+  `if`/`else if` chain, `for` header or `match` scrutinee and the statement's
+  body. Bind such a closure to a `const` in a statement of its own.
   Closure parameters and results may be plain
   scalars, references (`&T`, `&T!`), `str` views, slices and owned values
   (`String`, structs, enums, generic containers, fixed arrays, `fn` values,

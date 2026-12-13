@@ -3080,13 +3080,20 @@ impl Analyzer {
                         .contains(&format!("{type_name}.{method}"))
                 };
                 if expr_mutates_ident_with(body, &name, &exclusive, matches!(resolved, TypeKind::MutRef { .. })) {
-                    self.push_error(
-                        expr.span,
-                        "S07",
+                    // D-044: assignments to a captured `var` and `&v!` in
+                    // the body were lowered by the parser to an implicit
+                    // `&v!` (parser/captures.rs); what reaches here is a
+                    // `const`/parameter, or an exclusive method receiver.
+                    let message = if matches!(symbol.kind, SymbolKind::Variable { mutable: true }) {
                         format!(
-                            "closure cannot mutate captured variable `{name}`: captures are immutable; capture an exclusive reference and write through it (`const p = &{name}!; || *p = ...`)"
-                        ),
-                    );
+                            "closure calls a method with an exclusive receiver on captured `{name}`; write `(&{name}!).method(...)` so the closure borrows `{name}` exclusively while it is live (D-044)"
+                        )
+                    } else {
+                        format!(
+                            "closure cannot mutate captured `{name}`: only a `var` can be mutated by a closure (D-044); declare `{name}` with `var`"
+                        )
+                    };
+                    self.push_error(expr.span, "S07", message);
                 }
             }
         }

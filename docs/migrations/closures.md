@@ -29,7 +29,9 @@ Closure parameters and results must have plain scalar runtime shapes:
 booleans, numeric types, raw pointers, or C function pointers. Captures may be
 plain scalars (copied) or owned values (moved into the closure, borrowed by
 its body and destroyed with it, D-023 В14Г); borrowed references and string
-views cannot be captured, and captures are immutable. Quazi `fn` values cannot
+views cannot be captured, and captures are immutable (superseded: closures
+may change captured `var`s since D-044, see
+[expressions](../language/expressions.md)). Quazi `fn` values cannot
 be fields, enum payloads, array elements, or generic type arguments.
 
 Keep callback collections and optional callbacks out of safe APIs for now.

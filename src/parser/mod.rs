@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: 0BSD
 
 pub mod ast;
+pub mod captures;
 pub mod common;
 pub mod format;
 pub mod items;
@@ -168,7 +169,9 @@ impl Parser {
         };
         items.append(&mut self.array_length_items);
 
-        Ok(Ok(Program { items, span }))
+        let mut program = Program { items, span };
+        captures::desugar_mutable_captures(&mut program);
+        Ok(Ok(program))
     }
 
     pub fn parse_cancellable(

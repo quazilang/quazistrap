@@ -156,8 +156,9 @@ fn exhaustive_matches_scrutinees_and_guard_paths_keep_initialization() {
 
 #[test]
 fn deferred_closure_assignments_do_not_initialize_outer_storage() {
+    // D-044 lowers the capture to `&value!` at the closure, which needs an
+    // initialized `value`; the closure's assignment never initializes it.
     let report = analyze("fn test()i32 { var value:i32; var action=|| value=1; ret value; }");
-    assert!(report.errors.iter().any(|error| error.code == "S07"));
     assert!(
         report
             .errors

@@ -31,4 +31,10 @@ if true {
 - The explicit form (`const p = &n!; || *p = *p + 1`) keeps working.
 - Captures that are only read keep today's by-value semantics.
 
-Status: decided; implementation pending (implementation_plan C16).
+Status: implemented 2026-12-14 (plan C16). The parser lowers each such
+closure to the explicit form (`src/parser/captures.rs`): a hidden
+`const n'<offset> = &n!;` before the statement creating the closure, and
+`n` in the body becomes that reference (`*r`, or `r` itself for fields,
+methods, indexing and `&n`/`&n!`). Exclusive method receivers called on
+the bare name (`|| w.bump()`) need types and stay S07 with a hint to write
+`(&w!).bump()`. Regression: `scripts/check_mutable_captures.py`.
