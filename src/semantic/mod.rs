@@ -5902,7 +5902,8 @@ struct Token { value: i32 }
 impl Token { fn observe(self: &Token) void {} }
 fn copy(value: i32, view: &Token, edit: &Token!) bool { ret true; }
 fn plain_bytes(value: bytes, callback: Callback) bytes { ret value; }
-fn move_array(value: [i32; 2]) void {}
+fn move_array(value: [String; 2]) void {}
+fn plain_array(value: [i32; 2]) void {}
 fn transfer(value: Token) Token { ret value; }
 fn generic[T](value: T) T { ret value; }
 fn format_like(...parts: Display) void {}
@@ -5958,6 +5959,13 @@ fn format_like(...parts: Display) void {}
             .find(|summary| summary.callable == "move_array")
             .unwrap();
         assert_eq!(move_array.parameters, vec![OwnershipCapability::Move]);
+        // D-045: a fixed array of plain words is `Copy`.
+        let plain_array = report
+            .callable_ownership_summaries
+            .iter()
+            .find(|summary| summary.callable == "plain_array")
+            .unwrap();
+        assert_eq!(plain_array.parameters, vec![OwnershipCapability::Copy]);
 
         let transfer = report
             .callable_ownership_summaries

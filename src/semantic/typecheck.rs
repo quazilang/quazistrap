@@ -9535,6 +9535,8 @@ impl Analyzer {
                 self.trait_impls.get(&name).is_some_and(|traits| traits.contains("Copy"))
                     && type_args.iter().all(|argument| self.is_copy_type(&argument.node))
             }
+            // D-045 stage 1: a fixed array of plain `Copy` words.
+            array @ TypeKind::Array { .. } => self.is_plain_copy_array(&array),
             _ => false,
         }
     }

@@ -3488,9 +3488,9 @@ impl Analyzer {
                     && !self.trait_impls.get(name).is_some_and(|traits| traits.contains("Copy"))
             }
             TypeKind::Named { .. } => !self.is_copy_type(&resolved),
-            // All other types (arrays, slices, dyn Trait, etc.) are move types.
-            // (Whether fixed arrays of `Copy` elements are `Copy` is asked as
-            // В49; `*r` copies such an array already.)
+            // D-045 stage 1: a fixed array of plain `Copy` words is `Copy`.
+            TypeKind::Array { .. } => !self.is_plain_copy_array(&resolved),
+            // All other types (slices, dyn Trait, etc.) are move types.
             _ => true,
         }
     }

@@ -15,4 +15,10 @@ files keep their recorded classification.
 Implementation in stages: arrays of plain `Copy` words first, then arrays of
 `@derive(Copy)` structs and enums.
 
-Status: decided; implementation pending (implementation_plan C17).
+Status: stage 1 implemented 2026-12-14 (plan C17,
+`scripts/check_copy_arrays.py`): arrays of plain `Copy` words are `Copy`.
+Stage 1 changes no QZI format: such arrays were already bit-copied in the
+internal ABI (`MoveKind::Plain`), and a consumer derives the Copy/Move
+classification of a dependency's parameters from their types, so a library
+built before treats them the same way. Stage 2 (arrays of `@derive(Copy)`
+aggregates, whose elements are storage shells) is pending.

@@ -137,7 +137,7 @@ DEREF_INVALID = r"""fn main() i32 {
     const s = String.from("a");
     const r = &s;
     const t = *r;
-    const a: [i32; 2] = [1, 2];
+    const a: [String; 1] = [String.from("x")];
     const b = a;
     const c = a;
     ret 0;

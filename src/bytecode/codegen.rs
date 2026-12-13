@@ -9509,7 +9509,20 @@ impl<'a> FnCompiler<'a> {
                                 iter_ty,
                                 Some(TypeKind::Slice { .. }) | Some(TypeKind::Array { .. })
                             ) {
-                                let ptr = self.compile_expr(expr);
+                                let mut ptr = self.compile_expr(expr);
+                                // D-045: a `Copy` fixed array iterated by value
+                                // stays usable, so the body may change it; the
+                                // loop walks a snapshot (as for an array field).
+                                if !is_borrow
+                                    && let (Some(length), Some(ty)) = (static_array_len, iter_ty.as_ref())
+                                    && crate::runtime_layout::runtime_move_kind(&self.resolve_type(ty))
+                                        == crate::runtime_layout::MoveKind::Plain
+                                {
+                                    let slots = usize::from(length) * self.sequence_element_slots(Some(ty));
+                                    let snapshot = self.reserve_reg_block(slots.max(1));
+                                    self.emit_block_copy(snapshot, ptr, slots);
+                                    ptr = snapshot;
+                                }
                                 if !is_borrow {
                                     self.register_drop_local("__for_iter", ptr, iter_ty.clone());
                                 }

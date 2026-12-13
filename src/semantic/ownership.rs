@@ -1062,9 +1062,10 @@ fn main() void {
             typecheck::mangle_monomorphized("middle", &[named])
         );
         for name in ["middle", "leaf"] {
+            // D-045: `[i32; 3]` is `Copy`; the colliding struct is not.
             assert_eq!(
                 node(&report, name, &["[i32; 3]"]).signature.parameters,
-                vec![OwnershipCapability::Move]
+                vec![OwnershipCapability::Copy]
             );
             assert_eq!(
                 node(&report, name, &["_i32__3_"]).signature.parameters,
@@ -1659,7 +1660,8 @@ fn main() void {
         let report = analyze(source);
         assert!(report.errors.is_empty(), "{:?}", report.errors);
         let method = node(&report, "Holder.forward", &["[i32; 3]"]);
-        assert_eq!(method.signature.parameters, vec![OwnershipCapability::Move]);
+        // D-045: a fixed array of `i32` is `Copy`.
+        assert_eq!(method.signature.parameters, vec![OwnershipCapability::Copy]);
         assert_eq!(
             method.signature.receiver,
             Some(OwnershipCapability::SharedBorrow)
