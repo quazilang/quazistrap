@@ -350,6 +350,11 @@ CASES = {
     "err_generic_struct_ref_escapes_block": "struct W[T] { v: T }\nfn main() i32 { const z: i32 = 0; var w: W[&i32] = W { v: &z }; if true { const y: i32 = 5; w = W { v: &y }; } ret *w.v; }\n",
     "err_generic_map_ref_escapes_block": "import std.collections.HashMap;\nfn main() i32 { const k: i32 = 1; var m: HashMap[i32, &i32] = HashMap.new(); if true { const y: i32 = 5; m.insert(1, &y).unwrap(); } ret *m.get(&k).unwrap(); }\n",
     "err_generic_id_ref_then_write": "fn id[T](x: T) T { x }\nfn main() i32 { var x: i32 = 1; const w = id(&x); x = 2; ret *w; }\n",
+    # C7 (2026-12-13): local variables/constants owning values that hold
+    # shared references; module constants stay scalar (В20А).
+    "ok_local_holders_of_references": "struct H { r: &i32 }\nstruct S { name: str, n: i32 }\nfn main() i32 { const x: i32 = 3; const y: i32 = 4; var h = H { r: &x }; h.r = &y; const hs: [H; 2] = [H { r: &x }, H { r: &y }]; const o: Option[H] = Some(H { r: &x }); const s = String.from(\"abc\"); const v = S { name: s.as_str(), n: 1 }; const t = *h.r + *hs[1].r + (match o { Some(k): *k.r, None: 0 }) + v.name.len() as i32; ret t - 14; }\n",
+    "err_local_holder_reassigned_to_inner_value": "struct H { r: &i32 }\nfn main() i32 { const x: i32 = 3; var h = H { r: &x }; if true { const y: i32 = 4; h.r = &y; } ret *h.r; }\n",
+    "err_local_holder_array_outlives_owner": "struct S { name: str }\nfn main() i32 { var a: [S; 1] = [S { name: \"z\" }]; if true { const s = String.from(\"abc\"); a[0] = S { name: s.as_str() }; } ret a[0].name.len() as i32; }\n",
     "ok_fnval_ret": "import std.io;\nstruct R { r: &i32 }\nfn wrap(p: &i32) R { ret R { r: p }; }\nfn main() i32 { const x: i32 = 1; const f: fn(&i32) R = wrap; const r = f(&x); io.println(\"{*r.r}\"); ret 0; }\n",
 }
 
