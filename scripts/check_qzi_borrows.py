@@ -12,9 +12,15 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-LIBRARY = "pub struct R { r: &i32 }\npub struct W { r: &i32! }\npub struct H { v: str }\npub fn make(p: &i32) R { ret R { r: p }; }\npub fn make_excl(p: &i32!) W { ret W { r: p }; }\npub fn first(s: str) str { ret s[0:1]; }\npub fn keep(out: &R!, p: &i32) void { out.r = p; }\npub fn keeps(h: &H!, o: &String) void { h.v = o.as_str(); }\npub fn mk() H { ret H { v: \"init\" }; }\npub fn get(w: &R) i32 { ret *w.r; }\npub fn copy_value(dst: &R!, src: &i32) i32 { ret *src + 1; }\npub fn hlen(h: &H) i32 { ret h.v.len() as i32; }\n"
+LIBRARY = "pub struct R { r: &i32 }\npub struct W { r: &i32! }\npub struct H { v: str }\npub fn make(p: &i32) R { ret R { r: p }; }\npub fn make_excl(p: &i32!) W { ret W { r: p }; }\npub fn first(s: str) str { ret s[0:1]; }\npub fn keep(out: &R!, p: &i32) void { out.r = p; }\npub fn keeps(h: &H!, o: &String) void { h.v = o.as_str(); }\npub fn mk() H { ret H { v: \"init\" }; }\npub fn get(w: &R) i32 { ret *w.r; }\npub fn copy_value(dst: &R!, src: &i32) i32 { ret *src + 1; }\npub fn hlen(h: &H) i32 { ret h.v.len() as i32; }\npub fn pick(a: &i32!, b: &i32!) &i32! { ret a; }\npub fn touch(s: &String!, v: str) usize { s.push_str(\"x\"); ret v.len(); }\n"
 
 CONSUMERS = {
+    # Plan C12: an `&T!` result keeps only the exclusive arguments the
+    # certificate says it retains; an `&s!` argument that stores nothing does
+    # not hold the other arguments' loans.
+    "ok_pick_other_argument": "import std.io;\nimport refs;\nfn main() i32 { var a: i32 = 1; var b: i32 = 2; const r = refs.pick(&a!, &b!); b = 7; *r = 3; io.println(\"{a} {b}\"); ret 0; }\n",
+    "err_pick_retained_argument": "import refs;\nfn main() i32 { var a: i32 = 1; var b: i32 = 2; const r = refs.pick(&a!, &b!); a = 7; *r = 3; ret a; }\n",
+    "ok_touch_stores_nothing": "import std.io;\nimport refs;\nfn main() i32 { var s = String.from(\"a\"); var t = String.from(\"bc\"); const v = t.as_str(); const n = refs.touch(&s!, v); t.push_str(\"z\"); io.println(\"{n} {s} {t}\"); ret 0; }\n",
     "err_excl": "import refs;\nfn main() i32 { var x: i32 = 4; const w = refs.make_excl(&x!); const y = x; const w2 = w; ret y; }\n",
     "err_first": "import std.io;\nimport refs;\nfn main() i32 { var o = String.from(\"abc\"); const v = refs.first(o.as_str()); o.push_str(\"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\"); io.println(\"{v}\"); ret 0; }\n",
     "err_keep": "import refs;\nfn main() i32 { const z: i32 = 0; var w = refs.make(&z); var x: i32 = 7; refs.keep(&w!, &x); x = 3; ret refs.get(&w); }\n",

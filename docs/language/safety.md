@@ -102,6 +102,10 @@ every field is `Copy` and it has no `free` hook; a generic `P[T]` with
 `@derive(Copy)` is `Copy` exactly when `T` is. Using a `Copy` struct place
 by value gives the receiver its own copy (nested `Copy` structs are copied
 too), so the original stays usable and each copy is released on its own.
+A `Copy` struct, enum or fixed array copied through a reference
+(`const c = *r;`) holds what the referent
+holds (the views and references inside it), not a loan of the referent: the
+referent may be reassigned while `c` lives once `r` is no longer used.
 
 An enum becomes `Copy` the same way (`@derive(Copy)` on the enum) when every
 payload of every variant is `Copy` and it has no `free` hook. Using it by

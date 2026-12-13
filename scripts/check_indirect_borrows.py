@@ -238,7 +238,22 @@ CASES = {
     # item 53; was S07).
     "ok_elem_method_local": "import std.io;\nfn main() i32 { var sa: [String; 2] = [String.from(\"a\"), String.from(\"b\")]; sa[0].push_str(\"x\"); io.println(\"{sa[0]} {sa[1]}\"); ret 0; }\n",
     "ok_elem_method_param": "import std.io;\nfn grow(a: &[String; 2]!) void { a[1].push_str(\"y\"); }\nfn main() i32 { var sa: [String; 2] = [String.from(\"a\"), String.from(\"b\")]; grow(&sa!); io.println(\"{sa[1]}\"); ret 0; }\n",
-    "err_elem_method_view_alive": "import std.io;\nfn main() i32 { var sa: [String; 2] = [String.from(\"a\"), String.from(\"b\")]; const v = sa[1].as_str(); sa[0].push_str(\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"); io.println(\"{v}\"); ret 0; }\n",
+    # Plan C12: a view of `sa[1]` borrows only element 1 of a local fixed
+    # array; growing `sa[0]` reallocates only that element's buffer.
+    "ok_elem_method_view_other_element": "import std.io;\nfn main() i32 { var sa: [String; 2] = [String.from(\"a\"), String.from(\"b\")]; const v = sa[1].as_str(); sa[0].push_str(\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"); io.println(\"{v}\"); ret 0; }\n",
+    # Plan C12: `const c = *r` of a `Copy` holder copies what the referent
+    # holds; it does not keep the referent itself borrowed.
+    "ok_deref_copy_releases_referent": "import std.io;\n@derive(Copy) struct W { s: str }\nfn main() i32 { const t = String.from(\"abc\"); const u = String.from(\"de\"); var w = W { s: t.as_str() }; const r = &w; const c = *r; w = W { s: u.as_str() }; io.println(\"{c.s} {w.s}\"); ret 0; }\n",
+    "ok_deref_copy_of_reference_field": "import std.io;\n@derive(Copy) struct R { p: &i32 }\nfn main() i32 { var x: i32 = 1; var y: i32 = 2; var w = R { p: &x }; const r = &w; const c = *r; w = R { p: &y }; io.println(\"{*c.p} {*w.p}\"); ret 0; }\n",
+    "err_deref_copy_keeps_owner": "import std.io;\n@derive(Copy) struct W { s: str }\nfn main() i32 { var t = String.from(\"abc\"); const w = W { s: t.as_str() }; const r = &w; const c = *r; t.push_str(\"xxxxxxxxxxxxxxxxxxxxxxxxxxxx\"); io.println(\"{c.s}\"); ret 0; }\n",
+    "err_deref_copy_reference_still_used": "import std.io;\n@derive(Copy) struct W { s: str }\nfn main() i32 { const t = String.from(\"abc\"); var w = W { s: t.as_str() }; const r = &w; const c = *r; w = W { s: \"zz\" }; io.println(\"{c.s} {r.s}\"); ret 0; }\n",
+    # Review 2026-12-13: a `str` copied out of `&s` still borrows `s`'s owner.
+    "err_deref_copy_of_str_view": "import std.io;\nfn main() i32 { var w = String.from(\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"); const s: str = w.as_str(); const r = &s; const c = *r; w = String.from(\"b\"); io.println(c); ret 0; }\n",
+    "err_deref_copy_of_enum_view": "import std.io;\n@derive(Copy) enum E { A(str), B }\nfn main() i32 { var t = String.from(\"abc\"); const w = E.A(t.as_str()); const r = &w; const c = *r; t.push_str(\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"); match c { A(s): io.println(s), B: io.println(\"b\") }; ret 0; }\n",
+    "err_deref_copy_pointee_written": "import std.io;\n@derive(Copy) struct R { p: &i32 }\nfn main() i32 { var x: i32 = 1; var y: i32 = 2; var w = R { p: &x }; const r = &w; const c = *r; w = R { p: &y }; x = 5; io.println(\"{*c.p}\"); ret 0; }\n",
+    "err_elem_method_view_alive": "import std.io;\nfn main() i32 { var sa: [String; 2] = [String.from(\"a\"), String.from(\"b\")]; const v = sa[1].as_str(); sa[1].push_str(\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"); io.println(\"{v}\"); ret 0; }\n",
+    "err_elem_view_computed_write": "import std.io;\nfn main() i32 { var sa: [String; 2] = [String.from(\"a\"), String.from(\"b\")]; const v = sa[1].as_str(); var i: usize = 0; sa[i] = String.from(\"c\"); io.println(\"{v}\"); ret 0; }\n",
+    "err_elem_view_whole_write": "import std.io;\nfn main() i32 { var sa: [String; 2] = [String.from(\"a\"), String.from(\"b\")]; const v = sa[1].as_str(); sa = [String.from(\"c\"), String.from(\"d\")]; io.println(\"{v}\"); ret 0; }\n",
     # Plan item 48: closures with reference and view parameters and results.
     # A call's result borrows the `fn` value (a closure may return a view of
     # its environment) and what the value and the arguments borrow.

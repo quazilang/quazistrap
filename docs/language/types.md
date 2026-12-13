@@ -161,7 +161,8 @@ model:
   `&[T; N]!`). The index is bounds-checked. With an integer-literal index
   on a local array the reference borrows only that element, so `&a[0]!` and
   `&a[1]!` may be live together and `a[1] = v` is allowed while `&a[0]`
-  lives; a computed index (`&a[i]`), a reference to the array, or a field
+  lives; a view returned by a method of such an element
+  (`const v = a[0].as_str();`) borrows only that element too; a computed index (`&a[i]`), a reference to the array, or a field
   array (`&s.arr[0]` borrows the whole field `arr`) borrows the whole array.
   Nested rows count by their first index (`&m[0][1]!` with `&m[1][0]!`).
   An `Array` element is borrowed with `a.get_ref(i)` (its `[]`

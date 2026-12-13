@@ -337,6 +337,7 @@ impl MoveEnv {
         receiver_may_store: &dyn Fn(&Expr) -> bool,
         closed_function_value: &dyn Fn(&TypeKind) -> bool,
         may_hold_borrows: &dyn Fn(&TypeKind) -> bool,
+        is_aggregate: &dyn Fn(&TypeKind) -> bool,
     ) {
         // Only locals a statement can store a reference or view into become
         // holders: those it declares or assigns, method receivers that may
@@ -399,6 +400,27 @@ impl MoveEnv {
                 mentioned.insert((var.binding, name));
             }
         }
+        // Bindings this statement declares as a copy of an aggregate
+        // (struct, enum, fixed array) out of a reference (`const c = *r;`).
+        // Only for an aggregate does the reference's origin name the
+        // referent itself, so the copy's origins are what it holds; a `str`
+        // or reference copied out of `&s` has origins that skip `s` (they
+        // name `s`'s owner), so it keeps the conservative holder rule
+        // (review 2026-12-13: `const c = *r` with `r = &s`, `s: str`).
+        let deref_copies: BTreeMap<BindingId, BTreeSet<ViewOrigin>> = match &stmt.node {
+            StmtKind::Var { name, value: Some(value), .. } | StmtKind::Const { name, value, .. }
+                if matches!(strip_groups(value).node, ExprKind::Unary { op: UnaryOpKind::Deref, .. }) =>
+            {
+                self.lookup(name)
+                    .filter(|var| {
+                        var.ty.as_ref().is_some_and(is_aggregate)
+                    })
+                    .map(|var| (var.binding, var.view_origins.clone()))
+                    .into_iter()
+                    .collect()
+            }
+            _ => BTreeMap::new(),
+        };
         let now = self.loan_snapshot();
         // Storing through a reference (`r.push(view)` with `r = &arr!`) stores
         // into its referent: the roots a reference sink borrows become sinks
@@ -442,6 +464,15 @@ impl MoveEnv {
             let holders: BTreeSet<(BindingId, String)> = mentioned
                 .iter()
                 .filter(|(binding, _)| *binding != key.0 && !lenders.contains(binding))
+                // A `Copy` value copied out of a reference (`const c = *r`)
+                // holds what the referent holds, never a loan of the referent
+                // itself: it joins only loans of the roots its origins name
+                // (plan C12).
+                .filter(|(binding, _)| {
+                    deref_copies.get(binding).is_none_or(|origins| {
+                        origins.iter().any(|origin| origin.storage_root().is_some_and(|root| root.binding == key.0))
+                    })
+                })
                 .cloned()
                 .collect();
             if fresh {
@@ -1535,6 +1566,12 @@ impl Analyzer {
                     .is_some_and(|targets| targets.closures.is_empty() && !targets.callees.is_empty())
             };
             let may_hold_borrows = |ty: &TypeKind| self.bc_may_hold_borrowed_views(ty);
+            // A declared struct or enum, or a fixed array (after aliases).
+            let is_aggregate = |ty: &TypeKind| match self.resolve_type_aliases(ty) {
+                TypeKind::Named { name, .. } => self.struct_defs.contains_key(&name) || self.enums.contains_key(&name),
+                TypeKind::Array { .. } => true,
+                _ => false,
+            };
             env.track_loan_holders(
                 stmt,
                 &later,
@@ -1543,6 +1580,7 @@ impl Analyzer {
                 &receiver_may_store,
                 &closed_function_value,
                 &may_hold_borrows,
+                &is_aggregate,
             );
         }
     }
@@ -1998,7 +2036,9 @@ impl Analyzer {
                 }
                 if element { Self::bc_without_frame_buffers(origins, env) } else { origins }
             }
-            ExprKind::Index { object, .. } => self.bc_element_origins(object, env),
+            ExprKind::Index { object, .. } => {
+                self.bc_narrow_to_element(self.bc_element_origins(object, env), expr, env)
+            }
             ExprKind::MethodCall {
                 object,
                 args,
@@ -2292,6 +2332,34 @@ impl Analyzer {
     /// What an element read out of `container` (`xs[i]`, `for x : xs`)
     /// borrows. An element of a variadic slice (or an alias of one) borrows
     /// what the caller passed, not the call's buffer.
+    /// Narrow the whole-root owner origin of `place = a[K]` (a local fixed
+    /// array, integer-literal index) to element `K`'s loan bit: the element
+    /// is disjoint storage, like a field (plan C12). Other origins, a
+    /// computed index and other containers stay as they are.
+    fn bc_narrow_to_element(
+        &self,
+        origins: BTreeSet<ViewOrigin>,
+        place: &Expr,
+        env: &MoveEnv,
+    ) -> BTreeSet<ViewOrigin> {
+        let Some(element) = self.bc_root_field(place, env) else {
+            return origins;
+        };
+        let root = match &projection_base(place).node {
+            ExprKind::Ident(name) => env.owner_root(name).map(|owner| owner.binding),
+            _ => None,
+        };
+        origins
+            .into_iter()
+            .map(|origin| match origin {
+                ViewOrigin::Owner(owner) if Some(owner.binding) == root && owner.field.is_none() => {
+                    ViewOrigin::Owner(OwnerRoot { field: Some(element), ..owner })
+                }
+                other => other,
+            })
+            .collect()
+    }
+
     fn bc_element_origins(&self, container: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
         Self::bc_without_frame_buffers(self.bc_owner_origins(container, env), env)
     }
@@ -2435,7 +2503,11 @@ impl Analyzer {
                 return roots;
             }
             ExprKind::Index { object, .. } => {
-                return self.bc_owner_origins(object, env);
+                // A view of the element `a[K]` of a local fixed array
+                // borrows only that element's loan bit, like a field
+                // (`names[0].as_str()`, plan C12); a computed index or any
+                // other container borrows the whole root.
+                return self.bc_narrow_to_element(self.bc_owner_origins(object, env), expr, env);
             }
             // Qualified enum constructors can still lack a result annotation.
             // Their payload storage is nevertheless a temporary owner; do not

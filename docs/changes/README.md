@@ -259,6 +259,7 @@ tests or examples establishing behavior.
 - [2026-12-13: Explicit receiver borrows; bounded `&Self!` receivers check live borrows](2026-12-13-explicit-receiver-borrows.md)
 - [2026-12-13: Exclusive methods through references; move diagnostics](2026-12-13-receivers-through-references.md)
 - [2026-12-13: Serialize on generic structs](2026-12-13-generic-serialize.md)
+- [2026-12-13: Borrow precision: element views and copies through references](2026-12-13-borrow-precision.md)
 - [2026-12-01: match arms use `:` (D-039)](2026-12-01-match-arm-colon.md)
 - [2026-12-01: environment variables use the `QZ_` prefix](2026-12-01-environment-variables.md)
 - [2026-12-01: modules of a QZI library can be imported](2026-12-01-qzi-module-imports.md)
