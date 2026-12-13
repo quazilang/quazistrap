@@ -252,7 +252,7 @@ Implemented 2026-11-30: [`[T; N]` accepts any constant expression, including con
 
 ## D-034: zero-copy `str` slices
 
-Decided and implemented 2026-11-30: [`text[a:b]` returns a `str` view without copying (В40А)](zero-copy-slices.md).
+Decided and implemented 2026-11-30: [`text[a:b]` returns a `str` view without copying (В40А)](zero-copy-slices.md). Superseded in part by D-043 (2026-12-13): slices will copy (implementation_plan C26).
 
 ## D-035: text concatenation and operator traits
 
@@ -292,14 +292,14 @@ Decided 2026-12-01: [a panic that ends only a qoroutine or a spawned thread dest
 Decided 2026-12-13: [private methods are visible only in their file; generated cleanup always runs `free` hooks, explicit calls of another file's private `free` are errors (В46А)](method-visibility.md).
 
 
-## D-043: range slicing of arrays and slices
+## D-043: range slicing copies (arrays and strings)
 
-Decided 2026-12-13: [`a[i:j]` on `[T; N]`, `Array[T]` and `[T]` is a bounds-checked zero-copy slice borrowing the container; no step (В47А)](array-slicing.md).
+Decided 2026-12-13, revised the same day: [`a[i:j]` on `[T; N]`, `Array[T]` and `[T]` returns a bounds-checked owned `Array[T]` copy, and `text[a:b]` an owned `String` (supersedes the view part of D-034); no step for arrays (В47)](array-slicing.md).
 
 
-## D-044: closures do not mutate captured variables implicitly
+## D-044: closures mutate captures through an implicit exclusive borrow
 
-Decided 2026-12-13: [mutation through captures uses an explicit `&n!`; direct assignment to a capture is a permanent error (В48В)](mutable-captures.md).
+Decided 2026-12-13, revised the same day: [`|| n += 1` takes `&n!` when the closure is created; `n` is unavailable while the closure lives (В48Б)](mutable-captures.md).
 
 
 ## D-045: fixed arrays of `Copy` elements are `Copy`
