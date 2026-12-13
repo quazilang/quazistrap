@@ -4256,6 +4256,7 @@ impl Analyzer {
                         contextual_signature
                             .as_ref()
                             .map(|(params, names)| (params.as_slice(), names.as_slice())),
+                        template_callee.as_deref(),
                     )
                 };
 
@@ -4603,6 +4604,7 @@ impl Analyzer {
                         contextual_signature
                             .as_ref()
                             .map(|(params, names)| (params.as_slice(), names.as_slice())),
+                        module_method.as_deref(),
                     );
                     if let Some(resolved) = &module_method {
                         if let Some(sym) = self.resolve_symbol(resolved) {
@@ -4783,6 +4785,7 @@ impl Analyzer {
                                     named_args,
                                     reachable,
                                     Some((&sym.params, &param_names)),
+                                    Some(&method_full),
                                 );
                                 let arg_evals = &all_evals[..args.len()];
                                 // Named arguments infer through their declared slots.
@@ -5278,6 +5281,7 @@ impl Analyzer {
                                 .cloned()
                         })
                         .unwrap_or_default();
+                    let mut method_callee: Option<String> = None;
                     if let Some(object_ty) = object_eval.ty.as_ref() {
                         let resolved = self.resolve_type_aliases(object_ty);
                         let type_name = super::declare::type_kind_base_name(&resolved);
@@ -5288,6 +5292,7 @@ impl Analyzer {
                         );
                         let name = if self.resolve_symbol(&mangled).is_some() { mangled } else { leaf };
                         self.note_format_template(Some(&name), args);
+                        method_callee = Some(name);
                     }
                     let all_evals = self.type_check_call_arguments(
                         args,
@@ -5296,6 +5301,7 @@ impl Analyzer {
                         contextual_method_signature
                             .as_ref()
                             .map(|params| (params.as_slice(), parameter_names.as_slice())),
+                        method_callee.as_deref(),
                     );
                     let arg_evals = all_evals[..args.len()].to_vec();
                     let named_arg_evals: Vec<(String, Expr, ExprEval)> = named_args
@@ -7350,11 +7356,20 @@ impl Analyzer {
         named_args: &[(String, Expr)],
         reachable: bool,
         signature: Option<(&[TypeKind], &[String])>,
+        callee: Option<&str>,
     ) -> Vec<ExprEval> {
+        // A formatting tail (`...args: Display`) takes each value as it is and
+        // formats it, so its element type is not a context for the argument
+        // (`println("{}", match o { Some(x): x, None: 0 })` is an `i32`).
+        let format_tail = callee
+            .and_then(|name| self.resolve_symbol(name))
+            .filter(|symbol| symbol.attributes.iter().any(|attribute| attribute == "str_variadic"))
+            .map(|symbol| symbol.params.len().saturating_sub(1));
         let mut schedule = Vec::with_capacity(args.len() + named_args.len());
         for (index, arg) in args.iter().enumerate() {
-            let expected =
-                signature.and_then(|(params, _)| params.get(index).or_else(|| params.last()));
+            let expected = signature
+                .filter(|_| format_tail.is_none_or(|tail| index < tail))
+                .and_then(|(params, _)| params.get(index).or_else(|| params.last()));
             schedule.push((index, index, arg, expected));
         }
         for (index, (name, arg)) in named_args.iter().enumerate() {

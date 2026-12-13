@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check D-020 string interpolation: `{expr}` and `{expr:spec}` in ordinary
 literals, `{{`/`}}` escapes, raw strings staying verbatim, format-call
-templates, verbatim printing of a non-literal value, and the brace
+templates, values of any type (a match too) in a format tail, verbatim printing of a non-literal value, and the brace
 diagnostics, natively and from source-removed QZI."""
 
 import argparse
@@ -10,6 +10,7 @@ import tempfile
 from pathlib import Path
 
 PROGRAM = r"""import std.io;
+import std.io.println;
 
 fn main() i32 {
     const x: i64 = 5;
@@ -24,6 +25,10 @@ fn main() i32 {
     io.println("len {}", braces.len());
     io.println("nested {if x > 3 { 1 } else { 2 }} {match x { 5: 50, _: 0 }}");
     io.println("alt {x:#x} {x:#b} {:#o}", x + 3);
+    // A formatting tail is not a `str` context for its values.
+    const some: Option[i32] = Some(4);
+    io.println("arg {} {}", match some { Some(v): v, None: -1 }, if x > 3 { 7 } else { 8 });
+    println("bare {}", match some { Some(v): v * 2, None: 0 });
     0
 }
 """
@@ -35,6 +40,8 @@ template 6 and 5 and {lit}
 len 13
 nested 1 50
 alt 0x5 0b101 0o10
+arg 4 7
+bare 8
 """
 
 INVALID = r"""fn main() i32 {
