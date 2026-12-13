@@ -46,6 +46,17 @@ fn gref[T](f: fn(&T) &T, x: &T) &T { ret f(x); }
 
 # name: (main body, expected output)
 VALID = {
+    # C10 (2026-12-13): every documented parameter/result kind.
+    "signature_kinds": ('const s = String.from("abcd"); const k: fn(&String) i32 = |x| x.len() as i32; '
+                        'const v: fn(str) str = |x| x; var n: i32 = 0; const w: fn(&i32!) void = |r| *r = 7; w(&n!); '
+                        'const r: fn(&i32) &i32 = |x| x; const a: fn([i32; 2]) i32 = |x| x[1]; '
+                        'const g: fn(fn() i32) i32 = |h| h(); const d: fn() dyn Get = || Tok { id: 3 }; '
+                        'const o: fn(Option[String]) usize = |x| match x { Some(t): t.len(), None: 0 }; '
+                        'const c: fn(i32) fn(i32) i32 = |p| |q| p + q; '
+                        'const r1 = k(&s); const r2 = v("ab").len(); const r3 = *r(&n); const r4 = a([1, 2]); '
+                        'const r5 = g(|| 5); const r6 = d().get(); const r7 = o(Some(String.from("xyz"))); '
+                        'const r8 = c(1)(2); println("k {r1} {r2} {n} {r3} {r4} {r5} {r6} {r7} {r8}");',
+                        "drop 3\nk 4 2 7 7 2 5 3 3 3\n"),
     "param_dropped": ('const f: fn(Tok) i32 = |t| t.id; println("r {f(Tok { id: 1 })}");', "drop 1\nr 1\n"),
     "result_moved": ('const f: fn(i32) Tok = |n| Tok { id: n }; const t = f(2); println("r {t.id}");', "r 2\ndrop 2\n"),
     "param_returned": ('const f: fn(Tok) Tok = |t| t; const t = f(Tok { id: 3 }); println("r {t.id}");', "r 3\ndrop 3\n"),
