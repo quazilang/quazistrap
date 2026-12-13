@@ -1577,15 +1577,24 @@ impl Analyzer {
             self.resolve_type_aliases(object_ty),
             TypeKind::MutRef { .. }
         );
+        // A shared reference receiver itself (`r.bump()`) is reported by the
+        // receiver compatibility check of the call.
+        let object_is_shared_reference = matches!(
+            self.resolve_type_aliases(object_ty),
+            TypeKind::Ref { .. }
+        );
         if exclusive_receiver_is_explicit
             && !object_is_exclusive_reference
+            && !object_is_shared_reference
             && !self.is_exclusive_receiver_place(object)
         {
-            self.push_error(
-                object.span,
-                "S07",
-                "exclusive receiver requires a mutable local variable or parameter".to_string(),
-            );
+            let message = match self.shared_reference_root(object) {
+                Some(root) => format!(
+                    "method `{method}` takes an exclusive receiver (`&Self!`), but `{root}` is a shared reference; take `&value!` to change the value"
+                ),
+                None => "exclusive receiver requires a mutable local variable or parameter".to_string(),
+            };
+            self.push_error(object.span, "S07", message);
         }
         if exclusive_receiver_is_explicit
             && !object_is_exclusive_reference
@@ -1596,6 +1605,21 @@ impl Analyzer {
                 "S14",
                 "exclusive receiver requires value-slot storage; narrow C fields and bitfields cannot back safe references".to_string(),
             );
+        }
+    }
+
+    /// The name of the shared reference a receiver place is reached through
+    /// (`r` in `r.w`, `r[0]`, `r` itself), if any.
+    fn shared_reference_root(&self, expr: &Expr) -> Option<String> {
+        match &expr.node {
+            ExprKind::Group(inner) => self.shared_reference_root(inner),
+            ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => self.shared_reference_root(object),
+            ExprKind::Ident(name) => self
+                .resolve_symbol(name)
+                .and_then(|symbol| symbol.ty)
+                .filter(|ty| matches!(self.resolve_type_aliases(ty), TypeKind::Ref { .. }))
+                .map(|_| name.clone()),
+            _ => None,
         }
     }
 
@@ -1646,11 +1670,19 @@ impl Analyzer {
                 self.is_exclusive_receiver_place(object)
                     && !self.receiver_field_is_const(object, name)
             }
+            // A mutable binding of a value, or any binding of an exclusive
+            // reference (`const r = &o!; r.w.set(1)`). A shared reference
+            // never is: `r.w.set(1)` through `r: &O` wrote into a value the
+            // caller only lent (C8, 2026-12-13).
             ExprKind::Ident(name) => self.resolve_symbol(name).is_some_and(|symbol| {
-                matches!(
-                    symbol.kind,
-                    SymbolKind::Variable { mutable: true } | SymbolKind::Parameter
-                )
+                match symbol.ty.as_ref().map(|ty| self.resolve_type_aliases(ty)) {
+                    Some(TypeKind::Ref { .. }) => false,
+                    Some(TypeKind::MutRef { .. }) => true,
+                    _ => matches!(
+                        symbol.kind,
+                        SymbolKind::Variable { mutable: true } | SymbolKind::Parameter
+                    ),
+                }
             }),
             // An element of a fixed array place (`sa[0].push_str(..)`), or
             // of one reached through `&[T; N]!` (plan item 53).

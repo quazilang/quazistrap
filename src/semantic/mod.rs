@@ -9063,7 +9063,7 @@ fn main() void {
             let report = analyze(source);
             assert!(
                 report.errors.iter().any(|error| error.code == "S10"
-                    && (error.message.contains("cannot move an element out of a collection by index")
+                    && (error.message.contains("cannot move an element out of a fixed array by index")
                         || error.message.contains("cannot move a value out of a reference"))),
                 "partial move was accepted: {:?}",
                 report.errors
@@ -9529,6 +9529,31 @@ fn main() i32 {
         // Plan item 48: references in a returned `fn` signature belong to each
         // call; the value's own borrows are its captures.
         let report = analyze("fn pick() fn(&i32) &i32 { ret |a| a; } fn main() void {}");
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+    }
+
+    #[test]
+    fn exclusive_methods_need_an_exclusive_root_through_references() {
+        // C8 (2026-12-13, soundness): `r.w.set(..)` through `r: &O` wrote
+        // into a value the caller only lent.
+        let header = "struct W { n: i32 } impl W { fn set(self: &W!, v: i32) void { self.n = v; } } struct O { w: W }";
+        for body in [
+            "fn f(r: &O) void { r.w.set(9); }",
+            "fn f(a: &[W; 2]) void { a[0].set(9); }",
+            "fn f() void { var o = O { w: W { n: 1 } }; const r = &o; r.w.set(1); }",
+        ] {
+            let report = analyze(&format!("{header} {body} fn main() void {{}}"));
+            assert!(
+                report.errors.iter().any(|error| error.code == "S07"
+                    && error.message.contains("is a shared reference; take `&value!`")),
+                "`{body}` was accepted or misreported: {:?}",
+                report.errors
+            );
+        }
+        // Through an exclusive reference, even a `const` binding of it.
+        let report = analyze(&format!(
+            "{header} fn f(r: &O!) void {{ r.w.set(9); }} fn main() void {{ var o = O {{ w: W {{ n: 1 }} }}; const r = &o!; r.w.set(1); f(&o!); }}"
+        ));
         assert!(report.errors.is_empty(), "{:?}", report.errors);
     }
 

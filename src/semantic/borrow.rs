@@ -4549,15 +4549,26 @@ impl Analyzer {
                             })
                         })
                     {
-                        let field_ty = self
-                            .bc_annotated_type(expr)
+                        let annotated = self.bc_annotated_type(expr);
+                        let field_ty = annotated
+                            .as_ref()
                             .map(|ty| ty.to_string())
                             .unwrap_or_else(|| "the field".to_string());
+                        // Only a type parameter can be bounded with `Copy`.
+                        let generic = annotated.as_ref().is_some_and(|ty| {
+                            matches!(ty, TypeKind::Named { name, type_args } if type_args.is_empty()
+                                && self.current_generic_params.iter().any(|scope| scope.contains(name)))
+                        });
+                        let remedy = if generic {
+                            format!("bound it with `Copy`, or borrow it (`&{root}.{path}`)")
+                        } else {
+                            format!("borrow it (`&{root}.{path}`) or copy its contents; a field cannot be moved out of a borrowed value")
+                        };
                         self.push_error(
                             expr.span,
                             "S10",
                             format!(
-                                "cannot move `{root}.{path}` out of a reference: `{field_ty}` is not `Copy`; bound it with `Copy`, or return `&{root}.{path}`"
+                                "cannot move `{root}.{path}` out of a reference: `{field_ty}` is not `Copy`; {remedy}"
                             ),
                         );
                         return;
@@ -6691,6 +6702,15 @@ impl Analyzer {
         let message = match &strip_groups(expr).node {
             ExprKind::Unary { op: UnaryOpKind::Deref, .. } => {
                 "cannot move a value out of a reference: the referent still owns it; use it through the reference or move the owner"
+            }
+            // A fixed array has no `remove` (C9, 2026-12-13: the hint named
+            // one; whether constant-index moves become supported is В52).
+            ExprKind::Index { object, .. }
+                if self
+                    .bc_annotated_type(object)
+                    .is_some_and(|ty| matches!(self.resolve_type_aliases(&ty), TypeKind::Array { .. })) =>
+            {
+                "cannot move an element out of a fixed array by index: the remaining elements would lose their owner; borrow it (`&a[i]`), copy its contents, or move the whole array"
             }
             ExprKind::Index { .. } => {
                 "cannot move an element out of a collection by index: the remaining elements would lose their owner; borrow it (`&a[i]`, `get_ref`), take it out with `remove`, or move the whole collection"

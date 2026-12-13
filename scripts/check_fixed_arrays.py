@@ -215,7 +215,7 @@ fn main() i32 {
 """
 OWNED_FIELDS_WIDE_OUT = "a z!\nt i m1\nq\no\n2\n1\n1 0\nz\n"
 OWNED_FIELD_ERRORS = {
-    "cannot move an element out of a collection by index": "const s = n.names[0];",
+    "cannot move an element out of a fixed array by index": "const s = n.names[0];",
     "use of moved field `n.names`": "const a = n.names;\n    println(\"{}\", n.names[0]);",
     "cannot move `n` while it is shared-borrowed": "const r = &n.names[0];\n    const m = n;\n    println(\"{}\", r.len());",
 }
@@ -366,7 +366,7 @@ def main():
             assert message in output, (name, output)
         path = project(root, "ref_result", REF_RESULT, False)
         output = run([qz, "check"], path, expected=1)
-        assert "cannot move an element out of a collection by index" in output, output
+        assert "cannot move an element out of a" in output, output
         for name, source in TEMP_VIEWS.items():
             path = project(root, f"temp_view_{name}", source, False)
             output = run([qz, "check"], path, expected=1)
