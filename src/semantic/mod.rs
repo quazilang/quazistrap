@@ -402,6 +402,9 @@ pub struct Analyzer {
     /// receiver. Kept separately because `fn_param_names` intentionally omits
     /// `self` for named-argument indexing.
     pub(super) explicit_shared_receiver_methods: std::collections::HashSet<String>,
+    /// Inherent methods declared without `pub` (D-042): mangled name ->
+    /// declaration span. They are visible only in their own file.
+    pub(super) private_inherent_methods: HashMap<String, Span>,
     /// Impl methods whose first parameter is explicitly an exclusive `self: &T!`
     /// receiver. This is separate from shared receivers so call-site loans use
     /// the capability declared by the method.
@@ -2939,6 +2942,7 @@ impl Analyzer {
             source_function_symbols: std::collections::HashSet::new(),
             ownership_signature_index: HashMap::new(),
             explicit_shared_receiver_methods: std::collections::HashSet::new(),
+            private_inherent_methods: HashMap::new(),
             explicit_exclusive_receiver_methods: std::collections::HashSet::new(),
             consuming_receiver_methods: std::collections::HashSet::new(),
             contiguous_element_contracts: HashMap::new(),
@@ -3261,6 +3265,59 @@ impl Analyzer {
 
     /// Whether both spans lie in the same source file (always true for a
     /// single anonymous source).
+    /// D-042: a call of an inherent method declared without `pub` from
+    /// another source file is an error, like a private function. Generated
+    /// code (spans outside every source file) and the cleanup that runs a
+    /// `free` hook (emitted by codegen, never annotated) are not calls here.
+    fn check_private_method_access(&mut self) {
+        if self.private_inherent_methods.is_empty() || self.source_files.is_empty() {
+            return;
+        }
+        let mut seen = HashSet::new();
+        let mut violations = Vec::new();
+        for annotation in &self.annotated_exprs {
+            let Some(name) = annotation.resolved_fn.as_deref() else {
+                continue;
+            };
+            let Some(declared) = self.private_inherent_methods.get(name) else {
+                continue;
+            };
+            let Some(call_file) = self.source_files.iter().position(|file| file.contains(annotation.span)) else {
+                continue;
+            };
+            if self.source_files[call_file].contains(*declared)
+                || !seen.insert((annotation.span.start, annotation.span.end))
+            {
+                continue;
+            }
+            violations.push((annotation.binding_span.unwrap_or(annotation.span), name.to_string()));
+        }
+        for (span, name) in violations {
+            self.report_private_method(span, &name);
+        }
+    }
+
+    fn report_private_method(&mut self, span: Span, name: &str) {
+        self.push_error(
+            span,
+            "S04",
+            format!("method `{name}` is private to its file; declare it `pub fn` to call it from another file"),
+        );
+    }
+
+    /// D-042 for a call that names the method directly (`Type.make()`),
+    /// which carries no resolved-function annotation.
+    pub(super) fn check_private_associated_call(&mut self, name: &str, span: Span) {
+        let Some(declared) = self.private_inherent_methods.get(name).copied() else {
+            return;
+        };
+        if let Some(file) = self.source_files.iter().find(|file| file.contains(span))
+            && !file.contains(declared)
+        {
+            self.report_private_method(span, name);
+        }
+    }
+
     pub(super) fn same_source_file(&self, left: Span, right: Span) -> bool {
         if self.source_files.is_empty() {
             return true;
@@ -3407,6 +3464,7 @@ impl Analyzer {
         // and keep the concrete trait methods they call.
         self.check_generic_bound_instantiations();
         self.check_bounded_declarations_and_types();
+        self.check_private_method_access();
         self.link_target_variants();
 
         // A direct source call may end a temporary loan only after every
@@ -3973,6 +4031,7 @@ impl Analyzer {
         self.source_function_symbols.clear();
         self.ownership_signature_index.clear();
         self.explicit_shared_receiver_methods.clear();
+        self.private_inherent_methods.clear();
         self.explicit_exclusive_receiver_methods.clear();
         self.consuming_receiver_methods.clear();
         self.contiguous_element_contracts.clear();

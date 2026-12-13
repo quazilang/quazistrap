@@ -4948,6 +4948,7 @@ impl Analyzer {
                                     sym.ty.clone()
                                 };
                                 self.add_dependency_edge(DependencyKind::Call, &from, &dependency);
+                                self.check_private_associated_call(&method_full, expr.span);
                                 if let Some(params) = checked_params {
                                     self.check_associated_call_arguments(
                                         expr.span,

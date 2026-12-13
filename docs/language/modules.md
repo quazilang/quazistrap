@@ -87,6 +87,14 @@ Standard-library resolution checks the compiler's manifest directory for
 - `pub` on a function, type, constant, or import makes it visible outside its
   file.
 - Without `pub`, a declaration is private to its file.
+- A method in an inherent `impl` block follows the same rule
+  ([D-042](../decisions/method-visibility.md)): `fn secret(self: &Sq)` is
+  callable only in the file that declares it, also as `Sq.make()`; another
+  file's call is S04 "method `Sq.secret` is private to its file". Trait impl
+  methods are visible wherever the trait and type are. A private `free` hook
+  still runs whenever the compiler destroys the value in any file; calling
+  it explicitly from another file is S04. A QZI library does not export
+  private methods.
 - A directory module's `mod.qz` gateway controls what children are visible
   through `pub import`.
 

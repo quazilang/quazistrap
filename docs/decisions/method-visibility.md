@@ -15,4 +15,6 @@ method call.
 Compatibility: programs that call private methods of other files stop
 compiling; std and the examples are migrated with the change.
 
-Status: decided; implementation pending (implementation_plan C14).
+Status: implemented 2026-12-13 (plan C14; regression
+`scripts/check_method_visibility.py`). std and the examples needed no
+migration: none called another file's private method.

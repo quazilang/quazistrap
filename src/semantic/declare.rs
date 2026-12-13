@@ -738,6 +738,9 @@ impl Analyzer {
                             continue;
                         }
                         let mangled = format!("{}.{}", type_name, name);
+                        if trait_ty.is_none() && !*pub_fn {
+                            self.private_inherent_methods.insert(mangled.clone(), method.span);
+                        }
                         self.impl_generic_params.insert(
                             mangled.clone(),
                             super::impl_generic_parameters(&for_ty.node),
