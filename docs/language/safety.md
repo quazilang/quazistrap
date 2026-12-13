@@ -240,8 +240,14 @@ and borrowed `CStr` never gain ownership automatically.
   referents stay borrowed while it is used.
 - The referenced owner cannot be mutated or moved while the borrow exists.
   A read-only method declared with `self: &T` is permitted.
-- Indexes, dereferences, calls, and temporaries are not valid address-of
-  operands.
+- Address-of operands (S14 otherwise, each message names the alternative):
+  - an element of a fixed array is a place: `&a[i]`, `&grid[1][0]`, also
+    through `&[T; N]` (see [types](types.md));
+  - an `Array` element is not addressable with `&a[i]` (its `[]` returns a
+    value): borrow it with `a.get_ref(i)`;
+  - a dereference `&*p` is rejected: use the reference `p` itself;
+  - a call result or other temporary (`&f()`, `&(x + 1)`) is rejected: bind
+    it to a local first. These rules are permanent (C4, 2026-12-13).
 - Dereferencing a shared reference works for scalar pointees. Aggregate
   pointees require immutable receiver semantics.
 - `str`/`&str` are the representation-identical string-view exception.
