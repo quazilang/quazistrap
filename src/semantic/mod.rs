@@ -9659,12 +9659,13 @@ fn main() i32 {
     }
 
     #[test]
-    fn range_slicing_of_arrays_is_a_semantic_error() {
-        // Plan item 25: only text has range slicing (D-034); arrays failed
-        // in code generation ("no direct or trait method resolves `__view`").
+    fn range_slicing_of_fixed_arrays_is_a_semantic_error() {
+        // Plan item 25: slicing must never reach code generation unresolved.
+        // D-043 stage A slices `Array[T]` (prelude `Array.__view`, see
+        // scripts/check_array_slicing.py); fixed arrays and `[T]` are C15
+        // stage B and stay a semantic error until then.
         for body in [
             "const a = [1, 2, 3]; const s = a[0:2];",
-            "var a: Array[i32] = Array.new(); const s = a[0:1];",
         ] {
             let report = analyze(&format!("fn main() void {{ {body} }}"));
             assert!(

@@ -32,6 +32,28 @@ pub enum ArrayReserveError {
     CapacityOverflow,
 }
 
+// D-043: copies of `count` elements from `base[start..end]` into a new array
+// (shared by `Array.__view` and the slicing of fixed arrays and `[T]`).
+unsafe fn __array_copy_range[E](base: *u8, count: usize, start_value: isize, end_value: isize,
+    start_omitted: bool, end_omitted: bool) Array[E] {
+    var start: isize = start_value;
+    var end: isize = end_value;
+    if (start_omitted) { start = 0; }
+    if (end_omitted) { end = count as isize; }
+    if (start < 0 || end < start || end > count as isize) {
+        panic("slice index out of range");
+    }
+    var result: Array[E] = Array.empty();
+    const length: usize = (end - start) as usize;
+    if (length == 0) { ret result; }
+    if (result.try_reserve(length).is_err()) { panic("slice: allocation failed"); }
+    for index: (start as usize)..(end as usize) {
+        __ptr_store[E](result.ptr, result.len, __ptr_load[E](base, index));
+        result.len = result.len + 1;
+    }
+    ret result;
+}
+
 // A growable list of values of type `T`, stored contiguously. It frees its
 // elements and storage when it goes out of scope. `for value : array`
 // consumes it; `for value : &array` reads copyable elements in place.
@@ -131,6 +153,16 @@ impl Array[T] {
             panic("index out of bounds");
         }
         ret __ptr_load(self.ptr, idx);
+    }
+
+    // Compiler target for `a[start:end]` (D-043): a new array holding copies
+    // of the elements `start..end`. Bounds are checked: an omitted start is 0,
+    // an omitted end is `len()`, and `0 <= start <= end <= len()` must hold
+    // or the call panics. The compiler accepts the slice only for `Copy`
+    // elements, so the bitwise copies own nothing.
+    pub fn __view(self: &Array[T], start_value: isize, end_value: isize,
+        start_omitted: bool, end_omitted: bool) Array[T] {
+        unsafe { ret __array_copy_range(self.ptr, self.len, start_value, end_value, start_omitted, end_omitted); }
     }
 
     // The number of elements.

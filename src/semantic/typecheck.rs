@@ -5172,6 +5172,7 @@ impl Analyzer {
                     }
 
                     let object_eval = self.type_check_expr(object, reachable);
+                    self.check_array_slice_elements(object_eval.ty.as_ref(), method, expr.span);
                     // Only builtin-style parse[T] falls back to parse_<suffix>.
                     // A declared consuming or legacy parse method has neither
                     // explicit borrow capability, but must still take priority.
@@ -5967,7 +5968,13 @@ impl Analyzer {
                                                 | TypeKind::Named { .. }
                                         )
                                     );
-                                if (concrete || unsliceable) && let Some(receiver) = &receiver {
+                                // A step on an array was reported by
+                                // `check_array_slice_elements`.
+                                let array_step = method == "__slice"
+                                    && matches!(&receiver, Some(TypeKind::Array { .. } | TypeKind::Slice { .. }))
+                                    || method == "__slice"
+                                        && matches!(&receiver, Some(TypeKind::Named { name, .. }) if name == "Array");
+                                if (concrete || unsliceable) && !array_step && let Some(receiver) = &receiver {
                                     let message = if method == "__view" {
                                         format!("`{receiver}` cannot be sliced{}", self.prelude_hint(receiver))
                                     } else {
@@ -9325,6 +9332,43 @@ impl Analyzer {
     }
 
     /// Whether values of `ty` are duplicated rather than moved (`Copy`).
+    /// D-043: `a[i:j]` of an array copies its elements, so they must be
+    /// `Copy`; a step (`a[i:j:k]`) is not available for arrays.
+    fn check_array_slice_elements(&mut self, object: Option<&TypeKind>, method: &str, span: Span) {
+        if method != "__view" && method != "__slice" {
+            return;
+        }
+        let Some(object) = object else { return };
+        let container = match self.resolve_type_aliases(object) {
+            TypeKind::Ref { inner } | TypeKind::MutRef { inner } => self.resolve_type_aliases(&inner.node),
+            other => other,
+        };
+        let element = match &container {
+            TypeKind::Named { name, type_args } if name == "Array" && type_args.len() == 1 => {
+                type_args[0].node.clone()
+            }
+            TypeKind::Array { elem_ty, .. } | TypeKind::Slice { elem_ty } => elem_ty.node.clone(),
+            _ => return,
+        };
+        if method == "__slice" {
+            self.push_error(
+                span,
+                "S04",
+                format!("`{container}` cannot be sliced with a step; copy the elements in a loop"),
+            );
+            return;
+        }
+        if !self.is_copy_type(&element) {
+            self.push_error(
+                span,
+                "S10",
+                format!(
+                    "slicing `{container}` copies its elements, but `{element}` is not `Copy`; build the new array in a loop (moving or cloning each element)"
+                ),
+            );
+        }
+    }
+
     pub(super) fn is_copy_type(&self, ty: &TypeKind) -> bool {
         match self.resolve_type_aliases(ty) {
             TypeKind::Bool

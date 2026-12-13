@@ -19,5 +19,6 @@ arrays copy".
 - Strings follow the same rule: `text[a:b]` copies, see
   [D-034](zero-copy-slices.md) (superseded part).
 
-Status: decided; implementation pending (implementation_plan C15 arrays,
-C26 strings).
+Status: `Array[T]` slicing implemented 2026-12-13 (C15 stage A,
+`scripts/check_array_slicing.py`); fixed arrays and `[T]` (C15 stage B) and
+strings (C26) pending.

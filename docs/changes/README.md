@@ -262,6 +262,7 @@ tests or examples establishing behavior.
 - [2026-12-13: Borrow precision: element views and copies through references](2026-12-13-borrow-precision.md)
 - [2026-12-13: Unimported QZI dependencies link again](2026-12-13-unimported-qzi-dependency.md)
 - [2026-12-13: Methods without `pub` are file-private](2026-12-13-method-visibility.md)
+- [2026-12-13: `Array[T]` range slicing copies](2026-12-13-array-slicing.md)
 - [2026-12-01: match arms use `:` (D-039)](2026-12-01-match-arm-colon.md)
 - [2026-12-01: environment variables use the `QZ_` prefix](2026-12-01-environment-variables.md)
 - [2026-12-01: modules of a QZI library can be imported](2026-12-01-qzi-module-imports.md)
