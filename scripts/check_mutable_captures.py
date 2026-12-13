@@ -14,7 +14,7 @@ import tempfile
 from pathlib import Path
 
 PRELUDE = ("import std.io.println;\nimport std.thread;\n"
-           "struct W { v: i32 }\n"
+           "struct W { v: i32 }\n@derive(Copy)\nstruct P { a: i64, b: i64 }\n"
            "impl W { fn bump(self: &W!) void { self.v = self.v + 1; } }\n"
            "fn add_ten(w: &W!) void { w.v = w.v + 10; }\n"
            "fn twice(f: fn() void) void { f(); f(); }\n"
@@ -35,6 +35,10 @@ VALID = {
     "nested_closure": ('var n: i32 = 0; twice(|| twice(|| n += 1)); println("{n}");', "4\n"),
     "returned_through_call": ('var n: i32 = 1; const g = pass(|| n += 4); g(); g(); println("{n}");', "9\n"),
     "read_only_copies": ('var n: i32 = 0; const r: fn() i32 = || n; n = 4; println("{r() + n}");', "4\n"),
+    # Review 2026-12-14: a read-only capture of a `Copy` struct shared the
+    # outer storage shell; the closure freed it when it died first.
+    "copy_struct_capture": ('var p = P { a: 1, b: 2 }; if true { const f: fn() i64 = || p.a; f(); } '
+                            'const g: fn() i64 = || p.a; p.a = 10; println("{g()} {p.a} {p.b}");', "1 10 2\n"),
     "shadowing_parameter": ('var n: i32 = 0; const f: fn(i32) void = |n| println("{n}"); f(3); n = 1; println("{n}");',
                             "3\n1\n"),
 }

@@ -14000,8 +14000,20 @@ impl<'a> FnCompiler<'a> {
                         self.chunk.emit(field_store(glue_reg, env_ptr, CLOSURE_DROP_OFFSET));
                     }
                     for (i, cap_name) in captures.iter().enumerate() {
-                        let cap_reg = self.reg_of(cap_name);
+                        let mut cap_reg = self.reg_of(cap_name);
                         let (_, slots, off) = capture_layout[i];
+                        // A `Copy` aggregate stays usable outside, so the
+                        // environment owns a copy of its storage shell (it
+                        // shared the outer shell and freed it when the
+                        // closure died first: review 2026-12-14).
+                        let copied = self
+                            .local_types
+                            .get(cap_name)
+                            .cloned()
+                            .filter(|ty| self.is_copy_aggregate(ty));
+                        if let Some(ty) = &copied {
+                            cap_reg = self.emit_struct_copy(cap_reg, ty);
+                        }
                         let length = format!("__len_{cap_name}");
                         if self.regs.contains_key(&length) {
                             let length_reg = self.reg_of(&length);
@@ -14013,7 +14025,8 @@ impl<'a> FnCompiler<'a> {
                             }
                         }
                         // The outer owner no longer cleans up a moved capture.
-                        if owned.iter().any(|(index, _)| *index == i)
+                        if copied.is_none()
+                            && owned.iter().any(|(index, _)| *index == i)
                             && let Some(local) = self.drop_local(cap_name).cloned()
                         {
                             self.chunk.emit(ri16(Opcode::MovI, local.initialized, 0));
