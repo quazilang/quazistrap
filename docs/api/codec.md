@@ -3,9 +3,11 @@
 `std.codec` defines the typed boundary above `std.json`. `Serialize` covers
 booleans, every integer width, `f32`/`f64`, and text; typed decoding is exposed
 through explicit `decode_*` functions. `@derive(Serialize)` and
-`@derive(Deserialize)` support non-generic structs whose fields are scalars,
+`@derive(Deserialize)` support structs whose fields are scalars,
 `String`, nested codecs, and `Option` or `Array` of those (see
-[the field matrix](#derived-field-matrix)). Non-generic enums use
+[the field matrix](#derived-field-matrix)); a generic struct derives
+`Serialize` with each field's type parameter bounded `T: Serialize`, and
+`Deserialize` only when non-generic. Non-generic enums use
 [external tags](#externally-tagged-enums).
 
 ## Encoding
@@ -91,7 +93,7 @@ JSON-only shorthand; `@json(name=...)` wins over `@serde` keys.
 
 ## Derived structs
 
-Import `std.codec`, annotate a non-generic named struct, and call the generated
+Import `std.codec`, annotate a named struct, and call the generated
 method normally. Fields are required, emitted in source order, and use their
 source name unless `@json(name="...")` overrides the wire key.
 
@@ -114,7 +116,7 @@ const encoded: String = request.to_json().unwrap();
 // Exactly: {"active":true,"offset":-42,"label":"Ada"}
 ```
 
-Unsupported fields (borrowed `str`, generic structs, nested `Option` or
+Unsupported fields (borrowed `str`, an unbounded type parameter, nested `Option` or
 `Array` such as `Array[Array[i64]]`) are rejected with a field-level compiler
 diagnostic. The generated method emits a fresh quoted token for every `String`
 field and moves every other field out of the consumed receiver. A type

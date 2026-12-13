@@ -243,11 +243,19 @@ struct Point { x: f64, y: f64, }
 supported:
 
 - `Serialize` and `Deserialize` — compiler-generated JSON encoding
-  (`to_json`) and decoding (`Type.from_json`) for non-generic structs whose
-  fields are scalars, `String`, nested structs, or `Option`/`Array` of those
+  (`to_json`) and decoding (`Type.from_json`) for structs whose fields are
+  scalars, `String`, nested structs, or `Option`/`Array` of those
   ([field matrix](../api/codec.md#derived-field-matrix)). Respects
   `@json(name="...")` field attributes for wire names. Unsupported field types
   produce an `S14` diagnostic.
+- A generic struct derives `Serialize` when every type parameter used by a
+  field is bounded with it; an unbounded one is `S14` naming the bound to add.
+  `Deserialize` is not yet available for generic structs (`S14`):
+
+  ```quazi
+  @derive(Serialize)
+  struct Page[T: Serialize] { items: Array[T], next: Option[T], }
+  ```
 
 Other derive names are recorded as metadata but do not generate
 implementations.

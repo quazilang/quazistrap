@@ -1031,6 +1031,9 @@ pub(crate) fn expand_serialize_derives(program: &Program) -> Program {
     let program = &desugared;
     struct Builder {
         next: usize,
+        /// The generic struct being derived and its parameters: its own
+        /// name is spelled with them (`Pair[T]`) in generated types.
+        generic_self: Option<(String, Vec<String>)>,
     }
 
     impl Builder {
@@ -1051,9 +1054,22 @@ pub(crate) fn expand_serialize_derives(program: &Program) -> Program {
         }
 
         fn named_ty(&mut self, name: &str) -> Type {
+            let params = match &self.generic_self {
+                Some((own, params)) if own == name => params.clone(),
+                _ => Vec::new(),
+            };
+            let type_args = params
+                .iter()
+                .map(|param| {
+                    self.ty(TypeKind::Named {
+                        name: param.clone(),
+                        type_args: Vec::new(),
+                    })
+                })
+                .collect();
             self.ty(TypeKind::Named {
                 name: name.to_string(),
-                type_args: Vec::new(),
+                type_args,
             })
         }
 
@@ -1980,6 +1996,7 @@ pub(crate) fn expand_serialize_derives(program: &Program) -> Program {
     let aliases = derive_alias_map(program);
     let mut builder = Builder {
         next: 1_000_000_000,
+        generic_self: None,
     };
     let mut items = program.items.clone();
     for item in &program.items {
@@ -2040,9 +2057,13 @@ pub(crate) fn expand_serialize_derives(program: &Program) -> Program {
                 copy_span,
             ));
         }
-        if *is_union || !generic_params.is_empty() {
+        // C11 stage 1: a generic struct derives only `Serialize` (its
+        // `Deserialize` is rejected in declaration); generated types spell
+        // the struct with its parameters.
+        if *is_union {
             continue;
         }
+        builder.generic_self = (!generic_params.is_empty()).then(|| (name.clone(), generic_params.clone()));
         let fields: Vec<AggregateField> = fields
             .iter()
             .map(|field| {
@@ -2052,19 +2073,36 @@ pub(crate) fn expand_serialize_derives(program: &Program) -> Program {
             })
             .collect();
         let fields = fields.as_slice();
-        if serde_formats(attributes).iter().any(|format| format == "ini") {
+        if builder.generic_self.is_none() && serde_formats(attributes).iter().any(|format| format == "ini") {
             let span = attributes
                 .iter()
                 .find(|attribute| attribute.name == "serde")
                 .map_or(item.span, |attribute| attribute.span);
             items.extend(ini_impls(&mut builder, name, fields, span));
         }
-        if let Some(derive_span) = derive_span(attributes, "Deserialize") {
+        if builder.generic_self.is_none() && let Some(derive_span) = derive_span(attributes, "Deserialize") {
             items.extend(deserialize_impl(&mut builder, name, fields, derive_span));
         }
         let Some(derive_span) = serialize_derive_span(attributes) else {
             continue;
         };
+        // A field of an unbounded type parameter is reported by
+        // `validate_derived_codec_fields`; generating its `to_json` call
+        // would only add a second error inside generated code.
+        if !generic_params.is_empty() {
+            let bounds = bound_attributes(attributes);
+            let unbounded = fields.iter().any(|field| {
+                let value = match codec_field(&field.ty.node) {
+                    Some(CodecField::Required(value) | CodecField::Optional(value) | CodecField::Array(value)) => value,
+                    None => return false,
+                };
+                matches!(&value, CodecValue::Struct(param) if generic_params.contains(param)
+                    && !bounds.iter().any(|(bounded, bound)| bounded == param && bound == "Serialize"))
+            });
+            if unbounded {
+                continue;
+            }
+        }
 
         let mut statements = Vec::new();
         let array_type = builder.ident("Array");
@@ -2682,6 +2720,11 @@ impl Analyzer {
                 if !derive.requested_traits.iter().any(|name| name == trait_name) {
                     continue;
                 }
+                // `Deserialize` of a generic struct is rejected once, in
+                // declaration (C11 stage 1).
+                if trait_name == "Deserialize" && !derive.generic_params.is_empty() {
+                    continue;
+                }
                 for field in &derive.fields {
                     let resolved = self.resolve_type_aliases(&field.ty);
                     let shape = codec_field(&resolved);
@@ -2722,6 +2765,22 @@ impl Analyzer {
                     let CodecValue::Struct(name) = value else {
                         continue;
                     };
+                    if derive.generic_params.contains(&name) {
+                        let bounded = self.generic_bounds.get(&derive.type_name).is_some_and(|bounds| {
+                            bounds.iter().any(|(param, bound)| *param == name && bound == trait_name)
+                        });
+                        if !bounded {
+                            self.push_error(
+                                field.span,
+                                "S14",
+                                format!(
+                                    "{trait_name} field '{}' has the type parameter {name}; bound it: `{}[{name}: {trait_name}]`",
+                                    field.name, derive.type_name
+                                ),
+                            );
+                        }
+                        continue;
+                    }
                     let implemented = if trait_name == "Serialize" {
                         self.trait_impls
                             .get(&name)
@@ -6529,6 +6588,39 @@ fn main() void {}
     }
 
     #[test]
+    fn generic_structs_derive_serialize_with_bounded_parameters() {
+        // C11 stage 1: bounded parameters serialize; Deserialize of a generic
+        // struct is rejected with one precise error.
+        let report = analyze(
+            r#"
+@derive(Serialize)
+struct Pair[T: Serialize] { name: String, value: T, all: Array[T], maybe: Option[T], }
+@derive(Serialize, Deserialize)
+struct Both[T: Serialize] { value: T, }
+fn main() void {}
+"#,
+        );
+        let messages: Vec<&str> = report.errors.iter().map(|error| error.message.as_str()).collect();
+        // The unit analyzer has no std prelude, so the bounds themselves
+        // are reported as unknown traits; only the derive checks matter here.
+        let derive_errors: Vec<&&str> = messages
+            .iter()
+            .filter(|message| !message.contains("does not name a trait"))
+            .collect();
+        assert_eq!(
+            derive_errors,
+            [&"Deserialize is not available for generic structs yet; derive Serialize only, or decode a concrete struct"],
+            "{messages:?}"
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("Deserialize is not available for generic structs yet")),
+            "{messages:?}"
+        );
+    }
+
+    #[test]
     fn rejects_invalid_or_misplaced_json_field_attributes() {
         let report = analyze(
             r#"
@@ -6576,7 +6668,7 @@ fn main() void {}
         assert!(
             messages
                 .iter()
-                .any(|message| message.contains("generic structs"))
+                .any(|message| message.contains("has the type parameter T; bound it: `Generic[T: Serialize]`"))
         );
         assert!(
             messages

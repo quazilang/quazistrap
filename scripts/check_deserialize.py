@@ -212,6 +212,27 @@ def project(root, name, source):
     return path
 
 
+# C11 stage 1: generic structs derive Serialize for bounded parameters.
+GENERIC = """import std.io.println;
+import std.codec;
+@derive(Serialize)
+struct Inner { k: i64 }
+@derive(Serialize)
+struct Pair[T: Serialize] { name: String, value: T, all: Array[T], maybe: Option[T] }
+fn main() i32 {
+    var a: Array[i64] = Array.new(); a.push(1); a.push(2);
+    const p = Pair { name: String.from("n"), value: 5 as i64, all: a, maybe: None };
+    println("{}", p.to_json().unwrap());
+    var b: Array[Inner] = Array.new(); b.push(Inner { k: 3 });
+    const q = Pair { name: String.from("m"), value: Inner { k: 4 }, all: b, maybe: Some(Inner { k: 5 }) };
+    println("{}", q.to_json().unwrap());
+    ret 0;
+}
+"""
+GENERIC_EXPECTED = ('{"name":"n","value":5,"all":[1,2],"maybe":null}\n'
+                    '{"name":"m","value":{"k":4},"all":[{"k":3}],"maybe":{"k":5}}\n')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qz", type=Path, default=Path("target/debug/qz"))
@@ -240,6 +261,10 @@ def main():
         assert portable.returncode == 0, portable.stdout + portable.stderr
         rerun = subprocess.run([str(root / "portable")], text=True, capture_output=True, timeout=60)
         assert rerun.stdout == EXPECTED, rerun.stdout
+        generic = project(root, "generic", GENERIC)
+        result = subprocess.run([qz, "run", "--silent", "--no-incremental"], cwd=generic,
+                                text=True, capture_output=True, timeout=600)
+        assert result.returncode == 0 and result.stdout == GENERIC_EXPECTED, result.stdout + result.stderr
         matrix = project(root, "matrix", MATRIX)
         build = subprocess.run([qz, "build", "--silent", "--no-incremental", "-o",
                                 str(root / "matrix-bin")], cwd=matrix, text=True,

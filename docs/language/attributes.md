@@ -185,7 +185,8 @@ struct Config {
 
 Currently generates implementations for:
 
-- `Serialize` — JSON serialization (`to_json`) for non-generic structs.
+- `Serialize` — JSON serialization (`to_json`) for structs; a generic struct
+  needs each field's type parameter bounded with `Serialize`.
 - `Deserialize` — JSON decoding (`Type.from_json`) for non-generic structs.
 
   Fields may be `bool`, integers, `f32`, `f64`, `String`, nested structs, and

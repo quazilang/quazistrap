@@ -378,11 +378,15 @@ impl Analyzer {
                             .to_string(),
                     );
                 }
-                if has_serialization_derive && !generic_params.is_empty() {
+                // C11 stage 1: a generic struct derives `Serialize` (each
+                // field of a parameter type needs that parameter bounded
+                // with `Serialize`); `Deserialize` needs generic decoding
+                // helpers and is not available yet.
+                if serialization_traits.iter().any(|name| name == "Deserialize") && !generic_params.is_empty() {
                     self.push_error(
                         item.span,
                         "S14",
-                        "Serialize and Deserialize currently do not support generic structs"
+                        "Deserialize is not available for generic structs yet; derive Serialize only, or decode a concrete struct"
                             .to_string(),
                     );
                 }
