@@ -1308,6 +1308,7 @@ fn build_with_progress(
     let mut cg = bytecode::Codegen::new(&sema);
     cg.set_native_mangling(package_settings.mangling);
     cg.set_incremental_codegen(cached_codegen_units, source_hashes);
+    cg.set_links_qzi_dependencies(!qzi_dependencies.is_empty());
     if qzi_metadata
         .as_ref()
         .is_some_and(|metadata| metadata.kind == bytecode::QziModuleKind::Library)

@@ -18,6 +18,9 @@ CONSUMERS = {
     # Plan C12: an `&T!` result keeps only the exclusive arguments the
     # certificate says it retains; an `&s!` argument that stores nothing does
     # not hold the other arguments' loans.
+    # Plan C27: a linked QZI dependency the program does not import keeps
+    # the shared prelude bodies identical (cleanup pads are not stripped).
+    "ok_unimported_dependency": "import std.io;\nfn grow(s: &String!) void { s.push_str(\"x\"); }\nfn main() i32 { var s = String.from(\"a\"); grow(&s!); io.println(\"{s}\"); ret 0; }\n",
     "ok_pick_other_argument": "import std.io;\nimport refs;\nfn main() i32 { var a: i32 = 1; var b: i32 = 2; const r = refs.pick(&a!, &b!); b = 7; *r = 3; io.println(\"{a} {b}\"); ret 0; }\n",
     "err_pick_retained_argument": "import refs;\nfn main() i32 { var a: i32 = 1; var b: i32 = 2; const r = refs.pick(&a!, &b!); a = 7; *r = 3; ret a; }\n",
     "ok_touch_stores_nothing": "import std.io;\nimport refs;\nfn main() i32 { var s = String.from(\"a\"); var t = String.from(\"bc\"); const v = t.as_str(); const n = refs.touch(&s!, v); t.push_str(\"z\"); io.println(\"{n} {s} {t}\"); ret 0; }\n",

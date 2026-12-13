@@ -293,6 +293,8 @@ pub struct Codegen<'a> {
     named_call_slots: NamedCallSlots,
     external_call_relocations: Vec<QziCallRelocation>,
     library_export_exclusions: Option<HashSet<PathBuf>>,
+    /// Set when QZI dependencies are linked in (`set_links_qzi_dependencies`).
+    links_qzi_dependencies: bool,
     test_mode: bool,
     native_mangling: bool,
     incremental_seed: HashMap<String, CachedCodegenUnit>,
@@ -451,6 +453,7 @@ impl<'a> Codegen<'a> {
             source_files: Vec::new(),
             external_call_relocations: Vec::new(),
             library_export_exclusions: None,
+            links_qzi_dependencies: false,
             test_mode: false,
             native_mangling: true,
             incremental_seed: HashMap::new(),
@@ -557,6 +560,13 @@ impl<'a> Codegen<'a> {
     /// The public API a library build keeps (empty for executables).
     pub fn library_roots(&self) -> &[String] {
         &self.library_roots
+    }
+
+    /// The build links QZI dependencies into this program, imported or not
+    /// (plan C27): the shared prelude bodies must keep their cleanup pads so
+    /// they stay identical to the dependencies' copies.
+    pub fn set_links_qzi_dependencies(&mut self, links: bool) {
+        self.links_qzi_dependencies = links;
     }
 
     pub fn retain_public_library_api(&mut self, excluded_paths: HashSet<PathBuf>) {
@@ -2203,7 +2213,7 @@ impl<'a> Codegen<'a> {
         // dependencies keep them: linked code may isolate, and every copy of
         // a shared body (a prelude function) must stay identical. Their
         // native build drops unused pads after linking (`strip_unused_pads`).
-        if self.report.closed_program {
+        if self.report.closed_program && !self.links_qzi_dependencies {
             crate::bytecode::chunk::strip_unused_pads(&mut chunks);
         }
 

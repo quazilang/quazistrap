@@ -366,6 +366,7 @@ fn run_project_with(start: &Path, options: &TestOptions) -> Result<bool, String>
     let mut codegen = Codegen::new(&report);
     codegen.enable_test_mode();
     codegen.set_native_mangling(context.config.package.mangling);
+    codegen.set_links_qzi_dependencies(!context.config.qzi_dependencies.is_empty());
     let generated = codegen.compile_program(&program, &loaded.source_files)?;
     let mut modules = vec![QziModule {
         ownership_abi_version: crate::bytecode::chunk::QZI_MODULE_VERSION,
