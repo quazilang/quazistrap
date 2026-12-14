@@ -137,9 +137,11 @@ CASES = {
     # `match` results move their arm owners; `*r` copies carry the
     # referent's views (and nothing else); closures are owned storage;
     # associated calls (`Bx.cb(&b)`) borrow their `&place` arguments.
-    "err_review2_ar2": "import std.io.println;\n@derive(Copy)\nstruct P { x: i32, }\nfn takep(a: [P; 1]) i32 { ret a[0].x; }\nfn main() i32 {\n    const ps: [P; 1] = [P { x: 1 }];\n    println(\"{}\", takep(ps));\n    println(\"{}\", takep(ps));\n    ret 0;\n}\n",
-    "err_review2_ar3": "import std.io.println;\n@derive(Copy)\nstruct P { x: i32, }\nfn main() i32 {\n    var ps: [P; 1] = [P { x: 1 }];\n    var qs = ps;\n    qs[0].x = 5;\n    println(\"{} {}\", ps[0].x, qs[0].x);\n    ret 0;\n}\n",
-    "err_review2_ar6": "import std.io.println;\n@derive(Copy)\nstruct P { x: i32, }\nfn main() i32 {\n    var ps: [P; 1] = [P { x: 1 }];\n    const r = &ps;\n    var c = *r;\n    c[0].x = 5;\n    println(\"{} {}\", ps[0].x, c[0].x);\n    ret 0;\n}\n",
+    # D-045 stage 2 (2026-12-14): a fixed array of `Copy` structs is `Copy`;
+    # the copies are independent (values checked in check_copy_arrays.py).
+    "ok_review2_ar2": "import std.io.println;\n@derive(Copy)\nstruct P { x: i32, }\nfn takep(a: [P; 1]) i32 { ret a[0].x; }\nfn main() i32 {\n    const ps: [P; 1] = [P { x: 1 }];\n    println(\"{}\", takep(ps));\n    println(\"{}\", takep(ps));\n    ret 0;\n}\n",
+    "ok_review2_ar3": "import std.io.println;\n@derive(Copy)\nstruct P { x: i32, }\nfn main() i32 {\n    var ps: [P; 1] = [P { x: 1 }];\n    var qs = ps;\n    qs[0].x = 5;\n    println(\"{} {}\", ps[0].x, qs[0].x);\n    ret 0;\n}\n",
+    "ok_review2_ar6": "import std.io.println;\n@derive(Copy)\nstruct P { x: i32, }\nfn main() i32 {\n    var ps: [P; 1] = [P { x: 1 }];\n    const r = &ps;\n    var c = *r;\n    c[0].x = 5;\n    println(\"{} {}\", ps[0].x, c[0].x);\n    ret 0;\n}\n",
     "err_review2_ic2": "import std.io.println;\nstruct W { f: fn() i32 }\nfn mk(n: i32) fn() i32 { const s = String.from(\"abcdef\"); ret || s.len() as i32 + n; }\nfn main() i32 {\n    const c = true;\n    const w = W { f: mk(1) };\n    const arr: [fn() i32; 1] = [mk(2)];\n    const g = mk(3);\n    println(\"{}\", (match c { true: arr[0], false: g })());\n    ret 0;\n}\n",
     "err_review2_ic4": "import std.io.println;\nstruct W { f: fn() i32 }\nfn mk(n: i32) fn() i32 { const s = String.from(\"abcdef\"); ret || s.len() as i32 + n; }\nfn main() i32 {\n    const c = true;\n    const w = W { f: mk(1) };\n    const arr: [fn() i32; 1] = [mk(2)];\n    const g = mk(3);\n    println(\"{}\", (if (c) { g } else { mk(5) })()); println(\"{}\", g());\n    ret 0;\n}\n",
     "err_review2_ic6": "import std.io.println;\nfn mk(n: i32) fn() i32 { const s = String.from(\"abcdef\"); ret || s.len() as i32 + n; }\nfn main() i32 {\n    const g = mk(1);\n    const h = mk(2);\n    const k: i32 = 0;\n    println(\"{}\", (match k { 0: g, _: h })());\n    println(\"{}\", g());\n    ret 0;\n}\n",

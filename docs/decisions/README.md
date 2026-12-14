@@ -304,4 +304,4 @@ Decided 2026-12-13, revised the same day: [`|| n += 1` takes `&n!` when the clos
 
 ## D-045: fixed arrays of `Copy` elements are `Copy`
 
-Decided 2026-12-13: [`[T; N]` is `Copy` when `T` is, including `@derive(Copy)` aggregates; QZI ownership format changes (В49А)](copy-arrays.md).
+Decided 2026-12-13, implemented 2026-12-14: [`[T; N]` is `Copy` when `T` is, including `@derive(Copy)` aggregates; no QZI format change was needed (В49А)](copy-arrays.md).

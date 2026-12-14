@@ -63,12 +63,13 @@ var b: String = a;  // ownership moves to b
 // a is no longer valid here
 ```
 
-A fixed array `[T; N]` of plain `Copy` words (numbers, `bool`, `rune`,
-`str`, shared references, raw pointers, nested such arrays) is `Copy`
-([D-045](../decisions/copy-arrays.md)): assigning or passing it duplicates
-the elements, and the copies change independently. A fixed array of owning
-elements (`[String; 2]`) or of exclusive references moves. Arrays of
-`@derive(Copy)` structs and enums still move (D-045 stage 2).
+A fixed array `[T; N]` of `Copy` elements is `Copy`
+([D-045](../decisions/copy-arrays.md)): plain words (numbers, `bool`, `rune`,
+`str`, shared references, raw pointers), `@derive(Copy)` structs and enums,
+and nested such arrays. Assigning or passing it duplicates the elements
+(each aggregate element gets its own copy), and the copies change
+independently. A fixed array of owning elements (`[String; 2]`) or of
+exclusive references moves.
 
 Use-after-move is a compile-time error. Moves are tracked along every path:
 after an `if`, a value moved in any branch that continues is moved; a branch

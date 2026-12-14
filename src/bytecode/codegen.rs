@@ -7781,8 +7781,10 @@ impl<'a> FnCompiler<'a> {
                     self.chunk.emit(rrr(Opcode::Cmp, 0, disc, tag));
                     let other = self.chunk.emit(ri16(Opcode::Jne, 0, 0));
                     for payload in variant.payloads {
-                        let payload_reg = self.alloc_reg();
-                        self.chunk.emit(field_load(payload_reg, reg, payload.offset));
+                        // An inline fixed array payload spans several words
+                        // (only its first element was loaded and freed:
+                        // review 2026-12-14), as for struct fields.
+                        let payload_reg = self.emit_inline_load(reg, payload.offset, payload.action.inline_slots());
                         self.emit_drop_action(payload_reg, *payload.action);
                     }
                     done.push(self.chunk.emit(ri16(Opcode::Jmp, 0, 0)));
@@ -11315,6 +11317,10 @@ impl<'a> FnCompiler<'a> {
     /// arguments are: every field of this specialization must own nothing
     /// (or be a `Copy` struct itself). `P[String]` moves.
     fn is_copy_aggregate_at(&self, ty: &TypeKind, depth: usize) -> bool {
+        // D-045 stage 2: a fixed array of `Copy` aggregates.
+        if matches!(self.resolve_type(ty), TypeKind::Array { .. }) {
+            return depth <= 16 && self.copy_array_shell_words(ty).is_some_and(|(_, shells)| !shells.is_empty());
+        }
         let TypeKind::Named { name, type_args } = self.resolve_type(ty) else {
             return false;
         };
@@ -11380,19 +11386,7 @@ impl<'a> FnCompiler<'a> {
             self.chunk.emit(ri16(Opcode::New, copy, enum_variant_alloc_size(words)));
             self.chunk.emit(field_store(discriminant, copy, u16::from(ENUM_DISCRIM_OFFSET)));
             for (payload, (offset, slots)) in payloads.iter().zip(&layout) {
-                if self.is_copy_aggregate(payload) {
-                    let value = self.alloc_reg();
-                    self.chunk.emit(field_load(value, src, *offset));
-                    let value = self.emit_struct_copy(value, payload);
-                    self.chunk.emit(field_store(value, copy, *offset));
-                    continue;
-                }
-                for slot in 0..*slots {
-                    let word = offset + 8 * slot as u16;
-                    let value = self.alloc_reg();
-                    self.chunk.emit(field_load(value, src, word));
-                    self.chunk.emit(field_store(value, copy, word));
-                }
+                self.emit_copy_words(src, copy, *offset, payload, *slots);
             }
             done.push(self.chunk.emit(ri16(Opcode::Jmp, 0, 0)));
             self.chunk.patch_jump(other, self.chunk.len() as u16);
@@ -11407,6 +11401,18 @@ impl<'a> FnCompiler<'a> {
     /// A new storage shell holding a copy of the `Copy` struct in `src`;
     /// nested `Copy` struct fields are copied recursively.
     fn emit_struct_copy(&mut self, src: u8, ty: &TypeKind) -> u8 {
+        // D-045 stage 2: a fixed array of `Copy` aggregates in a register
+        // block: copy the words, then give every element its own shell.
+        if let Some((words, shells)) = self.copy_array_shell_words(ty) {
+            let block = self.reserve_reg_block(words.max(1));
+            self.emit_block_copy(block, src, words);
+            for (word, element) in shells {
+                let slot = block + word as u8;
+                let copied = self.emit_struct_copy(slot, &element);
+                self.chunk.emit(rrr(Opcode::Mov, slot, copied, 0));
+            }
+            return block;
+        }
         let TypeKind::Named { name, type_args } = self.resolve_type(ty) else {
             return src;
         };
@@ -11439,13 +11445,6 @@ impl<'a> FnCompiler<'a> {
                 .and_then(|(_, offset)| u16::try_from(*offset).ok())
                 .unwrap_or_else(|| self.field_offset_by_name(&name, &field));
             let field_ty = crate::semantic::typecheck::substitute_type_kind(&field_ty, &substitution);
-            if self.is_copy_aggregate(&field_ty) {
-                let value = self.alloc_reg();
-                self.chunk.emit(field_load(value, src, offset));
-                let value = self.emit_struct_copy(value, &field_ty);
-                self.chunk.emit(field_store(value, copy, offset));
-                continue;
-            }
             let slots = if repr_c {
                 1
             } else {
@@ -11454,14 +11453,52 @@ impl<'a> FnCompiler<'a> {
                     .unwrap_or(1)
                     .max(1)
             };
-            for slot in 0..slots {
-                let word = offset + 8 * slot as u16;
-                let value = self.alloc_reg();
-                self.chunk.emit(field_load(value, src, word));
-                self.chunk.emit(field_store(value, copy, word));
-            }
+            self.emit_copy_words(src, copy, offset, &field_ty, slots);
         }
         copy
+    }
+
+    /// Copy the `slots` words of a `ty` value at `offset` of storage `src`
+    /// into storage `copy`. A `Copy` aggregate gets its own shell; in a fixed
+    /// array of them (inline, one word per element) every element does.
+    fn emit_copy_words(&mut self, src: u8, copy: u8, offset: u16, ty: &TypeKind, slots: usize) {
+        if matches!(self.resolve_type(ty), TypeKind::Named { .. }) && self.is_copy_aggregate(ty) {
+            let value = self.alloc_reg();
+            self.chunk.emit(field_load(value, src, offset));
+            let value = self.emit_struct_copy(value, ty);
+            self.chunk.emit(field_store(value, copy, offset));
+            return;
+        }
+        let shells = self.copy_array_shell_words(ty).map(|(_, shells)| shells).unwrap_or_default();
+        for slot in 0..slots {
+            let word = offset + 8 * slot as u16;
+            let mut value = self.alloc_reg();
+            self.chunk.emit(field_load(value, src, word));
+            if let Some((_, element)) = shells.iter().find(|(index, _)| *index == slot) {
+                value = self.emit_struct_copy(value, element);
+            }
+            self.chunk.emit(field_store(value, copy, word));
+        }
+    }
+
+    /// For a fixed array (possibly nested) of `Copy` aggregates: its word
+    /// count and the words holding element storage shells, with their types.
+    fn copy_array_shell_words(&self, ty: &TypeKind) -> Option<(usize, Vec<(usize, TypeKind)>)> {
+        let TypeKind::Array { elem_ty, len } = self.resolve_type(ty) else {
+            return None;
+        };
+        let element = self.resolve_type(&elem_ty.node);
+        let element_words = crate::runtime_layout::runtime_value_layout(&element).slot_count()?.max(1);
+        let inner = if matches!(element, TypeKind::Named { .. }) && self.is_copy_aggregate(&element) {
+            vec![(0, element)]
+        } else {
+            self.copy_array_shell_words(&element)?.1
+        };
+        let len = usize::try_from(len).ok()?;
+        let shells = (0..len)
+            .flat_map(|index| inner.iter().map(move |(word, ty)| (index * element_words + word, ty.clone())))
+            .collect();
+        Some((len * element_words, shells))
     }
 
     fn compile_expr_inner(&mut self, expr: &Expr) -> u8 {
