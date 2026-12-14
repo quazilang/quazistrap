@@ -41,8 +41,10 @@ False positives fixed in the same round: slicing a local fixed array of
 views and `ret xs[:]` of a `[str]` parameter (they were "a call result
 without result-retention facts"); `xs[0].as_str()` of a `[String]`
 parameter; a slice copy, an indexed `str` element or a consuming loop
-variable of an `Array[str]` keeping the array itself borrowed. The other
-false positives (C20f, C20g, C20h, C20i, C20j, C20m and `for x : &a` holders)
+variable of an `Array[str]` keeping the array itself borrowed. Moving a field
+out while a different field is borrowed (`const r = &p.b; take(p.a);`) is
+now allowed (D-037 per-field loans). The other
+false positives (C20f, C20g, C20h, C20i, C20m and `for x : &a` holders)
 remain open in the plan.
 
 Regressions: `scripts/check_indirect_borrows.py` (`err_ref_to_*`,
@@ -56,4 +58,5 @@ Regressions: `scripts/check_indirect_borrows.py` (`err_ref_to_*`,
 `err_variadic_owned_element_view`, `err_slice_parameter_view_scope`,
 `err_array_slice_copy_keeps_views`, `err_loop_view_element_owner_mutated`,
 `err_index_view_element_owner_dropped`, `err_user_index_*`,
-`ok_user_index_reference_released`).
+`ok_user_index_reference_released`); `check_partial_moves.py`
+(`DISJOINT_LOANS`, `OVERLAPPING_LOANS`).

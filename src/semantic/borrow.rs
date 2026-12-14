@@ -4862,7 +4862,7 @@ impl Analyzer {
                     && !env.allows_returned_receiver_field_move(expr)
                 {
                     if let Some((root, path)) = &place
-                        && self.bc_can_move_field(root, env)
+                        && self.bc_can_move_field(root, self.bc_root_field(expr, env), env)
                         && self.bc_field_chain_movable(object)
                     {
                         // Place-level move: the local keeps its other fields.
@@ -4909,7 +4909,7 @@ impl Analyzer {
                             expr.span,
                             "S10",
                             format!(
-                                "cannot move `{root}.{path}` here: a field moves out of a local struct only outside loops that do not declare it, while the local is not borrowed, and when its type has no `free` hook (a by-value `self` of the type's own method may move its fields)"
+                                "cannot move `{root}.{path}` here: a field moves out of a local struct only outside loops that do not declare it, while neither the local nor that field is borrowed, and when its type has no `free` hook (a by-value `self` of the type's own method may move its fields)"
                             ),
                         );
                         return;
@@ -6978,7 +6978,11 @@ impl Analyzer {
     /// (no source `free` hook) when the move runs unconditionally in the
     /// local's own control region: the code generator then destroys only the
     /// remaining fields. Branch- or loop-dependent moves stay rejected.
-    fn bc_can_move_field(&self, root: &str, env: &MoveEnv) -> bool {
+    /// `field` is the moved place's first-level field bit
+    /// (`bc_root_field`): a loan of a different field does not block the
+    /// move (D-037 per-field loans; plan C20j), since the local stays in
+    /// place and only the moved field is given up.
+    fn bc_can_move_field(&self, root: &str, field: Option<u64>, env: &MoveEnv) -> bool {
         let Some(var) = env.lookup(root) else {
             return false;
         };
@@ -6991,7 +6995,8 @@ impl Analyzer {
         let captured = env
             .capture_boundary
             .is_some_and(|boundary| env.binding_depth(root).is_none_or(|depth| depth < boundary));
-        if var.moved_at.is_some() || var.shared_borrow.is_some() || var.exclusive_borrow.is_some() || captured {
+        let borrowed = |loan: &Option<Loan>| loan.as_ref().is_some_and(|loan| loan.overlaps(field));
+        if var.moved_at.is_some() || borrowed(&var.shared_borrow) || borrowed(&var.exclusive_borrow) || captured {
             return false;
         }
         // Generic structs qualify too: code generation compiles each concrete

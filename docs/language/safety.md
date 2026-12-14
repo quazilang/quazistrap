@@ -150,7 +150,9 @@ Reassigning the whole local destroys its remaining fields first; assigning
 the moved field (`order.customer.badge = Badge { ... }`) makes it owned
 again. A field moved inside a loop that does not declare the local must be
 assigned again before the iteration ends (or the path leaves the loop). The
-local must not be borrowed, and its type must be a struct without its own
+moved field must not be borrowed: no loan of the whole local or of that
+field (or a field inside it) may be live, while a loan of another field
+(`const r = &p.b; take(p.a);`) is fine. The local's type must be a struct without its own
 `free` hook (generic structs included: each concrete specialization has its
 own cleanup plan). The one exception is the by-value `self` of the type's own
 method: it may move fields out even when the type has a `free` hook, and the

@@ -172,6 +172,41 @@ fn holder() R { const x: i32 = 1; const h = H { r: R { r: &x } }; ret h.r; }
 fn text() str { const s = String.from("ab"); const h = V { v: s.as_str() }; ret h.v; }
 fn main() i32 { ret 0; }
 """
+# Plan C20j: a loan of a different first-level field does not block moving
+# a field out (D-037 per-field loans); a loan of the moved field, of the
+# whole local or through a method result still does.
+DISJOINT_LOANS = r"""import std.io.println;
+struct Res { id: i32 }
+impl Res { fn free(self: Res) void { println("drop {self.id}"); } }
+fn take(r: Res) void { println("take {r.id}"); }
+fn mk(i: i32) Res { ret Res { id: i }; }
+struct Q { x: Res, y: Res }
+struct P { a: Res, b: Q, s: String }
+fn main() i32 {
+    var p = P { a: mk(1), b: Q { x: mk(2), y: mk(3) }, s: String.from("hi") };
+    const r = &p.b;
+    const v = p.s.as_str();
+    take(p.a);
+    println("{r.x.id} {v}");
+    const w = &p.b!;
+    p.a = mk(5);
+    take(p.a);
+    w.x = mk(9);
+    ret 0;
+}
+"""
+DISJOINT_LOANS_EXPECTED = "take 1\ndrop 1\n2 hi\ntake 5\ndrop 5\ndrop 2\ndrop 3\ndrop 9\n"
+OVERLAPPING_LOANS = """struct Res { id: i32 }
+fn take(r: Res) void {}
+struct Q { x: Res, y: Res }
+struct P { a: Res, b: Q }
+impl P { fn view(self: &P) &Res { ret &self.b.x; } }
+fn same() i32 { var p = P { a: Res { id: 1 }, b: Q { x: Res { id: 2 }, y: Res { id: 3 } } }; const r = &p.a; take(p.a); ret r.id; }
+fn whole() i32 { var p = P { a: Res { id: 1 }, b: Q { x: Res { id: 2 }, y: Res { id: 3 } } }; const r = &p; take(p.a); ret r.b.x.id; }
+fn nested() i32 { var p = P { a: Res { id: 1 }, b: Q { x: Res { id: 2 }, y: Res { id: 3 } } }; const r = &p.b.x; take(p.b.y); ret r.id; }
+fn method() i32 { var p = P { a: Res { id: 1 }, b: Q { x: Res { id: 2 }, y: Res { id: 3 } } }; const r = p.view(); take(p.a); ret r.id; }
+fn main() i32 { ret 0; }
+"""
 NESTED_INVALID = """struct Res { id: i32 }
 struct Inner { a: Res, b: Res }
 struct Outer { inner: Inner }
@@ -256,6 +291,14 @@ def main():
         check = subprocess.run([qz, "check"], cwd=views, text=True, capture_output=True, timeout=600)
         output = check.stdout + check.stderr
         assert output.count("error[S10]: cannot return a borrowed value") == 2, output
+        disjoint = project(root, "disjoint-loans", DISJOINT_LOANS)
+        result = subprocess.run([qz, "run", "--silent", "--no-incremental"], cwd=disjoint,
+                                text=True, capture_output=True, timeout=600)
+        assert result.stdout == DISJOINT_LOANS_EXPECTED, result.stdout + result.stderr
+        overlapping = project(root, "overlapping-loans", OVERLAPPING_LOANS)
+        check = subprocess.run([qz, "check"], cwd=overlapping, text=True, capture_output=True, timeout=600)
+        output = check.stdout + check.stderr
+        assert output.count("error[S10]: cannot move `p.") == 4, output
         nested_invalid = project(root, "nested-invalid", NESTED_INVALID)
         check = subprocess.run([qz, "check"], cwd=nested_invalid, text=True,
                                capture_output=True, timeout=600)
