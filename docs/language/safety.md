@@ -402,7 +402,13 @@ function cannot return `&p` of its own parameter `p`. A value whose type
 cannot hold a reference to a reference (`*rr`, `R { r: *pp }`, a `&T`
 result) keeps only what `r` refers to. Fixed arrays (`[&x, &y]`, `[o.as_str(), "c"]`) and variadic slices
 (`...xs: &i32`) of references and views are holders too; `ret xs[0]` from a
-parameter is a returned reference like `ret self.r`. Function values may
+parameter is a returned reference like `ret self.r`. A view or reference
+read out of a container (`a[0]`, `for x : a`, `for x : &a`) and a slice copy
+`a[i:j]` (D-043) hold what the elements hold, not a loan of the container;
+the container may grow or be dropped while they live. A `[T]` parameter
+does not own its elements (`fn first(xs: [String]) str { ret xs[0].as_str(); }`
+returns a view into the caller's array), but a variadic parameter of owned
+values does (`...xs: String`): a view of one cannot be returned. Function values may
 take and return borrows (`const f: fn(&i32) &i32 = id; const p = f(&x);`):
 the result borrows what any possible target's result borrows, or every
 borrowed argument when the targets are not known. Values returned by QZI

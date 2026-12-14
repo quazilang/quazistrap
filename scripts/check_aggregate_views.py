@@ -16,6 +16,32 @@ import tempfile
 from pathlib import Path
 
 CASES = {
+    # Plan C20k (audit 2026-12-14): `a[i:j]` of an array or slice copies the
+    # `Copy` elements (D-043): the copy holds what they hold, not a loan of
+    # the container; a `[T]` slice parameter does not own its elements. A
+    # variadic slice of owned values does own them (pre-existing hole found
+    # in review: `ret xs[0].as_str()` of `...xs: String` read freed memory).
+    "ok_fixed_array_slice_of_static_views": "import std.io;\nfn main() i32 { const a: [str; 2] = [\"y\", \"x\"]; const b = a[0:1]; io.println(\"{b[0]}\"); ret 0; }\n",
+    "ok_slice_parameter_copy": "import std.io;\nfn cp(xs: [str]) Array[str] { ret xs[:]; }\nfn main() i32 { const a: [str; 2] = [\"p\", \"q\"]; const b = cp(&a); io.println(\"{b[1]}\"); ret 0; }\n",
+    "ok_slice_parameter_element_view": "import std.io;\nfn first(xs: [String]) str { ret xs[0].as_str(); }\nfn main() i32 { const a: [String; 2] = [String.from(\"ab\"), String.from(\"cd\")]; const f = first(&a); io.println(\"{f}\"); ret 0; }\n",
+    "ok_array_slice_then_push": "import std.io;\nfn main() i32 { const s = String.from(\"abc\"); var a: Array[str] = Array.new(); a.push(s.as_str()); const b = a[0:1]; a.push(\"z\"); io.println(\"{b[0]} {a.len()}\"); ret 0; }\n",
+    "ok_variadic_view_element": "import std.io;\nfn first(...xs: str) str { ret xs[0]; }\nfn main() i32 { const s = String.from(\"abc\"); const f = first(s.as_str(), \"b\"); io.println(\"{f}\"); ret 0; }\n",
+    "err_variadic_owned_element_view": "import std.io;\nfn first(...xs: String) str { ret xs[0].as_str(); }\nfn main() i32 { const f = first(String.from(\"abcdefghijklmnopqrstuvwxyz0123456789\")); io.println(\"{f}\"); ret 0; }\n",
+    "err_slice_parameter_view_scope": "import std.io;\nfn first(xs: [String]) str { ret xs[0].as_str(); }\nfn main() i32 { var f: str = \"x\"; if true { const a: [String; 1] = [String.from(\"abcdefghijklmnopqrstuvwxyz0123456789\")]; f = first(&a); } io.println(\"{f}\"); ret 0; }\n",
+    # Plan C20l: a `str` or reference element read out of a container (by
+    # index or by a loop) points where the element points, not into the
+    # container.
+    "ok_array_view_element_then_push": "import std.io;\nfn main() i32 { const s = String.from(\"abc\"); var a: Array[str] = Array.new(); a.push(s.as_str()); const v = a[0]; a.push(\"z\"); io.println(\"{v} {a.len()}\"); ret 0; }\n",
+    "ok_consuming_loop_view_elements": "import std.io;\nfn main() i32 { const s = String.from(\"abc\"); var a: Array[str] = Array.new(); a.push(s.as_str()); var keep: str = \"k\"; for x : a { keep = x; } io.println(\"{keep}\"); ret 0; }\n",
+    "err_loop_view_element_owner_mutated": "import std.io;\nfn main() i32 { var s = String.from(\"abc\"); var a: Array[str] = Array.new(); a.push(s.as_str()); var keep: str = \"k\"; for x : a { keep = x; } s.push_str(\"0123456789012345678901234567890123456789\"); io.println(\"{keep}\"); ret 0; }\n",
+    "err_index_view_element_owner_dropped": "import std.io;\nfn main() i32 { var v: str = \"k\"; if true { const s = String.from(\"abc\"); var a: Array[str] = Array.new(); a.push(s.as_str()); v = a[0]; } io.println(\"{v}\"); ret 0; }\n",
+    # A user `impl Index` may return a view of or reference into `self`:
+    # `b[0]` keeps `b` borrowed (review of plan C20l; the reference case was
+    # accepted before too and read freed memory).
+    "err_user_index_view_of_self": "struct Bag { s: String }\nimpl Index[usize, str] for Bag { fn index(self: &Bag, i: usize) str { ret self.s.as_str(); } }\nfn main() i32 { var b = Bag { s: String.from(\"hello world long string\") }; const v = b[0]; b = Bag { s: String.from(\"x\") }; ret v.len() as i32; }\n",
+    "err_user_index_reference_into_self": "struct Bag { s: String }\nimpl Index[usize, &String] for Bag { fn index(self: &Bag, i: usize) &String { ret &self.s; } }\nfn main() i32 { var b = Bag { s: String.from(\"hello world long string\") }; const v = b[0]; b = Bag { s: String.from(\"x\") }; ret v.len() as i32; }\n",
+    "ok_user_index_reference_released": "import std.io;\nstruct Bag { s: String }\nimpl Index[usize, &String] for Bag { fn index(self: &Bag, i: usize) &String { ret &self.s; } }\nfn main() i32 { var b = Bag { s: String.from(\"hello\") }; const v = b[0]; io.println(\"{v.len()}\"); b = Bag { s: String.from(\"x\") }; io.println(\"{b.s}\"); ret 0; }\n",
+    "err_array_slice_copy_keeps_views": "import std.io;\nfn main() i32 { var s = String.from(\"abc\"); var a: Array[str] = Array.new(); a.push(s.as_str()); const b = a[0:1]; s.push_str(\"d\"); io.println(\"{b[0]}\"); ret 0; }\n",
     # Plan C20b (audit 2026-12-14): a temporary iterable holding views keeps
     # their owners borrowed for the whole loop.
     "err_for_temporary_array_views": "import std.io;\nfn main() i32 { var s = String.from(\"abcdefghijklmnopqrstuvwxyz0123456789\"); for k : [s.as_str(), \"b\"] { s.push_str(\"0123456789012345678901234567890123456789\"); io.println(\"{k}\"); } ret 0; }\n",

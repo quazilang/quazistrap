@@ -29,11 +29,31 @@ compiled correctly:
   before the `?` leaked. Elements stay in their full-expression slots until
   the literal is complete, so the early exit destroys them.
 
-The reviewers' false positives (C20f-C20m) remain open in the plan.
+A sixth hole was found while fixing the slice false positives: a view of an
+owned variadic element (`fn first(...xs: String) str { ret xs[0].as_str(); }`)
+was returned although the variadic buffer dies with the call. It is now
+rejected; variadic views and references (`...xs: str`) are still returned.
+Likewise `b[i]` through a user `impl Index` returning a reference into
+`self` left `b` unborrowed; it now keeps `b` borrowed like the equivalent
+`b.index(i)` call.
+
+False positives fixed in the same round: slicing a local fixed array of
+views and `ret xs[:]` of a `[str]` parameter (they were "a call result
+without result-retention facts"); `xs[0].as_str()` of a `[String]`
+parameter; a slice copy, an indexed `str` element or a consuming loop
+variable of an `Array[str]` keeping the array itself borrowed. The other
+false positives (C20f, C20g, C20h, C20i, C20j, C20m and `for x : &a` holders)
+remain open in the plan.
 
 Regressions: `scripts/check_indirect_borrows.py` (`err_ref_to_*`,
 `ok_ref_to_ref_uses`), `scripts/check_aggregate_views.py`
 (`err_for_temporary_*`, `err_for_call_result_views`,
 `ok_for_temporary_views_released`), `scripts/check_loop_moves.py`
 (`iterated_assigned`), `scripts/check_drop_hooks.py` (`SELF_ESCAPE`,
-`array_try`).
+`array_try`); for the slice and element fixes `check_aggregate_views.py`
+(`ok_fixed_array_slice_of_static_views`, `ok_slice_parameter_*`,
+`ok_array_*`, `ok_consuming_loop_view_elements`, `ok_variadic_view_element`,
+`err_variadic_owned_element_view`, `err_slice_parameter_view_scope`,
+`err_array_slice_copy_keeps_views`, `err_loop_view_element_owner_mutated`,
+`err_index_view_element_owner_dropped`, `err_user_index_*`,
+`ok_user_index_reference_released`).

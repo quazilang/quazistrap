@@ -1897,25 +1897,80 @@ impl Analyzer {
                 .bc_annotated_type(expr)
                 .is_some_and(|ty| matches!(self.resolve_type_aliases(&ty), TypeKind::Str))
         {
-            return Self::bc_without_frame_buffers(origins, env);
+            return self.bc_without_frame_buffers_for_view(origins, env);
         }
         origins
     }
 
     /// Drop the call-frame buffers (variadic slices, see
     /// `bc_declare_parameter`) from `origins`: what an element read out of
-    /// them borrows is what the caller passed.
-    fn bc_without_frame_buffers(mut origins: BTreeSet<ViewOrigin>, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
+    /// them borrows is what the caller passed. Elements that own storage
+    /// (`...xs: String`) live in the buffer itself, so a view of one still
+    /// borrows it (plan C20k review: `ret xs[0].as_str()` read freed memory).
+    fn bc_without_frame_buffers(&self, origins: BTreeSet<ViewOrigin>, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
+        self.bc_frame_buffer_filter(origins, env, false)
+    }
+
+    /// `bc_without_frame_buffers` for a view derived from an element
+    /// (`xs[0].as_str()`): an element that owns storage lives in the buffer,
+    /// so its view keeps the buffer borrowed. A moved-out element owns
+    /// itself and does not.
+    fn bc_without_frame_buffers_for_view(&self, origins: BTreeSet<ViewOrigin>, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
+        self.bc_frame_buffer_filter(origins, env, true)
+    }
+
+    fn bc_frame_buffer_filter(
+        &self,
+        mut origins: BTreeSet<ViewOrigin>,
+        env: &MoveEnv,
+        derived_view: bool,
+    ) -> BTreeSet<ViewOrigin> {
         origins.retain(|origin| match origin {
-            ViewOrigin::Owner(root) => !env
-                .root(root)
-                .is_some_and(|var| var.view_origins.contains(&ViewOrigin::Owner(root.clone()))),
+            ViewOrigin::Owner(root) => !env.root(root).is_some_and(|var| {
+                var.view_origins.contains(&ViewOrigin::Owner(root.clone()))
+                    // A variadic parameter is declared with its element type.
+                    && (!derived_view || var.ty.as_ref().is_some_and(|ty| {
+                        let element = match self.resolve_type_aliases(ty) {
+                            TypeKind::Slice { elem_ty } => elem_ty.node,
+                            other => other,
+                        };
+                        !self.bc_contains_owned_storage(&element, &mut HashSet::new(), &mut 4096)
+                    }))
+            }),
             _ => true,
         });
         origins
     }
 
+    /// `a[i:j]` of an array or slice (D-043) builds a new `Array` of copies
+    /// of `Copy` elements: it holds what the elements hold (their views and
+    /// references), not a loan of the container (plan C20k: a fixed array of
+    /// views was "a call result without result-retention facts", and an
+    /// `Array[str]` slice kept the container borrowed).
+    fn bc_array_slice_copy_origins(&self, expr: &Expr, env: &MoveEnv) -> Option<BTreeSet<ViewOrigin>> {
+        let ExprKind::MethodCall { object, method, .. } = &expr.node else {
+            return None;
+        };
+        if method != "__view"
+            || !self.bc_annotated_type(expr).is_some_and(|ty| {
+                matches!(self.resolve_type_aliases(&ty), TypeKind::Named { name, .. } if name == "Array")
+            })
+        {
+            return None;
+        }
+        let container = self.bc_annotated_type(object).map(|ty| match self.resolve_type_aliases(&ty) {
+            TypeKind::Ref { inner } | TypeKind::MutRef { inner } => self.resolve_type_aliases(&inner.node),
+            other => other,
+        })?;
+        let array_like = matches!(&container, TypeKind::Array { .. } | TypeKind::Slice { .. })
+            || matches!(&container, TypeKind::Named { name, .. } if name == "Array");
+        array_like.then(|| self.bc_view_origins(object, env))
+    }
+
     fn bc_view_origins_inner(&self, expr: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
+        if let Some(origins) = self.bc_array_slice_copy_origins(expr, env) {
+            return origins;
+        }
         // A field just moved out of its local owns its storage: no view.
         if let Some((root, path)) = field_place(expr)
             && env
@@ -2094,7 +2149,29 @@ impl Analyzer {
                     element |= matches!(strip_groups(place).node, ExprKind::Index { .. });
                     place = object;
                 }
-                if element { Self::bc_without_frame_buffers(origins, env) } else { origins }
+                if element { self.bc_without_frame_buffers(origins, env) } else { origins }
+            }
+            // A `str` or reference element read out of a container points
+            // where the element points, never into the container's buffer
+            // (plan C20l: `const v = a[0]` of an `Array[str]` kept `a`
+            // borrowed).
+            ExprKind::Index { object, .. }
+                if self.bc_annotated_type(expr).is_some_and(|ty| {
+                    matches!(
+                        self.resolve_type_aliases(&ty),
+                        TypeKind::Str | TypeKind::Ref { .. } | TypeKind::MutRef { .. }
+                    )
+                }) && self.bc_annotated_type(object).is_some_and(|ty| {
+                    // Only built-in containers: a user `Index` may return a
+                    // view of `self` (review of plan C20l).
+                    match self.resolve_type_aliases(&ty) {
+                        TypeKind::Array { .. } | TypeKind::Slice { .. } => true,
+                        TypeKind::Named { name, .. } => name == "Array",
+                        _ => false,
+                    }
+                }) =>
+            {
+                self.bc_without_frame_buffers(self.bc_view_origins(object, env), env)
             }
             ExprKind::Index { object, .. } => {
                 self.bc_narrow_to_element(self.bc_element_origins(object, env), expr, env)
@@ -2264,6 +2341,9 @@ impl Analyzer {
     }
 
     fn bc_borrowed_argument_origins_inner(&self, expr: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
+        if let Some(origins) = self.bc_array_slice_copy_origins(expr, env) {
+            return origins;
+        }
         // An `if`/`match` yielding a reference borrows what any arm's
         // reference borrows (each in its arm's bindings).
         // (An `if` expression's own annotation may be missing; its arms
@@ -2427,8 +2507,28 @@ impl Analyzer {
             .collect()
     }
 
+    /// The container place of `for x : a` / `for x : &a` when its elements
+    /// are `str` views or references (an `Array`, fixed array or slice of
+    /// them held by value, not reached through a reference variable).
+    fn bc_view_element_container<'e>(&self, iterable: &'e Expr) -> Option<&'e Expr> {
+        let container = match &strip_groups(iterable).node {
+            ExprKind::Unary { op: UnaryOpKind::Ref, expr } => expr.as_ref(),
+            _ => strip_groups(iterable),
+        };
+        let element = match self.resolve_type_aliases(&self.bc_annotated_type(container)?) {
+            TypeKind::Array { elem_ty, .. } | TypeKind::Slice { elem_ty } => elem_ty.node,
+            TypeKind::Named { name, type_args } if name == "Array" && type_args.len() == 1 => type_args[0].node.clone(),
+            _ => return None,
+        };
+        matches!(
+            self.resolve_type_aliases(&element),
+            TypeKind::Str | TypeKind::Ref { .. } | TypeKind::MutRef { .. }
+        )
+        .then_some(container)
+    }
+
     fn bc_element_origins(&self, container: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
-        Self::bc_without_frame_buffers(self.bc_owner_origins(container, env), env)
+        self.bc_without_frame_buffers(self.bc_owner_origins(container, env), env)
     }
 
     /// Whether `call` goes through a `fn` value rather than a named
@@ -2511,8 +2611,13 @@ impl Analyzer {
                 if let Some(var) = env.lookup(name) {
                     if !var.view_origins.is_empty() {
                         let mut roots = var.view_origins.clone();
+                        // A `[T]` slice never owns its elements: they live in
+                        // the caller's storage (`xs[0].as_str()` of a `[String]`
+                        // parameter, plan C20k). A variadic slice's own buffer
+                        // is already an origin (`bc_declare_parameter`).
                         if var.ty.as_ref().is_some_and(|ty| {
-                            self.bc_contains_owned_storage(ty, &mut HashSet::new(), &mut 4096)
+                            !matches!(self.resolve_type_aliases(ty), TypeKind::Slice { .. })
+                                && self.bc_contains_owned_storage(ty, &mut HashSet::new(), &mut 4096)
                         }) {
                             roots.insert(ViewOrigin::Owner(
                                 env.owner_root(name).expect("binding exists"),
@@ -2858,7 +2963,12 @@ impl Analyzer {
                     if let ForIter::Iter(iter) = iter
                         && !self.bc_moves_owned_array_elements(iter)
                     {
-                        let origins = self.bc_element_origins(iter, outer);
+                        let origins = match self.bc_view_element_container(iter) {
+                            // `str` or reference elements point where they
+                            // point, not into the container (plan C20l).
+                            Some(container) => self.bc_without_frame_buffers(self.bc_view_origins(container, outer), outer),
+                            None => self.bc_element_origins(iter, outer),
+                        };
                         loop_env.set_view_origins(var, origins);
                     }
                 }
@@ -3148,7 +3258,7 @@ impl Analyzer {
         // A reference read out of a variadic slice (`ret xs[0]`) points to
         // what the caller passed, not into the call's slice buffer.
         if matches!(strip_groups(value).node, ExprKind::Index { .. } | ExprKind::Field { .. }) {
-            referents = Self::bc_without_frame_buffers(referents, env);
+            referents = self.bc_without_frame_buffers(referents, env);
         }
         let escaping: BTreeSet<String> = referents
             .iter()
@@ -3649,7 +3759,8 @@ impl Analyzer {
             env.end_dead_loans(frame.depth, point, &frame.later);
         }
         self.bc_expr_node(expr, env, consumed);
-        if matches!(expr.node, ExprKind::Call { .. } | ExprKind::MethodCall { .. })
+        if (matches!(expr.node, ExprKind::Call { .. } | ExprKind::MethodCall { .. })
+            || self.bc_is_user_index(expr))
             && self.bc_annotated_type(expr).is_some_and(|ty| {
                 matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { inner }
                     if !matches!(inner.node, TypeKind::Str))
@@ -3657,6 +3768,22 @@ impl Analyzer {
         {
             self.bc_loan_reference_result(expr, env);
         }
+    }
+
+    /// `b[i]` lowered to a user `impl Index` (`fn index(self: &Self, ..)`):
+    /// like the method call, its result may point into `b` (review of plan
+    /// C20l: a reference result left `b` unborrowed).
+    fn bc_is_user_index(&self, expr: &Expr) -> bool {
+        let ExprKind::Index { object, .. } = &expr.node else {
+            return false;
+        };
+        self.bc_annotated_type(object).is_some_and(|ty| match self.resolve_type_aliases(&ty) {
+            TypeKind::Named { name, .. } => name != "Array" && name != "String",
+            TypeKind::Ref { inner } | TypeKind::MutRef { inner } => {
+                matches!(self.resolve_type_aliases(&inner.node), TypeKind::Named { name, .. } if name != "Array" && name != "String")
+            }
+            _ => false,
+        })
     }
 
     /// A reference result derives from the call's reference arguments
@@ -3674,6 +3801,10 @@ impl Analyzer {
                     borrowed.push((object.as_ref(), self.bc_has_explicit_exclusive_receiver(expr)));
                 }
                 args.iter().chain(named_args.iter().map(|(_, arg)| arg)).collect()
+            }
+            ExprKind::Index { object, .. } => {
+                borrowed.push((object.as_ref(), false));
+                Vec::new()
             }
             _ => Vec::new(),
         };
