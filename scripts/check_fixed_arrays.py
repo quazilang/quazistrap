@@ -368,6 +368,31 @@ fn main() i32 {
 }
 """
 REFERENCED_OUT = "5 7\n16 3\n3 4 3 3 4\nc b\nnew x 5 9 40 39\n3 4\n55\n20 1\n60407 4\n"
+# Plan C32: zero-length fixed arrays (`[]` has no slots; they failed with
+# "cannot resolve the value layout" or a QZI `Lea` without block metadata).
+EMPTY = r"""import std.io.println;
+@derive(Copy)
+struct P { a: i64, b: i64 }
+struct S { a: [i64; 0], k: i64 }
+fn count(a: [P; 0]) usize { ret a.len(); }
+fn walk(a: &[i64; 0]) usize { var n: usize = 0; for x : a { n += 1; } ret n; }
+fn view(s: [i64]) usize { ret s.len(); }
+fn make() [i64; 0] { ret []; }
+fn main() i32 {
+    const a: [i64; 0] = [];
+    const ps: [P; 0] = [];
+    const copy = ps;
+    const s = S { a: [], k: 2 };
+    const rows: [[i64; 0]; 3] = [[], [], []];
+    const o: Option[[i64; 0]] = Some([]);
+    for x : a { println("{}", x); }
+    for r : rows { println("{}", r.len()); }
+    println("{} {} {} {} {} {}", a.len(), count(ps), count(copy), s.k, walk(&a), view(&a));
+    println("{} {} {}", make().len(), a[0:0].len(), match o { Some(e): e.len(), None: 9 });
+    0
+}
+"""
+EMPTY_OUT = "0\n0\n0\n0 0 0 2 0 0\n0 0 0\n"
 # A view of the selected element of a fixed-array temporary would outlive
 # it (review 2026-12-08: use after free once the element was destroyed).
 TEMP_VIEWS = {
@@ -415,7 +440,8 @@ def main():
                                        ("element_loans", ELEMENT_LOANS, ELEMENT_LOANS_OUT),
                                        ("element_loans_more", ELEMENT_LOANS_MORE, ELEMENT_LOANS_MORE_OUT),
                                        ("element_loans_closure", ELEMENT_LOANS_CLOSURE, ELEMENT_LOANS_CLOSURE_OUT),
-                                       ("referenced", REFERENCED, REFERENCED_OUT)):
+                                       ("referenced", REFERENCED, REFERENCED_OUT),
+                                       ("empty", EMPTY, EMPTY_OUT)):
             path = project(root, name, source, bool(args.valgrind))
             run([qz, "build", *common, "-o", str(path / "native")], path)
             assert run([str(path / "native")], path) == expected, name
@@ -449,7 +475,7 @@ def main():
         assert "a raw pointer cannot point at a local `[i32; 4]`" in output, output
     checked = ", valgrind clean" if args.valgrind else ""
     print("PASS fixed arrays: nested layout and indexing, owned literal elements, "
-          f"destruction, owning by-value iteration rejected, temporaries (nested, `?`, moved-out elements; reference results and views of the selected element rejected), inline array fields (also of owning elements), disjoint loans of constant-index elements, multi-slot variadics and loops, elements through references (nested, `(*r)[i]`, multi-word), enum payloads, fn-value calls, raw derefs, `len()`, raw pointers to local arrays rejected; native and QZI{checked}")
+          f"destruction, owning by-value iteration rejected, temporaries (nested, `?`, moved-out elements; reference results and views of the selected element rejected), inline array fields (also of owning elements), disjoint loans of constant-index elements, multi-slot variadics and loops, elements through references (nested, `(*r)[i]`, multi-word), zero-length arrays, enum payloads, fn-value calls, raw derefs, `len()`, raw pointers to local arrays rejected; native and QZI{checked}")
 
 
 if __name__ == "__main__":

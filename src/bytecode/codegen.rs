@@ -5761,6 +5761,12 @@ impl<'a> FnCompiler<'a> {
             ExprKind::Call { callee, .. } if matches!(&callee.node, ExprKind::Ident(name) if !self.regs.contains_key(name) && self.enum_defs.values().any(|variants| variants.contains_key(name))) => {
                 Some(1)
             }
+            // An array literal's elements side by side; `[]` has no slots
+            // (its element type may be unresolved: plan C32).
+            ExprKind::ArrayLit(elements) => elements
+                .iter()
+                .map(|element| self.known_value_slot_count(element))
+                .try_fold(0usize, |total, slots| total.checked_add(slots?)),
             // Every currently supported index read emits one load or calls a
             // single-slot getter. Analysis rejects multi-slot element storage.
             ExprKind::Index { .. } => Some(1),

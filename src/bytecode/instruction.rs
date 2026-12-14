@@ -715,7 +715,8 @@ pub fn mem_lea(base: u8, dst: u8, offset: i16) -> Instruction {
 /// and QZI frame validation; zero means no block metadata.
 pub fn mem_lea_block(base: u8, dst: u8, offset: i16, length: u8) -> Instruction {
     let mut instruction = mem_lea(base, dst, offset);
-    instruction.flags = length;
+    // 0 would mean "no block metadata"; a zero-length array names its base.
+    instruction.flags = length.max(1);
     instruction
 }
 

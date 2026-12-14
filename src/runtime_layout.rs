@@ -125,6 +125,9 @@ pub fn runtime_value_layout(ty: &TypeKind) -> RuntimeValueLayout {
         // keeps the same view representation (`&str!` stays a pointer).
         TypeKind::Str => RuntimeValueLayout::Slice,
         TypeKind::Ref { inner } if is_shared_str_view(&inner.node) => RuntimeValueLayout::Slice,
+        // A zero-length array has no slots whatever its element type (the
+        // element of `[]` may be unresolved; plan C32).
+        TypeKind::Array { len: 0, .. } => RuntimeValueLayout::RegisterBlock { slots: 0 },
         TypeKind::Array { elem_ty, len } => {
             let Some(element_slots) = runtime_value_layout(&elem_ty.node).slot_count() else {
                 return RuntimeValueLayout::Unrepresentable;
