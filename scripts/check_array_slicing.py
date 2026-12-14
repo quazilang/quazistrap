@@ -19,7 +19,9 @@ PRELUDE = ("import std.io.println;\n@derive(Copy)\nstruct P { a: i64, b: i64 }\n
            "struct Holder { arr: [i32; 3] }\n"
            "fn head(xs: [i32]) usize { const s = xs[2:1]; ret s.len(); }\n"
            "fn head2(xs: [i32]) i32 { const h = xs[:2]; ret h[0] + h[1]; }\n"
-           "fn rest(...xs: i64) i64 { const r = xs[1:]; ret r[0] + r[1]; }\n")
+           "fn rest(...xs: i64) i64 { const r = xs[1:]; ret r[0] + r[1]; }\n"
+           "fn gcount[T](xs: [T]) usize { ret xs.len(); }\nfn ghead[T: Copy](xs: [T]) T { ret xs[0]; }\n"
+           "fn grelay(xs: [i64]) usize { ret gcount(xs); }\n")
 
 VALID = {
     "middle": ('var a: Array[i32] = Array.from(1, 2, 3, 4); const s = a[1:3]; println("{s.len()} {s[0]} {s[1]}");',
@@ -54,6 +56,10 @@ VALID = {
     "copy_closure_results": ('var v: Array[P] = Array.empty(); v.push(P { a: 1, b: 2 }); const p0 = P { a: 5, b: 6 }; '
                              'const at: fn(usize) P = |i| v[i]; const own: fn() P = || p0; const c = at(0); const d = own(); '
                              'println("{c.a} {d.b}");', "1 6\n"),
+    # Plan C28: `[T]` binds `T` to the element of a `[X]` slice or a lent
+    # `&[X; N]` (it bound `T = [X]`).
+    "generic_slice_inference": ('const a: [i64; 3] = [4, 5, 6]; const w: [str; 2] = ["x", "yz"]; '
+                                'println("{gcount(&a)} {ghead(&a)} {ghead(&w)} {grelay(&a)}");', "3 4 x 3\n"),
     "copy_option_elements": ('const f: [Option[i32]; 2] = [Some(4), None]; const s = f[0:2]; const o = f[0]; '
                              'println("{s.len()} {match o { Some(x): x, None: 0 }}");', "2 4\n"),
     "nested_row_and_loop": ('var g: [[i32; 2]; 2] = [[1, 2], [3, 4]]; var t: i32 = total(&g[1]); '

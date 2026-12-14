@@ -12975,10 +12975,22 @@ pub(super) fn infer_type_subst(
                 }
             }
         }
-        TypeKind::Slice { elem_ty } => {
+        TypeKind::Slice { elem_ty } => match arg_ty {
+            // `[T]` against a slice `[X]` or a lent fixed array `&[X; N]`
+            // binds `T = X` (it bound `T = [X]`: plan C28).
+            TypeKind::Slice { elem_ty: arg_elem } => {
+                infer_type_subst(&elem_ty.node, &arg_elem.node, generic_params, subst);
+            }
+            TypeKind::Ref { inner } | TypeKind::MutRef { inner }
+                if matches!(&inner.node, TypeKind::Array { .. }) =>
+            {
+                if let TypeKind::Array { elem_ty: arg_elem, .. } = &inner.node {
+                    infer_type_subst(&elem_ty.node, &arg_elem.node, generic_params, subst);
+                }
+            }
             // Variadic param: Slice { elem_ty: T } matched against individual arg types.
-            infer_type_subst(&elem_ty.node, arg_ty, generic_params, subst);
-        }
+            _ => infer_type_subst(&elem_ty.node, arg_ty, generic_params, subst),
+        },
         TypeKind::Array { elem_ty, .. } => {
             infer_type_subst(&elem_ty.node, arg_ty, generic_params, subst);
         }
