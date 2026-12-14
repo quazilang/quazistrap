@@ -146,6 +146,32 @@ fn main() i32 {
 }
 """
 RECEIVER_EXPECTED = "drop item 3\ndrop item 2\ngot 1\ndrop item 1\n"
+# Plan C34: returning an owned field of a by-value parameter or local
+# directly (`ret h.name`) moves it out like `const s = h.name; ret s;`; the
+# other fields are destroyed. Views and references stay rejected.
+PARAMETER_FIELD = r"""import std.io.println;
+struct Item { value: i32 }
+impl Item { fn free(self: Item) void { println("drop item {self.value}"); } }
+struct Inner { s: String, item: Item }
+struct Holder { name: String, inner: Inner, last: Item }
+fn name(h: Holder) String { ret h.name; }
+fn inner_name(h: Holder) String { ret h.inner.s; }
+fn local() String { const h = Holder { name: String.from("c"), inner: Inner { s: String.from("d"), item: Item { value: 5 } }, last: Item { value: 6 } }; ret h.name; }
+fn main() i32 {
+    const a = name(Holder { name: String.from("a"), inner: Inner { s: String.from("x"), item: Item { value: 1 } }, last: Item { value: 2 } });
+    const b = inner_name(Holder { name: String.from("y"), inner: Inner { s: String.from("b"), item: Item { value: 3 } }, last: Item { value: 4 } });
+    println("{a} {b} {local()}");
+    ret 0;
+}
+"""
+PARAMETER_FIELD_EXPECTED = "drop item 2\ndrop item 1\ndrop item 4\ndrop item 3\ndrop item 6\ndrop item 5\na b c\n"
+FIELD_VIEW_INVALID = """struct R { r: &i32 }
+struct H { r: R }
+struct V { v: str }
+fn holder() R { const x: i32 = 1; const h = H { r: R { r: &x } }; ret h.r; }
+fn text() str { const s = String.from("ab"); const h = V { v: s.as_str() }; ret h.v; }
+fn main() i32 { ret 0; }
+"""
 NESTED_INVALID = """struct Res { id: i32 }
 struct Inner { a: Res, b: Res }
 struct Outer { inner: Inner }
@@ -222,6 +248,14 @@ def main():
         result = subprocess.run([qz, "run", "--silent", "--no-incremental"], cwd=receiver,
                                 text=True, capture_output=True, timeout=600)
         assert result.stdout == RECEIVER_EXPECTED, result.stdout + result.stderr
+        fields = project(root, "parameter-field", PARAMETER_FIELD)
+        result = subprocess.run([qz, "run", "--silent", "--no-incremental"], cwd=fields,
+                                text=True, capture_output=True, timeout=600)
+        assert result.stdout == PARAMETER_FIELD_EXPECTED, result.stdout + result.stderr
+        views = project(root, "field-view-invalid", FIELD_VIEW_INVALID)
+        check = subprocess.run([qz, "check"], cwd=views, text=True, capture_output=True, timeout=600)
+        output = check.stdout + check.stderr
+        assert output.count("error[S10]: cannot return a borrowed value") == 2, output
         nested_invalid = project(root, "nested-invalid", NESTED_INVALID)
         check = subprocess.run([qz, "check"], cwd=nested_invalid, text=True,
                                capture_output=True, timeout=600)

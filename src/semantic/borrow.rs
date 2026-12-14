@@ -3243,8 +3243,18 @@ impl Analyzer {
                 // The narrow structural field-transfer rule moves ownership of
                 // this field; its storage is not a borrowed return projection.
                 let transfers_field = self.bc_can_return_receiver_field(expr, env);
-                if !transfers_field {
+                // A field whose type cannot hold a borrowed view (an owned
+                // `String`, scalars, aggregates of them) moves or copies out
+                // with what it owns: it borrows nothing from its root
+                // (`ret o.name`, plan C34), as `const s = o.name; ret s;`.
+                let owned_field = matches!(strip_groups(expr).node, ExprKind::Field { .. })
+                    && self
+                        .bc_annotated_type(expr)
+                        .is_some_and(|ty| !self.bc_may_hold_borrowed_views(&ty));
+                if !transfers_field && !owned_field {
                     self.bc_reject_view_escape(expr, env, "return");
+                }
+                if !transfers_field {
                     self.bc_reject_reference_escape(expr, env);
                 }
                 let captured = self.bc_exclusive_roots(&[expr], env);

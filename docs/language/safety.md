@@ -129,7 +129,8 @@ value copies its current variant and payloads (`Copy` struct and enum
 payloads are copied too); `@derive(Copy) enum Bad { A(String) }` is S14.
 
 A field can move out of a local struct (a place-level move), for example
-`const name: String = person.name;`, `take(person.badge)` or, through nested
+`const name: String = person.name;`, `take(person.badge)`, `ret person.name`
+(also from a by-value parameter) or, through nested
 structs, `take(order.customer.badge)`. The local then
 destroys only its remaining fields; using it whole afterwards, moving the same
 field again, reading the moved field, or using a struct that contains it
