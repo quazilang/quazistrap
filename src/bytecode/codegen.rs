@@ -5129,7 +5129,7 @@ impl<'a> FnCompiler<'a> {
                 let obj_ty = self.receiver_value_type(object);
                 let index = indices.first().expect("index must have at least one index");
 
-                if let Some(address) = self.borrowed_fixed_array_address(object, index) {
+                if let Some(address) = self.referenced_fixed_array_element(target) {
                     return address;
                 }
 
@@ -6179,32 +6179,107 @@ impl<'a> FnCompiler<'a> {
         (base, stride)
     }
 
-    /// Index the referenced array, not the local that holds the reference.
-    fn borrowed_fixed_array_address(&mut self, object: &Expr, index: &Expr) -> Option<LvalueAddr> {
-        let (TypeKind::Ref { inner } | TypeKind::MutRef { inner }) = self.type_of_expr(object)?
-        else {
-            return None;
-        };
-        let TypeKind::Array { len, .. } = self.resolve_type(&inner.node) else {
-            return None;
-        };
-        let ptr = self.compile_value(object);
-        let idx = self.compile_value(index);
-        let length = self.emit_length_constant(len);
-        self.emit_bounds_guard(idx, length, index.span);
-        // Freeze the checked address before an assignment RHS can change the
-        // index variable. Retaining its register would invalidate the guard.
+    /// `r[i]`, `r[i][j]` or `(*r)[i][j]` where `r` references a (nested)
+    /// fixed array: the element's place in the referent, bounds checked at
+    /// every level. A multi-word element (`str`, a row) is a block that
+    /// follows the reference's stride. The `(*r)` form and nested levels used
+    /// a register copy of the array, and multi-word elements were read and
+    /// written one word at the wrong slots (plan C29).
+    fn referenced_fixed_array_element(&mut self, target: &Expr) -> Option<LvalueAddr> {
+        let element = self.type_of_expr(target)?;
+        let slots = crate::runtime_layout::runtime_value_layout(&self.resolve_type(&element)).slot_count()?;
+        // Decide on the whole chain before emitting anything, so a fallback
+        // never evaluates the root twice (review 2026-12-14).
+        let (reference, levels) = self.referenced_index_chain(target)?;
+        let ptr = self.compile_value(reference);
+        let mut flat = self.emit_u64_constant(0);
+        // Source order: the outermost array's index first.
+        for (index, len, element_slots) in levels.into_iter().rev() {
+            let idx = self.compile_value(index);
+            let length = self.emit_length_constant(len);
+            self.emit_bounds_guard(idx, length, index.span);
+            let step = self.emit_u64_constant(element_slots as u64);
+            let scaled = self.alloc_reg();
+            self.chunk.emit(rrr(Opcode::Mul, scaled, idx, step));
+            let sum = self.alloc_reg();
+            self.chunk.emit(rrr(Opcode::Add, sum, flat, scaled));
+            flat = sum;
+        }
+        // Freeze the checked address before an assignment RHS can change an
+        // index variable.
         let (base, stride) = self.fixed_array_reference_layout(ptr);
         let offset = self.alloc_reg();
-        self.chunk.emit(rrr(Opcode::Mul, offset, idx, stride));
+        self.chunk.emit(rrr(Opcode::Mul, offset, flat, stride));
         let address = self.alloc_reg();
         self.chunk.emit(rrr(Opcode::Add, address, base, offset));
+        if slots > 1 {
+            // Keep the stride tag of the original reference.
+            let one = self.emit_u64_constant(1);
+            let tag = self.alloc_reg();
+            self.chunk.emit(rrr(Opcode::And, tag, ptr, one));
+            let reference = self.alloc_reg();
+            self.chunk.emit(rrr(Opcode::Add, reference, address, tag));
+            return Some(LvalueAddr::ReferenceBlock { reference, slots });
+        }
         Some(LvalueAddr::Deref {
             ptr: address,
             width: MemWidth::Qword,
             signed: false,
             float32: false,
         })
+    }
+
+    /// The index chain of `target` down to the nearest expression `r` of
+    /// type `&[T; N]` (or `*r` of one): `r` and, innermost level first, each
+    /// level's index, array length and element slot count. `None` unless
+    /// every level indexes a fixed array inline in the referent. The walk
+    /// stops at the first reference: an element that is itself a reference
+    /// (`r[1][0]` of `&[&[i32; 2]; 2]`) is a new base, not inline words.
+    fn referenced_index_chain<'e>(&self, target: &'e Expr) -> Option<(&'e Expr, Vec<(&'e Expr, u64, usize)>)> {
+        let mut levels = Vec::new();
+        let mut node = target;
+        loop {
+            while let ExprKind::Group(inner) = &node.node {
+                node = inner;
+            }
+            let ExprKind::Index { object, indices } = &node.node else {
+                return None;
+            };
+            let index = indices.first()?;
+            let mut object: &Expr = object;
+            while let ExprKind::Group(inner) = &object.node {
+                object = inner;
+            }
+            let (array, reference) = if let Some(array) = self.referenced_fixed_array(object) {
+                (array, Some(object))
+            } else if let ExprKind::Unary { op: UnaryOpKind::Deref, expr: inner } = &object.node
+                && let Some(array) = self.referenced_fixed_array(inner)
+            {
+                (array, Some(&**inner))
+            } else {
+                (self.resolve_type(&self.type_of_expr(object)?), None)
+            };
+            let TypeKind::Array { len, elem_ty } = array else {
+                return None;
+            };
+            let element_slots = crate::runtime_layout::runtime_value_layout(&self.resolve_type(&elem_ty.node))
+                .slot_count()?
+                .max(1);
+            levels.push((index, len, element_slots));
+            if let Some(reference) = reference {
+                return Some((reference, levels));
+            }
+            node = object;
+        }
+    }
+
+    /// The fixed array type an expression of reference type points to.
+    fn referenced_fixed_array(&self, expr: &Expr) -> Option<TypeKind> {
+        let (TypeKind::Ref { inner } | TypeKind::MutRef { inner }) = self.type_of_expr(expr)? else {
+            return None;
+        };
+        let array = self.resolve_type(&inner.node);
+        matches!(array, TypeKind::Array { .. }).then_some(array)
     }
 
     /// Read a referenced value into ordinary ABI value slots. Shared string
@@ -13316,9 +13391,9 @@ impl<'a> FnCompiler<'a> {
             }
 
             ExprKind::Index { object, indices } => {
-                if let Some(index) = indices.first()
-                    && let Some(address) = self.borrowed_fixed_array_address(object, index)
-                {
+                // `r[i][j]`, `(*r)[i]`: read the referent (a nested read
+                // through `r` indexed the wrong slots: plan C29).
+                if let Some(address) = self.referenced_fixed_array_element(expr) {
                     return self.load_lvalue(&address);
                 }
                 // Named type that implements the Index trait → dispatch to Type.index.

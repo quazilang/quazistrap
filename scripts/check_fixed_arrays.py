@@ -300,6 +300,60 @@ fn pick(a: &[Tok; 2]) &[Tok; 2] { ret a; }
 fn take(t: Tok) i32 { ret t.id; }
 fn main() i32 { const arr = [Tok { id: 1 }, Tok { id: 2 }]; ret take(pick(&arr)[0]); }
 """
+# Plan C29 (2026-12-14): elements of a fixed array reached through a
+# reference. `(*r)[i] = v` and nested `r[i][j] = v` wrote a register copy,
+# nested reads indexed the wrong slots, and multi-word elements (`str`,
+# rows) were read and written one word at the wrong place (a SIGSEGV).
+REFERENCED = r"""import std.io.println;
+struct T { k: i64, s: [str; 2], m: [[i32; 2]; 2] }
+fn set(c: &[[i32; 3]; 2]!, i: usize) void { c[i][2] += 10; (*c)[0][i]++; }
+fn put(c: &[str; 2]!) void { c[1] = "new"; }
+fn rows(c: &[[i32; 2]; 2]!) void { c[0] = [8, 9]; (*c)[1][1] = 40; }
+fn read(c: &[[i32; 2]; 2]) i32 { ret c[1][0] * 10 + (*c)[0][1]; }
+fn via(r: &[&[i32; 2]; 2]) i32 { ret r[1][0]; }
+fn write(r: &[&[i32; 2]!; 2]!) void { r[1][0] = 55; }
+fn id(c: &[Array[i32]; 2], n: &i64!) &[Array[i32]; 2] { *n = *n + 1; ret c; }
+fn main() i32 {
+    var a: [i32; 2] = [1, 2];
+    const c = &a!;
+    (*c)[1] = 7;
+    (*c)[0] += 4;
+    println("{} {}", a[0], a[1]);
+    var m: [[i32; 3]; 2] = [[1, 2, 3], [4, 5, 6]];
+    set(&m!, 1);
+    println("{} {}", m[1][2], m[0][1]);
+    const n: [[i32; 2]; 2] = [[1, 2], [3, 4]];
+    const r = &n;
+    var i: usize = 1;
+    const row = r[1];
+    println("{} {} {} {} {}", r[1][0], r[i][i], (*r)[i][0], row[0], row[1]);
+    const ss: [[str; 2]; 2] = [["a", "b"], ["c", "d"]];
+    const rs = &ss;
+    println("{} {}", rs[1][0], (*rs)[0][1]);
+    var t = T { k: 5, s: ["x", "y"], m: [[1, 2], [3, 4]] };
+    put(&t.s!);
+    rows(&t.m!);
+    println("{} {} {} {} {} {}", t.s[1], t.s[0], t.k, t.m[0][1], t.m[1][1], read(&t.m));
+    // Review: a chain stops at an element that is itself a reference, and
+    // the root is evaluated once.
+    var p: [i32; 2] = [1, 2];
+    var q: [i32; 2] = [3, 4];
+    const refs = [&p, &q];
+    println("{} {}", via(&refs), refs[1][1]);
+    var muts = [&p!, &q!];
+    write(&muts!);
+    println("{}", (*muts[1])[0]);
+    const xs: Array[i32] = Array.new();
+    var ys: Array[i32] = Array.new();
+    ys.push(20);
+    const arrs = [xs, ys];
+    var calls: i64 = 0;
+    const v = id(&arrs, &calls!)[1][0];
+    println("{} {}", v, calls);
+    0
+}
+"""
+REFERENCED_OUT = "5 7\n16 3\n3 4 3 3 4\nc b\nnew x 5 9 40 39\n3 4\n55\n20 1\n"
 # A view of the selected element of a fixed-array temporary would outlive
 # it (review 2026-12-08: use after free once the element was destroyed).
 TEMP_VIEWS = {
@@ -346,7 +400,8 @@ def main():
                                        ("owned_fields_wide", OWNED_FIELDS_WIDE, OWNED_FIELDS_WIDE_OUT),
                                        ("element_loans", ELEMENT_LOANS, ELEMENT_LOANS_OUT),
                                        ("element_loans_more", ELEMENT_LOANS_MORE, ELEMENT_LOANS_MORE_OUT),
-                                       ("element_loans_closure", ELEMENT_LOANS_CLOSURE, ELEMENT_LOANS_CLOSURE_OUT)):
+                                       ("element_loans_closure", ELEMENT_LOANS_CLOSURE, ELEMENT_LOANS_CLOSURE_OUT),
+                                       ("referenced", REFERENCED, REFERENCED_OUT)):
             path = project(root, name, source, bool(args.valgrind))
             run([qz, "build", *common, "-o", str(path / "native")], path)
             assert run([str(path / "native")], path) == expected, name
@@ -380,7 +435,7 @@ def main():
         assert "a raw pointer cannot point at a local `[i32; 4]`" in output, output
     checked = ", valgrind clean" if args.valgrind else ""
     print("PASS fixed arrays: nested layout and indexing, owned literal elements, "
-          f"destruction, owning by-value iteration rejected, temporaries (nested, `?`, moved-out elements; reference results and views of the selected element rejected), inline array fields (also of owning elements), disjoint loans of constant-index elements, multi-slot variadics and loops, enum payloads, fn-value calls, raw derefs, `len()`, raw pointers to local arrays rejected; native and QZI{checked}")
+          f"destruction, owning by-value iteration rejected, temporaries (nested, `?`, moved-out elements; reference results and views of the selected element rejected), inline array fields (also of owning elements), disjoint loans of constant-index elements, multi-slot variadics and loops, elements through references (nested, `(*r)[i]`, multi-word), enum payloads, fn-value calls, raw derefs, `len()`, raw pointers to local arrays rejected; native and QZI{checked}")
 
 
 if __name__ == "__main__":
