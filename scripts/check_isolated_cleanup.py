@@ -164,6 +164,28 @@ fn main() i32 {
 """,
         ["free 2", "free 1", "free 3", "free 4", "joined 3 true true"],
     ),
+    # Plan C35: a fixed array (a local or a literal) and a `fn` value
+    # produced by a call, pending as call arguments, are destroyed when a
+    # later operand panics; without a panic they move into the callee.
+    "pending_arrays_and_produced_fns": (
+        TOKEN + """fn boom(n: i32) i32 { if n > 0 { panic("boom"); } ret n; }
+fn wa(a: [Token; 2], n: i32) i32 { ret a[0].id + n; }
+fn wf(f: fn() i32, n: i32) i32 { ret f() + n; }
+fn mkf(t: Token) fn() i32 { ret || t.id; }
+fn local(k: i32) i32 { const a: [Token; 2] = [make(1), make(2)]; ret wa(a, boom(k)); }
+fn literal(k: i32) i32 { ret wa([make(3), make(4)], boom(k)); }
+fn produced(k: i32) i32 { ret wf(mkf(make(5)), boom(k)); }
+fn main() i32 {
+    const a = (qo local(1)).join().is_err();
+    const b = (qo literal(1)).join().is_err();
+    const c = (qo produced(1)).join().is_err();
+    const d = (qo literal(0)).join().unwrap();
+    io.println("joined {a} {b} {c} {d}");
+    ret 0;
+}
+""",
+        ["free 1", "free 2", "free 3", "free 4", "free 5", "free 3", "free 4", "joined true true true 3"],
+    ),
     "no_panic_unchanged": (
         TOKEN + """fn work() i32 { const a = Token { id: 5 }; ret a.id; }
 fn main() i32 { const h = qo work(); io.println("value {h.join().unwrap()}"); ret 0; }

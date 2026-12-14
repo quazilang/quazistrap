@@ -8341,6 +8341,9 @@ impl<'a> FnCompiler<'a> {
                     .is_none_or(|name| !self.str_variadic_fns.contains(name));
                 for child in args.iter().chain(named_args.iter().map(|(_, value)| value)) {
                     self.expression_owner_sites(child, false, consuming, sites);
+                    if consuming {
+                        self.pending_array_argument_site(child, sites);
+                    }
                 }
             }
             ExprKind::MethodCall {
@@ -8359,6 +8362,9 @@ impl<'a> FnCompiler<'a> {
                 self.expression_owner_sites(object, false, consuming_receiver, sites);
                 for child in args.iter().chain(named_args.iter().map(|(_, value)| value)) {
                     self.expression_owner_sites(child, false, consuming_arguments, sites);
+                    if consuming_arguments {
+                        self.pending_array_argument_site(child, sites);
+                    }
                 }
             }
             ExprKind::Field { object, .. } => {
@@ -8437,7 +8443,7 @@ impl<'a> FnCompiler<'a> {
             // one-word slot cannot hold (both plan C35).
             && let Some(ty) = self.type_of_expr(expr)
             && (matches!(ty, TypeKind::Named { .. })
-                || (!producer && matches!(ty, TypeKind::Fn { .. } | TypeKind::Dyn { .. })))
+                || ((!producer || transfer) && matches!(ty, TypeKind::Fn { .. } | TypeKind::Dyn { .. })))
             && let Some(action) = self.drop_action_for_type(&ty)
         {
             sites.push(((expr.span.start, expr.span.end), action, producer, false, false));
@@ -8453,6 +8459,24 @@ impl<'a> FnCompiler<'a> {
         }
     }
 
+    /// A fixed array passed directly as a call argument (a binding, an
+    /// array literal or a call result) is a pending owner until the call:
+    /// its slot is a register block of the array's width (plan C35). Only
+    /// direct arguments: an assignment or struct field keeps its own path.
+    fn pending_array_argument_site(
+        &self,
+        expr: &Expr,
+        sites: &mut Vec<((usize, usize), DropAction, bool, bool, bool)>,
+    ) {
+        let producer = matches!(expr.node, ExprKind::Call { .. } | ExprKind::MethodCall { .. });
+        if (producer || matches!(expr.node, ExprKind::Ident(_) | ExprKind::ArrayLit(_)))
+            && let Some(ty @ TypeKind::Array { .. }) = self.type_of_expr(expr)
+            && let Some(action) = self.drop_action_for_type(&ty)
+        {
+            sites.push(((expr.span.start, expr.span.end), action, producer, false, false));
+        }
+    }
+
     fn begin_expression_temporaries(&mut self, expr: &Expr) {
         let mut sites = Vec::new();
         self.expression_owner_sites(expr, true, false, &mut sites);
@@ -8461,8 +8485,13 @@ impl<'a> FnCompiler<'a> {
             if !seen.insert((span, synthetic_format, borrowed_dyn)) {
                 continue;
             }
-            let slot = self.alloc_reg();
-            self.chunk.emit(ri16(Opcode::MovI, slot, 0));
+            // A fixed array owner is a register block: its slot holds the
+            // whole block (plan C35).
+            let width = action.inline_slots().max(1);
+            let slot = if width > 1 { self.reserve_reg_block(width) } else { self.alloc_reg() };
+            for offset in 0..width {
+                self.chunk.emit(ri16(Opcode::MovI, slot + offset as u8, 0));
+            }
             self.expression_temporaries.push(ExpressionTemporary {
                 span,
                 slot,
@@ -11401,7 +11430,20 @@ impl<'a> FnCompiler<'a> {
             })
             && (temp.producer || temp.consumed || consumed)
         {
-            self.chunk.emit(rrr(Opcode::Mov, temp.slot, reg, 0));
+            let width = temp.action.inline_slots().max(1);
+            if width > 1 {
+                let slot = temp.slot;
+                self.emit_block_copy(slot, reg, width);
+            } else {
+                self.chunk.emit(rrr(Opcode::Mov, temp.slot, reg, 0));
+            }
+            let temp = self
+                .expression_temporaries
+                .iter_mut()
+                .find(|temp| {
+                    !temp.synthetic_format && !temp.borrowed_dyn && temp.span == (expr.span.start, expr.span.end)
+                })
+                .expect("temporary found above");
             temp.produced = true;
             temp.value_reg = Some(reg);
         }
