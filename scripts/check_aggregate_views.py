@@ -16,6 +16,12 @@ import tempfile
 from pathlib import Path
 
 CASES = {
+    # Plan C20b (audit 2026-12-14): a temporary iterable holding views keeps
+    # their owners borrowed for the whole loop.
+    "err_for_temporary_array_views": "import std.io;\nfn main() i32 { var s = String.from(\"abcdefghijklmnopqrstuvwxyz0123456789\"); for k : [s.as_str(), \"b\"] { s.push_str(\"0123456789012345678901234567890123456789\"); io.println(\"{k}\"); } ret 0; }\n",
+    "err_for_temporary_option_view": "import std.io;\nfn main() i32 { var s = String.from(\"abc\"); for i, k : [Some(s.as_str())] { s.push_str(\"d\"); io.println(\"{i} {k.unwrap()}\"); } ret 0; }\n",
+    "err_for_call_result_views": "import std.io;\nfn mk(v: str) Array[str] { var a: Array[str] = Array.new(); a.push(v); ret a; }\nfn main() i32 { var s = String.from(\"abc\"); for k : mk(s.as_str()) { s.push_str(\"d\"); io.println(\"{k}\"); } ret 0; }\n",
+    "ok_for_temporary_views_released": "import std.io;\nfn main() i32 { var s = String.from(\"q\"); for k : [s.as_str(), \"z\"] { io.println(\"{k}\"); } s.push_str(\"w\"); io.println(\"{s}\"); ret 0; }\n",
     "ok_array_literal_none_inferred": "import std.io;\nstruct Tok { id: i32 }\nimpl Tok { fn free(self: Tok) void { io.println(\"drop {self.id}\"); } }\nfn mk() [String; 2] { ret [String.from(\"abcdefghijklmnopqrstuvwxyz0123456789\"), String.from(\"b\")]; }\nfn main() i32 { const s = String.from(\"abcdefghijklmnopqrstuvwxyz0123456789\"); const o = [Some(&s), None]; const v = o[0].unwrap().as_str(); io.println(\"{v}\"); ret 0; }\n",
     "ok_array_literal_none_first": "import std.io;\nfn main() i32 { const o = [None, Some(3), None]; io.println(\"{o[1].unwrap()} {o[0].is_none()}\"); ret 0; }\n",
     "err_array_literal_none_reference_owner_mutated": "import std.io;\nfn main() i32 { var s = String.from(\"abc\"); const o = [None, Some(&s)]; s.push_str(\"x\"); io.println(\"{o[1].unwrap()}\"); ret 0; }\n",

@@ -27,11 +27,40 @@ ROOTS_OUT = "bag\ndrop 3\ncell\ndrop 2\ndrop 1\n"
 TRY = 'import std.io.println;\nstruct Res { id: i32 }\nimpl Res { fn free(self: Res) void { println("drop {self.id}"); } }\nstruct P { a: Res, b: Res }\nstruct H { a: Res, b: Res, n: i32 }\nimpl H {\n    fn free(self: H) void { println("hook {self.n}"); }\n    fn checked(self: H, fail: bool) Result[i32, i32] { const v: i32 = chk(fail)?; ret Ok(v); }\n    fn pick(self: H, k: i32) i32 {\n        const got: Res = match k { 0: self.a, 1: self.b, _: Res { id: 0 } };\n        ret got.id;\n    }\n}\nfn chk(fail: bool) Result[i32, i32] { if fail { ret Err(1); } ret Ok(2); }\nfn param(r: Res, fail: bool) Result[i32, i32] { const v: i32 = chk(fail)?; ret Ok(v + r.id); }\nfn local(k: i32) i32 {\n    const h = P { a: Res { id: 20 }, b: Res { id: 21 } };\n    const got: Res = match k { 0: h.a, _: Res { id: 0 } };\n    ret got.id;\n}\nfn mk(n: i32) H { ret H { a: Res { id: n }, b: Res { id: n + 1 }, n: n * 10 }; }\nfn main() i32 {\n    println("== param"); const p = param(Res { id: 3 }, true);\n    println("== try t"); const t = mk(4).checked(true);\n    println("== try f"); const f = mk(6).checked(false);\n    println("== pick 0"); println("{}", mk(8).pick(0));\n    println("== pick 2"); println("{}", mk(10).pick(2));\n    println("== local 0"); println("{}", local(0));\n    println("== local 1"); println("{}", local(1));\n    ret 0;\n}\n'
 TRY_OUT = '== param\ndrop 3\n== try t\nhook 40\ndrop 5\ndrop 4\n== try f\nhook 60\ndrop 7\ndrop 6\n== pick 0\ndrop 8\ndrop 9\n8\n== pick 2\ndrop 0\nhook 100\ndrop 11\ndrop 10\n0\n== local 0\ndrop 20\ndrop 21\n20\n== local 1\ndrop 0\ndrop 21\ndrop 20\n0\n'
 CAPTURE = 'struct Res { id: i32 }\nimpl Res { fn free(self: Res) void {} }\nstruct H { a: Res, b: Res }\nimpl H {\n    fn free(self: H) void {}\n    fn peek(self: H) i32 { const r: Res = self.a; const f: fn() i32 = || self.b.id; ret f(); }\n}\nfn main() i32 { ret 0; }\n'
+SELF_ESCAPE = ('struct Res { id: i32 }\nstruct A { r: Res }\nfn sink(a: A) void {}\n'
+               'impl A { fn free(self: A) void { sink(self); } }\n'
+               'struct B { r: Res }\nimpl B { fn free(self: B) void { var s = self; s.r = Res { id: 2 }; } }\n'
+               'struct C { r: Res }\nimpl C { fn free(self: C) void { const f: fn() i32 = || self.r.id; f(); } }\n'
+               'struct D { r: Res, q: Res }\nfn take(r: Res) void {}\nimpl D { fn free(self: D) void { take(self.r); } }\n'
+               'struct K { n: i32, r: Res }\nimpl K {\n'
+               '    fn close(self: K) void { self.n = 0; }\n'
+               '    fn free(self: K) void { if self.n == 0 { ret; } self.close(); }\n}\n'
+               'fn main() i32 { ret 0; }\n')
 UPPERCASE = 'import std.io.println;\nstruct R { id: i32 }\nimpl R { fn free(self: R) void { println("free {self.id}"); } }\nstruct W[T] { v: T }\nstruct Plain { r: R }\nfn main() i32 {\n    const w: W[R] = W { v: R { id: 1 } };\n    const p: Plain = Plain { r: R { id: 2 } };\n    const o: Option[R] = Some(R { id: 3 });\n    const q = Some(R { id: 4 });\n    println("end");\n    0\n}\n'
 UPPERCASE_OUT = "end\nfree 4\nfree 3\nfree 2\nfree 1\n"
+# Plan C20e: an array literal owns the elements built so far only once it is
+# complete; a later element's `?` exit destroys them (they leaked).
+ARRAY_TRY = ('import std.io.println;\nstruct Res { id: i32 }\n'
+             'impl Res { fn free(self: Res) void { println("drop {self.id}"); } }\n'
+             'fn mk(i: i32) Res { ret Res { id: i }; }\n'
+             'fn chk(f: bool) Option[Res] { if f { ret None; } ret Some(mk(7)); }\n'
+             'enum E { A(Res) }\n'
+             'fn local(f: bool) Option[i32] { const x = mk(1); const a = [x, chk(f)?]; ret Some(0); }\n'
+             'fn nested(f: bool) Option[i32] { const a = [[mk(2)], [chk(f)?]]; ret Some(0); }\n'
+             'fn wrapped(f: bool) Option[i32] { const a = [E.A(mk(3)), E.A(chk(f)?)]; ret Some(0); }\n'
+             'fn wide(f: bool) Option[i32] { const a = [[mk(4), mk(5)], [chk(f)?, mk(6)]]; ret Some(0); }\n'
+             'fn main() i32 {\n'
+             '    println("== local"); local(true); local(false);\n'
+             '    println("== nested"); nested(true); nested(false);\n'
+             '    println("== wrapped"); wrapped(true); wrapped(false);\n'
+             '    println("== wide"); wide(true); wide(false);\n'
+             '    ret 0;\n}\n')
+ARRAY_TRY_OUT = ("== local\ndrop 1\ndrop 1\ndrop 7\n== nested\ndrop 2\ndrop 2\ndrop 7\n"
+                 "== wrapped\ndrop 3\ndrop 3\ndrop 7\n"
+                 "== wide\ndrop 4\ndrop 5\ndrop 4\ndrop 5\ndrop 7\ndrop 6\n")
 PROGRAMS = (("receiver", RECEIVER, RECEIVER_OUT), ("hook_fields", HOOK_FIELDS, HOOK_FIELDS_OUT),
             ("roots", ROOTS, ROOTS_OUT), ("try_match", TRY, TRY_OUT),
-            ("uppercase", UPPERCASE, UPPERCASE_OUT))
+            ("uppercase", UPPERCASE, UPPERCASE_OUT), ("array_try", ARRAY_TRY, ARRAY_TRY_OUT))
 
 
 def run(command, cwd):
@@ -75,6 +104,16 @@ def main():
         check = subprocess.run([qz, "check"], cwd=capture, text=True, capture_output=True, timeout=600)
         assert check.returncode != 0, check.stdout + check.stderr
         assert "cannot capture partially moved value 'self'" in check.stdout + check.stderr, check.stdout + check.stderr
+        # Plan C20d: a hook that hands its whole receiver on (a call, a
+        # binding, a closure capture) ran itself again until the stack
+        # overflowed. The type's own consuming method may still receive it
+        # (`K.close`, as `Child.free` in std.process does).
+        (capture / "src/main.qz").write_text(SELF_ESCAPE)
+        check = subprocess.run([qz, "check"], cwd=capture, text=True, capture_output=True, timeout=600)
+        output = check.stdout + check.stderr
+        assert check.returncode != 0, output
+        assert output.count("cannot move `self` out of its own `free` hook") == 2, output
+        assert output.count("a closure cannot capture `self` in its own `free` hook") == 1, output
         # A QZI library's private `free` hook runs in its consumers
         # (2026-12-08: it was left out of the interface and the library, so
         # consumers never destroyed the values).

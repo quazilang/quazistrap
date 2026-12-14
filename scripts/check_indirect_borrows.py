@@ -13,6 +13,16 @@ import tempfile
 from pathlib import Path
 
 CASES = {
+    # Plan C20a (audit 2026-12-14): `&r` of a reference variable points at
+    # `r`'s own slot, so it borrows `r` too; a value whose type cannot hold
+    # that slot (`*pp`, `R { r: *pp }`, a `&i32` result) keeps only what
+    # `r` refers to.
+    "err_ref_to_ref_option_scope": "import std.io;\nfn main() i32 { const s = String.from(\"abcdefghijklmnopqrstuvwxyz0123456789\"); var o: Option[&&String] = None; if true { const r = &s; o = Some(&r); } io.println(\"{(*o.unwrap()).len()}\"); ret 0; }\n",
+    "err_ref_to_ref_field_scope": "struct W { rr: &&i32 }\nfn main() i32 { const x: i32 = 1; const y: i32 = 2; const ry = &y; var w = W { rr: &ry }; if true { const r = &x; w.rr = &r; } ret **w.rr; }\n",
+    "err_ref_to_ref_array_push": "fn main() i32 { const x: i32 = 1; var a: Array[&&i32] = Array.new(); if true { const r = &x; a.push(&r); } ret **a.get(0); }\n",
+    "err_ref_to_parameter_slot": "struct W { rr: &&i32 }\nfn f(s: &i32) W { ret W { rr: &s }; }\nfn main() i32 { const x: i32 = 1; ret **f(&x).rr; }\n",
+    "ok_ref_to_ref_reassigned": "import std.io;\nfn one(r: &&String) &String { ret *r; }\nfn main() i32 { const t = String.from(\"t\"); const s = String.from(\"abc\"); var x: &String = &t; var y: &String = &t; if true { const r = &s; x = one(&r); const rr = &r; y = *rr; } io.println(\"{x.len()} {y.len()}\"); ret 0; }\n",
+    "ok_ref_to_ref_uses": "import std.io;\nstruct W { rr: &&i32 }\nstruct R { r: &i32 }\nfn one(r: &&i32) &i32 { ret *r; }\nfn pass(r: &&i32) &&i32 { ret r; }\nfn make(p: &i32) R { var x = p; const pp = &x; ret R { r: *pp }; }\nfn main() i32 { const s: i32 = 3; const r = &s; const o: Option[&&i32] = Some(&r); const w = W { rr: &r }; const p = pass(&r); io.println(\"{*one(&r)} {**o.unwrap()} {**w.rr} {**p} {*make(&s).r}\"); ret 0; }\n",
     # D-038 item 8 (2026-12-09): a closure may capture an aggregate holding
     # borrows (`struct A { r: &i32 }`, `W[&i32]`, `Array[&i32]`); it was S10
     # "not `Transfer`". The closure holds what the aggregate borrows.

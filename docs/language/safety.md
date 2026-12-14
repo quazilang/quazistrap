@@ -106,6 +106,14 @@ at its condition after any iteration, so a value moved on a `continue` path or
 by the condition itself is moved after the loop unless that path assigned it
 again.
 
+`for x : v` moves an owning local `v` into the loop, which owns it until the
+loop ends: assigning or otherwise mutating `v` in the body is S10 (the loop would
+keep reading storage that was freed). After the loop, `v` may be assigned
+again. A fixed array of `Copy` values is iterated as a copy (D-045) and a
+reference is only borrowed, so neither restricts the body. A temporary iterable that holds views or references
+(`for k : [s.as_str(), "b"]`, `for k : words(s.as_str())`) keeps their owners
+borrowed for the whole loop.
+
 Inside generic code a value of a type parameter `T` moves like any owned
 value unless `T` is bounded by the compiler-known marker trait `Copy`
 (`fn twice[T: Copy](x: T)`; D-025). Integers, floats, `bool`, `str`, shared
@@ -222,7 +230,13 @@ fn example() void {
 ### `free()` methods
 
 `free(self: T)` is a consuming destructor on resource-owning types. Normal
-application code should rely on scope cleanup. Types that support reusable
+application code should rely on scope cleanup. Inside a `free` hook the
+whole `self` cannot move on (passed by value, bound to another variable or
+captured by a closure): its new owner would destroy it and run the hook
+again. The hook may still move fields out of `self` (D-028), and may hand
+`self` to a consuming method of its own type (`self.close()`), which knows
+the hook's protocol (for example, it marks the value released so the hook
+returns early when it runs for `close`'s receiver). Types that support reusable
 in-place release expose a distinct exclusive operation such as `clear()` or
 `close()`; its exact postcondition belongs to that type's API. Foreign pointers
 and borrowed `CStr` never gain ownership automatically.
@@ -381,7 +395,12 @@ and an `Option[&T]` assigned in an inner scope cannot outlive its referent.
 References to references (`&&T`, `Option[&&T]`, `&Option[&T]`, fields
 of type `&&T`) are tracked the same way: `**rr` keeps the innermost
 referent borrowed, and `ret *rr` of a parameter `rr: &&T` is a returned
-reference. Fixed arrays (`[&x, &y]`, `[o.as_str(), "c"]`) and variadic slices
+reference. `&r` of a reference variable `r` points at `r` itself: a
+`&&T` value made from it (`o = Some(&r)`, `w.rr = &r`, `a.push(&r)`) keeps
+both `r` and its referent borrowed and cannot outlive `r`'s scope, and a
+function cannot return `&p` of its own parameter `p`. A value whose type
+cannot hold a reference to a reference (`*rr`, `R { r: *pp }`, a `&T`
+result) keeps only what `r` refers to. Fixed arrays (`[&x, &y]`, `[o.as_str(), "c"]`) and variadic slices
 (`...xs: &i32`) of references and views are holders too; `ret xs[0]` from a
 parameter is a returned reference like `ret self.r`. Function values may
 take and return borrows (`const f: fn(&i32) &i32 = id; const p = f(&x);`):

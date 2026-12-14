@@ -8377,7 +8377,8 @@ impl<'a> FnCompiler<'a> {
             }
             ExprKind::ArrayLit(values) => {
                 for child in values {
-                    self.expression_owner_sites(child, false, false, sites);
+                    self.expression_owner_sites(child, false, true, sites);
+                    self.pending_array_argument_site(child, sites);
                 }
             }
             ExprKind::Index { object, indices } => {
@@ -8586,8 +8587,15 @@ impl<'a> FnCompiler<'a> {
                 self.chunk.emit(rrr(Opcode::Cmp, 0, temp.slot, owner));
                 self.chunk.emit(ri16(Opcode::Je, 0, 0))
             });
-            let owner = self.alloc_reg();
-            self.chunk.emit(rrr(Opcode::Mov, owner, temp.slot, 0));
+            // A fixed-array owner is a register block (plan C35): its drop
+            // reads every slot of the block (plan C20e review).
+            let width = temp.action.inline_slots().max(1);
+            let owner = if width > 1 { self.reserve_reg_block(width) } else { self.alloc_reg() };
+            if width > 1 {
+                self.emit_block_copy(owner, temp.slot, width);
+            } else {
+                self.chunk.emit(rrr(Opcode::Mov, owner, temp.slot, 0));
+            }
             self.emit_drop_action(owner, temp.action);
             // Runtime state changes only on this path; compiling an early
             // return must not erase the success path's pending owners.
@@ -13456,9 +13464,12 @@ impl<'a> FnCompiler<'a> {
                     (self.known_value_slot_count(expr).unwrap_or(elems.len()) / elems.len()).max(1)
                 };
                 let base = self.reserve_reg_block(elems.len() * element_slots);
+                // An owned element (a call result, a moved local) moves into
+                // the array once the literal is complete: until then its
+                // full-expression slot owns it, so a later element's early
+                // exit (`[x, chk()?]`) destroys it (plan C20e).
+                let mut owned_values = Vec::new();
                 for (i, elem) in elems.iter().enumerate() {
-                    // An owned element (a call result) moves into the array:
-                    // it is no longer an expression temporary to destroy.
                     let owned = self
                         .type_of_expr(elem)
                         .is_some_and(|ty| self.drop_action_for_type(&ty).is_some());
@@ -13467,7 +13478,7 @@ impl<'a> FnCompiler<'a> {
                     }
                     let val = self.compile_expr(elem);
                     if owned {
-                        self.transfer_expression_temporary(val);
+                        owned_values.push(val);
                     }
                     for slot in 0..element_slots {
                         let dst = u8::try_from(i * element_slots + slot)
@@ -13487,6 +13498,9 @@ impl<'a> FnCompiler<'a> {
                             self.chunk.emit(rrr(Opcode::Mov, dst, source, 0));
                         }
                     }
+                }
+                for val in owned_values {
+                    self.transfer_expression_temporary(val);
                 }
                 base
             }

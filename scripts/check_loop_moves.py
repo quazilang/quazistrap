@@ -5,7 +5,8 @@ its next use, or leaves the loop (`break`); `continue` paths, the loop
 condition and C-style updates join the back edge; a moved field may be
 assigned again (`p.a = f(p.a)`) and every value is destroyed exactly once;
 an `if`/`else` whose branches all reinitialize a moved owner makes it valid.
-Moves the next iteration would repeat or read are rejected (S10)."""
+Moves the next iteration would repeat or read are rejected (S10), and so
+is assigning a local while a loop iterates it by value."""
 
 import argparse
 import subprocess
@@ -137,6 +138,10 @@ fn reinit_at_end() void {
     var i: i32 = 0;
     for i < 3 { take(t); i += 1; t = make(2); }
 }
+fn iterated_assigned() void {
+    var v: Array[Res] = Array.new();
+    for r : v { take(r); v = Array.new(); }
+}
 fn main() i32 { ret 0; }
 """
 LOOP = "inside a loop, in the previous iteration: reinitialize it before the next use, or `break`"
@@ -147,6 +152,9 @@ REJECTED = [
     (24, "cannot move 'p.a' inside a loop: reinitialize the field before the iteration ends", ""),
     (30, "use of moved value 't'", "(moved at"),
     (34, "use of moved value 't'", LOOP),
+    # Plan C20c: the loop owns `v` until it ends; assigning it in the body
+    # freed the storage the loop still read.
+    (43, "cannot mutate `v` while it is exclusively borrowed", ""),
 ]
 
 

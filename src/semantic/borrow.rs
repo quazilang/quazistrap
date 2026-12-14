@@ -50,6 +50,13 @@ enum ViewOrigin {
 
 /// Stable across branch clones; lexical spelling/depth alone can identify a
 /// different declaration after shadowing or a scope has ended.
+/// What `type_may_contain_query` looks for in a type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TypeQuery {
+    Views { storage: bool, owned_strings: bool },
+    ReferenceSlot,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct BindingId {
     start: usize,
@@ -1670,22 +1677,49 @@ impl Analyzer {
         self.type_may_contain(ty, false, true)
     }
 
+    /// Whether a value of `ty` may hold the address of a reference
+    /// variable's own slot (`&r` with `r: &T`, held as `&&T`): only a
+    /// reference to a reference, or what may hide one (`dyn`, `fn`, unknown
+    /// types). A call result or a store of another type keeps what `r`
+    /// refers to, not `r` itself (plan C20a).
+    fn bc_may_hold_reference_slot(&self, ty: &TypeKind) -> bool {
+        self.type_may_contain_query(ty, TypeQuery::ReferenceSlot)
+    }
+
     fn type_may_contain(&self, ty: &TypeKind, storage: bool, owned_strings: bool) -> bool {
+        self.type_may_contain_query(ty, TypeQuery::Views { storage, owned_strings })
+    }
+
+    fn type_may_contain_query(&self, ty: &TypeKind, query: TypeQuery) -> bool {
         fn visit(
             analyzer: &Analyzer,
             ty: &TypeKind,
             active: &mut HashSet<String>,
             fuel: &mut usize,
-            storage: bool,
-            owned_strings: bool,
+            query: TypeQuery,
         ) -> bool {
             if *fuel == 0 || active.len() >= 64 {
                 return true;
             }
             *fuel -= 1;
             let resolved = analyzer.resolve_type_aliases(ty);
+            let (storage, owned_strings) = match query {
+                TypeQuery::Views { storage, owned_strings } => (storage, owned_strings),
+                TypeQuery::ReferenceSlot => (false, true),
+            };
             if owned_strings && analyzer.is_checked_owned_string(&resolved) {
                 return false;
+            }
+            if query == TypeQuery::ReferenceSlot {
+                match &resolved {
+                    TypeKind::Ref { inner } | TypeKind::MutRef { inner } | TypeKind::RawPtr { inner, .. } => {
+                        let pointee = analyzer.resolve_type_aliases(&inner.node);
+                        return matches!(pointee, TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+                            || visit(analyzer, &pointee, active, fuel, query);
+                    }
+                    TypeKind::Str | TypeKind::Slice { .. } => return false,
+                    _ => {}
+                }
             }
             match &resolved {
                 TypeKind::RawPtr { .. } => storage,
@@ -1700,12 +1734,12 @@ impl Analyzer {
                 // A slice borrows its elements' storage.
                 TypeKind::Slice { .. } => true,
                 TypeKind::Array { elem_ty, .. } | TypeKind::FlexibleArray { elem_ty } => {
-                    visit(analyzer, &elem_ty.node, active, fuel, storage, owned_strings)
+                    visit(analyzer, &elem_ty.node, active, fuel, query)
                 }
                 TypeKind::Named { name, type_args } => {
                     if type_args
                         .iter()
-                        .any(|arg| visit(analyzer, &arg.node, active, fuel, storage, owned_strings))
+                        .any(|arg| visit(analyzer, &arg.node, active, fuel, query))
                     {
                         return true;
                     }
@@ -1748,7 +1782,7 @@ impl Analyzer {
                                 |_| None,
                             )
                             .map_or(true, |field| {
-                                visit(analyzer, &field, active, fuel, storage, owned_strings)
+                                visit(analyzer, &field, active, fuel, query)
                             })
                         })
                     });
@@ -1758,7 +1792,29 @@ impl Analyzer {
                 _ => false,
             }
         }
-        visit(self, ty, &mut HashSet::new(), &mut 4096, storage, owned_strings)
+        visit(self, ty, &mut HashSet::new(), &mut 4096, query)
+    }
+
+    /// Drops the slots of reference variables from `origins` when `ty`
+    /// cannot hold such a slot's address (see `bc_may_hold_reference_slot`).
+    fn bc_without_reference_slots(
+        &self,
+        mut origins: BTreeSet<ViewOrigin>,
+        ty: Option<&TypeKind>,
+        env: &MoveEnv,
+    ) -> BTreeSet<ViewOrigin> {
+        if ty.is_none_or(|ty| self.bc_may_hold_reference_slot(ty)) {
+            return origins;
+        }
+        origins.retain(|origin| match origin {
+            ViewOrigin::Owner(root) if root.field.is_none() => !env.root(root).is_some_and(|variable| {
+                variable.ty.as_ref().is_some_and(|ty| {
+                    matches!(self.resolve_type_aliases(ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+                })
+            }),
+            _ => true,
+        });
+        origins
     }
 
     fn bc_parameter_contains_views(&self, ty: &TypeKind) -> bool {
@@ -1829,7 +1885,11 @@ impl Analyzer {
     }
 
     fn bc_view_origins(&self, expr: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
-        let origins = self.bc_view_origins_inner(expr, env);
+        let mut origins = self.bc_view_origins_inner(expr, env);
+        // A value keeps a reference variable's own slot only if its type
+        // can hold that address (`pass(&r)`, `Some(&r)`, but not `*pp` or
+        // `R { r: *pp }`).
+        origins = self.bc_without_reference_slots(origins, self.bc_annotated_type(expr).as_ref(), env);
         // A `str` result cannot point into a slice's buffer of `str`
         // headers: `first(xs)` returning `xs[0]` borrows the elements only.
         if matches!(expr.node, ExprKind::Call { .. } | ExprKind::MethodCall { .. })
@@ -2197,6 +2257,13 @@ impl Analyzer {
     }
 
     fn bc_borrowed_argument_origins(&self, expr: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
+        let origins = self.bc_borrowed_argument_origins_inner(expr, env);
+        // As in `bc_view_origins`: only a type that can hold a reference to
+        // a reference keeps a reference variable's own slot (plan C20a).
+        self.bc_without_reference_slots(origins, self.bc_annotated_type(expr).as_ref(), env)
+    }
+
+    fn bc_borrowed_argument_origins_inner(&self, expr: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
         // An `if`/`match` yielding a reference borrows what any arm's
         // reference borrows (each in its arm's bindings).
         // (An `if` expression's own annotation may be missing; its arms
@@ -3350,6 +3417,31 @@ impl Analyzer {
                     for root in self.bc_exclusive_roots(&[iterable], env) {
                         loop_env.extend_holder_loan(&root, true, iterable.span, depth);
                     }
+                    // Views and references the temporary holds keep their
+                    // owners shared-borrowed through the loop (plan C20b:
+                    // `for k : [s.as_str()] { s.push_str(..) }` read freed
+                    // storage).
+                    for origin in self.bc_borrowed_argument_origins(iterable, env) {
+                        if let ViewOrigin::Owner(root) = origin {
+                            loop_env.extend_holder_loan(&root, false, iterable.span, depth);
+                        }
+                    }
+                }
+                // A local iterated by value is owned by the loop until it
+                // ends: assigning it in the body would free the storage the
+                // loop still reads (plan C20c: `for r : v { v = Array.new(); }`).
+                // A `Copy` iterable (a fixed array of `Copy` values, D-045) is
+                // iterated as a snapshot: the local stays assignable.
+                if let ForLoop::Each { iter: ForIter::Iter(iterable), .. } = kind
+                    && let ExprKind::Ident(name) = &strip_groups(iterable).node
+                    && env
+                        .lookup(name)
+                        .and_then(|variable| variable.ty.as_ref())
+                        .is_some_and(|ty| self.bc_is_move_type(ty))
+                    && let Some(root) = env.owner_root(name)
+                {
+                    let depth = loop_env.scopes.len() - 1;
+                    loop_env.extend_holder_loan(&root, true, iterable.span, depth);
                 }
                 // Initialization runs once; its owners persist across iterations.
                 if let ForLoop::CStyle {
@@ -3773,6 +3865,20 @@ impl Analyzer {
                     return;
                 }
 
+                // A `free` hook's whole receiver cannot move on: the new owner
+                // would destroy it and run the hook again (plan C20d,
+                // `sink(self)` recursed until the stack overflowed). Its fields
+                // may still move out (D-028).
+                if consumed && env.destructor_receiver.as_deref() == Some(name.as_str()) {
+                    self.push_error(
+                        expr.span,
+                        "S10",
+                        format!(
+                            "cannot move `{name}` out of its own `free` hook: its new owner would run the hook again; move its fields out instead"
+                        ),
+                    );
+                    return;
+                }
                 if consumed {
                     if !env.capture_once
                         && env.capture_boundary.is_some_and(|boundary| {
@@ -4285,7 +4391,17 @@ impl Analyzer {
                     .map(|argument| self.bc_referent_view_origins(argument, env))
                     .collect();
                 let receiver_origins = self.bc_view_origins(object, env);
+                // The type's own consuming method may receive a `free`
+                // hook's whole receiver (`self.close()` in `Child.free`):
+                // it follows the hook's protocol (plan C20d).
+                let hook_receiver = consuming_receiver
+                    && matches!(&strip_groups(object).node, ExprKind::Ident(name)
+                        if env.destructor_receiver.as_deref() == Some(name.as_str()));
+                let saved_receiver = if hook_receiver { env.destructor_receiver.take() } else { None };
                 self.bc_expr(object, env, consuming_receiver);
+                if saved_receiver.is_some() {
+                    env.destructor_receiver = saved_receiver;
+                }
                 let pending_receiver = !consuming_receiver
                     && !exclusive_receiver
                     && self.bc_receiver_is_move_type(object);
@@ -4885,6 +5001,18 @@ impl Analyzer {
                                     format!(
                                         "cannot capture partially moved value '{name}' (field `{field}` moved at {})",
                                         self.span_label(moved_at)
+                                    ),
+                                );
+                            }
+                            // Capturing a `free` hook's receiver moves it into
+                            // the closure, whose drop would run the hook again
+                            // (plan C20d).
+                            if env.destructor_receiver.as_deref() == Some(name.as_str()) {
+                                self.push_error(
+                                    expr.span,
+                                    "S10",
+                                    format!(
+                                        "a closure cannot capture `{name}` in its own `free` hook: dropping the closure would run the hook again; move the needed fields into locals first"
                                     ),
                                 );
                             }
@@ -6015,12 +6143,21 @@ impl Analyzer {
             origins.extend(self.bc_view_origins(place, env));
             if let ExprKind::Ident(name) = &projection_base(place).node {
                 // Through a reference variable (`&p.a` with `p: &P`) the place
-                // lives in `p`'s referent, not in `p` itself.
-                let through_reference = self
+                // lives in `p`'s referent, not in `p` itself. `&r` of the
+                // reference variable itself points at `r`'s own slot: it
+                // borrows `r` too (plan C20 U1: `o = Some(&r)` outlived an
+                // inner-scope `r` and read a dead slot).
+                let reference_base = self
                     .bc_annotated_type(projection_base(place))
                     .is_some_and(|ty| matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. }));
+                let projected = !matches!(strip_groups(place).node, ExprKind::Ident(_));
                 let referent = env.lookup(name).map(|variable| variable.view_origins.clone()).unwrap_or_default();
-                if through_reference && !referent.is_empty() {
+                if reference_base && !projected {
+                    origins.extend(referent);
+                    if let Some(owner) = env.owner_root(name) {
+                        origins.insert(ViewOrigin::Owner(owner));
+                    }
+                } else if reference_base && !referent.is_empty() {
                     origins.extend(referent);
                 } else if let Some(owner) = env.owner_root(name) {
                     // `&p.a` reaches only `p.a` (field-level origins).
@@ -6222,6 +6359,8 @@ impl Analyzer {
         exclusive: &BTreeSet<OwnerRoot>,
         env: &mut MoveEnv,
     ) {
+        let container_ty = env.lookup(name).and_then(|variable| variable.ty.clone());
+        let origins = self.bc_without_reference_slots(origins, container_ty.as_ref(), env);
         let mut current = env
             .lookup(name)
             .map(|var| var.view_origins.clone())
@@ -6275,7 +6414,6 @@ impl Analyzer {
             );
             return;
         }
-        let container_ty = env.lookup(name).and_then(|variable| variable.ty.clone());
         self.bc_reject_views_in_drop_hook_value(container_ty.as_ref(), &origins, at);
         // The owners stay borrowed as long as the container is in scope, like
         // a `const view = owner.as_str()` binding.
