@@ -114,6 +114,34 @@ def run(command, cwd):
     return subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=600)
 
 
+# Plan C19 (D-038 item 10): a QZI-only case for each D-038 construct not
+# covered above: nested references and `Option[&&T]` (item 2), slices and
+# fixed arrays of references (3), disjoint field borrows of a QZI struct (5),
+# overwriting a holder's field (6) and moves, reinitialization, branches and
+# loops of QZI-owned values (9). Items 1, 4, 7 and 8 are covered above;
+# public generics are not exported through QZI (source dependencies only).
+C19_LIBRARY = 'pub struct Pair { a: &i32, b: &i32 }\npub struct Box2 { x: i32, y: i32 }\npub struct Owner { name: String, n: i32 }\npub fn deref2(r: &&i32) &i32 { ret *r; }\npub fn wrap2(r: &&i32) Option[&&i32] { ret Some(r); }\npub fn first_ref(xs: [&i32]) &i32 { ret xs[0]; }\npub fn pick_arr(xs: &[&i32; 2]) &i32 { ret xs[1]; }\npub fn fa(b: &Box2!) &i32! { ret &b.x!; }\npub fn pair(a: &i32, b: &i32) Pair { ret Pair { a: a, b: b }; }\npub fn get_a(p: &Pair) i32 { ret *p.a; }\npub fn set_a(p: &Pair!, r: &i32) void { p.a = r; }\npub fn bump(r: &i32!) void { *r = *r + 1; }\npub fn take_name(o: Owner) String { ret o.name; }\npub fn name_of(o: &Owner) str { ret o.name.as_str(); }\npub fn make_owner(s: str) Owner { ret Owner { name: String.from(s), n: 1 }; }\n'
+
+C19 = {
+    'ok_nested_ref': (C19_LIBRARY, 'import std.io;\nimport refs;\nfn main() i32 { const x: i32 = 4; const r = &x; const v = refs.deref2(&r); io.println("{*v}"); ret 0; }\n'),
+    'err_nested_ref': (C19_LIBRARY, 'import refs;\nfn main() i32 { var x: i32 = 4; const r = &x; const v = refs.deref2(&r); x = 5; ret *v; }\n'),
+    'err_option_nested_ref': (C19_LIBRARY, 'import refs;\nfn main() i32 { var x: i32 = 4; const r = &x; const o = refs.wrap2(&r); x = 5; const n = match o { Some(v): **v, None: 0 }; ret n; }\n'),
+    'ok_slice_of_refs': (C19_LIBRARY, 'import std.io;\nimport refs;\nfn main() i32 { const x: i32 = 4; const y: i32 = 5; const a: [&i32; 2] = [&x, &y]; io.println("{*refs.first_ref(&a)} {*refs.pick_arr(&a)}"); ret 0; }\n'),
+    'err_slice_of_refs': (C19_LIBRARY, 'import refs;\nfn main() i32 { var x: i32 = 4; const y: i32 = 5; const a: [&i32; 2] = [&x, &y]; const v = refs.first_ref(&a); x = 6; ret *v; }\n'),
+    'err_array_of_refs': (C19_LIBRARY, 'import refs;\nfn main() i32 { const x: i32 = 4; var y: i32 = 5; const a: [&i32; 2] = [&x, &y]; const v = refs.pick_arr(&a); y = 6; ret *v; }\n'),
+    'ok_disjoint_fields': (C19_LIBRARY, 'import std.io;\nimport refs;\nfn main() i32 { var b = refs.Box2 { x: 1, y: 2 }; const px = &b.x!; refs.bump(&b.y!); *px = 3; io.println("{b.x} {b.y}"); ret 0; }\n'),
+    'err_same_field': (C19_LIBRARY, 'import refs;\nfn main() i32 { var b = refs.Box2 { x: 1, y: 2 }; const px = &b.x!; refs.bump(&b.x!); *px = 3; ret b.x; }\n'),
+    'ok_overwrite_field': (C19_LIBRARY, 'import std.io;\nimport refs;\nfn main() i32 { var x: i32 = 1; const y: i32 = 2; const z: i32 = 3; var p = refs.Pair { a: &x, b: &z }; p.a = &y; x = 9; io.println("{refs.get_a(&p)} {x}"); ret 0; }\n'),
+    'err_overwrite_keeps_other': (C19_LIBRARY, 'import refs;\nfn main() i32 { const x: i32 = 1; const y: i32 = 2; var z: i32 = 3; var p = refs.Pair { a: &x, b: &z }; p.a = &y; z = 9; ret refs.get_a(&p) + *p.b; }\n'),
+    'ok_move_reinit': (C19_LIBRARY, 'import std.io;\nimport refs;\nfn main() i32 { var o = refs.make_owner("a"); const s = refs.take_name(o); o = refs.make_owner("b"); io.println("{s} {refs.name_of(&o)}"); ret 0; }\n'),
+    'err_use_after_move': (C19_LIBRARY, 'import refs;\nfn main() i32 { const o = refs.make_owner("a"); const s = refs.take_name(o); ret refs.name_of(&o).len() as i32; }\n'),
+    'err_view_then_move': (C19_LIBRARY, 'import refs;\nfn main() i32 { const o = refs.make_owner("a"); const v = refs.name_of(&o); const s = refs.take_name(o); ret v.len() as i32; }\n'),
+    'err_branch_move': (C19_LIBRARY, 'import refs;\nfn main() i32 { const o = refs.make_owner("a"); const k: i32 = 1; if (k > 0) { const s = refs.take_name(o); } ret refs.name_of(&o).len() as i32; }\n'),
+    'err_loop_move': (C19_LIBRARY, 'import refs;\nfn main() i32 { const o = refs.make_owner("a"); var i: i32 = 0; for (i < 2) { const s = refs.take_name(o); i++; } ret 0; }\n'),
+    'ok_loop_reinit': (C19_LIBRARY, 'import std.io;\nimport refs;\nfn main() i32 { var o = refs.make_owner("a"); var i: i32 = 0; for (i < 2) { const s = refs.take_name(o); o = refs.make_owner("b"); i++; } io.println("{refs.name_of(&o)}"); ret 0; }\n'),
+}
+EXTRA.update(C19)
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qz", type=Path, default=Path("target/release/qz"))
