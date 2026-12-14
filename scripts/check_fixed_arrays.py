@@ -313,6 +313,15 @@ fn read(c: &[[i32; 2]; 2]) i32 { ret c[1][0] * 10 + (*c)[0][1]; }
 fn via(r: &[&[i32; 2]; 2]) i32 { ret r[1][0]; }
 fn write(r: &[&[i32; 2]!; 2]!) void { r[1][0] = 55; }
 fn id(c: &[Array[i32]; 2], n: &i64!) &[Array[i32]; 2] { *n = *n + 1; ret c; }
+// Plan C31: a loop over a reference walks the referent (it crashed or ran
+// no iterations).
+fn walk(a: &[i64; 2], s: &[str; 2], m: &[[i32; 2]; 2]) i64 {
+    var t: i64 = 0;
+    for i, x : a { t += x * (i as i64 + 1); }
+    for w : s { t += w.len() as i64 * 100; }
+    for row : m { t += (row[0] + row[1]) as i64 * 1000; }
+    ret t;
+}
 fn main() i32 {
     var a: [i32; 2] = [1, 2];
     const c = &a!;
@@ -350,10 +359,15 @@ fn main() i32 {
     var calls: i64 = 0;
     const v = id(&arrs, &calls!)[1][0];
     println("{} {}", v, calls);
+    const nums: [i64; 2] = [1, 3];
+    const local = &nums;
+    var sum: i64 = 0;
+    for x : local { sum += x; }
+    println("{} {}", walk(&nums, &t.s, &t.m), sum);
     0
 }
 """
-REFERENCED_OUT = "5 7\n16 3\n3 4 3 3 4\nc b\nnew x 5 9 40 39\n3 4\n55\n20 1\n"
+REFERENCED_OUT = "5 7\n16 3\n3 4 3 3 4\nc b\nnew x 5 9 40 39\n3 4\n55\n20 1\n60407 4\n"
 # A view of the selected element of a fixed-array temporary would outlive
 # it (review 2026-12-08: use after free once the element was destroyed).
 TEMP_VIEWS = {

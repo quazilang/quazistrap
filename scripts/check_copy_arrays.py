@@ -18,6 +18,7 @@ PRELUDE = ("import std.io.println;\n"
            "@derive(Copy)\nstruct P { a: i64, b: i64 }\n"
            "@derive(Copy)\nstruct H { ps: [P; 2], k: i64 }\n"
            "@derive(Copy)\nenum E { A([P; 3]), B }\n"
+           "fn spread(...ps: P) fn() i64 { var c: fn() i64 = || 0; for x : ps { c = || x.a; } ret c; }\n"
            "enum F { A(i64, [String; 2]), B }\n"
            "fn dup[T: Copy](x: T) T { ret x; }\n"
            "fn total(a: [i32; 3]) i32 { ret a[0] + a[1] + a[2]; }\n"
@@ -64,6 +65,19 @@ VALID = {
     "enum_array_payload": ('const e = E.A([P { a: 1, b: 2 }, P { a: 3, b: 4 }, P { a: 5, b: 6 }]); const f = e; '
                            'const g = e; const o = Some(f); const h = F.A(3, [String.from("x"), String.from("yz")]); '
                            'println("{match g { E.A(ps): ps[2].a, E.B: 0 }}");', "5\n"),
+    # Plan C31: by-value and borrowed loops over arrays of Copy aggregates;
+    # the by-value loop walks a copy, so body writes do not reach it.
+    "aggregate_loops": ('var a: [P; 2] = [P { a: 1, b: 2 }, P { a: 3, b: 4 }]; var v: Array[P] = Array.empty(); '
+                        'for x : a { a[1].a = 30; v.push(x); println("{x.a} {x.b}"); } '
+                        'for i, x : &a { println("{i} {x.a}"); } '
+                        'const o: [Option[i32]; 2] = [Some(4), None]; for e : o { println("{match e { Some(n): n, None: 0 }}"); } '
+                        'println("{v[1].a} {a[1].a}");',
+                        "1 2\n3 4\n0 1\n1 30\n4\n0\n3 30\n"),
+    # Review 2026-12-14: a closure capturing the loop variable shared the
+    # element of the loop's copy (freed after the loop).
+    "loop_variable_capture": ('const a: [P; 2] = [P { a: 1, b: 2 }, P { a: 3, b: 4 }]; var c: fn() i64 = || 0; '
+                              'for x : a { c = || x.a; } var d: fn() i64 = || 0; for x : &a { d = || x.b; } '
+                              'println("{c()} {d()} {spread(P { a: 5, b: 6 }, P { a: 7, b: 8 })()}");', "3 4 7\n"),
     "nested_slice": ('const g: [[i32; 2]; 2] = [[1, 2], [3, 4]]; const s = g[0:2]; println("{s[1][0]}");', "3\n"),
 }
 

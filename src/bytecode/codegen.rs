@@ -9547,6 +9547,10 @@ impl<'a> FnCompiler<'a> {
                             let mut iter_ty = self.type_of_span(iter_key);
                             let original_expr = expr.clone();
                             let mut expr = expr;
+                            // `for x : r` with `r: &[T; N]`: walk the
+                            // referent (it was walked as a register block
+                            // and crashed or ran no iterations: plan C31).
+                            let mut array_reference = None;
                             let is_borrow =
                                 if let Some(TypeKind::Ref { inner } | TypeKind::MutRef { inner }) =
                                     &iter_ty
@@ -9566,6 +9570,10 @@ impl<'a> FnCompiler<'a> {
                                         // A reference-typed value (`values: &Array[T]`):
                                         // its methods take the reference itself.
                                         iter_ty = Some(inner.node.clone());
+                                        true
+                                    } else if matches!(self.resolve_type(&inner.node), TypeKind::Array { .. }) {
+                                        array_reference = iter_ty.clone();
+                                        iter_ty = Some(self.resolve_type(&inner.node));
                                         true
                                     } else {
                                         false
@@ -9587,6 +9595,11 @@ impl<'a> FnCompiler<'a> {
                                 Some(TypeKind::Slice { .. }) | Some(TypeKind::Array { .. })
                             ) {
                                 let mut ptr = self.compile_expr(expr);
+                                if array_reference.is_some() {
+                                    // A word copy of the referent; the loop
+                                    // borrows it, so element shells are shared.
+                                    ptr = self.load_reference_value(ptr, array_reference.clone());
+                                }
                                 // D-045: a `Copy` fixed array iterated by value
                                 // stays usable, so the body may change it; the
                                 // loop walks a snapshot (as for an array field).
@@ -9661,6 +9674,17 @@ impl<'a> FnCompiler<'a> {
                                     Some(TypeKind::Slice { elem_ty }) => Some(self.resolve_type(&elem_ty.node)),
                                     _ => None,
                                 };
+                                // The loop variable's type, so a closure
+                                // capturing a `Copy` aggregate element takes
+                                // its own copy (it shared the element, freed
+                                // with the loop's array: review 2026-12-14).
+                                if let (Some(TypeKind::Array { elem_ty, .. } | TypeKind::Slice { elem_ty }), Some(value_var)) =
+                                    (&iter_ty, vars.last())
+                                    && r_val_opt.is_some()
+                                {
+                                    let element = self.resolve_type(&elem_ty.node);
+                                    self.local_types.insert(value_var.clone(), element);
+                                }
                                 self.chunk.emit(ri16(Opcode::MovI, r_counter, 0));
                                 let loop_top = self.chunk.len() as u16;
                                 self.chunk.emit(rrr(Opcode::Cmp, 0, r_counter, len_reg));

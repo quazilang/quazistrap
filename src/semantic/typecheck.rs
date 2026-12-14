@@ -2566,10 +2566,13 @@ impl Analyzer {
                                 // A fixed array's loop variable copies each
                                 // element in place: owning elements would be
                                 // destroyed twice (by the loop and the array).
+                                // `Copy` aggregates (D-045) are copied: the
+                                // loop walks a copy of the array (plan C31).
                                 if let Some(TypeKind::Array { elem_ty, .. }) = iter_ty
                                     && crate::runtime_layout::runtime_move_kind(
                                         &self.resolve_type_aliases(&elem_ty.node),
                                     ) == crate::runtime_layout::MoveKind::Owned
+                                    && !self.is_copy_type(&elem_ty.node)
                                 {
                                     self.push_error(
                                         expr.span,

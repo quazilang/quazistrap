@@ -170,7 +170,11 @@ with the array. Iterating a borrowed array (`for value : &values`, or a
 `values: &Array[T]` parameter) reads copyable elements in place; a borrowed
 array of owning elements is rejected (S10), iterate it by index instead. A
 fixed array (`[T; N]`) of owning elements cannot be iterated by value either
-(S10); iterate it by index.
+(S10); iterate it by index. A fixed array of `Copy` elements (including
+`@derive(Copy)` structs and enums, [D-045](../decisions/copy-arrays.md)) is
+iterated by value over a copy, so writes to the array in the body do not
+reach the loop; `for x : &a` and `for x : r` with `r: &[T; N]` read the
+array itself.
 
 Besides these, `for` accepts any value whose type has
 `has_next(self: &I!) bool` and `next(self: &I!) Option[T]` methods (`I` is
