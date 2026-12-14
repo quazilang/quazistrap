@@ -27,7 +27,12 @@
 //   +32 next in queue, +40 worker context, +48 type-erased runner,
 //   +56 finished flag, +64 task context (272 bytes), +336 panicked flag,
 //   +344 preemption hold count, +352 panicking flag, +360 the stack pointer
-//   below which the body's frames lie (D-041 unwinding bound).
+//   below which the body's frames lie (D-041 unwinding bound), +368 the
+//   type-erased result destructor, +376 result-taken flag.
+// The word at +0 counts owners out: the worker adds 2 when the task finishes and the
+// handle adds 1 when it is dropped (`free`, also after `join`); whoever
+// moves it to 3 releases the task (`__qo_reap`), so a qoroutine whose
+// handle is dropped unjoined no longer leaks (plan C25).
 // A finished task is published as joinable by its worker only after the
 // worker is back on its own stack, so `join` may free the task's stack.
 //
@@ -406,7 +411,8 @@ unsafe fn __qo_worker_loop() void {
         __qo_switch(context, task + 64);
         __qo_unblock_preemption(preempt_set);
         if (*((task + 56) as *i64) == 1) {
-            __qo_atomic_add(task as *i64, 2);
+            // The handle was dropped first: nobody else will release it.
+            if (__qo_atomic_add(task as *i64, 2) == 1) { __qo_reap(task); }
         } else {
             __qo_enqueue(task);
         }
@@ -454,6 +460,24 @@ pub unsafe fn __qo_entry(task: *u8) void {
     __qo_free(*((task + 48) as **u8));
     *((task + 56) as *i64!) = 1;
     __qo_switch(task + 64, *((task + 40) as **u8));
+}
+
+// Release a finished task whose handle is gone: its stack slot, the result
+// nobody took (a panicked task wrote none) and the record.
+unsafe fn __qo_reap(task: *u8) void {
+    __qo_release_slot(*((task + 24) as *i64));
+    // The record owns the result destructor (`__qo_entry` destroys the
+    // runner); this local destroys it.
+    const drop_result: fn(*u8) void = *((task + 368) as *fn(*u8) void);
+    if (*((task + 336) as *i64) == 0 && *((task + 376) as *i64) == 0) {
+        drop_result(task);
+    }
+    __qo_free(task);
+}
+
+// Destroy a finished task's result in place.
+unsafe fn __qo_drop_result[T](task: *u8) void {
+    const _value: T = *((task + __qo_task_size()) as *T);
 }
 
 unsafe fn __qo_run[T](task: *u8) void {
@@ -736,6 +760,8 @@ pub fn __qo_spawn[T: Transfer](f: fn() T) Qoroutine[T] {
         *((task + 16) as *fn() T!) = f;
         const runner: fn(*u8) void = |t| __qo_run[T](t);
         *((task + 48) as *fn(*u8) void!) = runner;
+        const drop_result: fn(*u8) void = |t| __qo_drop_result[T](t);
+        *((task + 368) as *fn(*u8) void!) = drop_result;
         __qo_init();
         const index = __qo_take_slot();
         if (index < 0) { panic("too many live qoroutines"); }
@@ -765,19 +791,27 @@ impl Qoroutine[T] {
         unsafe {
             for (__qo_atomic_add(task as *i64, 0) != 2) { __qo_yield(); }
             panicked = *((task + 336) as *i64) != 0;
-            __qo_release_slot(*((task + 24) as *i64));
         }
+        // The handle's `free` (run when `join` returns) releases the task.
         if (panicked) {
-            unsafe { __qo_free(task); }
             ret Err(QoroutineError.Panicked);
         }
         // Only a finished qoroutine wrote its (possibly owned) result.
         var value: T;
         unsafe {
             value = *((task + __qo_task_size()) as *T);
-            __qo_free(task);
+            *((task + 376) as *i64!) = 1;
         }
         Ok(value)
+    }
+
+    // Dropping the handle detaches the qoroutine: it keeps running, and the
+    // last of the handle and the finished task releases it.
+    pub fn free(self: Qoroutine[T]) void {
+        const task: *u8 = self.task;
+        unsafe {
+            if (__qo_atomic_add(task as *i64, 1) == 2) { __qo_reap(task); }
+        }
     }
 }
 

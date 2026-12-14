@@ -88,6 +88,32 @@ fn main() i32 { const h = qo fill(); io.println("joined {h.join().is_err()}"); r
 """,
         ["free 2", "free 1", "joined true"],
     ),
+    # Plan C25: a handle dropped without `join` detaches the qoroutine; the
+    # last of the handle and the finished task releases the record and an
+    # untaken result. `Copy` aggregate arguments and results (`P`, `[P; 2]`)
+    # no longer leak the storage the `once` closure or the task held.
+    "qo_detached_and_copy": (
+        TOKEN + """@derive(Copy)
+struct P { a: i64, b: i64 }
+fn one(p: P) P { ret P { a: p.a + 1, b: p.b }; }
+fn pair(n: i64) [P; 2] { ret [P { a: n, b: 0 }, P { a: 0, b: n }]; }
+fn named(n: i64) String { ret String.from("detached"); }
+fn main() i32 {
+    if true {
+        const lost = qo named(1);
+        const copy = qo one(P { a: 1, b: 2 });
+    }
+    const p = P { a: 4, b: 5 };
+    const r = (qo one(p)).join().unwrap();
+    const a = (qo pair(3)).join().unwrap();
+    var spin: i64 = 0;
+    for (spin < 20000000) { spin++; }
+    io.println("joined {r.a} {r.b} {a[1].b} {p.a}");
+    ret 0;
+}
+""",
+        ["joined 5 5 3 4"],
+    ),
     "no_panic_unchanged": (
         TOKEN + """fn work() i32 { const a = Token { id: 5 }; ret a.id; }
 fn main() i32 { const h = qo work(); io.println("value {h.join().unwrap()}"); ret 0; }

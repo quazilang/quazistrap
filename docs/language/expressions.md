@@ -391,8 +391,9 @@ Results move out through `join()` the same way: a qoroutine may return a
 
 References and `str` views cannot be passed or returned, and every argument
 and the result must be [transferable](#values-that-cross-threads).
-Current limits: the `Qoroutine` handle itself is not released yet
-(struct storage without a `free` hook is not reclaimed in general). At most
+Dropping a handle without `join` detaches the qoroutine: it keeps running,
+and its task record and unclaimed result are released when both the handle
+is gone and the qoroutine has finished. Current limits: at most
 1024 qoroutines (256 on Windows) are alive at once.
 
 On Linux, qoroutines are preempted: a qoroutine that runs for 10 ms without

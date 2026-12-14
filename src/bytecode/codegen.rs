@@ -3895,6 +3895,21 @@ impl<'a> FnCompiler<'a> {
         self.type_of_span((expr.span.start, expr.span.end))
     }
 
+    /// `p as *T` (possibly grouped) where `T` is a type parameter of the
+    /// specialization being compiled.
+    fn raw_pointer_to_type_parameter(&self, pointer: &Expr) -> bool {
+        let mut pointer = pointer;
+        while let ExprKind::Group(inner) = &pointer.node {
+            pointer = inner;
+        }
+        let ExprKind::Cast { ty, .. } = &pointer.node else {
+            return false;
+        };
+        matches!(&ty.node, TypeKind::RawPtr { inner, .. }
+            if matches!(&inner.node, TypeKind::Named { name, type_args }
+                if type_args.is_empty() && self.type_subst.contains_key(name)))
+    }
+
     /// Resolve the physical access required by an explicit raw-pointer
     /// dereference, sharing C scalar conversion rules with fields and globals.
     /// Safe-reference accesses retain the VM's 8-byte slot layout.
@@ -11336,9 +11351,16 @@ impl<'a> FnCompiler<'a> {
         // A bare variant (`None`) is a fresh value, not a place: copying it
         // leaked the original shell (review 2026-12-09, `Option[i32]`).
         let bare_constructor = matches!(&expr.node, ExprKind::Ident(name) if !self.regs.contains_key(name));
+        // `*(p as *T)` of a type parameter `T` takes the value out of raw
+        // storage (a task result, a buffer slot), like `ptr::read`: copying
+        // a `Copy` aggregate there leaked the storage left behind (plan C25).
+        // A raw read of a concrete `Copy` type still copies.
+        let raw_read = matches!(&expr.node, ExprKind::Unary { op: UnaryOpKind::Deref, expr: pointer }
+            if self.raw_pointer_to_type_parameter(pointer));
         let copied_place = consumed
             && !variant_constructor
             && !bare_constructor
+            && !raw_read
             && matches!(
                 expr.node,
                 ExprKind::Ident(_)
@@ -13947,7 +13969,7 @@ impl<'a> FnCompiler<'a> {
                 // Owned by-value parameters (`|t: Tok|`) belong to the call,
                 // like a named function's: destroyed at exit unless the body
                 // moves them (plan item 48).
-                let parameter_drops: Vec<(String, u8, DropAction)> = params
+                let mut parameter_drops: Vec<(String, u8, DropAction)> = params
                     .iter()
                     .enumerate()
                     .filter_map(|(index, parameter)| {
@@ -13955,6 +13977,20 @@ impl<'a> FnCompiler<'a> {
                         Some((parameter.clone(), *anon.regs.get(parameter)?, action))
                     })
                     .collect();
+                // A `once` closure (a `qo` call) has no drop glue: its body
+                // owns the environment's copy of a captured `Copy` aggregate,
+                // which a use in the body copies again (it leaked: C25).
+                if matches!(expr.node, ExprKind::Closure { once: true, .. }) {
+                    for (cap_name, (ty, _, _)) in captures.iter().zip(&capture_layout) {
+                        if let Some(ty) = ty
+                            && self.is_copy_aggregate(ty)
+                            && let Some(action) = anon.drop_action_for_type(ty)
+                            && let Some(reg) = anon.regs.get(cap_name).copied()
+                        {
+                            parameter_drops.push((cap_name.clone(), reg, action));
+                        }
+                    }
+                }
                 let owns_parameters = !parameter_drops.is_empty();
                 if owns_parameters {
                     anon.drop_scopes.push(Vec::new());

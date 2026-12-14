@@ -25,7 +25,12 @@ Task block (512 bytes):
   +32 next in queue, +40 worker context, +48 type-erased runner,
   +56 finished flag, +64 task context (272 bytes), +336 panicked flag,
   +344 preemption hold count, +352 panicking flag, +360 the stack pointer
-  below which the body's frames lie (D-041 unwinding bound).
+  below which the body's frames lie (D-041 unwinding bound), +368 the
+  type-erased result destructor, +376 result-taken flag.
+The word at +0 counts owners out: the worker adds 2 when the task finishes and the
+handle adds 1 when it is dropped (`free`, also after `join`); whoever
+moves it to 3 releases the task (`__qo_reap`), so a qoroutine whose
+handle is dropped unjoined no longer leaks (plan C25).
 A finished task is published as joinable by its worker only after the
 worker is back on its own stack, so `join` may free the task's stack.
 
@@ -82,6 +87,15 @@ pub fn join(self: Qoroutine[T]) Result[T, QoroutineError]
 ```
 
 Wait for the qoroutine to finish: its result, or an error if it panicked.
+
+### `Qoroutine.free`
+
+```quazi
+pub fn free(self: Qoroutine[T]) void
+```
+
+Dropping the handle detaches the qoroutine: it keeps running, and the
+last of the handle and the finished task releases it.
 
 ## `Channel`
 
