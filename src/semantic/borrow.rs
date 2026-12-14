@@ -6497,7 +6497,15 @@ impl Analyzer {
         owner: &str,
         visiting: &mut HashSet<String>,
     ) {
-        let TypeKind::Named { name, type_args } = self.resolve_type_aliases(ty) else {
+        let resolved = self.resolve_type_aliases(ty);
+        // A fixed array destroys each element (`[Box[String]; 2]` released
+        // the boxes with the unspecialized `Box.free`, leaking the strings:
+        // plan C24).
+        if let TypeKind::Array { elem_ty, .. } = &resolved {
+            self.bc_record_destructor_roots(&elem_ty.node, owner, visiting);
+            return;
+        }
+        let TypeKind::Named { name, type_args } = resolved else {
             return;
         };
         let visit_key = format!(

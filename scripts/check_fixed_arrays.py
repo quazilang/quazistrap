@@ -393,6 +393,21 @@ fn main() i32 {
 }
 """
 EMPTY_OUT = "0\n0\n0\n0 0 0 2 0 0\n0 0 0\n"
+# Plan C24: elements whose destructor is a generic `free` specialization
+# (`Box[String]`) were released with the unspecialized template, leaking the
+# strings (locals, inline fields, nested arrays, parameters).
+BOXES = r"""import std.io.println;
+struct H { k: i64, bs: [Box[String]; 2] }
+fn take(a: [Box[String]; 2]) usize { ret a.len(); }
+fn main() i32 {
+    const a: [Box[String]; 2] = [Box.new(String.from("x")), Box.new(String.from("y"))];
+    const h = H { k: 1, bs: [Box.new(String.from("p")), Box.new(String.from("q"))] };
+    const n: [[Box[String]; 1]; 2] = [[Box.new(String.from("r"))], [Box.new(String.from("s"))]];
+    println("{} {} {} {}", a.len(), h.k, n.len(), take([Box.new(String.from("t")), Box.new(String.from("u"))]));
+    0
+}
+"""
+BOXES_OUT = "2 1 2 2\n"
 # A view of the selected element of a fixed-array temporary would outlive
 # it (review 2026-12-08: use after free once the element was destroyed).
 TEMP_VIEWS = {
@@ -441,7 +456,8 @@ def main():
                                        ("element_loans_more", ELEMENT_LOANS_MORE, ELEMENT_LOANS_MORE_OUT),
                                        ("element_loans_closure", ELEMENT_LOANS_CLOSURE, ELEMENT_LOANS_CLOSURE_OUT),
                                        ("referenced", REFERENCED, REFERENCED_OUT),
-                                       ("empty", EMPTY, EMPTY_OUT)):
+                                       ("empty", EMPTY, EMPTY_OUT),
+                                       ("boxes", BOXES, BOXES_OUT)):
             path = project(root, name, source, bool(args.valgrind))
             run([qz, "build", *common, "-o", str(path / "native")], path)
             assert run([str(path / "native")], path) == expected, name
@@ -475,7 +491,7 @@ def main():
         assert "a raw pointer cannot point at a local `[i32; 4]`" in output, output
     checked = ", valgrind clean" if args.valgrind else ""
     print("PASS fixed arrays: nested layout and indexing, owned literal elements, "
-          f"destruction, owning by-value iteration rejected, temporaries (nested, `?`, moved-out elements; reference results and views of the selected element rejected), inline array fields (also of owning elements), disjoint loans of constant-index elements, multi-slot variadics and loops, elements through references (nested, `(*r)[i]`, multi-word), zero-length arrays, enum payloads, fn-value calls, raw derefs, `len()`, raw pointers to local arrays rejected; native and QZI{checked}")
+          f"destruction, owning by-value iteration rejected, temporaries (nested, `?`, moved-out elements; reference results and views of the selected element rejected), inline array fields (also of owning elements), disjoint loans of constant-index elements, multi-slot variadics and loops, elements through references (nested, `(*r)[i]`, multi-word), zero-length arrays, elements with specialized `free` (`Box[String]`), enum payloads, fn-value calls, raw derefs, `len()`, raw pointers to local arrays rejected; native and QZI{checked}")
 
 
 if __name__ == "__main__":
