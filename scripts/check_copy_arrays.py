@@ -19,6 +19,7 @@ PRELUDE = ("import std.io.println;\n"
            "@derive(Copy)\nstruct H { ps: [P; 2], k: i64 }\n"
            "@derive(Copy)\nenum E { A([P; 3]), B }\n"
            "fn spread(...ps: P) fn() i64 { var c: fn() i64 = || 0; for x : ps { c = || x.a; } ret c; }\n"
+           "unsafe fn peek[U: Copy](p: *u8) U { const q: *U = p as *U; ret *q; }\n"
            "enum F { A(i64, [String; 2]), B }\n"
            "fn dup[T: Copy](x: T) T { ret x; }\n"
            "fn total(a: [i32; 3]) i32 { ret a[0] + a[1] + a[2]; }\n"
@@ -78,6 +79,10 @@ VALID = {
     "loop_variable_capture": ('const a: [P; 2] = [P { a: 1, b: 2 }, P { a: 3, b: 4 }]; var c: fn() i64 = || 0; '
                               'for x : a { c = || x.a; } var d: fn() i64 = || 0; for x : &a { d = || x.b; } '
                               'println("{c()} {d()} {spread(P { a: 5, b: 6 }, P { a: 7, b: 8 })()}");', "3 4 7\n"),
+    # Plan C33 (safety.md): a raw read through a `*U` variable copies a
+    # `Copy` value, so it may be read twice.
+    "raw_copy_read": ('const x = P { a: 1, b: 2 }; const r: *P = &x; unsafe { const y: P = peek[P](r as *u8); '
+                      'const z: P = peek[P](r as *u8); println("{y.a} {z.b} {x.b}"); }', "1 2 2\n"),
     "nested_slice": ('const g: [[i32; 2]; 2] = [[1, 2], [3, 4]]; const s = g[0:2]; println("{s[1][0]}");', "3\n"),
 }
 

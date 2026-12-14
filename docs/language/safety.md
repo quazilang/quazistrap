@@ -37,6 +37,14 @@ unsafe {
 An `unsafe` block does not make surrounding code unsafe. It grants permission
 for specific unsafe operations within its braces.
 
+Reading a value through a raw pointer by value copies a `Copy` value of a
+concrete type (`*p` with `p: *P` for a `@derive(Copy) struct P`). In a
+generic body, `*(p as *T)` of a type parameter `T` instead takes the value
+out of the storage, like `ptr::read`: the storage no longer owns it, so it
+must not be read again or destroyed. This holds even when `T` has a `Copy`
+bound; to copy, read through a pointer variable (`const q: *T = ...; *q`).
+The runtime's task results and channel slots are read this way exactly once.
+
 ### `@intrinsic` functions
 
 `@intrinsic` functions are safe wrappers around compiler-internal operations.
