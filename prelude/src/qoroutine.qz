@@ -480,12 +480,18 @@ unsafe fn __qo_drop_result[T](task: *u8) void {
     const _value: T = *((task + __qo_task_size()) as *T);
 }
 
+// The body runs one frame below `__qo_run`: the frame entered directly from
+// the frame that recorded the unwinding bound lies at or above it, so a body
+// called from `__qo_run` itself was skipped and the values pending in it
+// leaked (`qo work(make(2), boom(1))`: plan C23).
+fn __qo_call_body[T](f: fn() T) T { ret f(); }
+
 unsafe fn __qo_run[T](task: *u8) void {
     const f: fn() T = *((task + 16) as *fn() T);
     // The body's frames lie below this stack pointer: a panic unwinds them
     // only (`__qo_abandon_on_panic`), never the runtime's own frames.
     *((task + 360) as **u8!) = __qo_stack_pointer();
-    const value: T = f();
+    const value: T = __qo_call_body[T](f);
     // The result follows the fixed task record: it may span several words.
     *((task + __qo_task_size()) as *T!) = value;
 }
@@ -621,9 +627,9 @@ pub fn __qo_abandon_on_panic() void {
         __qo_hold();
         __qo_unwind(*((task + 360) as **u8));
         // The unwinding bound lies inside `__qo_run`, so neither its `f`
-        // nor `__qo_entry`'s runner is destroyed by a cleanup pad. Destroy
-        // both as closures: captures a panicking argument left unmoved
-        // (`qo work(t, boom())`) are destroyed with the environment.
+        // nor `__qo_entry`'s runner is destroyed by a cleanup pad: release
+        // both environments here. A `qo` body owns its captures and its
+        // cleanup pad (below the bound) destroys them (plan C23).
         __qo_drop_closure(task + 16);
         __qo_drop_closure(task + 48);
         *((task + 336) as *i64!) = 1;

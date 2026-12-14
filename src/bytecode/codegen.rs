@@ -8430,7 +8430,14 @@ impl<'a> FnCompiler<'a> {
         if !root
             && (producer
                 || (transfer && matches!(expr.node, ExprKind::Ident(_) | ExprKind::Assign { .. })))
-            && let Some(ty @ TypeKind::Named { .. }) = self.type_of_expr(expr)
+            // A moved `fn` or trait-object binding pending as a call operand
+            // needs a slot too: a later operand's panic leaked it
+            // (`wf(f, boom(1))`, plan C23). Produced `fn` values keep their
+            // own ownership path; a fixed array is a register block a
+            // one-word slot cannot hold (both plan C35).
+            && let Some(ty) = self.type_of_expr(expr)
+            && (matches!(ty, TypeKind::Named { .. })
+                || (!producer && matches!(ty, TypeKind::Fn { .. } | TypeKind::Dyn { .. })))
             && let Some(action) = self.drop_action_for_type(&ty)
         {
             sites.push(((expr.span.start, expr.span.end), action, producer, false, false));
@@ -13978,12 +13985,13 @@ impl<'a> FnCompiler<'a> {
                     })
                     .collect();
                 // A `once` closure (a `qo` call) has no drop glue: its body
-                // owns the environment's copy of a captured `Copy` aggregate,
-                // which a use in the body copies again (it leaked: C25).
+                // owns every owned capture like a by-value parameter. A
+                // capture the body only reads (`qo two(t.id, u.id)`) was
+                // never destroyed (plan C23), nor the body's copy of a
+                // captured `Copy` aggregate (C25).
                 if matches!(expr.node, ExprKind::Closure { once: true, .. }) {
                     for (cap_name, (ty, _, _)) in captures.iter().zip(&capture_layout) {
                         if let Some(ty) = ty
-                            && self.is_copy_aggregate(ty)
                             && let Some(action) = anon.drop_action_for_type(ty)
                             && let Some(reg) = anon.regs.get(cap_name).copied()
                         {
@@ -13992,9 +14000,12 @@ impl<'a> FnCompiler<'a> {
                     }
                 }
                 let owns_parameters = !parameter_drops.is_empty();
+                // Cleanup pads cover every closure body: a panic in a later
+                // call operand destroys the values already produced for the
+                // call (`qo work(make(2), boom(1))` leaked them: plan C23).
+                anon.drop_scopes.push(Vec::new());
+                anon.chunk.pad_tracking = Some(crate::bytecode::chunk::PadTracking::default());
                 if owns_parameters {
-                    anon.drop_scopes.push(Vec::new());
-                    anon.chunk.pad_tracking = Some(crate::bytecode::chunk::PadTracking::default());
                     for (parameter, reg, action) in parameter_drops {
                         anon.register_drop_action(&parameter, reg, action, true);
                     }
@@ -14031,10 +14042,8 @@ impl<'a> FnCompiler<'a> {
                     }
                     anon.chunk.emit(rrr(Opcode::Ret, 0, 0, 0));
                 }
-                if owns_parameters {
-                    anon.emit_cleanup_pads();
-                    anon.drop_scopes.pop();
-                }
+                anon.emit_cleanup_pads();
+                anon.drop_scopes.pop();
                 if let Some(error) = anon.codegen_error.take() {
                     self.codegen_error.get_or_insert(error);
                 }
