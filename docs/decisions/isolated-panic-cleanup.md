@@ -33,9 +33,10 @@ ends the process.
   up to `stop` (the stack pointer recorded where the runtime entered the
   body: `__qo_run`, `__qo_isolated_entry`), clears each slot and calls its
   pad with `rbp` set to that frame.
-- Register allocation keeps a pad's inputs live at the `SetPad`s that name
-  it and gives pad-local registers their own slots (`pad_area`,
-  `pad_inputs`). A pad that finds no free slots is dropped (its calls name
+- Register allocation keeps a pad's inputs live at every body instruction
+  where that pad may be in the slot (`reaching_pads`; repeated `SetPad`s
+  are removed, so the `SetPad` sites alone are not enough: plan C36) and
+  gives pad-local registers their own slots (`pad_area`, `pad_inputs`). A pad that finds no free slots is dropped (its calls name
   none; a panic there leaks, as before).
 - A program in which no qoroutine starts and no thread is isolated (no
   `__qo_entry` or `__qo_isolate` survives tree shaking) has no pads, no pad

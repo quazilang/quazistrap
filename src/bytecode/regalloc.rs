@@ -106,28 +106,22 @@ pub fn simplify_control_flow(chunk: &mut Chunk) {
     strip_nops_fix_jumps(chunk);
 }
 
-/// Removes `SetPad`s (D-041) that store what the frame's pad slot already
-/// holds on every path: the slot starts empty and only `SetPad` changes it.
-pub fn elim_redundant_pads(chunk: &mut Chunk) {
-    let end = chunk
-        .code
-        .iter()
-        .position(|instr| instr.opcode == Opcode::PadBegin as u8)
-        .unwrap_or(chunk.code.len());
-    if !chunk.code[..end].iter().any(|instr| instr.opcode == Opcode::SetPad as u8) {
-        return;
+/// The pad-slot values (D-041) each body instruction may see on entry: the
+/// slot starts empty and only `SetPad` changes it. `None` marks an
+/// instruction no path reaches. Indices past the body are not tracked.
+fn reaching_pads(code: &[Instruction], end: usize) -> Vec<Option<BTreeSet<u16>>> {
+    let mut state: Vec<Option<BTreeSet<u16>>> = vec![None; end];
+    if end == 0 {
+        return state;
     }
-    // Slot value on entry to each instruction: None = not yet reached,
-    // Some(Some(v)) = known v, Some(None) = differs between paths.
-    let mut state: Vec<Option<Option<u16>>> = vec![None; end];
-    state[0] = Some(Some(super::chunk::NO_PAD));
+    state[0] = Some(BTreeSet::from([super::chunk::NO_PAD]));
     let mut pending = vec![0usize];
     while let Some(index) = pending.pop() {
-        let Some(value) = state[index] else {
+        let Some(value) = state[index].clone() else {
             continue;
         };
-        let instr = &chunk.code[index];
-        let out = if instr.opcode == Opcode::SetPad as u8 { Some(instr.ri16().1) } else { value };
+        let instr = &code[index];
+        let out = if instr.opcode == Opcode::SetPad as u8 { BTreeSet::from([instr.ri16().1]) } else { value };
         let mut successors = Vec::new();
         if instr.opcode != Opcode::SetPad as u8
             && let Some(target) = jump_target(instr)
@@ -142,20 +136,36 @@ pub fn elim_redundant_pads(chunk: &mut Chunk) {
             if next >= end {
                 continue;
             }
-            let merged = match state[next] {
-                None => Some(out),
-                Some(old) if old == out => continue,
-                Some(_) => Some(None),
+            let merged: BTreeSet<u16> = match &state[next] {
+                None => out.clone(),
+                Some(old) => old.union(&out).copied().collect(),
             };
-            if state[next] != merged {
-                state[next] = merged;
+            if state[next].as_ref() != Some(&merged) {
+                state[next] = Some(merged);
                 pending.push(next);
             }
         }
     }
+    state
+}
+
+/// Removes `SetPad`s (D-041) that store what the frame's pad slot already
+/// holds on every path.
+pub fn elim_redundant_pads(chunk: &mut Chunk) {
+    let end = chunk
+        .code
+        .iter()
+        .position(|instr| instr.opcode == Opcode::PadBegin as u8)
+        .unwrap_or(chunk.code.len());
+    if !chunk.code[..end].iter().any(|instr| instr.opcode == Opcode::SetPad as u8) {
+        return;
+    }
+    let state = reaching_pads(&chunk.code, end);
     for index in 0..end {
         let instr = chunk.code[index];
-        if instr.opcode == Opcode::SetPad as u8 && state[index] == Some(Some(instr.ri16().1)) {
+        if instr.opcode == Opcode::SetPad as u8
+            && state[index].as_ref().is_some_and(|pads| pads.len() == 1 && pads.contains(&instr.ri16().1))
+        {
             chunk.code[index] = Instruction::nop();
         }
     }
@@ -663,23 +673,30 @@ fn compute_intervals(chunk: &Chunk) -> HashMap<u8, (usize, usize)> {
         intervals.insert(p, (0, 0));
     }
 
-    // A pad's inputs are read when a call named by its `SetPad` unwinds, so
-    // they live at those sites (and across the call), not where the pad
-    // code sits after the body; pad-local registers are allocated apart.
+    // A pad's inputs are read when a call unwinds while that pad is in the
+    // slot, so they live at every body instruction the pad may reach (a
+    // `SetPad` and every later instruction until the slot changes), not
+    // where the pad code sits after the body; pad-local registers are
+    // allocated apart. Only the `SetPad` sites counted before, and
+    // `elim_redundant_pads` drops repeated ones: a guard or temporary slot
+    // a pad reads was reused across a later call (plan C36, double free).
     let area = pad_area(&chunk.code);
     let area_start = area.as_ref().map_or(usize::MAX, |(start, _)| *start);
     if let Some((_, body)) = &area {
-        for (i, instr) in chunk.code[..area_start].iter().enumerate() {
-            if instr.opcode != Opcode::SetPad as u8 {
-                continue;
-            }
-            let Some(target) = jump_target(instr) else {
-                continue;
-            };
-            for register in pad_inputs(&chunk.code, body, target) {
-                let interval = intervals.entry(register).or_insert((i, i + 1));
-                interval.0 = interval.0.min(i);
-                interval.1 = interval.1.max(i + 1);
+        let reaching = reaching_pads(&chunk.code, area_start);
+        let mut inputs: HashMap<u16, HashSet<u8>> = HashMap::new();
+        for (i, pads) in reaching.iter().enumerate() {
+            let entering = (chunk.code[i].opcode == Opcode::SetPad as u8).then(|| chunk.code[i].ri16().1);
+            let pads = pads.iter().flatten().copied().chain(entering);
+            for pad in pads.filter(|pad| *pad != super::chunk::NO_PAD) {
+                let registers = inputs
+                    .entry(pad)
+                    .or_insert_with(|| pad_inputs(&chunk.code, body, pad as usize));
+                for &register in registers.iter() {
+                    let interval = intervals.entry(register).or_insert((i, i + 1));
+                    interval.0 = interval.0.min(i);
+                    interval.1 = interval.1.max(i + 1);
+                }
             }
         }
     }

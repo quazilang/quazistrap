@@ -186,6 +186,23 @@ fn main() i32 {
 """,
         ["free 1", "free 2", "free 3", "free 4", "free 5", "free 3", "free 4", "joined true true true 3"],
     ),
+    # Plan C36: the inputs of a cleanup pad stay live at every call it may
+    # unwind, not only at its `SetPad`: register allocation reused the
+    # guard of `x` and a temporary slot as call arguments, and the pad
+    # destroyed `x`'s new value twice (invalid free).
+    "pad_inputs_live_across_calls": (
+        TOKEN + """fn boom(n: i32) i32 { if n > 0 { panic("boom"); } ret n; }
+fn wt(t: Token, n: i32) i32 { ret t.id + n; }
+fn assign_in_argument(k: i32) i32 { var x = make(1); ret wt((x = make(2)), boom(k)); }
+fn main() i32 {
+    const a = (qo assign_in_argument(1)).join().is_err();
+    const b = (qo assign_in_argument(0)).join().unwrap();
+    io.println("joined {a} {b}");
+    ret 0;
+}
+""",
+        ["free 1", "free 2", "free 1", "free 2", "joined true 2"],
+    ),
     "no_panic_unchanged": (
         TOKEN + """fn work() i32 { const a = Token { id: 5 }; ret a.id; }
 fn main() i32 { const h = qo work(); io.println("value {h.join().unwrap()}"); ret 0; }
