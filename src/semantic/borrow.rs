@@ -2203,22 +2203,13 @@ impl Analyzer {
                     matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
                 }) =>
             {
-                if self.bc_annotated_type(expr).is_some_and(|ty| !self.bc_may_hold_borrowed_views(&ty)) {
+                if self.bc_annotated_type(expr).is_some_and(|ty| {
+                    !self.bc_may_hold_borrowed_views(&ty)
+                        && !matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+                }) {
                     return BTreeSet::new();
                 }
-                // The reference's referents (`a` for `r = &a`, with what `a`
-                // holds); the copy keeps only what each referent holds.
-                self.bc_referent_view_origins(inner, env)
-                    .into_iter()
-                    .chain(self.bc_view_origins(inner, env))
-                    .flat_map(|origin| match &origin {
-                        ViewOrigin::Owner(root) => env
-                            .root(root)
-                            .map(|var| var.view_origins.clone())
-                            .unwrap_or_default(),
-                        _ => BTreeSet::from([origin]),
-                    })
-                    .collect()
+                self.bc_deref_copy_origins(inner, env)
             }
             ExprKind::Group(inner)
             | ExprKind::Cast { expr: inner, .. }
@@ -2387,6 +2378,7 @@ impl Analyzer {
         let mut hooked = BTreeMap::new();
         let scrutinee_ty = self.bc_annotated_type(scrutinee);
         self.bc_hooked_pattern_bindings(&arm.pattern, scrutinee_ty.as_ref(), None, &mut hooked);
+        let ref_bindings = crate::parser::ast::pattern_ref_bindings(&arm.pattern);
         for (ordinal, name) in pattern_all_bindings(&arm.pattern).into_iter().enumerate() {
             let ty = self
                 .annotated_exprs
@@ -2427,7 +2419,26 @@ impl Analyzer {
             let plain_copy = !matches!(ty, TypeKind::Error)
                 && !self.bc_is_move_type(&ty)
                 && !self.bc_may_hold_borrowed_views(&ty);
-            let binding_origins = if plain_copy {
+            // A `ref` binding (D-047) points where the borrowed scrutinee
+            // points: into `o` for `match &o`, into the caller's value for
+            // a reference parameter `match s`.
+            // The scrutinee's owners, without the reference variables it
+            // went through (`s` of `&Sh` is no storage of the referent).
+            let binding_origins = if ref_bindings.contains(&name) {
+                let mut referent: BTreeSet<ViewOrigin> = origins
+                    .iter()
+                    .filter(|origin| {
+                        !origin.storage_root().is_some_and(|root| {
+                            env.root(root).and_then(|var| var.ty.as_ref()).is_some_and(|ty| {
+                                matches!(self.resolve_type_aliases(ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+                            })
+                        })
+                    })
+                    .cloned()
+                    .collect();
+                referent.extend(self.bc_view_origins(scrutinee, env));
+                referent
+            } else if plain_copy {
                 BTreeSet::new()
             } else if transferred {
                 self.bc_view_origins(scrutinee, env)
@@ -2492,7 +2503,8 @@ impl Analyzer {
                     out.insert(name.clone(), owner.to_string());
                 }
             }
-            PatternKind::Wildcard | PatternKind::Literal(_) => {}
+            // A `ref` binding owns nothing (it needs a borrowed scrutinee).
+            PatternKind::RefBind(_) | PatternKind::Wildcard | PatternKind::Literal(_) => {}
             PatternKind::Variant { variant, sub_patterns, .. } => {
                 let owner = owner.or(hooked.as_deref());
                 let payloads = self.match_pattern_payload_types(resolved.as_ref(), variant).unwrap_or_default();
@@ -2508,6 +2520,25 @@ impl Analyzer {
                 }
             }
         }
+    }
+
+    /// What `*r` copies out of the referent of `r` holds: each referent's
+    /// own views and references (`a` for `r = &a`, with what `a` holds).
+    /// An origin that holds nothing itself is already the storage the copied
+    /// view or reference points into (`*q` with `q = &w.s`,
+    /// `w.s = own.as_str()`; `*v` of a `ref` binding: review of C5).
+    fn bc_deref_copy_origins(&self, reference: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
+        self.bc_referent_view_origins(reference, env)
+            .into_iter()
+            .chain(self.bc_view_origins(reference, env))
+            .flat_map(|origin| match &origin {
+                ViewOrigin::Owner(root) => match env.root(root).map(|var| var.view_origins.clone()) {
+                    Some(held) if !held.is_empty() => held,
+                    _ => BTreeSet::from([origin]),
+                },
+                _ => BTreeSet::from([origin]),
+            })
+            .collect()
     }
 
     fn bc_borrowed_argument_origins(&self, expr: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
@@ -2559,7 +2590,14 @@ impl Analyzer {
                 TypeKind::Ref { .. } | TypeKind::MutRef { .. }
             )
         }) {
-            return self.bc_owner_origins(expr, env);
+            let mut origins = self.bc_owner_origins(expr, env);
+            // `*v` with `v: &&String` copies the inner reference out: it
+            // points where the referent points (review of C5:
+            // `Some(ref v): keep.push(*v)` lost `own`).
+            if let ExprKind::Unary { op: UnaryOpKind::Deref, expr: reference } = &strip_groups(expr).node {
+                origins.extend(self.bc_deref_copy_origins(reference, env));
+            }
+            return origins;
         }
         // `*r` copies a `Copy` aggregate out: the copy holds what the
         // referent holds (review 2026-12-09: `const c = *r; keep = c.s;`).
@@ -6662,6 +6700,14 @@ impl Analyzer {
             })
         {
             origins.extend(self.bc_borrowed_argument_origins(argument, env));
+        }
+        // `*v` with `v: &&String` copies the inner reference out.
+        if let ExprKind::Unary { op: UnaryOpKind::Deref, expr: reference } = &strip_groups(argument).node
+            && self.bc_annotated_type(argument).is_some_and(|ty| {
+                matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+            })
+        {
+            origins.extend(self.bc_deref_copy_origins(reference, env));
         }
         // A reference parameter passed on (`keep(h, o)` with `o: &String`).
         if let ExprKind::Ident(name) = &argument.node

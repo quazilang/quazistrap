@@ -2101,6 +2101,18 @@ impl Parser {
             ));
         }
 
+        // `ref name` (D-047): `ref` is a contextual word, a binding name
+        // everywhere else.
+        if first == "ref"
+            && let TokenKind::Ident(name) = self.peek().kind.clone()
+        {
+            let name_tok = self.expect_ident_token()?;
+            return Ok(Spanned::new(
+                PatternKind::RefBind(name),
+                to_ast_span(merge_token_spans(first_tok.span, name_tok.span)),
+            ));
+        }
+
         let mut enum_name = None;
         let mut variant = first.clone();
         let mut end = first_tok.span;
@@ -2128,10 +2140,19 @@ impl Parser {
                     rest = true;
                     break;
                 }
-                let (field, field_span) = self.parse_ident_with_span()?;
-                let pattern = if self.at(TokenKind::Colon) {
+                let (mut field, mut field_span) = self.parse_ident_with_span()?;
+                // `P { ref a }`: the shorthand binds field `a` by reference.
+                let by_reference = field == "ref" && matches!(self.peek().kind, TokenKind::Ident(_));
+                if by_reference {
+                    let (name, name_span) = self.parse_ident_with_span()?;
+                    field = name;
+                    field_span.end = name_span.end;
+                }
+                let pattern = if !by_reference && self.at(TokenKind::Colon) {
                     self.advance();
                     self.parse_pattern()?
+                } else if by_reference {
+                    Spanned::new(PatternKind::RefBind(field.clone()), field_span)
                 } else {
                     Spanned::new(PatternKind::Bind(field.clone()), field_span)
                 };
@@ -3561,6 +3582,45 @@ fn main() void {
             assert_eq!(tag.name, "tag");
             assert!(matches!(&tag.args[..], [AttrArg::Positional(AttrVal::Str(name))] if name == expected));
         }
+    }
+
+    #[test]
+    fn parses_ref_bindings_and_keeps_ref_an_identifier() {
+        let program = parse_program(
+            r#"
+fn f(o: &Option[P]) i32 {
+    const ref = 1;
+    ret match o {
+        Some(ref v): ref,
+        Some(P { ref a, b: ref c, ref: d }): d,
+        None: 0,
+    };
+}
+"#,
+        );
+        let ItemKind::Fn { body, .. } = &program.items[0].node else {
+            panic!("expected function item");
+        };
+        let StmtKind::Return(Some(expr)) = &body.as_ref().unwrap().stmts[1].node else {
+            panic!("expected return with expression");
+        };
+        let ExprKind::Match { arms, .. } = &expr.node else {
+            panic!("expected match expression");
+        };
+        let PatternKind::Variant { sub_patterns, .. } = &arms[0].pattern.node else {
+            panic!("expected variant pattern");
+        };
+        assert!(matches!(&sub_patterns[0].node, PatternKind::RefBind(n) if n == "v"));
+        assert!(matches!(&arms[0].expr.node, ExprKind::Ident(n) if n == "ref"));
+        let PatternKind::Variant { sub_patterns, .. } = &arms[1].pattern.node else {
+            panic!("expected variant pattern");
+        };
+        let PatternKind::Struct { fields, .. } = &sub_patterns[0].node else {
+            panic!("expected struct pattern");
+        };
+        assert!(matches!(&fields[0], (field, pattern) if field == "a" && matches!(&pattern.node, PatternKind::RefBind(n) if n == "a")));
+        assert!(matches!(&fields[1], (field, pattern) if field == "b" && matches!(&pattern.node, PatternKind::RefBind(n) if n == "c")));
+        assert!(matches!(&fields[2], (field, pattern) if field == "ref" && matches!(&pattern.node, PatternKind::Bind(n) if n == "d")));
     }
 
     #[test]

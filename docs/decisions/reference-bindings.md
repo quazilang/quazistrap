@@ -26,4 +26,9 @@ Rust-style default binding modes (answer А) were not chosen: they would
 silently change the type of existing bindings (`v: i32` becoming `&i32`)
 and require migrating std and the examples.
 
-Status: to implement with plan C5.
+Status: implemented (plan C5). A `ref` binding points where the borrowed
+scrutinee points (into `o` for `match &o`, into the caller's value for a
+reference parameter), so storing, returning or capturing it follows the
+reference rules. A nested pattern inside a borrowed enum payload is still
+not allowed; bind the payload with `ref` and read its fields. Regressions:
+`scripts/check_ref_bindings.py`.

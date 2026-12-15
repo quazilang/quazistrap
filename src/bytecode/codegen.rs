@@ -3456,6 +3456,9 @@ struct FnCompiler<'a> {
     pending_consumption: HashSet<(usize, usize)>,
     expression_temporaries: Vec<ExpressionTemporary>,
     format_result_type: Option<TypeKind>,
+    /// Whether the `match` being compiled reaches its scrutinee through an
+    /// exclusive reference: its `ref` bindings are `&T!` (D-047).
+    exclusive_ref_bindings: bool,
     symbol_table: &'a crate::semantic::SymbolTable,
     impl_generic_params: &'a HashMap<String, Vec<String>>,
     checked_string_abi: &'a Option<crate::semantic::CheckedStringAbi>,
@@ -3822,6 +3825,7 @@ impl<'a> FnCompiler<'a> {
             pending_consumption: HashSet::new(),
             expression_temporaries: Vec::new(),
             format_result_type,
+            exclusive_ref_bindings: false,
             symbol_table,
             impl_generic_params,
             checked_string_abi,
@@ -6569,6 +6573,9 @@ impl<'a> FnCompiler<'a> {
         };
         match &pattern.node {
             PatternKind::Wildcard => self.emit_drop_action(value, action),
+            // Only a borrowed scrutinee has `ref` bindings (S14 otherwise),
+            // and a borrowed scrutinee is never consumed.
+            PatternKind::RefBind(_) => {}
             PatternKind::Bind(name) => {
                 let reg = self.reg_of(name);
                 self.register_drop_action(name, reg, action, true);
@@ -6725,6 +6732,10 @@ impl<'a> FnCompiler<'a> {
     ) {
         match &pattern.node.clone() {
             PatternKind::Wildcard => { /* no check, no bind */ }
+            // A whole-scrutinee `ref` binding is the scrutinee reference
+            // itself (bound by the `match`); parts take their addresses in
+            // the variant and struct arms below.
+            PatternKind::RefBind(_) => {}
             PatternKind::Bind(name) => {
                 let slots = value_ty
                     .and_then(|ty| crate::runtime_layout::runtime_value_layout(&self.resolve_type(ty)).slot_count())
@@ -6858,8 +6869,12 @@ impl<'a> FnCompiler<'a> {
                 let payload_types = value_ty.and_then(|ty| self.enum_variant_payload_types(ty, tag));
                 for (i, sub) in sub_patterns.iter().enumerate() {
                     let (offset, slots) = layout[i];
-                    let payload_reg = self.emit_inline_load(value_reg, offset, slots);
                     let payload_ty = payload_types.as_ref().and_then(|types| types.get(i)).cloned();
+                    if let PatternKind::RefBind(name) = &sub.node {
+                        self.bind_part_reference(name, value_reg, offset, slots, payload_ty.as_ref());
+                        continue;
+                    }
+                    let payload_reg = self.emit_inline_load(value_reg, offset, slots);
                     self.compile_pattern_match(sub, payload_reg, payload_ty.as_ref(), skip_patches);
                 }
             }
@@ -6897,6 +6912,10 @@ impl<'a> FnCompiler<'a> {
                     // all its slots (one word read a wrong array).
                     let field_ty = field_types.as_ref().and_then(|types| types.get(field)).cloned();
                     let slots = field_ty.as_ref().map_or(1, |ty| self.type_slot_count(ty));
+                    if let PatternKind::RefBind(name) = &sub.node {
+                        self.bind_part_reference(name, value_reg, offset, slots, field_ty.as_ref());
+                        continue;
+                    }
                     let field_reg = self.emit_inline_load(value_reg, offset, slots);
                     self.compile_pattern_match(sub, field_reg, field_ty.as_ref(), skip_patches);
                 }
@@ -6934,6 +6953,29 @@ impl<'a> FnCompiler<'a> {
             &item[0].node,
             &substitution,
         )))
+    }
+
+    /// `ref name` (D-047): bind a reference to the part at `offset` of the
+    /// storage at `base`, as `&place.field` takes one (a shared `&str` is
+    /// the view itself; a multi-slot part's address carries the
+    /// ascending-words tag).
+    fn bind_part_reference(&mut self, name: &str, base: u8, offset: u16, slots: usize, part_ty: Option<&TypeKind>) {
+        if !self.exclusive_ref_bindings && part_ty.is_some_and(is_string_view_type) {
+            let view = self.emit_inline_load(base, offset, 2);
+            let bound = self.reserve_reg_block(2);
+            self.regs.insert(name.to_string(), bound);
+            self.chunk.emit(rrr(Opcode::Mov, bound, view, 0));
+            self.chunk.emit(rrr(Opcode::Mov, bound + 1, view + 1, 0));
+            return;
+        }
+        let distance = self.alloc_reg();
+        self.chunk.emit(ri16(Opcode::MovI, distance, offset));
+        let bound = self.bind(name.to_string());
+        self.chunk.emit(rrr(Opcode::Add, bound, base, distance));
+        if slots > 1 {
+            let tag = self.emit_u64_constant(1);
+            self.chunk.emit(rrr(Opcode::Or, bound, bound, tag));
+        }
     }
 
     fn bind(&mut self, name: String) -> u8 {
@@ -13880,7 +13922,24 @@ impl<'a> FnCompiler<'a> {
                         TypeKind::Ref { inner } | TypeKind::MutRef { inner } => self.resolve_type(&inner.node),
                         other => other,
                     });
+                    let outer_exclusive = self.exclusive_ref_bindings;
+                    self.exclusive_ref_bindings = matches!(
+                        self.type_of_expr(scrutinee).map(|ty| self.resolve_type(&ty)),
+                        Some(TypeKind::MutRef { .. })
+                    );
+                    if let PatternKind::RefBind(name) = &arm.pattern.node {
+                        // `ref x` of the whole value is the scrutinee's own
+                        // reference (D-047).
+                        let slots = self.value_slot_count(scrutinee);
+                        let bound = self.reserve_reg_block(slots.max(1));
+                        self.regs.insert(name.clone(), bound);
+                        for slot in 0..slots.max(1) {
+                            self.chunk
+                                .emit(rrr(Opcode::Mov, bound + slot as u8, evaluated + slot as u8, 0));
+                        }
+                    }
                     self.compile_pattern_match(&arm.pattern, scr, scrutinee_ty.as_ref(), &mut skip_patches);
+                    self.exclusive_ref_bindings = outer_exclusive;
 
                     // Optional guard: failed guard → try next arm.
                     if let Some(guard) = &arm.guard {
@@ -19873,7 +19932,7 @@ fn update(index: i64) i64 {
 
 fn pattern_binds_names(pattern: &Pattern) -> bool {
     match &pattern.node {
-        PatternKind::Bind(_) => true,
+        PatternKind::Bind(_) | PatternKind::RefBind(_) => true,
         PatternKind::Wildcard | PatternKind::Literal(_) => false,
         PatternKind::Variant { sub_patterns, .. } => sub_patterns.iter().any(pattern_binds_names),
         PatternKind::Struct { fields, .. } => fields.iter().any(|(_, sub)| pattern_binds_names(sub)),

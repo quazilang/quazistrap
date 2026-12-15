@@ -395,6 +395,6 @@ pub fn walk_pattern<V: MutVisitor + ?Sized>(visitor: &mut V, pattern: &mut Patte
                 visitor.visit_pattern(field);
             }
         }
-        PatternKind::Wildcard | PatternKind::Bind(_) | PatternKind::Literal(_) => {}
+        PatternKind::Wildcard | PatternKind::Bind(_) | PatternKind::RefBind(_) | PatternKind::Literal(_) => {}
     }
 }

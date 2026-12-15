@@ -122,7 +122,7 @@ impl InitializationMatch {
             .iter()
             .map(|(case, state)| {
                 let coverage = match (&pattern.node, case) {
-                    (PatternKind::Wildcard | PatternKind::Bind(_), _) => PatternCoverage::Always,
+                    (PatternKind::Wildcard | PatternKind::Bind(_) | PatternKind::RefBind(_), _) => PatternCoverage::Always,
                     (
                         PatternKind::Literal(LiteralValue::Bool(pattern)),
                         MatchCase::Truth(value),
@@ -155,7 +155,7 @@ impl InitializationMatch {
                         if variant != value {
                             PatternCoverage::Never
                         } else if sub_patterns.iter().all(|pattern| {
-                            matches!(pattern.node, PatternKind::Wildcard | PatternKind::Bind(_))
+                            matches!(pattern.node, PatternKind::Wildcard | PatternKind::Bind(_) | PatternKind::RefBind(_))
                         }) {
                             PatternCoverage::Always
                         } else {

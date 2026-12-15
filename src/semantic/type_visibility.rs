@@ -355,7 +355,7 @@ impl Visibility<'_> {
 
     fn check_pattern(&mut self, pattern: &Pattern, scope: &mut Scope) {
         match &pattern.node {
-            PatternKind::Bind(name) => {
+            PatternKind::Bind(name) | PatternKind::RefBind(name) => {
                 scope.locals.insert(name.clone());
             }
             PatternKind::Wildcard | PatternKind::Literal(_) => {}

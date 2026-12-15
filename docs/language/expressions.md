@@ -534,7 +534,30 @@ with its own `free` hook is destroyed whole by the hook when the arm ends:
 the bindings of its fields or payloads may be read and borrowed, but moving
 or capturing one is S10 (clone it instead). `match &value` only inspects:
 through a reference, a struct pattern or an enum payload binds only plain
-`Copy` values (numbers, `bool`, `str`, references, raw pointers). Matching a field place by value
+`Copy` values (numbers, `bool`, `str`, references, raw pointers), unless the
+binding is written `ref name` (D-047): then it binds a reference to the
+part, `&T` through `&value` and `&T!` through `&value!` (also through a
+reference parameter), and borrows the referent like any reference.
+
+```quazi
+struct P { name: String, n: i64 }
+
+fn label(o: &Option[String]) usize {
+    ret match o {
+        Some(ref text): text.len(),   // text: &String
+        None: 0,
+    };
+}
+
+fn rename(p: &P!) void {
+    match p {
+        P { ref name, n }: name.push_str("!"),   // name: &String!
+    };
+}
+```
+
+`ref` on a by-value scrutinee is S14 (match `&value`). `ref` is a
+contextual word: elsewhere it is an ordinary identifier. Matching a field place by value
 consumes that field like any other operand (maintainer answer В10А); write
 `match &value.field` to inspect it without moving it. `?` consumes an owned operand the same way: the success
 payload becomes the result and a failure payload moves into the returned value.

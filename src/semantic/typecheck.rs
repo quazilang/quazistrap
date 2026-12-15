@@ -6447,11 +6447,46 @@ impl Analyzer {
                         self.variant_pattern_binding_types(&arm.pattern, scrutinee, &mut binding_types);
                     }
                     // `name => ...` binds the whole scrutinee value.
-                    if let PatternKind::Bind(name) = &arm.pattern.node
+                    if let PatternKind::Bind(name) | PatternKind::RefBind(name) = &arm.pattern.node
                         && let Some(scrutinee) = match_scrutinee_ty.as_ref()
                     {
                         binding_types.insert(name.clone(), scrutinee.clone());
                     }
+                    // `ref name` (D-047) binds a reference to the matched
+                    // part: `&T` through `&E`, `&T!` through `&E!`; it needs
+                    // a borrowed scrutinee.
+                    let ref_bindings = crate::parser::ast::pattern_ref_bindings(&arm.pattern);
+                    if !ref_bindings.is_empty() {
+                        match &scrutinee_ty {
+                            Some(TypeKind::Ref { .. } | TypeKind::MutRef { .. }) => {
+                                let exclusive = matches!(&scrutinee_ty, Some(TypeKind::MutRef { .. }));
+                                for name in &ref_bindings {
+                                    if let Some(part) = binding_types.remove(name) {
+                                        let inner = Box::new(Spanned::new(part, arm.pattern.span));
+                                        let reference = if exclusive {
+                                            TypeKind::MutRef { inner }
+                                        } else {
+                                            TypeKind::Ref { inner }
+                                        };
+                                        binding_types.insert(name.clone(), reference);
+                                    }
+                                }
+                            }
+                            Some(TypeKind::Error) | None => {}
+                            Some(_) => self.push_error(
+                                arm.pattern.span,
+                                "S14",
+                                "a `ref` binding needs a borrowed scrutinee: match `&value` (or `&value!` to change the part)"
+                                    .to_string(),
+                            ),
+                        }
+                    }
+                    let by_value_types = || {
+                        binding_types
+                            .iter()
+                            .filter(|(name, _)| !ref_bindings.contains(name))
+                            .map(|(_, ty)| ty)
+                    };
                     // A borrowed enum keeps its payloads: a pattern may test
                     // the variant and literals and copy out plain `Copy`
                     // payloads (numbers, `bool`, `str`, references, raw
@@ -6460,12 +6495,12 @@ impl Analyzer {
                         && !Self::is_borrowed_enum_discriminant_pattern(&arm.pattern)
                     {
                         let readable = Self::is_borrowed_enum_read_pattern(&arm.pattern)
-                            && binding_types.values().all(|ty| self.is_plain_copy_type(ty));
+                            && by_value_types().all(|ty| self.is_plain_copy_type(ty));
                         if !readable {
                             self.push_error(
                                 arm.pattern.span,
                                 "S10",
-                                "a borrowed enum's payload can be bound only when it is a plain `Copy` value (a number, `bool`, `str`, reference or raw pointer); match the owned value to move an owned payload out"
+                                "a borrowed enum's payload can be bound only when it is a plain `Copy` value (a number, `bool`, `str`, reference or raw pointer); bind a reference to it with `ref` (`Some(ref v)`) or match the owned value to move an owned payload out"
                                     .to_string(),
                             );
                         }
@@ -6475,12 +6510,12 @@ impl Analyzer {
                     // the reference (double free).
                     if matches!(&scrutinee_ty, Some(TypeKind::Ref { .. } | TypeKind::MutRef { .. }))
                         && matches!(arm.pattern.node, PatternKind::Struct { .. })
-                        && !binding_types.values().all(|ty| self.is_plain_copy_type(ty))
+                        && !by_value_types().all(|ty| self.is_plain_copy_type(ty))
                     {
                         self.push_error(
                             arm.pattern.span,
                             "S10",
-                            "a borrowed struct's field can be bound only when it is a plain `Copy` value (a number, `bool`, `str`, reference or raw pointer); borrow the field (`&p.a`) or match the owned value to move it out"
+                            "a borrowed struct's field can be bound only when it is a plain `Copy` value (a number, `bool`, `str`, reference or raw pointer); bind a reference to it with `ref` (`P { ref a }`), borrow the field (`&p.a`) or match the owned value to move it out"
                                 .to_string(),
                         );
                     }
@@ -10649,7 +10684,7 @@ impl Analyzer {
                     Vec::new(),
                 )
             }
-            PatternKind::Bind(name) => (
+            PatternKind::Bind(name) | PatternKind::RefBind(name) => (
                 MatchArmInfo {
                     span: pattern.span,
                     kind: MatchArmKindInfo::Wildcard,
@@ -10816,7 +10851,7 @@ impl Analyzer {
                 for (index, sub_pattern) in sub_patterns.iter().enumerate() {
                     if matches!(
                         sub_pattern.node,
-                        PatternKind::Wildcard | PatternKind::Bind(_)
+                        PatternKind::Wildcard | PatternKind::Bind(_) | PatternKind::RefBind(_)
                     ) {
                         continue;
                     }
@@ -10885,7 +10920,7 @@ impl Analyzer {
                                 self.push_error(sub_pattern.span, "S04", format!("struct `{name}` has no field `{field}`"));
                                 continue;
                             };
-                            if !matches!(sub_pattern.node, PatternKind::Bind(_) | PatternKind::Wildcard) {
+                            if !matches!(sub_pattern.node, PatternKind::Bind(_) | PatternKind::RefBind(_) | PatternKind::Wildcard) {
                                 self.validate_match_pattern(sub_pattern, &Some(field_ty));
                             }
                         }
@@ -10962,7 +10997,7 @@ impl Analyzer {
         };
         for (sub, payload) in sub_patterns.iter().zip(payloads) {
             match &sub.node {
-                PatternKind::Bind(name) => {
+                PatternKind::Bind(name) | PatternKind::RefBind(name) => {
                     binding_types.insert(name.clone(), payload);
                 }
                 PatternKind::Struct { .. } => {
@@ -11021,10 +11056,12 @@ impl Analyzer {
     /// (`Rect(w, 0)`); payload bindings are copies then.
     fn is_borrowed_enum_read_pattern(pattern: &Pattern) -> bool {
         match &pattern.node {
+            // `ref y` binds a reference to the whole borrowed value (D-047).
+            PatternKind::RefBind(_) => true,
             PatternKind::Variant { sub_patterns, .. } => sub_patterns.iter().all(|sub_pattern| {
                 matches!(
                     sub_pattern.node,
-                    PatternKind::Wildcard | PatternKind::Bind(_) | PatternKind::Literal(_)
+                    PatternKind::Wildcard | PatternKind::Bind(_) | PatternKind::RefBind(_) | PatternKind::Literal(_)
                 )
             }),
             _ => false,
@@ -11043,7 +11080,7 @@ impl Analyzer {
             PatternKind::Variant { sub_patterns, .. } => sub_patterns
                 .iter()
                 .all(|sub_pattern| matches!(sub_pattern.node, PatternKind::Wildcard)),
-            PatternKind::Bind(_) | PatternKind::Literal(_) | PatternKind::Struct { .. } => false,
+            PatternKind::Bind(_) | PatternKind::RefBind(_) | PatternKind::Literal(_) | PatternKind::Struct { .. } => false,
         }
     }
 
@@ -11080,7 +11117,7 @@ impl Analyzer {
         out: &mut std::collections::HashMap<String, TypeKind>,
     ) {
         match &pattern.node {
-            PatternKind::Bind(name) => {
+            PatternKind::Bind(name) | PatternKind::RefBind(name) => {
                 out.insert(name.clone(), ty.clone());
             }
             PatternKind::Struct { fields, .. } => {
@@ -12909,7 +12946,14 @@ fn is_lexical_reference_expr(expr: &Expr) -> bool {
             // references whatever the scrutinee is.
             arms.iter().all(|arm| {
                 crate::parser::ast::pattern_all_bindings(&arm.pattern).is_empty() && is_lexical_reference_expr(&arm.expr)
-            }) || addressable_place_root(scrutinee).is_some()
+            }) || (addressable_place_root(scrutinee).is_some()
+                // `match &o { Some(ref v): v, None: &d }` (D-047): a borrow
+                // of a named place.
+                || matches!(
+                    &strip_expr_groups(scrutinee).node,
+                    ExprKind::Unary { op: UnaryOpKind::Ref | UnaryOpKind::RefMut, expr: place }
+                        if addressable_place_root(place).is_some()
+                ))
                 && arms.iter().all(|arm| arm_yields_place_reference(arm))
         }
         // `&place`, also `&a[i]` of a fixed array place (plan item 53).

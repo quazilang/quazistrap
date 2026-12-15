@@ -213,6 +213,9 @@ pub enum LiteralValue {
 pub enum PatternKind {
     Wildcard,
     Bind(String),
+    /// `ref name` (D-047): binds a reference to the matched part through a
+    /// reference scrutinee (`&T` through `&E`, `&T!` through `&E!`).
+    RefBind(String),
     Literal(LiteralValue),
     Variant {
         enum_name: Option<String>,
@@ -235,7 +238,7 @@ pub fn collect_pattern_bindings(sub_patterns: &[Pattern]) -> Vec<String> {
     let mut out = Vec::new();
     for p in sub_patterns {
         match &p.node {
-            PatternKind::Bind(name) => out.push(name.clone()),
+            PatternKind::Bind(name) | PatternKind::RefBind(name) => out.push(name.clone()),
             PatternKind::Wildcard | PatternKind::Literal(_) => {}
             PatternKind::Variant {
                 sub_patterns: inner,
@@ -253,9 +256,19 @@ pub fn collect_pattern_bindings(sub_patterns: &[Pattern]) -> Vec<String> {
     out
 }
 
+/// The names a pattern binds with `ref` (D-047), recursively.
+pub fn pattern_ref_bindings(pattern: &Pattern) -> Vec<String> {
+    match &pattern.node {
+        PatternKind::RefBind(name) => vec![name.clone()],
+        PatternKind::Bind(_) | PatternKind::Wildcard | PatternKind::Literal(_) => vec![],
+        PatternKind::Variant { sub_patterns, .. } => sub_patterns.iter().flat_map(pattern_ref_bindings).collect(),
+        PatternKind::Struct { fields, .. } => fields.iter().flat_map(|(_, sub)| pattern_ref_bindings(sub)).collect(),
+    }
+}
+
 pub fn pattern_all_bindings(pattern: &Pattern) -> Vec<String> {
     match &pattern.node {
-        PatternKind::Bind(name) => vec![name.clone()],
+        PatternKind::Bind(name) | PatternKind::RefBind(name) => vec![name.clone()],
         PatternKind::Wildcard | PatternKind::Literal(_) => vec![],
         PatternKind::Variant { sub_patterns, .. } => collect_pattern_bindings(sub_patterns),
         PatternKind::Struct { .. } => collect_pattern_bindings(std::slice::from_ref(pattern)),
