@@ -252,7 +252,7 @@ Implemented 2026-11-30: [`[T; N]` accepts any constant expression, including con
 
 ## D-034: zero-copy `str` slices
 
-Decided and implemented 2026-11-30: [`text[a:b]` returns a `str` view without copying (В40А)](zero-copy-slices.md). Superseded in part by D-043 (2026-12-13): slices will copy (implementation_plan C26).
+Decided and implemented 2026-11-30: [`text[a:b]` returns a `str` view without copying (В40А)](zero-copy-slices.md). Superseded in part by D-043 (2026-12-13): slices will copy (implementation_plan C26); the view stays available as `text.view(a, b)` (D-046).
 
 ## D-035: text concatenation and operator traits
 
@@ -305,3 +305,18 @@ Decided 2026-12-13, revised the same day: [`|| n += 1` takes `&n!` when the clos
 ## D-045: fixed arrays of `Copy` elements are `Copy`
 
 Decided 2026-12-13, implemented 2026-12-14: [`[T; N]` is `Copy` when `T` is, including `@derive(Copy)` aggregates; no QZI format change was needed (В49А)](copy-arrays.md).
+
+
+## D-046: zero-copy views under an explicit method
+
+Decided 2026-12-15: [`text.view(a, b)` and `a.view(i, j)` borrow the container without copying; `[a:b]` keeps copying (В50А)](zero-copy-views.md).
+
+
+## D-047: `ref` bindings in patterns
+
+Decided 2026-12-15: [`Some(ref v)` binds `&T` through a `&E` scrutinee and `&T!` through `&E!`; `ref` is contextual (В51Б)](reference-bindings.md).
+
+
+## D-048: moving fixed-array elements by constant index
+
+Decided 2026-12-15: [`const a = arr[0];` moves one element of a local fixed array; a per-element moved bit, like fields (В52А)](array-element-moves.md).

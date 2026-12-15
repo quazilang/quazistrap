@@ -14,7 +14,7 @@ arrays copy".
   a local array or variadic buffer can escape).
 - Elements are copied as values, so `T` must be `Copy`; slicing an array of
   owning elements (`Array[String]`) is a compile error that points to an
-  explicit loop/`clone` (open question В50 covers a cloning form).
+  explicit loop/`clone`; [D-046](zero-copy-views.md) adds a zero-copy `view` method.
 - A step (`a[i:j:k]`) is a compile error for arrays.
 - Strings follow the same rule: `text[a:b]` copies, see
   [D-034](zero-copy-slices.md) (superseded part).
