@@ -8454,6 +8454,7 @@ impl<'a> FnCompiler<'a> {
             ExprKind::StructInit { fields, .. } => {
                 for (_, child) in fields {
                     self.expression_owner_sites(child, false, true, sites);
+                    self.pending_array_argument_site(child, sites);
                 }
             }
             ExprKind::ArrayLit(values) => {
@@ -8563,7 +8564,17 @@ impl<'a> FnCompiler<'a> {
         sites: &mut Vec<((usize, usize), DropAction, bool, bool, bool)>,
     ) {
         let producer = matches!(expr.node, ExprKind::Call { .. } | ExprKind::MethodCall { .. });
-        if (producer || matches!(expr.node, ExprKind::Ident(_) | ExprKind::ArrayLit(_)))
+        // A fixed-array field moved out of a local (`twoa(q.arr, chk(f)?)`,
+        // `Q2 { arr: q.arr, y: chk(f)? }`): its moved bit is already set in
+        // the local's drop guard (plan C20ay).
+        let local_field = {
+            let mut place = expr;
+            while let ExprKind::Field { object, .. } = &place.node {
+                place = object;
+            }
+            !std::ptr::eq(place, expr) && matches!(&place.node, ExprKind::Ident(root) if self.regs.contains_key(root))
+        };
+        if (producer || local_field || matches!(expr.node, ExprKind::Ident(_) | ExprKind::ArrayLit(_)))
             && let Some(ty @ TypeKind::Array { .. }) = self.type_of_expr(expr)
             && let Some(action) = self.drop_action_for_type(&ty)
         {

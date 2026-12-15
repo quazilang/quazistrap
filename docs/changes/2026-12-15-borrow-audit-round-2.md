@@ -131,10 +131,13 @@ overflow, like any unbounded recursion; std relies on the protocol
 Open findings of this round, listed in the plan: two mutating closures in
 sibling arms of one statement (the documented D-044 rule), `*pp` and
 `*pp = &y` through a reference to a reference (they need dereference
-levels in borrow summaries, like C20g), the `dyn` case above, and leaks
-(not unsafe) of inline fixed-array fields moved into an operand before a
-`?` exit.
+levels in borrow summaries, like C20g) and the `dyn` case above.
+
+Fixed after the round's commit: an inline fixed-array field moved into an
+operand before a `?` exit (`twoa(q.arr, chk(f)?)`, `Q2 { arr: q.arr, y:
+chk(f)? }`) and a whole local array in a struct literal leaked their
+elements on the error path (plan C20ay).
 
 Regressions: `scripts/check_match_ownership.py` (11 programs run exactly
-under valgrind, 13 rejected) and `scripts/check_borrow_audit.py` (13 run
+under valgrind, 13 rejected) and `scripts/check_borrow_audit.py` (14 run
 exactly under valgrind, 19 rejected).

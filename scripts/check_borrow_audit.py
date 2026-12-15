@@ -5,8 +5,9 @@ through an exclusive reference binding, trait calls through `dyn` and
 trait-bounded receivers (exclusive receivers write, unknown implementations
 may store any argument), stores of an implicitly borrowed receiver, views of
 by-value loop elements, user `Index` keys and closures returning the address
-of their reference parameter; fields moved into an operand before a `?`
-exit and fields of `self` assigned in a `free` hook (C20ak, C20al); and the
+of their reference parameter; fields (also fixed-array fields) moved into
+an operand before a `?` exit and fields of `self` assigned in a `free` hook
+(C20ak, C20ay, C20al); and the
 round's false positives (C20z, C20aa, C20ad, C20af, C20an), with the holes
 its review found (reference pattern parts, elements iterated through a
 reference value, `&T!` method arguments and fields). Each
@@ -218,6 +219,29 @@ fn main() i32 {{
 }
 
 VALID = {
+    # C20ay: a fixed-array field (or a whole local array in a struct
+    # literal) moved into an operand before a `?` exit is destroyed.
+    "array_field_operand_early_exit": (f"""import std.io.println;
+struct In {{ arr: [String; 2] }}
+struct Q {{ inner: In, arr: [String; 2] }}
+struct Q2 {{ arr: [String; 2], y: i64 }}
+struct K {{ n: i64 }}
+impl K {{ fn twoa(self: &K, a: [String; 2], n: i64) usize {{ ret a[1].len() + n as usize; }} }}
+fn chk(f: bool) Result[i64, i64] {{ if (f) {{ ret Result.Err(1); }} ret Result.Ok(2); }}
+fn twoa(a: [String; 2], n: i64) usize {{ ret a[0].len() + n as usize; }}
+fn mk() Q {{ ret Q {{ inner: In {{ arr: [String.from({LONG}), String.from({LONG})] }}, arr: [String.from({LONG}), String.from({LONG})] }}; }}
+fn t1(f: bool) Result[usize, i64] {{ const q = mk(); ret Ok(twoa(q.arr, chk(f)?)); }}
+fn t2(f: bool) Result[usize, i64] {{ const q = mk(); const r = Q2 {{ arr: q.arr, y: chk(f)? }}; ret Ok(r.arr[0].len()); }}
+fn t3(f: bool) Result[usize, i64] {{ const a = [String.from({LONG}), String.from({LONG})]; const r = Q2 {{ arr: a, y: chk(f)? }}; ret Ok(r.arr[1].len()); }}
+fn t4(f: bool) Result[usize, i64] {{ const q = mk(); const k = K {{ n: 1 }}; ret Ok(k.twoa(q.inner.arr, chk(f)?)); }}
+fn main() i32 {{
+    for f : [true, false] {{
+        const a = t1(f); const b = t2(f); const c = t3(f); const d = t4(f);
+        println("{{a.is_ok()}} {{b.is_ok()}} {{c.is_ok()}} {{d.is_ok()}}");
+    }}
+    ret 0;
+}}
+""", "false false false false\ntrue true true true\n"),
     # The same call storing a view the caller outlives is accepted.
     "bounded_generic_impl_store_static": ("""import std.io.println;
 trait Sink[X] { fn put(self: &Self!, v: X) void; }
