@@ -259,7 +259,8 @@ and borrowed `CStr` never gain ownership automatically.
   `&i32` is not `&u64`.
 - A `var` reference binding (`&T` or `&T!`) may be rebound: `a = &x;`
   replaces what `a` borrows. The old referent is free again unless another
-  holder keeps it; the new one stays borrowed while `a` is used, also when
+  holder keeps it (after an `if`/`else`, once every branch that continues
+  has rebound `a`); the new one stays borrowed while `a` is used, also when
   the assignment happens inside a branch or a loop (a loop iteration that
   writes the new referent while `a` still points to it is S10), and it must
   outlive `a`. The new value has the shape of a reference initializer (a

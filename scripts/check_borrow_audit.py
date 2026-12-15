@@ -798,6 +798,44 @@ fn main() i32 {{
 })
 
 
+# C20bh, C20bj (audit round 3, false positives): a reference rebound on
+# every continuing path of an `if`/`else` releases its old referent; an
+# owned field of a closure's by-value parameter is its result.
+VALID.update({
+    "rebound_on_every_path": (f"""import std.io.println;
+struct P {{ name: String, n: i64 }}
+fn pick(c: bool) i32 {{
+    var a: i32 = 1;
+    var b: i32 = 2;
+    var r = &a;
+    if c {{ r = &b; }} else {{ r = &b; }}
+    a = 5;
+    if c {{ r = &b; }} else {{ ret a; }}
+    a = 6;
+    ret *r + a;
+}}
+fn main() i32 {{
+    const f: fn(P) String = |p| p.name;
+    const s = f(P {{ name: String.from({LONG}), n: 1 }});
+    println("{{pick(true)}} {{s.len()}}");
+    ret 0;
+}}
+""", "8 56\n"),
+})
+REJECTED.update({
+    "rebound_on_one_path": ("""fn main() i32 {
+    var a: i32 = 1;
+    var b: i32 = 2;
+    const c = a > 0;
+    var r = &a;
+    if c { r = &b; } else { }
+    a = 5;
+    ret *r;
+}
+""", "cannot mutate `a` while it is shared-borrowed"),
+})
+
+
 def build(qz, root, name, source):
     # Linking libc gives programs libc's allocator, which valgrind tracks.
     path = root / name

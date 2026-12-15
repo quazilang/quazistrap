@@ -108,7 +108,23 @@ destructor roots as well.
 Regression: `scripts/check_borrow_audit.py`
 (`generic_owner_temporaries_destroyed`, under valgrind).
 
+## False positives C20bh and C20bj
+
+A reference rebound in both branches of an `if`/`else`
+(`if c { r = &b; } else { r = &b; }`) kept its old referent `a` borrowed
+after the join, so `a = 5` was rejected. The join now releases a loan that
+no continuing branch keeps; a branch that leaves the function does not
+count, and a branch that does not rebind keeps the loan.
+
+A closure returning an owned field of its by-value parameter
+(`|p: P| p.name` with `name: String`) was rejected as returning a view of
+`p`. An owned field holds no borrow and is moved out, so it is accepted; a
+view of the field (`p.name.as_str()`) stays rejected.
+
+Regressions: `scripts/check_borrow_audit.py` (`rebound_on_every_path`,
+`rebound_on_one_path`).
+
 ## Open findings
 
-The false positives (C20bg–C20bk, C20bn, C20bq, C20br) and the leak found
+The false positives (C20bg, C20bi, C20bk, C20bn, C20bq, C20br) and the leak found
 by the review of the round's fixes (C20bs) are open plan items.

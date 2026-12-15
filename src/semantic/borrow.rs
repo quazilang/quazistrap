@@ -904,6 +904,44 @@ impl MoveEnv {
         }
     }
 
+    /// With an `else`, every continuing path ran one of `branches`: what each
+    /// of them stopped borrowing is no longer borrowed after the join (a
+    /// reference rebound on every path, plan C20bh). `apply_branch_moves`
+    /// already added what the branches borrow.
+    fn release_where_all(&mut self, branches: &[&MoveEnv]) {
+        if branches.is_empty() {
+            return;
+        }
+        let find = |branch: &MoveEnv, binding: BindingId| {
+            branch
+                .scopes
+                .iter()
+                .flat_map(|scope| scope.values())
+                .find(|var| var.binding == binding)
+                .map(|var| (var.view_origins.clone(), var.shared_borrow.is_some(), var.exclusive_borrow.is_some()))
+        };
+        for scope in &mut self.scopes {
+            for var in scope.values_mut() {
+                let Some(states) = branches
+                    .iter()
+                    .map(|branch| find(branch, var.binding))
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    continue;
+                };
+                var.view_origins
+                    .retain(|origin| states.iter().any(|(origins, _, _)| origins.contains(origin)));
+                if states.iter().all(|(_, shared, _)| !shared) {
+                    var.shared_borrow = None;
+                }
+                if states.iter().all(|(_, _, exclusive)| !exclusive) {
+                    var.exclusive_borrow = None;
+                }
+            }
+        }
+        self.prune_loan_holders();
+    }
+
     /// Take the moved state of every owner from `other` (the same function
     /// at a deeper or equal scope).
     fn adopt_moves(&mut self, other: &MoveEnv) {
@@ -3696,6 +3734,7 @@ impl Analyzer {
                     let continuing: Vec<&MoveEnv> =
                         all_envs.iter().filter(|(_, exits)| !exits).map(|(branch, _)| branch).collect();
                     env.reinit_where_all(&continuing);
+                    env.release_where_all(&continuing);
                 }
             }
             StmtKind::For { kind, body } => {
@@ -5339,7 +5378,14 @@ impl Analyzer {
                         }
                     }
                 }
-                if !void_result {
+                // An owned field that cannot hold a borrowed view moves out
+                // of a by-value parameter with what it owns (`|p| p.name`,
+                // plan C20bj), as `ret o.name` does (plan C34).
+                let owned_field = matches!(strip_groups(body).node, ExprKind::Field { .. })
+                    && self
+                        .bc_annotated_type(body)
+                        .is_some_and(|ty| !self.bc_may_hold_borrowed_views(&ty));
+                if !void_result && !owned_field {
                     self.bc_reject_closure_result_escape(body, &closure_env);
                 }
                 // A `void` closure discards its body's value (`|v| p.s = v`
