@@ -4,24 +4,36 @@ Audience: maintainers and contributors. The [README](../README.md) keeps the
 current plan percentages; this page keeps the detailed status notes and the
 port reports that used to live there.
 
-## Plan completion and checkpoint notes
+## Current status (2026-12-14)
 
-**Plan completion: 99.2%.**
+Readiness is three separate measures (see the [README](../README.md#status)),
+never one percentage.
 
-**Remaining work: 0.8%.**
+- **Implementation:** the original compiler checklist is complete except
+  the borrow-checker plan item
+  ([D-038](decisions/borrow-checker-completion.md)): 51/54 items closed.
+  Open: item 8 (full tracking), item 11 (full audit) and item 53 (remaining
+  "not yet" diagnostics).
+- **Verification:** every closed item has positive and negative
+  regressions and passes the full suite (`cargo test --release` 1235,
+  82 `scripts/check_*.py`, std `qz test` 111, std under valgrind 111).
+  Native Windows (tiny11 VM): the linker and codec matrices, the whole std
+  suite and every std target matrix. NetBSD VM: std 108/108.
+- **Production-readiness blocker:** the borrow checker is not fully
+  audited (D-038 item 11).
 
-Completion of unfinished plan items:
+Borrow-checker audit, round 1 (2026-12-14): three independent reviewers ran
+about 515 programs against moves and destruction, loans through calls,
+closures, generics and threads, and aggregates and views. They found five
+accepted unsafe programs; fixing false positives exposed two more older
+holes. All seven are fixed with regressions
+([change record](changes/2026-12-14-borrow-audit-round-1.md)). Several false
+positives were fixed too; the remaining ones need new analyses (escape
+analysis per parameter, dereference levels in borrow summaries,
+per-element origins, partial moves out of captures and temporaries) and
+are tracked as plan items. Round 2 runs on the fixed compiler.
 
-| Plan item | Implemented requirements | Complete | Remaining |
-| --- | --- | --- | --- |
-| Borrow checker without known limitations ([D-038](decisions/borrow-checker-completion.md)) | 8/11 | 72.7% | 27.3% |
-
-Since 2026-12-01 the borrow checker (D-038, 11 required items) is a plan
-item of its own; with 34 equally weighted items the plan is 98.6% complete.
-
-The built-in linker is complete since 2026-12-01: its matrix's Windows
-column runs under Wine ([D-040](decisions/linker-wine-matrix.md)); with the
-borrow checker at 7/11 the plan is 98.9% complete.
+## History (checkpoint notes, oldest last)
 
 D-038 item 9 (moves, partial moves, reinitialization, reborrows, branches,
 loops, drops) is complete since 2026-12-07: moves inside loops are checked
