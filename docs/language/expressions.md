@@ -352,8 +352,10 @@ Current closure limitations:
   cannot be used as a `fn` value.
 - Parameter and return types must match exactly; numeric conversions do not
   adapt a function signature.
-- A `void` closure body may be an assignment (`|v| p.total = v`); an
-  integer literal body takes the declared result type (`fn() usize = || 0`).
+- A `void` closure body may be an assignment (`|v| p.total = v`) or a call
+  whose result is a plain `Copy` value, which is discarded
+  (`|| (|| n += 1)()`); an integer literal body takes the declared result
+  type (`fn() usize = || 0`).
 
 See [closures migration](../migrations/closures.md).
 
@@ -516,15 +518,26 @@ A qualified constructor (`Pair.Both(a, b)`, `Option.Some(x)`) has its enum
 type once every type parameter is known from the payloads or the declared
 type; otherwise annotate the result before matching it.
 
-A by-value `match` of an owned enum (a local, a parameter or a call result)
-consumes it (D-021 В10А). The selected arm's bindings own their payloads and
-are destroyed at the end of the arm unless the arm moves them on; payloads
-matched by `_` are destroyed when the arm is chosen; a guard that fails takes
-nothing. Using the matched value afterwards is S10 (use of a moved value).
-`match &value` only inspects the variant. Matching a field place by value
+A by-value `match` of an owned value (an enum, a struct, a `String`, an
+`Array`, a closure or a `dyn` value; a local, a parameter, a field or a call
+result) consumes it (D-021 В10А). The selected arm's bindings own their
+payloads or fields and are destroyed at the end of the arm unless the arm
+moves them on (also into a closure the arm returns); parts matched by `_` are
+destroyed when the arm is chosen. A guard runs before its arm is chosen and
+may only borrow: moving a binding or any other value in a guard is S10,
+because a later arm or the code after the match still uses it. Using the
+matched value afterwards is S10 (use of a moved value). A struct or enum
+with its own `free` hook is destroyed whole by the hook when the arm ends:
+the bindings of its fields or payloads may be read and borrowed, but moving
+or capturing one is S10 (clone it instead). `match &value` only inspects:
+through a reference, a struct pattern or an enum payload binds only plain
+`Copy` values (numbers, `bool`, `str`, references, raw pointers). Matching a field place by value
 consumes that field like any other operand (maintainer answer В10А); write
 `match &value.field` to inspect it without moving it. `?` consumes an owned operand the same way: the success
 payload becomes the result and a failure payload moves into the returned value.
+The operand moves however the result is used: after `r?.len()`, `r` is
+moved. A fresh scrutinee value (a call, a cast, a struct or array literal,
+an `if`) is consumed like a local.
 
 ```quazi
 fn take(slot: Option[String]) usize {

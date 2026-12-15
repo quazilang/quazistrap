@@ -16,7 +16,7 @@ never one percentage.
   "not yet" diagnostics).
 - **Verification:** every closed item has positive and negative
   regressions and passes the full suite (`cargo test --release` 1235,
-  82 `scripts/check_*.py`, std `qz test` 111, std under valgrind 111).
+  84 `scripts/check_*.py`, std `qz test` 111, std under valgrind 111).
   Native Windows (tiny11 VM): the linker and codec matrices, the whole std
   suite and every std target matrix. NetBSD VM: std 108/108.
 - **Production-readiness blocker:** the borrow checker is not fully
@@ -31,7 +31,21 @@ holes. All seven are fixed with regressions
 positives were fixed too; the remaining ones need new analyses (escape
 analysis per parameter, dereference levels in borrow summaries,
 per-element origins, partial moves out of captures and temporaries) and
-are tracked as plan items. Round 2 runs on the fixed compiler.
+are tracked as plan items.
+
+Round 2 (2026-12-15): three reviewers probed generics, traits and `dyn`
+values; `match`, patterns and closures; and the rules changed in round 1
+(about 450 programs). Sixteen accepted unsafe or leaking programs are
+fixed with regressions, among them moves in match guards, consuming
+matches of structs and `String`s, struct patterns through references,
+closures capturing match bindings, trait calls with unknown
+implementations, views of by-value loop elements and hooked enums
+([change record](changes/2026-12-15-borrow-audit-round-2.md)). Two
+reviewers then probed these fixes (about 130 programs) and found nine
+more, four of them regressions of the round (`?` on a place, parts of
+hooked values, reference pattern parts, fresh scrutinee values, generic
+struct patterns, generic trait bounds); all are fixed with regressions. Five false positives are
+fixed (one partly); the open ones are plan items.
 
 ## History (checkpoint notes, oldest last)
 

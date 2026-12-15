@@ -238,7 +238,12 @@ captured by a closure): its new owner would destroy it and run the hook
 again. The hook may still move fields out of `self` (D-028), and may hand
 `self` to a consuming method of its own type (`self.close()`), which knows
 the hook's protocol (for example, it marks the value released so the hook
-returns early when it runs for `close`'s receiver). Types that support reusable
+returns early when it runs for `close`'s receiver). The compiler cannot
+prove that such a protocol ends: a consuming method that lets its receiver
+drop whole, or wraps it into another value, runs the hook again, and a hook
+that never stops recursing ends the program with the runtime's stack
+overflow report like any unbounded recursion. Assigning a field of `self`
+in the hook destroys the field's old value first. Types that support reusable
 in-place release expose a distinct exclusive operation such as `clear()` or
 `close()`; its exact postcondition belongs to that type's API. Foreign pointers
 and borrowed `CStr` never gain ownership automatically.
@@ -422,7 +427,14 @@ Calls through `fn` values and `dyn` trait objects are checked with the
 borrow effects of every function or implementation they can reach (when
 that set is known): a result keeps what any target's result borrows, and
 what a target stores through a reference parameter keeps its owner
-borrowed. A trait object can hold views and references like a struct, and
+borrowed. A `dyn` call in a program that links other libraries, and a
+call on a trait-bounded generic receiver, may reach any implementation of
+the trait: a `self: &Self!` method writes the receiver's referent, and
+what any visible implementation stores through a parameter keeps its owner
+borrowed. When that is not known (no visible implementation, one without
+a store summary, or a generic one whose argument types mention its type
+parameters), every argument may be stored through the receiver and
+through each `&T!` parameter. A trait object can hold views and references like a struct, and
 a value pointing into it keeps it borrowed. A closure that captures
 references or views holds them like a struct field.
 
@@ -519,7 +531,8 @@ Current restrictions:
   what its captured references and views borrow, and the enclosing
   function's reference parameters. It may not point into the closure's
   own environment (`|| &k` with a copied `k`, `|| o.as_str()` with a moved
-  `String`) or into its by-value parameters (`|n| &n`); capture a view
+  `String`), into its by-value parameters (`|n| &n`) or at the slot of a
+  reference parameter (`|r| &r` typed `fn(&T) &&T`); capture a view
   instead (`const v = o.as_str(); || v`). A call through a `fn` value then
   borrows what its arguments and the value itself borrow, so
   `fn apply(f: fn(&i32) &i32, x: &i32) &i32 { ret f(x); }` returns a

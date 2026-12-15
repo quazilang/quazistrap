@@ -1,0 +1,479 @@
+#!/usr/bin/env python3
+"""Regressions of the borrow-checker audit (D-038 item 11, round 2, plan
+C20t-C20ah) outside match ownership (`check_match_ownership.py`): views taken
+through an exclusive reference binding, trait calls through `dyn` and
+trait-bounded receivers (exclusive receivers write, unknown implementations
+may store any argument), stores of an implicitly borrowed receiver, views of
+by-value loop elements, user `Index` keys and closures returning the address
+of their reference parameter; fields moved into an operand before a `?`
+exit and fields of `self` assigned in a `free` hook (C20ak, C20al); and the
+round's false positives (C20z, C20aa, C20ad, C20af, C20an), with the holes
+its review found (reference pattern parts, elements iterated through a
+reference value, `&T!` method arguments and fields). Each
+unsafe program is rejected; each safe one builds and runs exactly
+(valgrind-clean when valgrind is available)."""
+
+import argparse
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+LONG = '"a long string that is definitely more than 32 bytes long"'
+
+REJECTED = {
+    # Review of round 2: a by-value reference part (`Some(r)` of an
+    # `Option[&String]`) keeps what it refers to.
+    "reference_binding_outlives_owner": (f"""import std.io.println;
+fn main() i32 {{
+    const g = String.from("g");
+    var keep: &String = &g;
+    if (true) {{
+        const s = String.from({LONG});
+        const o: Option[&String] = Some(&s);
+        keep = match o {{ Some(r): r, None: &g }};
+    }}
+    println(keep.as_str());
+    ret 0;
+}}
+""", "reference `keep` refers to an unavailable owner `s`"),
+    # ... and a callee's store summary records it.
+    "reference_binding_store_summary": (f"""import std.io.println;
+struct K {{ r: &String }}
+fn put(o: Option[&String], out: &K!) void {{ match o {{ Some(r): out.r = r, None: out.r = out.r, }}; }}
+fn main() i32 {{
+    const g = String.from("g");
+    var keep = K {{ r: &g }};
+    if (true) {{ const s = String.from({LONG}); put(Some(&s), &keep!); }}
+    println(keep.r.as_str());
+    ret 0;
+}}
+""", "value `keep` refers to an unavailable owner `s`"),
+    # Copied elements iterated through a reference value hold the
+    # referent's views.
+    "copied_element_through_reference": (f"""import std.io.println;
+fn main() i32 {{
+    var keep: str = "k";
+    var arr: Array[Option[str]] = Array.new();
+    if (true) {{
+        const s = String.from({LONG});
+        arr.push(Some(s.as_str()));
+        const r = &arr;
+        for x : r {{ keep = x.unwrap(); }}
+    }}
+    println(keep);
+    ret 0;
+}}
+""", "string view binding `keep` would outlive its owner `s`"),
+    # C20t through a method argument and through a field holding `&T!`.
+    "view_through_exclusive_method_argument": (f"""struct G {{ n: i32 }}
+impl G {{ fn grow(self: &G, r: &String!) void {{ r.push_str("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"); }} }}
+fn main() i32 {{
+    var d = String.from({LONG});
+    const r = &d!;
+    const v = r.as_str();
+    const g = G {{ n: 1 }};
+    g.grow(r);
+    ret v.len() as i32;
+}}
+""", "cannot mutate through `r` while a string view or reference borrows owner `d`"),
+    "view_through_exclusive_field": (f"""struct H {{ r: &String! }}
+fn grow(r: &String!) void {{ r.push_str("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"); }}
+fn main() i32 {{
+    var d = String.from({LONG});
+    var h = H {{ r: &d! }};
+    const v = h.r.as_str();
+    grow(h.r);
+    ret v.len() as i32;
+}}
+""", "cannot mutate through `h` while a string view or reference borrows owner `d`"),
+    # A generic implementation's summary misses stores of its `T` values:
+    # a call through a generic trait bound keeps the conservative rule.
+    "bounded_generic_impl_store": (f"""trait Sink[X] {{ fn put(self: &Self!, v: X) void; }}
+struct Bx[T] {{ v: T }}
+impl Sink[T] for Bx[T] {{ fn put(self: &Bx[T]!, v: T) void {{ self.v = v; }} }}
+fn fill[S: Sink[str]](d: &S!) void {{ const s = String.from({LONG}); d.put(s.as_str()); }}
+fn main() i32 {{
+    var b: Bx[str] = Bx {{ v: "k" }};
+    fill(&b!);
+    ret b.v.len() as i32;
+}}
+""", "cannot store a view of `s` through `d`"),
+    # C20t: `v` points into `d`'s buffer; `grow` may reallocate it.
+    "view_through_exclusive_binding": (f"""fn grow(r: &String!) void {{ r.push_str("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"); }}
+fn main() i32 {{
+    var d = String.from({LONG});
+    const r = &d!;
+    const v = r.as_str();
+    grow(r);
+    ret v.len() as i32;
+}}
+""", "cannot mutate through `r` while a string view or reference borrows owner `d`"),
+    # C20u: `self: &Self!` through `&dyn T!` writes the referent.
+    "dyn_exclusive_method_writes": (f"""trait Get {{ fn get(self: &Self) str; fn set(self: &Self!) void; }}
+struct Own {{ s: String }}
+impl Get for Own {{
+    fn get(self: &Own) str {{ ret self.s.as_str(); }}
+    fn set(self: &Own!) void {{ self.s = String.from("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"); }}
+}}
+fn f(d: &dyn Get!) usize {{ const v = d.get(); d.set(); ret v.len(); }}
+fn main() i32 {{
+    var d: dyn Get = Own {{ s: String.from({LONG}) }};
+    ret f(&d!) as i32;
+}}
+""", "S10"),
+    # C20v: an open program (imports std) does not know every implementation.
+    "open_dyn_call_stores": (f"""import std.io.println;
+trait Sink {{ fn put(self: &Self!, p: str) void; fn get(self: &Self) str; }}
+struct Buf {{ r: str }}
+impl Sink for Buf {{ fn put(self: &Buf!, p: str) void {{ self.r = p; }} fn get(self: &Buf) str {{ ret self.r; }} }}
+fn main() i32 {{
+    var d: dyn Sink = Buf {{ r: "" }};
+    const r = &d!;
+    var x = String.from({LONG});
+    r.put(x.as_str());
+    x = String.from("another long string that is definitely more than 32 bytes");
+    println("{{}}", d.get());
+    ret 0;
+}}
+""", "S10"),
+    # C20w: a generic body stores a view of its local through `&T!`.
+    "generic_trait_call_stores_local": (f"""trait Sink {{ fn put(self: &Self!, s: str) void; fn first(self: &Self) str; }}
+struct Buf {{ r: str }}
+impl Sink for Buf {{ fn put(self: &Buf!, s: str) void {{ self.r = s; }} fn first(self: &Buf) str {{ ret self.r; }} }}
+fn fill[T: Sink](r: &T!) void {{
+    const x = String.from({LONG});
+    r.put(x.as_str());
+}}
+fn main() i32 {{
+    var d = Buf {{ r: "" }};
+    fill(&d!);
+    ret d.first().len() as i32;
+}}
+""", "S10"),
+    # C20x: `d.reg(&out!)` lends `d` like `P.reg(&d, &out!)`.
+    "implicit_receiver_stored": (f"""struct P {{ n: String }}
+impl P {{ fn reg(self: &P, out: &Array[str]!) void {{ out.push(self.n.as_str()); }} }}
+fn main() i32 {{
+    var out: Array[str] = Array.new();
+    if true {{
+        const d = P {{ n: String.from({LONG}) }};
+        d.reg(&out!);
+    }}
+    ret out.get(0).len() as i32;
+}}
+""", "S10"),
+    # C20y: a by-value loop element dies with its iteration.
+    "loop_element_view_kept": (f"""import std.io.println;
+fn main() i32 {{
+    var a: Array[String] = Array.new();
+    a.push(String.from({LONG}));
+    var keep: str = "k";
+    for x : a {{ keep = x.as_str(); }}
+    println("{{keep}}");
+    ret 0;
+}}
+""", "S10"),
+    "loop_element_view_returned": ("""fn first(a: Array[String]) str {
+    for x : a { ret x.as_str(); }
+    ret "";
+}
+fn main() i32 { ret 0; }
+""", "S10"),
+    "loop_element_moved_while_viewed": (f"""import std.io.println;
+fn take(s: String) void {{ }}
+fn main() i32 {{
+    var a: Array[String] = Array.new();
+    a.push(String.from({LONG}));
+    for x : a {{ const v = x.as_str(); take(x); println("{{v}}"); }}
+    ret 0;
+}}
+""", "S10"),
+    "variadic_loop_element_view": ("""fn first(...xs: String) str {
+    for x : xs { ret x.as_str(); }
+    ret "none";
+}
+fn main() i32 { ret 0; }
+""", "S10"),
+    # C20ag: a user `Index` returning its key keeps the key's owner borrowed.
+    "user_index_key_view": (f"""import std.io.println;
+struct M {{ n: i32 }}
+impl Index[str, str] for M {{ fn index(self: &M, k: str) str {{ ret k; }} }}
+fn main() i32 {{
+    const m = M {{ n: 1 }};
+    var v: str = "q";
+    if true {{ const s = String.from({LONG}); v = m[s.as_str()]; }}
+    println("{{v}}");
+    ret 0;
+}}
+""", "S10"),
+    # C20ah: a closure's reference parameter dies with the call.
+    "closure_returns_parameter_slot": (f"""fn main() i32 {{
+    const x = String.from({LONG});
+    const f: fn(&String) &&String = |r| &r;
+    const pp = f(&x);
+    ret 0;
+}}
+""", "cannot return from a closure the address of its reference parameter `r`"),
+}
+
+VALID = {
+    # The same call storing a view the caller outlives is accepted.
+    "bounded_generic_impl_store_static": ("""import std.io.println;
+trait Sink[X] { fn put(self: &Self!, v: X) void; }
+struct Bx[T] { v: T }
+impl Sink[T] for Bx[T] { fn put(self: &Bx[T]!, v: T) void { self.v = v; } }
+fn fill[S: Sink[&String]](d: &S!, s: &String) void { d.put(s); }
+fn main() i32 {
+    const text = String.from("abc");
+    const k = String.from("k");
+    var b: Bx[&String] = Bx { v: &k };
+    fill(&b!, &text);
+    println(b.v.as_str());
+    ret 0;
+}
+""", "abc\n"),
+    "view_through_exclusive_binding_ends": (f"""import std.io.println;
+fn grow(r: &String!) void {{ r.push_str("z"); }}
+fn main() i32 {{
+    var d = String.from("ab");
+    const r = &d!;
+    const n = r.as_str().len();
+    grow(r);
+    println("{{}} {{}}", n, d.len());
+    ret 0;
+}}
+""", "2 3\n"),
+    "dyn_shared_then_exclusive": ("""import std.io.println;
+trait Get { fn get(self: &Self) str; fn set(self: &Self!) void; }
+struct Own { s: String }
+impl Get for Own {
+    fn get(self: &Own) str { ret self.s.as_str(); }
+    fn set(self: &Own!) void { self.s = String.from("set"); }
+}
+fn f(d: &dyn Get!) usize { const n = d.get().len(); d.set(); ret n + d.get().len(); }
+fn main() i32 {
+    var d: dyn Get = Own { s: String.from("abcd") };
+    println("{}", f(&d!));
+    ret 0;
+}
+""", "7\n"),
+    "generic_trait_call_stores_parameter": ("""import std.io.println;
+trait Sink { fn put(self: &Self!, s: str) void; fn first(self: &Self) str; }
+struct Buf { r: str }
+impl Sink for Buf { fn put(self: &Buf!, s: str) void { self.r = s; } fn first(self: &Buf) str { ret self.r; } }
+fn fill[T: Sink](r: &T!, s: str) void { r.put(s); }
+fn main() i32 {
+    const x = String.from("kept");
+    var d = Buf { r: "" };
+    fill(&d!, x.as_str());
+    println("{}", d.first());
+    ret 0;
+}
+""", "kept\n"),
+    "loop_element_view_used_inside": (f"""import std.io.println;
+fn main() i32 {{
+    var a: Array[String] = Array.new();
+    a.push(String.from("ab"));
+    a.push(String.from("cde"));
+    var total: usize = 0;
+    for x : a {{ const v = x.as_str(); total += v.len(); }}
+    println("{{}}", total);
+    ret 0;
+}}
+""", "5\n"),
+    "closure_returns_parameter": ("""import std.io.println;
+fn main() i32 {
+    const x = String.from("abc");
+    const f: fn(&String) &String = |r| r;
+    println("{}", f(&x).len());
+    ret 0;
+}
+""", "3\n"),
+}
+
+
+# Round 2 false positives (C20z, C20an, C20ad, C20aa) and the matching
+# unsafe programs.
+REJECTED.update({
+    # C20z: a copied `Option[str]` element still borrows the string.
+    "copied_loop_element_outlives_owner": ("""import std.io.println;
+fn main() i32 {
+    var keep: Option[str] = None;
+    if (true) {
+        const s = String.from("abc");
+        var arr: Array[Option[str]] = Array.new();
+        arr.push(Some(s.as_str()));
+        for x : arr { keep = x; }
+    }
+    println("{keep.is_some()}");
+    ret 0;
+}
+""", "string view binding `keep` would outlive its owner `s`"),
+    # C20aa: an exact store summary still keeps the source's owner borrowed.
+    "summarized_store_keeps_owner": ("""import std.io.println;
+struct H { v: str }
+fn copy(dst: &H!, src: &H!) void { dst.v = src.v; }
+fn take(s: String) void {}
+fn main() i32 {
+    const s = String.from("abc");
+    var a = H { v: "x" };
+    var b = H { v: s.as_str() };
+    copy(&a!, &b!);
+    take(s);
+    println(a.v);
+    ret 0;
+}
+""", "cannot move `s` while it is shared-borrowed"),
+})
+VALID.update({
+    "copied_loop_element_kept": ("""import std.io.println;
+fn main() i32 {
+    const s = String.from("abc");
+    var keep: Option[str] = None;
+    if (true) {
+        var arr: Array[Option[str]] = Array.new();
+        arr.push(Some(s.as_str()));
+        arr.push(None);
+        for i, x : arr { if (i == 0) { keep = x; } }
+    }
+    const n: usize = match keep { Some(v): v.len(), None: 0 };
+    println("{n}");
+    ret 0;
+}
+""", "3\n"),
+    "variadic_slice_copy_returned": ("""import std.io.println;
+fn cp(...xs: i32) Array[i32] { ret xs[:]; }
+fn main() i32 { const a = cp(1, 2, 3); println("{a.len()} {a[2]}"); ret 0; }
+""", "3 3\n"),
+    "borrowed_option_reference_match": ("""import std.io.println;
+fn main() i32 {
+    const s = String.from("abc");
+    const t = String.from("de");
+    const o: Option[&String] = Some(&s);
+    println("{(match &o { Some(x): x, None: &t }).len()}");
+    ret 0;
+}
+""", "3\n"),
+    "summarized_store_between_arguments": ("""import std.io.println;
+struct H { v: str }
+fn copy(dst: &H!, src: &H!) void { dst.v = src.v; }
+fn main() i32 {
+    const s = String.from("abc");
+    var a = H { v: "x" };
+    var b = H { v: s.as_str() };
+    copy(&a!, &b!);
+    println(a.v);
+    ret 0;
+}
+""", "abc\n"),
+})
+
+# C20ak, C20al: owned fields on early exits and in `free` hooks.
+VALID.update({
+    # A field moved into an operand is destroyed when a later operand
+    # exits with `?` (a struct initializer, a call, a by-value receiver).
+    "field_operand_early_exit": (f"""import std.io.println;
+struct P {{ a: String, b: String }}
+struct Q {{ x: String, y: i32 }}
+fn chk(f: bool) Result[i32, str] {{ if (f) {{ ret Err("e"); }} ret Ok(1); }}
+fn two(s: String, n: i32) i32 {{ ret n + s.len() as i32; }}
+fn init(f: bool) Result[i32, str] {{
+    const p = P {{ a: String.from({LONG}), b: String.from({LONG}) }};
+    const q = Q {{ x: p.a, y: chk(f)? }};
+    ret Ok(q.y);
+}}
+fn call(f: bool) Result[i32, str] {{
+    const p = P {{ a: String.from({LONG}), b: String.from({LONG}) }};
+    ret Ok(two(p.a, chk(f)?));
+}}
+fn array(f: bool) Result[i32, str] {{
+    const p = P {{ a: String.from({LONG}), b: String.from({LONG}) }};
+    const q = [p.a, if (chk(f)? == 1) {{ String.from({LONG}) }} else {{ String.from({LONG}) }}];
+    ret Ok(q[1].len() as i32);
+}}
+impl P {{ pub fn go(self: P, f: bool) Result[i32, str] {{ ret Ok(two(self.a, chk(f)?)); }} }}
+fn main() i32 {{
+    println("{{init(true).is_err()}} {{init(false).unwrap()}}");
+    println("{{call(true).is_err()}} {{call(false).unwrap()}}");
+    println("{{array(true).is_err()}} {{array(false).unwrap()}}");
+    const p = P {{ a: String.from({LONG}), b: String.from({LONG}) }};
+    println("{{p.go(true).is_err()}}");
+    ret 0;
+}}
+""", "true 1\ntrue 57\ntrue 56\ntrue\n"),
+    # C20af: a `void` closure whose body calls a closure with a `Copy`
+    # result discards it.
+    "void_closure_calls_closure": ("""import std.io.println;
+fn main() i32 {
+    var n = 1;
+    const f: fn() void = || (|| n += 1)();
+    f();
+    println("{n}");
+    ret 0;
+}
+""", "2\n"),
+    # Assigning a field of `self` in its `free` hook destroys the old value,
+    # unless the hook moved it out first.
+    "hook_assigns_self_field": (f"""import std.io.println;
+struct H {{ a: String, b: String }}
+fn take(s: String) usize {{ ret s.len(); }}
+impl H {{
+    pub fn free(self: H) void {{
+        self.a = String.from({LONG});
+        const n = take(self.b);
+        self.b = String.from("short");
+        println("free {{n}} {{self.a.len()}} {{self.b.len()}}");
+    }}
+}}
+fn main() i32 {{ const h = H {{ a: String.from({LONG}), b: String.from({LONG}) }}; ret 0; }}
+""", "free 56 56 5\n"),
+})
+
+
+def build(qz, root, name, source):
+    # Linking libc gives programs libc's allocator, which valgrind tracks.
+    path = root / name
+    (path / "src").mkdir(parents=True)
+    (path / "quazi.toml").write_text(f'[package]\nname="{name}"\n\n[build]\nentry="src/main.qz"\n'
+                                     '\n[target.x86_64-linux.link]\nlibc = true\n')
+    (path / "src/main.qz").write_text(source)
+    binary = root / f"{name}.bin"
+    result = subprocess.run([qz, "build", "--silent", "--no-incremental", "--no-color", "-o", str(binary)],
+                            cwd=path, text=True, capture_output=True, timeout=600)
+    return result, binary
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--qz", type=Path, default=Path("target/release/qz"))
+    qz = str(parser.parse_args().qz.resolve())
+    valgrind = shutil.which("valgrind")
+    failures = []
+    with tempfile.TemporaryDirectory(prefix="quazi-borrow-audit-") as directory:
+        root = Path(directory)
+        for name, (source, message) in REJECTED.items():
+            built, _ = build(qz, root, f"rejected_{name}", source)
+            text = built.stdout + built.stderr
+            if built.returncode == 0 or "error[S10]" not in text or message not in text:
+                failures.append(f"rejected {name}: expected S10 {message!r}, got {text[-300:]!r}")
+        for name, (source, expected) in VALID.items():
+            built, binary = build(qz, root, name, source)
+            if built.returncode != 0:
+                failures.append(f"{name}: build failed {(built.stdout + built.stderr)[-400:]!r}")
+                continue
+            run = subprocess.run([str(binary)], text=True, capture_output=True, timeout=60)
+            if run.returncode != 0 or run.stdout != expected:
+                failures.append(f"{name}: expected {expected!r}, got {(run.stdout + run.stderr)[-300:]!r}")
+            if valgrind:
+                checked = subprocess.run([valgrind, "-q", "--leak-check=full", "--error-exitcode=9", str(binary)],
+                                         text=True, capture_output=True, timeout=300)
+                if checked.returncode != 0:
+                    failures.append(f"{name}: valgrind {checked.stderr[-300:]!r}")
+    assert not failures, "\n".join(failures)
+    print(f"PASS borrow audit: {len(REJECTED)} unsafe programs rejected, {len(VALID)} safe ones exact "
+          f"(valgrind: {'yes' if valgrind else 'no'})")
+
+
+if __name__ == "__main__":
+    main()

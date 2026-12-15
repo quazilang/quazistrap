@@ -3225,11 +3225,14 @@ impl Analyzer {
                 .is_some_and(|actual| self.check_expr_compat(body, &expected_return, &actual));
         // An assignment body (`|v| p.n = v`) is a statement: it gives a
         // `void` closure no value.
+        // So is a call whose result is a plain `Copy` value, which owns
+        // nothing to destroy (`|| (|| n += 1)()`, plan C20af).
         let assignment_body = matches!(self.resolve_type_aliases(&expected_return), TypeKind::Void)
-            && matches!(
+            && (matches!(
                 body.node,
                 ExprKind::Assign { .. } | ExprKind::CompoundAssign { .. } | ExprKind::IncDec { .. }
-            );
+            ) || (matches!(body.node, ExprKind::Call { .. } | ExprKind::MethodCall { .. })
+                && body_eval.ty.as_ref().is_some_and(|actual| self.is_plain_copy_type(actual))));
         // An integer literal body takes the declared integer result type
         // (`const f: fn() usize = || 0;`), like `ret 0` in a function.
         let literal_body = body_eval.ty.clone().is_some_and(|actual| {
@@ -6466,6 +6469,20 @@ impl Analyzer {
                                     .to_string(),
                             );
                         }
+                    }
+                    // The same for a struct reached through a reference: an
+                    // owned field bound by value was moved out from under
+                    // the reference (double free).
+                    if matches!(&scrutinee_ty, Some(TypeKind::Ref { .. } | TypeKind::MutRef { .. }))
+                        && matches!(arm.pattern.node, PatternKind::Struct { .. })
+                        && !binding_types.values().all(|ty| self.is_plain_copy_type(ty))
+                    {
+                        self.push_error(
+                            arm.pattern.span,
+                            "S10",
+                            "a borrowed struct's field can be bound only when it is a plain `Copy` value (a number, `bool`, `str`, reference or raw pointer); borrow the field (`&p.a`) or match the owned value to move it out"
+                                .to_string(),
+                        );
                     }
                     for binding in bindings {
                         let ty = binding_types
@@ -10957,7 +10974,7 @@ impl Analyzer {
 
     /// Resolve payload representation from the actual scrutinee, never merely
     /// from a pattern's spelling. Qualified constructors can still be untyped.
-    fn match_pattern_payload_types(
+    pub(super) fn match_pattern_payload_types(
         &self,
         scrutinee_ty: Option<&TypeKind>,
         variant: &str,
@@ -11027,7 +11044,7 @@ impl Analyzer {
 
     /// The type of `field` in the struct type `owner`, with the owner's
     /// generic arguments substituted.
-    fn struct_pattern_field_type(&self, owner: &TypeKind, field: &str) -> Option<TypeKind> {
+    pub(super) fn struct_pattern_field_type(&self, owner: &TypeKind, field: &str) -> Option<TypeKind> {
         let TypeKind::Named { name, type_args } = owner else {
             return None;
         };
@@ -12260,8 +12277,14 @@ impl Analyzer {
             crate::parser::ast::pattern_all_bindings(&arm.pattern).is_empty()
                 && (is_lexical_reference_expr(&arm.expr) || self.expr_diverges(&arm.expr))
         });
+        // `match &o` inspects the place `o` (plan C20ad): a binding of a
+        // payload reference is the stored reference itself.
+        let place = match &strip_expr_groups(scrutinee).node {
+            ExprKind::Unary { op: UnaryOpKind::Ref | UnaryOpKind::RefMut, expr: place } => place.as_ref(),
+            _ => scrutinee,
+        };
         unbound
-            || addressable_place_root(scrutinee).is_some()
+            || addressable_place_root(place).is_some()
                 && arms
                     .iter()
                     .all(|arm| arm_yields_place_reference(arm) || self.expr_diverges(&arm.expr))

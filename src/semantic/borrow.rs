@@ -212,6 +212,10 @@ struct MoveEnv {
     /// While a field projection's root is evaluated (`p` in `p.b`), the
     /// accessed first field: a loan of another field does not conflict.
     field_access: Option<u64>,
+    /// Match bindings of the fields of a by-value struct with a `free` hook
+    /// (binding -> the struct type): the hook destroys the whole value when
+    /// the arm ends, so they cannot move out of it.
+    hook_parts: BTreeMap<BindingId, String>,
 }
 
 impl MoveEnv {
@@ -229,6 +233,7 @@ impl MoveEnv {
             loan_holders: BTreeMap::new(),
             reborrow_freezes: BTreeSet::new(),
             field_access: None,
+            hook_parts: BTreeMap::new(),
         }
     }
 
@@ -823,6 +828,23 @@ impl MoveEnv {
                 loan @ None => *loan = Some(Loan { field, ..Loan::whole(at, scope_depth) }),
             }
         }
+    }
+
+    /// Every moved owner and moved field: `(binding, name or name.field)`
+    /// with the span of the move.
+    fn moved_places(&self) -> BTreeMap<(BindingId, String), Span> {
+        let mut places = BTreeMap::new();
+        for scope in &self.scopes {
+            for (name, var) in scope {
+                if let Some(at) = var.moved_at {
+                    places.insert((var.binding, name.clone()), at);
+                }
+                for (field, at) in &var.moved_fields {
+                    places.insert((var.binding, format!("{name}.{field}")), *at);
+                }
+            }
+        }
+        places
     }
 
     /// Clear the moved state — called when a variable is re-assigned a new value.
@@ -1964,7 +1986,9 @@ impl Analyzer {
         })?;
         let array_like = matches!(&container, TypeKind::Array { .. } | TypeKind::Slice { .. })
             || matches!(&container, TypeKind::Named { name, .. } if name == "Array");
-        array_like.then(|| self.bc_view_origins(object, env))
+        // The copies do not live in a variadic slice's call-frame buffer
+        // (`ret xs[:]` of `...xs: i32`; plan C20an).
+        array_like.then(|| self.bc_without_frame_buffers(self.bc_view_origins(object, env), env))
     }
 
     fn bc_view_origins_inner(&self, expr: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
@@ -2173,6 +2197,16 @@ impl Analyzer {
             {
                 self.bc_without_frame_buffers(self.bc_view_origins(object, env), env)
             }
+            // A user `impl Index` is a method call: its result may also
+            // carry what its index arguments borrow (`m[s.as_str()]`
+            // returning the key; plan C20ag).
+            ExprKind::Index { object, indices } if self.bc_is_user_index(expr) => {
+                let mut roots = self.bc_narrow_to_element(self.bc_element_origins(object, env), expr, env);
+                for index in indices {
+                    roots.extend(self.bc_borrowed_argument_origins(index, env));
+                }
+                roots
+            }
             ExprKind::Index { object, .. } => {
                 self.bc_narrow_to_element(self.bc_element_origins(object, env), expr, env)
             }
@@ -2289,6 +2323,9 @@ impl Analyzer {
         let mut arm_env = env.clone();
         arm_env.enter_scope();
         let origins = self.bc_owner_origins(scrutinee, env);
+        let mut hooked = BTreeMap::new();
+        let scrutinee_ty = self.bc_annotated_type(scrutinee);
+        self.bc_hooked_pattern_bindings(&arm.pattern, scrutinee_ty.as_ref(), None, &mut hooked);
         for (ordinal, name) in pattern_all_bindings(&arm.pattern).into_iter().enumerate() {
             let ty = self
                 .annotated_exprs
@@ -2322,15 +2359,94 @@ impl Analyzer {
             let transferred = borrowed_payload
                 || (self.bc_is_move_type(&ty)
                     && self.bc_contains_owned_storage(&ty, &mut HashSet::new(), &mut 4096));
-            let binding_origins = if transferred {
+            // A `Copy` part that cannot hold a view or reference (`id: i64`)
+            // is copied out and borrows nothing (a returned closure
+            // capturing it was S10). A reference part (`Some(r)` of an
+            // `Option[&String]`) keeps what it refers to (review of C20s).
+            let plain_copy = !matches!(ty, TypeKind::Error)
+                && !self.bc_is_move_type(&ty)
+                && !self.bc_may_hold_borrowed_views(&ty);
+            let binding_origins = if plain_copy {
+                BTreeSet::new()
+            } else if transferred {
                 self.bc_view_origins(scrutinee, env)
             } else {
                 origins.clone()
             };
             arm_env.declare(name.clone(), Some(ty), arm.pattern.span, ordinal);
             arm_env.set_view_origins(&name, binding_origins);
+            if scrutinee_by_value
+                && let Some(owner) = hooked.get(&name)
+                && let Some(binding) = arm_env.lookup(&name).map(|var| var.binding)
+            {
+                arm_env.hook_parts.insert(binding, owner.clone());
+            }
         }
         arm_env
+    }
+
+    /// The checked type of the local `name` declared at `span`, from any
+    /// annotated use of it.
+    fn bc_binding_type(&self, name: &str, span: Span) -> Option<TypeKind> {
+        self.annotated_exprs.iter().rev().find_map(|annotation| {
+            annotation
+                .resolved_binding
+                .as_ref()
+                .filter(|binding| {
+                    binding.name == name
+                        && binding.span == span
+                        && matches!(binding.kind, SymbolKind::Variable { .. })
+                })
+                .and(annotation.ty.clone())
+        })
+    }
+
+    /// The bindings of `pattern` (matching a value of `ty`) inside a struct
+    /// or enum pattern whose type has a `free` hook, with that type's name:
+    /// the hook destroys the whole value, so they stay in place.
+    fn bc_hooked_pattern_bindings(
+        &self,
+        pattern: &Pattern,
+        ty: Option<&TypeKind>,
+        owner: Option<&str>,
+        out: &mut BTreeMap<String, String>,
+    ) {
+        let annotated = || {
+            self.annotated_exprs
+                .iter()
+                .rev()
+                .find(|annotation| annotation.span == pattern.span)
+                .and_then(|annotation| annotation.ty.clone())
+        };
+        let resolved = ty.cloned().or_else(annotated).map(|ty| self.resolve_type_aliases(&ty));
+        let hooked = match &resolved {
+            Some(TypeKind::Named { name, .. }) if self.consuming_receiver_methods.contains(&format!("{name}.free")) => {
+                Some(name.clone())
+            }
+            _ => None,
+        };
+        match &pattern.node {
+            PatternKind::Bind(name) => {
+                if let Some(owner) = owner {
+                    out.insert(name.clone(), owner.to_string());
+                }
+            }
+            PatternKind::Wildcard | PatternKind::Literal(_) => {}
+            PatternKind::Variant { variant, sub_patterns, .. } => {
+                let owner = owner.or(hooked.as_deref());
+                let payloads = self.match_pattern_payload_types(resolved.as_ref(), variant).unwrap_or_default();
+                for (index, sub) in sub_patterns.iter().enumerate() {
+                    self.bc_hooked_pattern_bindings(sub, payloads.get(index), owner, out);
+                }
+            }
+            PatternKind::Struct { fields, .. } => {
+                let owner = owner.or(hooked.as_deref());
+                for (field, sub) in fields {
+                    let field_ty = resolved.as_ref().and_then(|ty| self.struct_pattern_field_type(ty, field));
+                    self.bc_hooked_pattern_bindings(sub, field_ty.as_ref(), owner, out);
+                }
+            }
+        }
     }
 
     fn bc_borrowed_argument_origins(&self, expr: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
@@ -2505,6 +2621,22 @@ impl Analyzer {
                 other => other,
             })
             .collect()
+    }
+
+    /// The container of `for x : a` / `for x : &a` when it is a local held
+    /// by value (not a reference value, whose views are its referent's).
+    fn bc_view_element_place<'e>(&self, iterable: &'e Expr) -> Option<&'e Expr> {
+        let container = match &strip_groups(iterable).node {
+            ExprKind::Unary { op: UnaryOpKind::Ref, expr } => expr.as_ref(),
+            _ => strip_groups(iterable),
+        };
+        let by_value = self.bc_annotated_type(container).is_some_and(|ty| {
+            !matches!(
+                self.resolve_type_aliases(&ty),
+                TypeKind::Ref { .. } | TypeKind::MutRef { .. } | TypeKind::RawPtr { .. }
+            )
+        });
+        (by_value && matches!(container.node, ExprKind::Ident(_))).then_some(container)
     }
 
     /// The container place of `for x : a` / `for x : &a` when its elements
@@ -2955,18 +3087,37 @@ impl Analyzer {
         loop_env: &mut MoveEnv,
     ) -> bool {
         match kind {
-            ForLoop::Each { vars, iter, .. } => {
+            ForLoop::Each { vars, var_spans, iter } => {
                 self.bc_record_loop_exit(loop_env);
                 loop_env.enter_scope();
                 for (ordinal, var) in vars.iter().enumerate() {
-                    loop_env.declare(var.clone(), None, stmt.span, ordinal);
+                    // The element type: an owned element is tracked like any
+                    // owned local (moves, views into it; plan C20y).
+                    let ty = var_spans.get(ordinal).and_then(|span| self.bc_binding_type(var, *span));
+                    loop_env.declare(var.clone(), ty.clone(), stmt.span, ordinal);
                     if let ForIter::Iter(iter) = iter
                         && !self.bc_moves_owned_array_elements(iter)
                     {
+                        // A `Copy` element read by value (`Option[str]`)
+                        // is a copy holding what the element holds, not a
+                        // place in the container (plan C20z).
+                        let copied_element = ty.as_ref().is_some_and(|ty| {
+                            let resolved = self.resolve_type_aliases(ty);
+                            !matches!(resolved, TypeKind::Ref { .. } | TypeKind::MutRef { .. } | TypeKind::RawPtr { .. })
+                                && !self.bc_is_move_type(&resolved)
+                        });
                         let origins = match self.bc_view_element_container(iter) {
                             // `str` or reference elements point where they
                             // point, not into the container (plan C20l).
                             Some(container) => self.bc_without_frame_buffers(self.bc_view_origins(container, outer), outer),
+                            // Only a container held by value or borrowed
+                            // in place (`&arr`): through a reference value
+                            // (`const r = &arr; for x : r`) its views are the
+                            // referent's (review of C20z).
+                            None if copied_element && self.bc_view_element_place(iter).is_some() => {
+                                let container = self.bc_view_element_place(iter).expect("checked above");
+                                self.bc_without_frame_buffers(self.bc_view_origins(container, outer), outer)
+                            }
                             None => self.bc_element_origins(iter, outer),
                         };
                         loop_env.set_view_origins(var, origins);
@@ -3359,6 +3510,25 @@ impl Analyzer {
             self.push_error(body.span, "S10", format!(
                 "cannot return from a closure a borrowed value (string view, reference or closure capturing one): it borrows {}, which does not outlive the call",
                 escaping.join(", ")));
+            return;
+        }
+        // A reference parameter's own slot dies with the call: a result that
+        // can hold `&&T` must not take its address (`|r| &r`, `|r| Some(&r)`;
+        // plan C20ah). Inside the closure its parameters are the innermost
+        // declarations.
+        if self.bc_annotated_type(body).is_some_and(|ty| self.bc_may_hold_reference_slot(&ty)) {
+            let mut slots = Vec::new();
+            collect_slot_borrows(body, &mut slots);
+            let parameters: Vec<(String, Span)> = slots
+                .into_iter()
+                .filter(|(name, _)| {
+                    env.binding_depth(name).is_some_and(|depth| depth >= boundary) && borrowed_parameter(name)
+                })
+                .collect();
+            for (name, at) in parameters {
+                self.push_error(at, "S10", format!(
+                    "cannot return from a closure the address of its reference parameter `{name}`: the parameter does not outlive the call; return `{name}` itself"));
+            }
         }
     }
 
@@ -4010,6 +4180,16 @@ impl Analyzer {
                     );
                     return;
                 }
+                if consumed && let Some(owner) = env.hook_parts.get(&var.binding) {
+                    self.push_error(
+                        expr.span,
+                        "S10",
+                        format!(
+                            "cannot move `{name}` out of `{owner}`, which has a `free` hook: the hook destroys the whole value; borrow `{name}` or clone it"
+                        ),
+                    );
+                    return;
+                }
                 if consumed {
                     if !env.capture_once
                         && env.capture_boundary.is_some_and(|boundary| {
@@ -4430,7 +4610,12 @@ impl Analyzer {
                 let callee_origins: BTreeSet<ViewOrigin> = callee_value
                     .map(|callee| self.bc_view_origins(callee, env))
                     .unwrap_or_default();
-                for (position, argument) in all_arguments.iter().enumerate() {
+                // A callee with store summaries stores exactly what they
+                // say (`bc_apply_param_view_stores`; plan C20aa: `f(&d!,
+                // &out!)` storing `d`'s view into `out` was taken to store
+                // `out` into `d` as well).
+                let summarized = self.bc_call_has_store_summaries(expr);
+                for (position, argument) in all_arguments.iter().enumerate().filter(|_| !summarized) {
                     if let Some(target) = self.bc_exclusive_address_argument(argument) {
                         let others: BTreeSet<ViewOrigin> = argument_origins
                             .iter()
@@ -4584,6 +4769,11 @@ impl Analyzer {
                         let constructor = matches!(&object.node, ExprKind::Ident(name)
                             if self.enums.get(name).is_some_and(|info| info.variants.contains_key(method)));
                         let consumed = !(constructor && self.bc_is_exclusive_capability(arg));
+                        // An `&T!` argument moved into the callee lets it
+                        // write through it (plan C20t, method arguments).
+                        if consumed {
+                            self.bc_reject_exclusive_capability_write(arg, env);
+                        }
                         self.bc_expr(arg, env, consumed);
                         self.bc_loan_view_argument(arg, env);
                     }
@@ -4615,7 +4805,8 @@ impl Analyzer {
                     env.exit_scope();
                 }
                 self.bc_record_stored_views(object, stored_origins, &method_arguments, env);
-                for (position, argument) in method_arguments.iter().enumerate() {
+                let summarized = self.bc_call_has_store_summaries(expr);
+                for (position, argument) in method_arguments.iter().enumerate().filter(|_| !summarized) {
                     if let Some(target) = self.bc_exclusive_address_argument(argument) {
                         let others: BTreeSet<ViewOrigin> = method_argument_origins
                             .iter()
@@ -4903,6 +5094,18 @@ impl Analyzer {
                         return;
                     }
                     if let Some((root, path)) = &place
+                        && let Some(owner) = env.lookup(root).and_then(|var| env.hook_parts.get(&var.binding))
+                    {
+                        self.push_error(
+                            expr.span,
+                            "S10",
+                            format!(
+                                "cannot move `{root}.{path}` out of `{owner}`, which has a `free` hook: the hook destroys the whole value; borrow `{root}.{path}` or clone it"
+                            ),
+                        );
+                        return;
+                    }
+                    if let Some((root, path)) = &place
                         && env.lookup(root).is_some()
                     {
                         self.push_error(
@@ -4985,8 +5188,19 @@ impl Analyzer {
                         arm_env.extend_holder_loan(root, true, scrutinee.span, depth);
                     }
                     // Guard expression is checked in the arm's scope (bindings available).
+                    // A guard runs before the arm is chosen: when it fails,
+                    // later arms (or the code after the match) still use what
+                    // it would have moved, the pattern's bindings included.
                     if let Some(guard) = &arm.guard {
+                        let before = arm_env.moved_places();
                         self.bc_expr(guard, &mut arm_env, false);
+                        for ((binding, place), at) in arm_env.moved_places() {
+                            if !before.contains_key(&(binding, place.clone())) {
+                                self.push_error(at, "S10", format!(
+                                    "cannot move `{place}` in a match guard: when the guard fails, later arms and the code after the match still use it; borrow it in the guard and move it in the arm's result"
+                                ));
+                            }
+                        }
                     }
                     self.bc_expr(&arm.expr, &mut arm_env, consumed);
                     arm_env.exit_scope();
@@ -5033,8 +5247,11 @@ impl Analyzer {
                 }
             }
 
+            // `r?` moves the payload out of `r` whatever uses the result
+            // (`r?.len()` freed it and left `r` owning it, so a second `r?`
+            // or the drop of `r` read freed memory).
             ExprKind::Try { expr: inner } => {
-                self.bc_expr(inner, env, consumed);
+                self.bc_expr(inner, env, true);
             }
 
             ExprKind::Closure { params, body, .. } => {
@@ -5144,6 +5361,18 @@ impl Analyzer {
                                     "S10",
                                     format!(
                                         "a closure cannot capture `{name}` in its own `free` hook: dropping the closure would run the hook again; move the needed fields into locals first"
+                                    ),
+                                );
+                            }
+                            if let Some(owner) = env
+                                .lookup(&name)
+                                .and_then(|var| env.hook_parts.get(&var.binding))
+                            {
+                                self.push_error(
+                                    expr.span,
+                                    "S10",
+                                    format!(
+                                        "a closure cannot capture `{name}`: it is a part of `{owner}`, which has a `free` hook and is destroyed whole; clone it into a local first"
                                     ),
                                 );
                             }
@@ -5267,6 +5496,8 @@ impl Analyzer {
                         self.loan_label(loan.at)
                     ),
                 );
+            } else {
+                self.bc_reject_exclusive_capability_write(argument, env);
             }
         }
         match effect {
@@ -5418,6 +5649,10 @@ impl Analyzer {
         let (callees, slots) = match self.bc_indirect_targets(call) {
             Some((callees, slots)) => (callees, slots),
             None => {
+                if let Some((stores, captured, slots)) = self.bc_open_trait_call_stores(call) {
+                    self.bc_apply_stores(call, &stores, &slots, &captured, env);
+                    return;
+                }
                 let Some(callee) = self.bc_resolved_call_name(call).map(str::to_string) else {
                     return;
                 };
@@ -5432,6 +5667,33 @@ impl Analyzer {
         }
     }
 
+    /// Whether `bc_apply_param_view_stores` applies complete store summaries
+    /// for `call`: it is a direct call, or a call through a `fn` value with
+    /// closed targets, whose callees' effects are fully described (D-031:
+    /// no unsafe, foreign or variadic code that could store untracked) and
+    /// whose bodies are not generic templates (a template's summary misses a
+    /// store of a `T` that holds views: `fn put[T](slot: &T!, v: T)`).
+    fn bc_call_has_store_summaries(&self, call: &Expr) -> bool {
+        let concrete = |callee: &str| {
+            self.ownership_signature_index
+                .get(callee)
+                .is_some_and(|summary| !summary.generic_template)
+        };
+        let direct = match &call.node {
+            ExprKind::MethodCall { object, .. } => !self.bc_is_dynamic_receiver(object) && self.bc_resolved_direct_call(call),
+            _ => self.bc_resolved_direct_call(call),
+        };
+        let direct = direct
+            && self.bc_resolved_call_name(call).is_some_and(|callee| {
+                concrete(callee) && self.ownership_call_argument_slots(call, callee).is_some()
+            });
+        direct
+            || (self.bc_indirect_direct_call(call)
+                && self
+                    .bc_indirect_targets(call)
+                    .is_some_and(|(callees, _)| callees.iter().all(|callee| concrete(callee))))
+    }
+
     fn bc_apply_view_store_summary(&mut self, call: &Expr, callee: &str, slots: &[Vec<&Expr>], env: &mut MoveEnv) {
         let Some(stores) = self
             .param_view_stores
@@ -5441,13 +5703,42 @@ impl Analyzer {
         else {
             return;
         };
-        for (target_slot, source_slot) in stores {
+        let captured = self
+            .param_exclusive_captures
+            .get(callee)
+            .cloned()
+            .or_else(|| self.certified_borrows(callee).map(|borrows| borrows.captured))
+            .unwrap_or_default();
+        let stores: Vec<(usize, usize)> = stores.into_iter().collect();
+        self.bc_apply_stores(call, &stores, slots, &captured, env);
+    }
+
+    /// Store what each source slot's arguments reach through each target
+    /// slot's arguments; `captured` source slots also hand over their
+    /// exclusive capability.
+    fn bc_apply_stores(
+        &mut self,
+        call: &Expr,
+        stores: &[(usize, usize)],
+        slots: &[Vec<&Expr>],
+        captured: &BTreeSet<usize>,
+        env: &mut MoveEnv,
+    ) {
+        for &(target_slot, source_slot) in stores {
             let (Some(targets), Some(sources)) = (slots.get(target_slot), slots.get(source_slot)) else {
                 continue;
             };
             let origins: BTreeSet<ViewOrigin> = sources
                 .iter()
-                .flat_map(|source| self.bc_referent_view_origins(source, env))
+                .flat_map(|source| {
+                    let mut origins = self.bc_referent_view_origins(source, env);
+                    // `d.reg(&out!)` lends `d` itself, like `P.reg(&d, ..)`
+                    // (plan C20x: a view of `self` stored into `out`).
+                    if self.bc_is_implicit_receiver_borrow(call, source) {
+                        origins.extend(self.bc_owner_origins(source, env));
+                    }
+                    origins
+                })
                 .collect();
             for target in targets {
                 let place = match &target.node {
@@ -5457,12 +5748,7 @@ impl Analyzer {
                 self.bc_record_stored_views(place, origins.clone(), sources, env);
                 // The callee keeps the source's exclusive capability in the
                 // target (`steal(&w!, &v!)` storing `w.r` into `v`).
-                if self
-                    .param_exclusive_captures
-                    .get(callee)
-                    .cloned()
-                    .or_else(|| self.certified_borrows(callee).map(|borrows| borrows.captured))
-                    .is_some_and(|captured| captured.contains(&source_slot))
+                if captured.contains(&source_slot)
                     && let Some(target_root) = projection_root_ident(place)
                 {
                     let depth = env.binding_depth(target_root).unwrap_or(0);
@@ -5842,7 +6128,8 @@ impl Analyzer {
             .into_iter()
             .flatten()
             .filter(|(parameter, _)| *parameter == name)
-            .map(|(_, bound)| bound.clone())
+            // A generic trait bound (`S: Sink[str]`) names the trait `Sink`.
+            .map(|(_, bound)| bound.split('[').next().unwrap_or(bound).to_string())
             .find(|bound| {
                 let short = bound.rsplit('.').next().unwrap_or(bound);
                 self.trait_method_signatures
@@ -6586,6 +6873,175 @@ impl Analyzer {
             .latest_annotation(expr.span)
             .and_then(|annotation| annotation.resolved_fn.as_deref());
         resolved.is_some_and(|name| self.explicit_exclusive_receiver_methods.contains(name))
+            // A `dyn` call has no implementation to resolve: its trait's
+            // signature decides (`self: &Self!` writes; plan C20u).
+            || self.bc_dynamic_trait_signature(expr).is_some_and(|signature| {
+                signature.has_explicit_receiver && matches!(signature.params.first(), Some(TypeKind::MutRef { .. }))
+            })
+    }
+
+    /// `source` is the receiver of the method call `call`, which borrows
+    /// it implicitly (`d.reg(..)` with `self: &P` on an owned `d`).
+    fn bc_is_implicit_receiver_borrow(&self, call: &Expr, source: &Expr) -> bool {
+        let ExprKind::MethodCall { object, .. } = &call.node else {
+            return false;
+        };
+        std::ptr::eq(object.as_ref(), source)
+            && !self.bc_has_consuming_receiver(call)
+            && self.bc_annotated_type(object).is_some_and(|ty| {
+                !matches!(
+                    self.resolve_type_aliases(&ty),
+                    TypeKind::Ref { .. } | TypeKind::MutRef { .. } | TypeKind::RawPtr { .. }
+                )
+            })
+    }
+
+    /// The trait method a call on a `dyn Trait` receiver (also through a
+    /// reference) dispatches to.
+    fn bc_dynamic_trait_signature(&self, expr: &Expr) -> Option<&crate::semantic::types::TraitMethodSignature> {
+        let ExprKind::MethodCall { method, .. } = &expr.node else {
+            return None;
+        };
+        let trait_name = self.bc_dynamic_trait_name(expr)?;
+        self.bc_trait_signature(&trait_name, method)
+    }
+
+    /// The trait of a method call on a `dyn Trait` receiver (also through a
+    /// reference).
+    fn bc_dynamic_trait_name(&self, expr: &Expr) -> Option<String> {
+        let ExprKind::MethodCall { object, .. } = &expr.node else {
+            return None;
+        };
+        let mut ty = self.resolve_type_aliases(&self.bc_annotated_type(object)?);
+        while let TypeKind::Ref { inner } | TypeKind::MutRef { inner } = ty {
+            ty = self.resolve_type_aliases(&inner.node);
+        }
+        match ty {
+            TypeKind::Dyn { trait_name } => Some(trait_name),
+            _ => None,
+        }
+    }
+
+    fn bc_trait_signature(&self, trait_name: &str, method: &str) -> Option<&crate::semantic::types::TraitMethodSignature> {
+        let short = trait_name.rsplit('.').next().unwrap_or(trait_name);
+        self.trait_method_signatures
+            .get(trait_name)
+            .or_else(|| self.trait_method_signatures.get(short))
+            .and_then(|methods| methods.get(method))
+    }
+
+    /// A trait method call whose implementations are not a closed set (a
+    /// `dyn` receiver in a program with QZI dependencies, a trait-bounded
+    /// generic receiver): the union of the store summaries of every
+    /// implementation the program contains, or, when one has no summary (an
+    /// uncertified QZI body), every argument stored through each exclusive
+    /// slot, the `self: &Self!` receiver and `&T!` parameters (plan C20v,
+    /// C20w). Returns the (target, source) slot pairs, the slots whose
+    /// exclusive capability the target keeps, and the slots' arguments.
+    #[allow(clippy::type_complexity)]
+    fn bc_open_trait_call_stores<'e>(
+        &self,
+        call: &'e Expr,
+    ) -> Option<(Vec<(usize, usize)>, BTreeSet<usize>, Vec<Vec<&'e Expr>>)> {
+        let ExprKind::MethodCall { object, method, args, named_args, .. } = &call.node else {
+            return None;
+        };
+        if !named_args.is_empty() {
+            return None;
+        }
+        let (trait_name, signature) = match self.bc_dynamic_trait_name(call) {
+            Some(trait_name) => {
+                let signature = self.bc_trait_signature(&trait_name, method)?;
+                (trait_name, signature)
+            }
+            None => {
+                let bound = self.bc_bound_trait_for_method(object, method)?;
+                let signature = self.bc_trait_signature(&bound, method)?;
+                (bound, signature)
+            }
+        };
+        if !signature.has_explicit_receiver {
+            return None;
+        }
+        let slots: Vec<Vec<&Expr>> = std::iter::once(vec![object.as_ref()])
+            .chain(args.iter().map(|argument| vec![argument]))
+            .collect();
+        let short = trait_name.rsplit('.').next().unwrap_or(&trait_name);
+        let mut implementations: Vec<String> = self
+            .trait_impls
+            .iter()
+            .filter(|(_, traits)| traits.contains(trait_name.as_str()) || traits.contains(short))
+            .map(|(type_name, _)| format!("{type_name}.{method}"))
+            .collect();
+        implementations.sort();
+        let mut stores = BTreeSet::new();
+        let mut captured = BTreeSet::new();
+        // With no visible implementation the stores are unknown. So are a
+        // generic implementation's when an argument's type mentions its type
+        // parameters: a template's `T` values carry no views, so its summary
+        // misses their stores (`fn put(self: &Bx[T]!, v: T) { self.v = v; }`
+        // reached through `S: Sink[str]` stored a dying view).
+        let mut summarized = !implementations.is_empty();
+        for implementation in &implementations {
+            if self.bc_generic_argument_types(implementation) {
+                summarized = false;
+            } else if self.source_function_symbols.contains(implementation) {
+                stores.extend(self.param_view_stores.get(implementation).cloned().unwrap_or_default());
+                captured.extend(self.param_exclusive_captures.get(implementation).cloned().unwrap_or_default());
+            } else if let Some(borrows) = self.certified_borrows(implementation) {
+                stores.extend(borrows.stores);
+                captured.extend(borrows.captured);
+            } else {
+                summarized = false;
+            }
+        }
+        if !summarized {
+            let exclusive: Vec<usize> = signature
+                .params
+                .iter()
+                .enumerate()
+                .filter(|(_, ty)| matches!(self.resolve_type_aliases(ty), TypeKind::MutRef { .. }))
+                .map(|(slot, _)| slot)
+                .filter(|slot| *slot < slots.len())
+                .collect();
+            for target in exclusive {
+                for source in (0..slots.len()).filter(|source| *source != target) {
+                    stores.insert((target, source));
+                    captured.insert(source);
+                }
+            }
+        }
+        Some((stores.into_iter().collect(), captured, slots))
+    }
+
+    /// Whether a non-receiver parameter of generic `callable` has a type
+    /// that mentions one of its type parameters (`v: T`, `xs: Array[T]`).
+    fn bc_generic_argument_types(&self, callable: &str) -> bool {
+        fn mentions(ty: &TypeKind, parameters: &[String]) -> bool {
+            match ty {
+                TypeKind::Named { name, type_args } => {
+                    (type_args.is_empty() && parameters.contains(name))
+                        || type_args.iter().any(|argument| mentions(&argument.node, parameters))
+                }
+                TypeKind::Ref { inner } | TypeKind::MutRef { inner } | TypeKind::RawPtr { inner, .. } => {
+                    mentions(&inner.node, parameters)
+                }
+                TypeKind::Array { elem_ty, .. } | TypeKind::FlexibleArray { elem_ty } | TypeKind::Slice { elem_ty } => {
+                    mentions(&elem_ty.node, parameters)
+                }
+                TypeKind::Fn { params, return_ty } => {
+                    params.iter().any(|param| mentions(&param.node, parameters))
+                        || mentions(&return_ty.node, parameters)
+                }
+                TypeKind::Dyn { .. } | TypeKind::Error => true,
+                _ => false,
+            }
+        }
+        let parameters = self.generic_params_for_function(callable);
+        !parameters.is_empty()
+            && self
+                .resolve_symbol(callable)
+                .is_none_or(|symbol| symbol.params.iter().skip(1).any(|ty| mentions(ty, &parameters)))
     }
 
     fn bc_has_consuming_receiver(&self, expr: &Expr) -> bool {
@@ -6996,7 +7452,10 @@ impl Analyzer {
             .capture_boundary
             .is_some_and(|boundary| env.binding_depth(root).is_none_or(|depth| depth < boundary));
         let borrowed = |loan: &Option<Loan>| loan.as_ref().is_some_and(|loan| loan.overlaps(field));
-        if var.moved_at.is_some() || borrowed(&var.shared_borrow) || borrowed(&var.exclusive_borrow) || captured {
+        // A part of a value with a `free` hook (`Some(HJ { j, .. })`) stays
+        // inside it: the hook's owner destroys it whole.
+        let hook_part = env.hook_parts.contains_key(&var.binding);
+        if var.moved_at.is_some() || borrowed(&var.shared_borrow) || borrowed(&var.exclusive_borrow) || captured || hook_part {
             return false;
         }
         // Generic structs qualify too: code generation compiles each concrete
@@ -7342,29 +7801,8 @@ impl Analyzer {
                 )
             })
         });
-        if let Some(variable) = env.lookup(name).filter(|_| !holds_views_by_value && through) {
-            for origin in &variable.view_origins {
-                // An exclusive reference into one field (`&p.a!`) writes only
-                // that field: a shared loan of another field (`&p.b`) is
-                // unaffected (field-level loans).
-                if let Some(root) = origin.storage_root()
-                    && env.root(root).is_some_and(|var| {
-                        var.shared_borrow.is_some_and(|shared| {
-                            var.exclusive_borrow
-                                .is_none_or(|exclusive| exclusive.field.is_none() || shared.overlaps(exclusive.field))
-                        })
-                    })
-                {
-                    self.push_error(
-                        target.span,
-                        "S10",
-                        format!(
-                            "cannot mutate through `{name}` while a string view or reference borrows owner `{}`",
-                            root.name
-                        ),
-                    );
-                }
-            }
+        if !holds_views_by_value && through {
+            self.bc_reject_write_into_borrowed_referents(name, target.span, env);
         }
         // A write through a reference stored in a field (`*c.buf = ..` with
         // `buf: &String!`) writes into that reference's referents; assigning
@@ -7384,6 +7822,54 @@ impl Analyzer {
                 self.loan_label(loan.at)));
         }
         self.bc_reject_loaned_write(target, name, env);
+    }
+
+    /// A write through the reference variable `name` reaches its referents:
+    /// a live string view or shared reference of one of them conflicts.
+    /// An existing `&T!` capability (`r`, `h.r`) passed for an exclusive
+    /// parameter: the callee may write through it, so a view taken through
+    /// it (`const v = r.as_str(); grow(r)`) conflicts. Such a view borrows
+    /// the referent, not `r` (plan C20t).
+    fn bc_reject_exclusive_capability_write(&mut self, argument: &Expr, env: &MoveEnv) {
+        if !self.bc_is_exclusive_capability(argument)
+            || !self
+                .bc_annotated_type(argument)
+                .is_some_and(|ty| matches!(self.resolve_type_aliases(&ty), TypeKind::MutRef { .. }))
+        {
+            return;
+        }
+        if let ExprKind::Ident(name) = &projection_base(argument).node {
+            let name = name.clone();
+            self.bc_reject_write_into_borrowed_referents(&name, argument.span, env);
+        }
+    }
+
+    fn bc_reject_write_into_borrowed_referents(&mut self, name: &str, at: Span, env: &MoveEnv) {
+        let Some(variable) = env.lookup(name) else {
+            return;
+        };
+        for origin in &variable.view_origins {
+            // An exclusive reference into one field (`&p.a!`) writes only
+            // that field: a shared loan of another field (`&p.b`) is
+            // unaffected (field-level loans).
+            if let Some(root) = origin.storage_root()
+                && env.root(root).is_some_and(|var| {
+                    var.shared_borrow.is_some_and(|shared| {
+                        var.exclusive_borrow
+                            .is_none_or(|exclusive| exclusive.field.is_none() || shared.overlaps(exclusive.field))
+                    })
+                })
+            {
+                self.push_error(
+                    at,
+                    "S10",
+                    format!(
+                        "cannot mutate through `{name}` while a string view or reference borrows owner `{}`",
+                        root.name
+                    ),
+                );
+            }
+        }
     }
 
     /// A write of `target` (rooted at `name`) while a live shared or
@@ -8185,4 +8671,25 @@ fn mentions_type_name(ty: &TypeKind, names: &BTreeSet<&str>) -> bool {
         }
         _ => false,
     }
+}
+
+/// Every `&name` / `&name!` of a local in `body`, outside nested closures.
+fn collect_slot_borrows(body: &Expr, out: &mut Vec<(String, Span)>) {
+    struct Finder<'a>(&'a mut Vec<(String, Span)>);
+    impl crate::parser::visit::MutVisitor for Finder<'_> {
+        fn visit_expr(&mut self, expr: &mut Expr) {
+            match &expr.node {
+                ExprKind::Closure { .. } => return,
+                ExprKind::Unary { op: UnaryOpKind::Ref | UnaryOpKind::RefMut, expr: inner } => {
+                    if let ExprKind::Ident(name) = &strip_groups(inner).node {
+                        self.0.push((name.clone(), expr.span));
+                    }
+                }
+                _ => {}
+            }
+            crate::parser::visit::walk_expr(self, expr);
+        }
+    }
+    let mut copy = body.clone();
+    crate::parser::visit::MutVisitor::visit_expr(&mut Finder(out), &mut copy);
 }

@@ -2593,6 +2593,15 @@ impl<'a> Codegen<'a> {
                             .structural_drop_action_for_named(owner, type_args, &mut HashSet::new())
                             .unwrap_or(DropAction::ReleaseStorage);
                         parameter_drops.push((p.name.clone(), reg, action, None));
+                    } else if let TypeKind::Named { name: owner, type_args } = &param_ty
+                        && fc.enum_defs.contains_key(owner.as_str())
+                    {
+                        // An enum's hook: then its active payload and its
+                        // storage (plan C20am: both leaked).
+                        let action = fc
+                            .enum_drop_action(owner, type_args, &mut HashSet::new())
+                            .unwrap_or(DropAction::ReleaseStorage);
+                        parameter_drops.push((p.name.clone(), reg, action, None));
                     }
                 } else if (p.name != "self" || is_bare_self)
                     && let Some(action) = fc.drop_action_for_type(&param_ty)
@@ -6412,24 +6421,50 @@ impl<'a> FnCompiler<'a> {
     /// temporary whose enum type owns payloads. Places (fields, elements)
     /// and borrowed scrutinees are inspected without consuming them.
     fn consuming_match_type(&self, scrutinee: &Expr) -> Option<TypeKind> {
-        let inner = match &scrutinee.node {
-            ExprKind::Group(inner) => inner.as_ref(),
-            _ => scrutinee,
-        };
-        let owned_expression = match &inner.node {
-            ExprKind::Ident(name) => self.drop_local(name).is_some(),
-            ExprKind::Call { .. } | ExprKind::MethodCall { .. } => true,
-            // A field of an owned local struct (`match h.e`): the match moves
-            // the field out (the semantic pass treats it as moved), so the
-            // local's cleanup must skip it while the arm owns the payload.
-            ExprKind::Field { .. } => self.field_of_owned_local(inner),
-            _ => false,
-        };
-        if !owned_expression {
+        if !self.owned_scrutinee(scrutinee) {
             return None;
         }
         let ty = self.type_of_expr(scrutinee)?;
-        matches!(self.drop_action_for_type(&ty), Some(DropAction::EnumPayloads(_))).then_some(ty)
+        // Every owned value is consumed like an enum: the semantic pass
+        // treats the scrutinee as moved and the bindings as its owners
+        // (`match s { t: take(t) }` and `P { a }: take(a)` freed the value
+        // twice, once more with the scrutinee). A hooked struct that is
+        // destructured stays whole until the arm ends (`consume_pattern`).
+        let consumed = match self.drop_action_for_type(&ty) {
+            Some(DropAction::EnumPayloads(_)) => true,
+            Some(
+                DropAction::Structural(_)
+                | DropAction::ReleaseStorage
+                | DropAction::Call(_)
+                | DropAction::ContiguousElements { .. }
+                | DropAction::FreeClosureEnv
+                | DropAction::DynObject
+                | DropAction::RecursiveDrop { .. }
+                | DropAction::FixedArray { .. },
+            ) => !self.is_copy_aggregate(&ty),
+            _ => false,
+        };
+        consumed.then_some(ty)
+    }
+
+    /// Whether a `match` scrutinee yields a value the match may own: an
+    /// owned local or a field of one, or a fresh value (a call, a literal,
+    /// an `if`, a cast of an owned value). Places reached through an index
+    /// or a dereference stay with their owner. Leaving a fresh value
+    /// unconsumed freed it twice (`match (s as String) { t: take(t) }`,
+    /// `match (P { .. }) { P { a, b }: take(a) }`) or leaked it (`match
+    /// [x, y] { a: .. }`).
+    fn owned_scrutinee(&self, scrutinee: &Expr) -> bool {
+        match &scrutinee.node {
+            ExprKind::Group(inner) | ExprKind::Cast { expr: inner, .. } => self.owned_scrutinee(inner),
+            ExprKind::Ident(name) => self.drop_local(name).is_some(),
+            // A field of an owned local struct (`match h.e`): the match moves
+            // the field out (the semantic pass treats it as moved), so the
+            // local's cleanup must skip it while the arm owns the payload.
+            ExprKind::Field { .. } => self.field_of_owned_local(scrutinee),
+            ExprKind::Index { .. } | ExprKind::Unary { .. } => false,
+            _ => true,
+        }
     }
 
     /// Whether `expr` is a field chain `root.a.b` of a local whose cleanup is
@@ -6484,6 +6519,14 @@ impl<'a> FnCompiler<'a> {
 
     /// Load `slots` words at `offset` of the object in `object` into a fresh
     /// register block.
+    /// Registers a value of `ty` occupies (a fixed array: all its words).
+    fn type_slot_count(&self, ty: &TypeKind) -> usize {
+        crate::runtime_layout::runtime_value_layout(&self.resolve_type(ty))
+            .slot_count()
+            .unwrap_or(1)
+            .max(1)
+    }
+
     fn emit_inline_load(&mut self, object: u8, offset: u16, slots: usize) -> u8 {
         let dst = self.reserve_reg_block(slots.max(1));
         for slot in 0..slots.max(1) {
@@ -6529,8 +6572,23 @@ impl<'a> FnCompiler<'a> {
             PatternKind::Bind(name) => {
                 let reg = self.reg_of(name);
                 self.register_drop_action(name, reg, action, true);
+                // The binding owns its part like a local: a closure that
+                // captures it moves it into its environment (it was freed
+                // by the arm while an escaping closure still used it).
+                self.local_types.insert(name.clone(), ty.clone());
             }
-            PatternKind::Literal(_) => {}
+            // The arm owns the matched value and binds nothing of it.
+            PatternKind::Literal(_) => self.emit_drop_action(value, action),
+            // An enum with its own `free` hook is destroyed whole, like a
+            // hooked struct (`consume_pattern` of `Struct`): its payloads
+            // cannot move out (plan C20ai: the hook ran on a moved payload).
+            PatternKind::Variant { .. } if matches!(action, DropAction::Call(_)) => {
+                if pattern_binds_names(pattern) {
+                    self.register_drop_action("__match_whole", value, action, true);
+                } else {
+                    self.emit_drop_action(value, action);
+                }
+            }
             PatternKind::Variant { sub_patterns, .. } => {
                 let Some(&tag) = self.match_pattern_tags.get(&(pattern.span.start, pattern.span.end))
                 else {
@@ -6559,11 +6617,11 @@ impl<'a> FnCompiler<'a> {
             PatternKind::Struct { fields, .. } => {
                 let DropAction::Structural(drops) = action else {
                     // A type with its own `free` hook is destroyed whole; its
-                    // fields cannot move out of it.
+                    // fields cannot move out of it (the semantic pass keeps
+                    // the bindings in place): the arm destroys it when it
+                    // ends, after the bindings' last use.
                     if pattern_binds_names(pattern) {
-                        self.codegen_error.get_or_insert_with(|| {
-                            format!("a consuming match cannot move fields out of `{ty}`, which has a `free` hook; match a reference or bind the whole value")
-                        });
+                        self.register_drop_action("__match_whole", value, action, true);
                     } else {
                         self.emit_drop_action(value, action);
                     }
@@ -6584,12 +6642,12 @@ impl<'a> FnCompiler<'a> {
                     else {
                         continue;
                     };
+                    // A fixed array field is stored inline: all its slots.
                     let field_reg = match &sub.node {
                         PatternKind::Bind(name) => self.reg_of(name),
                         _ => {
-                            let field_reg = self.alloc_reg();
-                            self.chunk.emit(field_load(field_reg, value, offset));
-                            field_reg
+                            let slots = self.type_slot_count(field_ty);
+                            self.emit_inline_load(value, offset, slots)
                         }
                     };
                     self.consume_pattern(sub, field_reg, &field_ty.clone());
@@ -6599,8 +6657,7 @@ impl<'a> FnCompiler<'a> {
                     if moved.contains(&drop.offset) {
                         continue;
                     }
-                    let field_reg = self.alloc_reg();
-                    self.chunk.emit(field_load(field_reg, value, drop.offset));
+                    let field_reg = self.emit_inline_load(value, drop.offset, drop.action.inline_slots());
                     self.emit_drop_action(field_reg, *drop.action);
                 }
                 self.emit_drop_action(value, DropAction::ReleaseStorage);
@@ -6682,6 +6739,18 @@ impl<'a> FnCompiler<'a> {
                 } else {
                     let bound = self.bind(name.clone());
                     self.chunk.emit(rrr(Opcode::Mov, bound, value_reg, 0));
+                }
+                // A closure capturing the binding copies its whole value
+                // (a fat `str` payload is two slots; plan C20ae). Only a
+                // value that owns nothing: through a borrowed scrutinee
+                // (`match &s { t: .. }`) `value_ty` is the referent's type,
+                // and recording an owning type made a capture own (and free)
+                // what it borrows. Owned bindings of a consuming match are
+                // typed by `consume_pattern`.
+                if let Some(ty) = value_ty
+                    && self.drop_action_for_type(ty).is_none()
+                {
+                    self.local_types.insert(name.clone(), ty.clone());
                 }
             }
             PatternKind::Literal(lit) => {
@@ -6796,28 +6865,40 @@ impl<'a> FnCompiler<'a> {
             }
             PatternKind::Struct { name, fields, .. } => {
                 // Analysis annotates the pattern span with the checked struct type.
-                let Some(TypeKind::Named {
-                    name: struct_name, ..
-                }) = self
+                let struct_ty = self
                     .annotated_exprs
                     .iter()
                     .rev()
                     .find(|annotation| annotation.span == pattern.span)
-                    .and_then(|annotation| annotation.ty.clone())
-                else {
+                    .and_then(|annotation| annotation.ty.clone());
+                let Some(TypeKind::Named { name: struct_name, .. }) = struct_ty.clone() else {
                     self.codegen_error.get_or_insert_with(|| {
                         format!("struct pattern `{name}` has no checked struct type")
                     });
                     return;
                 };
+                // The instance layout: a generic struct's fields sit at the
+                // offsets of its substituted widths (`G[str]` holds two-slot
+                // fields), as `consume_pattern` destroys them.
+                let layout = struct_ty.as_ref().and_then(|ty| self.struct_field_layout(ty));
+                let (field_types, field_offsets) = match layout {
+                    Some((types, offsets)) => (Some(types), Some(offsets)),
+                    None => (None, None),
+                };
                 for (field, sub) in fields {
                     if matches!(sub.node, PatternKind::Wildcard) {
                         continue;
                     }
-                    let field_reg = self.alloc_reg();
-                    let offset = self.field_offset_by_name(&struct_name, field);
-                    self.chunk.emit(field_load(field_reg, value_reg, offset));
-                    self.compile_pattern_match(sub, field_reg, None, skip_patches);
+                    let offset = field_offsets
+                        .as_ref()
+                        .and_then(|offsets| offsets.get(field).copied())
+                        .unwrap_or_else(|| self.field_offset_by_name(&struct_name, field));
+                    // A fixed array field is stored inline: its binding is
+                    // all its slots (one word read a wrong array).
+                    let field_ty = field_types.as_ref().and_then(|types| types.get(field)).cloned();
+                    let slots = field_ty.as_ref().map_or(1, |ty| self.type_slot_count(ty));
+                    let field_reg = self.emit_inline_load(value_reg, offset, slots);
+                    self.compile_pattern_match(sub, field_reg, field_ty.as_ref(), skip_patches);
                 }
             }
         }
@@ -8434,9 +8515,21 @@ impl<'a> FnCompiler<'a> {
         {
             sites.push(((expr.span.start, expr.span.end), action, true, true, false));
         }
+        // A field moved out of a local (`two(p.a, chk(f)?)`, `self.a`) is a
+        // pending owner too: its bit is already set in the local's drop
+        // guard (plan C20ak).
+        let local_field = || {
+            let mut place = expr;
+            while let ExprKind::Field { object, .. } = &place.node {
+                place = object;
+            }
+            !std::ptr::eq(place, expr)
+                && matches!(&place.node, ExprKind::Ident(root) if self.regs.contains_key(root))
+        };
         if !root
             && (producer
-                || (transfer && matches!(expr.node, ExprKind::Ident(_) | ExprKind::Assign { .. })))
+                || (transfer
+                    && (matches!(expr.node, ExprKind::Ident(_) | ExprKind::Assign { .. }) || local_field())))
             // A moved `fn` or trait-object binding pending as a call operand
             // needs a slot too: a later operand's panic leaked it
             // (`wf(f, boom(1))`, plan C23). Produced `fn` values keep their
@@ -8705,11 +8798,13 @@ impl<'a> FnCompiler<'a> {
                 _ => return None,
             }
         }
-        // Inside a type's own `free` hook, moves out of `self`'s fields are
-        // not tracked (the hook may consume a field and then assign it
-        // again), so the old value may already be gone: leave it alone.
+        // Inside a type's own `free` hook a field moved out of `self` has its
+        // bit in the receiver's structural drop guard (D-028), so the
+        // assignment destroys the old value only when it is still there
+        // (plan C20al: it leaked).
         if matches!(&root.node, ExprKind::Ident(name) if name == "self")
             && self.compiling_destructor_hook()
+            && !self.drop_local("self").is_some_and(|local| matches!(local.action, DropAction::Structural(_)))
         {
             return None;
         }
