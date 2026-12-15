@@ -9222,6 +9222,11 @@ impl Analyzer {
                         if !known.contains(&mangled)
                             && !added.iter().any(|mono: &MonomorphizationInfo| mono.mangled_name == mangled)
                         {
+                            // Its internal ABI: without it code generation
+                            // gave each parameter one slot, so a `str` passed
+                            // as the impl's `T` lost its length (plan C20ba).
+                            let parameters = self.generic_params_for_function(&base);
+                            self.record_specialization_layout(&base, &parameters, &type_args);
                             added.push(MonomorphizationInfo {
                                 fn_name: base.clone(),
                                 type_args,

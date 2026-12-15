@@ -2,7 +2,8 @@
 """Check trait bounds on generic parameters (D-023, maintainer answer В22Б):
 bounded functions and bounded generic types call trait methods on `T` for
 each specialization (`Some(x)` for an `Option[T]` parameter infers `T`, and
-an owned bounded-call result is a fresh value); methods outside the bounds, methods on unbounded
+an owned bounded-call result is a fresh value; a generic implementation
+reached through a generic trait bound takes a multi-slot `T` whole); methods outside the bounds, methods on unbounded
 parameters and instantiations with a type that lacks the trait are errors."""
 
 import argparse
@@ -59,6 +60,13 @@ fn joined[T: Text](values: Array[T]) String {
     for value : values { const piece: String = value.text(); out.push_str(piece.as_str()); }
     ret out;
 }
+// A generic implementation reached through a generic trait bound with a
+// multi-slot `T` (plan C20ba: `str` lost its length, `[i64; 3]` crashed).
+trait Sink[X] { fn put(self: &Self!, v: X) void; }
+struct Slot[T] { v: T }
+impl Sink[T] for Slot[T] { fn put(self: &Slot[T]!, v: T) void { self.v = v; } }
+fn fill[S: Sink[str]](d: &S!, s: str) void { d.put(s); }
+fn fill3[S: Sink[[i64; 3]]](d: &S!, a: [i64; 3]) void { d.put(a); }
 fn describe[T: Hashed + Named](x: &T) u64 { println("{x.label()}"); ret x.hash_code() + 1; }
 fn inner[T: Hashed](x: &T) u64 { ret x.hash_code(); }
 fn outer[U: Hashed](x: &U) u64 { ret inner[U](x) + 1; }
@@ -88,6 +96,11 @@ fn main() i32 {
     points.push(Point { x: 2 });
     const none: Option[Point] = None;
     println("{} {} {}", first(Some(Point { x: 5 })), first(none), joined(points));
+    var slot: Slot[str] = Slot { v: "k" };
+    fill(&slot!, "multi-slot");
+    var arr: Slot[[i64; 3]] = Slot { v: [0, 0, 0] };
+    fill3(&arr!, [1, 2, 3]);
+    println("{slot.v} {arr.v[0]} {arr.v[2]}");
     ret 0;
 }
 """
@@ -137,7 +150,7 @@ def main():
         result = subprocess.run([qz, "run", "--silent", "--no-incremental"], cwd=valid,
                                 text=True, capture_output=True, timeout=600)
         assert result.returncode == 0, result.stdout + result.stderr
-        assert result.stdout == "pt\nint\n42 22 102 115\n42 2003 9 4\n6 1007\n42 true 3\n14 5 8\npt none ptpt\n", result.stdout
+        assert result.stdout == "pt\nint\n42 22 102 115\n42 2003 9 4\n6 1007\n42 true 3\n14 5 8\npt none ptpt\nmulti-slot 1 3\n", result.stdout
         for index, (source, message) in enumerate(INVALID):
             invalid = project(root, f"invalid{index}", PRELUDE + source)
             result = subprocess.run([qz, "check"], cwd=invalid, text=True,
