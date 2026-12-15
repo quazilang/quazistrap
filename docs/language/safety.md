@@ -395,9 +395,12 @@ exclusively borrowed while the holder lives. Binding one to a local
 the value holding the field) cannot be used or borrowed while `q` is still
 used, and is usable again after `q`'s last use. A holder of an exclusive
 reference is never `Copy`, and a call cannot pass an exclusive reference
-together with another use of its root (`both(w.r, &w)`). Inside a loop, a
-holder that the body mentions again keeps its referent borrowed for the
-whole iteration.
+together with another use of its root (`both(w.r, &w)`). A view stored
+through a call result that took the capability out of a holder
+(`o.unwrap().push(v)` with `o: Option[&Array[str]!]`) lands in the
+capability's owner, as through `const r = o.unwrap(); r.push(v)`. Inside a
+loop, a holder that the body mentions again keeps its referent borrowed for
+the whole iteration.
 
 References may also sit inside other types (D-037 item 2):
 `Option[&T]`, `Array[&T]`, generic arguments such as `Holder[&i32]`, and
@@ -541,7 +544,8 @@ Current restrictions:
   instead (`const v = o.as_str(); || v`). The same holds for what the
   body stores through a parameter (`|a, t| a.push(t.as_str())` with a
   by-value `t`, `|a| a.push(s.as_str())` with a moved `s`, `|a| a.push(&k)`
-  are S10). A closure's parameter able to hold borrows may not cross a
+  are S10), while a captured view or reference may be stored there
+  (`const v = s.as_str(); |a| a.push(v)`: callers keep `s` borrowed). A closure's parameter able to hold borrows may not cross a
   thread in its body (`|x| qo work(x.len())`, `|c, f| c.send(f)`,
   `|f| thread.spawn(f)`, `|p| start(p)` with a sending `start`): calls
   through `fn` values cannot check their arguments for it. A call through a `fn` value then

@@ -623,6 +623,21 @@ fn main() i32 {{
     ret 0;
 }}
 """, "cannot store a view of `s` through `a`"),
+    # ... but a view of an outer owner stored through it still may not
+    # outlive that owner.
+    "closure_stored_view_outlives_owner": (f"""import std.io.println;
+fn main() i32 {{
+    var arr: Array[str] = Array.new();
+    if (true) {{
+        const s = String.from({LONG});
+        const v = s.as_str();
+        const k: fn(&Array[str]!) void = |a| a.push(v);
+        k(&arr!);
+    }}
+    println("{{arr.get(0)}}");
+    ret 0;
+}}
+""", "refers to an unavailable owner `s`"),
     "closure_stores_environment_reference": ("""import std.io.println;
 fn main() i32 {
     var arr: Array[&i64] = Array.new();
@@ -664,6 +679,89 @@ fn main() i32 {
     ret 0;
 }
 """, "2 56 lit\nmsg\n7\n3\n1\n"),
+    # Review of round 3: a captured view or reference (not the closure's own
+    # value) may be stored through a closure parameter; callers keep its
+    # owner borrowed.
+    "closure_stores_captured_view": (f"""import std.io.println;
+struct H {{ r: &String }}
+fn main() i32 {{
+    const s = String.from({LONG});
+    var arr: Array[str] = Array.new();
+    const f: fn(&Array[str]!, H) void = |a, h| a.push(h.r.as_str());
+    f(&arr!, H {{ r: &s }});
+    const g: fn(&Array[str]!, Option[str]) void = |a, o| a.push(o.unwrap());
+    g(&arr!, Some(s.as_str()));
+    const v = s.as_str();
+    const k: fn(&Array[str]!) void = |a| a.push(v);
+    k(&arr!);
+    const m: fn(&Array[str]!, &String) void = |a, x| a.push(x.as_str());
+    m(&arr!, &s);
+    const n: i64 = 5;
+    const r = &n;
+    var refs: Array[&i64] = Array.new();
+    const keep: fn(&Array[&i64]!) void = |a| a.push(r);
+    keep(&refs!);
+    println("{{arr.len()}} {{arr.get(3).len()}} {{*refs.get(0)}}");
+    ret 0;
+}}
+""", "4 56 5\n"),
+})
+
+
+# C20bp (review of round 3): a holder local carrying an exclusive
+# capability hands it to a consuming call's result; a store through the
+# result lands in the capability's owner.
+REJECTED.update({
+    "carried_capability_result_store": (f"""import std.io.println;
+fn main() i32 {{
+    var arr: Array[str] = Array.new();
+    if (true) {{
+        const s = String.from({LONG});
+        const o: Option[&Array[str]!] = Some(&arr!);
+        o.unwrap().push(s.as_str());
+    }}
+    println(arr.get(0));
+    ret 0;
+}}
+""", "value `arr` refers to an unavailable owner `s`"),
+    "carried_capability_parameter_store": (f"""import std.io.println;
+fn put(o: Option[&Array[str]!]) void {{
+    const s = String.from({LONG});
+    o.unwrap().push(s.as_str());
+}}
+fn main() i32 {{
+    var arr: Array[str] = Array.new();
+    put(Some(&arr!));
+    println(arr.get(0));
+    ret 0;
+}}
+""", "cannot store a view of `s` through `o`"),
+    "carried_capability_summary": (f"""import std.io.println;
+fn put(o: Option[&Array[str]!], v: str) void {{ o.unwrap().push(v); }}
+fn main() i32 {{
+    var arr: Array[str] = Array.new();
+    if (true) {{
+        const s = String.from({LONG});
+        put(Some(&arr!), s.as_str());
+    }}
+    println(arr.get(0));
+    ret 0;
+}}
+""", "value `arr` refers to an unavailable owner `s`"),
+})
+VALID.update({
+    "carried_capability_store_in_scope": (f"""import std.io.println;
+fn put(o: Option[&Array[str]!], v: str) void {{ o.unwrap().push(v); }}
+fn main() i32 {{
+    const s = String.from({LONG});
+    var arr: Array[str] = Array.new();
+    const o: Option[&Array[str]!] = Some(&arr!);
+    o.unwrap().push(s.as_str());
+    put(Some(&arr!), "lit");
+    println("{{arr.len()}} {{arr.get(1)}} {{arr.get(0).len()}}");
+    ret 0;
+}}
+""", "2 lit 56\n"),
 })
 
 

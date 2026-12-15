@@ -72,6 +72,29 @@ be mistaken for the enclosing function's parameter of the same slot.
 Regressions: `scripts/check_borrow_audit.py` (seven `closure_*` rejected
 programs; valid `closure_parameters_checked_in_body`).
 
+The review of these fixes found that the store rule also rejected a
+captured view or reference stored through a closure parameter
+(`const v = s.as_str(); |a| a.push(v)`), which is safe: the closure holds a
+view of `s`, and a call through it keeps `s` borrowed in the caller. Only
+the closure's own values (its by-value parameters and the captures in its
+environment) are now rejected there; a view of an outer owner may still not
+outlive that owner (`closure_stores_captured_view`,
+`closure_stored_view_outlives_owner`).
+
+## Capabilities carried by a holder (C20bp)
+
+The same review found an older hole: a local or parameter holding an
+exclusive reference inside another value (`o: Option[&Array[str]!]`) hands
+it to a consuming call's result, and a store through that result
+(`o.unwrap().push(s.as_str())`) was recorded nowhere. The view outlived `s`
+in the caller's array, also through a function's store summary and in
+closures. Such a holder is now an exclusive root of the result: the store is
+recorded at the holder, which reaches the capability's owner, as for
+`const r = o.unwrap(); r.push(..)`.
+
+Regressions: `scripts/check_borrow_audit.py` (`carried_capability_*`).
+
 ## Open findings
 
-The five false positives are open plan items (C20bg–C20bk).
+The false positives (C20bg–C20bk, C20bn, C20bq, C20br) and the leaks found
+by the review of the round's fixes (C20bl, C20bs) are open plan items.

@@ -202,6 +202,9 @@ struct MoveEnv {
     /// the remaining fields are still destructible.
     returning_receiver_field: Option<String>,
     capture_boundary: Option<usize>,
+    /// The names the closure being checked mentions: its captures among the
+    /// outer bindings (they live in its environment).
+    closure_captures: BTreeSet<String>,
     /// The closure being checked runs at most once (`qo`): it may move its
     /// owned captures out. Any other closure only borrows them.
     capture_once: bool,
@@ -234,6 +237,7 @@ impl MoveEnv {
             consuming_receiver: None,
             returning_receiver_field: None,
             capture_boundary: None,
+            closure_captures: BTreeSet::new(),
             capture_once: false,
             loan_holders: BTreeMap::new(),
             reborrow_freezes: BTreeSet::new(),
@@ -5305,6 +5309,9 @@ impl Analyzer {
                 };
                 let mut closure_env = env.clone();
                 closure_env.capture_boundary = Some(closure_env.scopes.len());
+                let mut mentioned = Vec::new();
+                super::typecheck::collect_expr_identifiers(body, &mut mentioned);
+                closure_env.closure_captures = mentioned.into_iter().collect();
                 closure_env.capture_once = matches!(expr.node, ExprKind::Closure { once: true, .. });
                 closure_env.enter_scope();
                 for (index, name) in params.iter().enumerate() {
@@ -6264,6 +6271,21 @@ impl Analyzer {
                         roots.insert(owner);
                     }
                 }
+                // A holder local carrying an exclusive capability (`o` of
+                // `Option[&Array[str]!]`) that a call consumes hands it to the
+                // result (`o.unwrap().push(view)`, plan C20bp): a store through
+                // the result is recorded at the holder, which reaches the
+                // capability's owner.
+                ExprKind::Ident(name)
+                    if env.lookup(name).and_then(|var| var.ty.as_ref()).is_some_and(|ty| {
+                        !matches!(self.resolve_type_aliases(ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+                            && self.bc_may_hold_exclusive_reference(ty, &mut HashSet::new())
+                    }) =>
+                {
+                    if let Some(owner) = env.owner_root(name) {
+                        roots.insert(owner);
+                    }
+                }
                 ExprKind::Group(inner) | ExprKind::Cast { expr: inner, .. } => pending.push(inner),
                 ExprKind::StructInit { fields, .. } => pending.extend(fields.iter().map(|(_, value)| value)),
                 ExprKind::ArrayLit(elements) => pending.extend(elements.iter()),
@@ -6850,8 +6872,23 @@ impl Analyzer {
                 }
             }
         }
+        // Through a closure's own parameters, an outer owner the closure
+        // does not capture outlives every call of it: the closure holds a
+        // view of it (`const v = s.as_str(); |a| a.push(v)`), which its
+        // callers keep borrowed. Its captures and by-value parameters die
+        // with the environment or the call (plan C20bc).
+        let closure_parameter_root = parameter_root
+            && current
+                .iter()
+                .all(|origin| !matches!(origin, ViewOrigin::Parameter { closure: false, .. }));
+        let outlives_closure = |root: &OwnerRoot| {
+            closure_parameter_root
+                && env.capture_boundary.is_some_and(|boundary| root.scope_depth < boundary)
+                && !env.closure_captures.contains(&root.name)
+        };
         if parameter_root
             && let Some(local) = origins.iter().find_map(|origin| match origin {
+                ViewOrigin::Owner(root) if outlives_closure(root) => None,
                 ViewOrigin::Owner(root) => Some(root.name.clone()),
                 ViewOrigin::Temporary => Some("a temporary".to_string()),
                 _ => None,
