@@ -349,7 +349,9 @@ Current closure limitations:
   called through a reference (`(*r)()`, `(*a.get_ref(0))()`), but not
   copied out of it (`const g = *r;` is S10).
 - A function that sends a parameter able to hold borrows to another thread
-  cannot be used as a `fn` value.
+  cannot be used as a `fn` value, and a closure may not send such a
+  parameter at all (`|f| thread.spawn(f)` is S10; see
+  [safety](safety.md)).
 - Parameter and return types must match exactly; numeric conversions do not
   adapt a function signature.
 - A `void` closure body may be an assignment (`|v| p.total = v`) or a call

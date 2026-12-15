@@ -55,7 +55,9 @@ five false positives
 far: operands of interpolations and struct and fixed-array literals keep
 what they read borrowed until the value is built; user iterator loops
 destroy their items; a `?` in a match guard destroys the consumed
-scrutinee. The others are open plan items (C20bb, C20bc, C20bg–C20bk).
+scrutinee; a closure's parameters may not cross a thread in its body nor
+receive views of its own values. All five families are fixed with
+regressions; the false positives are open plan items (C20bg–C20bk).
 
 ## History (checkpoint notes, oldest last)
 

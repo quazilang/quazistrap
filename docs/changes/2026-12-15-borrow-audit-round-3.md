@@ -49,9 +49,29 @@ match while a guard runs, so the early exit (and a panic) destroys it.
 Regression: `scripts/check_match_ownership.py`
 (`guard_try_destroys_scrutinee`, under valgrind).
 
+## Closure parameters (C20bb, C20bc)
+
+The checker declared a closure's parameters like its locals, without what
+they reach of the caller. Calls through `fn` values apply no summaries, so
+two families of programs were accepted and read freed memory:
+
+- a parameter able to hold borrows crossed a thread inside the body
+  (`|x| qo work(x.len())` with `x: &String`, `|c, f| c.send(f)`,
+  `|f| thread.spawn(f)`, `|p| start(p)` with a sending `start`);
+- the body stored a view of its by-value parameter or of its own
+  environment through a parameter by a call (`|a, t| a.push(t.as_str())`,
+  `|a| a.push(s.as_str())` with a moved `s`, `|a| a.push(&k)`).
+
+A closure's reference and view-holding parameters now reach the caller's
+storage like a function's (an owned `String` parameter reaches nothing).
+What crosses a thread through them is S10 in the body, and so is storing a
+view of the closure's own values through them. Nothing is recorded in the
+enclosing function's summaries: before the fix a closure parameter could
+be mistaken for the enclosing function's parameter of the same slot.
+
+Regressions: `scripts/check_borrow_audit.py` (seven `closure_*` rejected
+programs; valid `closure_parameters_checked_in_body`).
+
 ## Open findings
 
-The other findings are open plan items: a closure parameter crossing a
-thread (C20bb), a closure storing a view of its own parameter or
-environment through a call (C20bc), and five false positives
-(C20bg–C20bk).
+The five false positives are open plan items (C20bg–C20bk).

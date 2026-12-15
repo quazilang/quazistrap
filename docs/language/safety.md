@@ -538,7 +538,13 @@ Current restrictions:
   own environment (`|| &k` with a copied `k`, `|| o.as_str()` with a moved
   `String`), into its by-value parameters (`|n| &n`) or at the slot of a
   reference parameter (`|r| &r` typed `fn(&T) &&T`); capture a view
-  instead (`const v = o.as_str(); || v`). A call through a `fn` value then
+  instead (`const v = o.as_str(); || v`). The same holds for what the
+  body stores through a parameter (`|a, t| a.push(t.as_str())` with a
+  by-value `t`, `|a| a.push(s.as_str())` with a moved `s`, `|a| a.push(&k)`
+  are S10). A closure's parameter able to hold borrows may not cross a
+  thread in its body (`|x| qo work(x.len())`, `|c, f| c.send(f)`,
+  `|f| thread.spawn(f)`, `|p| start(p)` with a sending `start`): calls
+  through `fn` values cannot check their arguments for it. A call through a `fn` value then
   borrows what its arguments and the value itself borrow, so
   `fn apply(f: fn(&i32) &i32, x: &i32) &i32 { ret f(x); }` returns a
   reference that keeps `x` and `f`'s captured borrows borrowed in the

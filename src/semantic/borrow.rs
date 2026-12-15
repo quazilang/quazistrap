@@ -43,6 +43,11 @@ enum ViewOrigin {
     Parameter {
         slot: usize,
         reference_root: Option<OwnerRoot>,
+        /// A closure's parameter (plan C20bb, C20bc): calls through `fn`
+        /// values apply no summaries, so what reaches the caller through it
+        /// is checked in the body and never recorded for the enclosing
+        /// function.
+        closure: bool,
     },
     Temporary,
     UnverifiedCall,
@@ -1883,18 +1888,7 @@ impl Analyzer {
             parameter.name_span,
             0,
         );
-        let resolved = self.resolve_type_aliases(&parameter.ty.node);
-        let views = self.bc_parameter_contains_views(&resolved);
-        let reference = matches!(resolved, TypeKind::Ref { .. } | TypeKind::MutRef { .. });
-        let mut origins = BTreeSet::new();
-        if views || reference {
-            let reference_root = (reference && !self.bc_is_string_view(&resolved))
-                .then(|| env.owner_root(&parameter.name).expect("declared parameter"));
-            origins.insert(ViewOrigin::Parameter {
-                slot,
-                reference_root,
-            });
-        }
+        let mut origins = self.bc_parameter_origins(&parameter.name, &parameter.ty.node, slot, false, env);
         // A variadic slice's buffer belongs to this call's frame: the slice
         // (or a closure capturing it) must not outlive the call, while its
         // elements still borrow what the caller passed (D-038 item 1).
@@ -1904,6 +1898,31 @@ impl Analyzer {
         if !origins.is_empty() {
             env.set_view_origins(&parameter.name, origins);
         }
+    }
+
+    /// What a declared parameter `name` of type `ty` reaches outside the
+    /// call: the caller's storage, when it is a reference or may hold views.
+    fn bc_parameter_origins(&self, name: &str, ty: &TypeKind, slot: usize, closure: bool, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
+        let resolved = self.resolve_type_aliases(ty);
+        // A closure's parameter is checked in its body only: an owned value
+        // that cannot hold borrows (`String`) reaches nothing of the caller.
+        let views = if closure {
+            self.bc_may_hold_borrowed_views(&resolved)
+        } else {
+            self.bc_parameter_contains_views(&resolved)
+        };
+        let reference = matches!(resolved, TypeKind::Ref { .. } | TypeKind::MutRef { .. });
+        let mut origins = BTreeSet::new();
+        if views || reference {
+            let reference_root = (reference && !self.bc_is_string_view(&resolved))
+                .then(|| env.owner_root(name).expect("declared parameter"));
+            origins.insert(ViewOrigin::Parameter {
+                slot,
+                reference_root,
+                closure,
+            });
+        }
+        origins
     }
 
     fn bc_view_origins(&self, expr: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
@@ -3041,10 +3060,12 @@ impl Analyzer {
                     ViewOrigin::Parameter {
                         slot,
                         reference_root: Some(root),
+                        closure,
                     } if env.root(&root).is_some_and(|var| var.moved_at.is_some()) => {
                         ViewOrigin::Parameter {
                             slot,
                             reference_root: env.owner_root(name),
+                            closure,
                         }
                     }
                     other => other,
@@ -5287,12 +5308,14 @@ impl Analyzer {
                 closure_env.capture_once = matches!(expr.node, ExprKind::Closure { once: true, .. });
                 closure_env.enter_scope();
                 for (index, name) in params.iter().enumerate() {
-                    closure_env.declare(
-                        name.clone(),
-                        parameter_types.get(index).map(|ty| ty.node.clone()),
-                        expr.span,
-                        index,
-                    );
+                    let ty = parameter_types.get(index).map(|ty| ty.node.clone());
+                    closure_env.declare(name.clone(), ty.clone(), expr.span, index);
+                    if let Some(ty) = &ty {
+                        let origins = self.bc_parameter_origins(name, ty, index, true, &closure_env);
+                        if !origins.is_empty() {
+                            closure_env.set_view_origins(name, origins);
+                        }
+                    }
                 }
                 if !void_result {
                     self.bc_reject_closure_result_escape(body, &closure_env);
@@ -5899,8 +5922,9 @@ impl Analyzer {
             for origin in origins {
                 match origin {
                     ViewOrigin::Temporary => {}
-                    // A parameter's value: its callers' arguments are checked.
-                    ViewOrigin::Parameter { slot, .. } if current.is_some() => {
+                    // A parameter's value: its callers' arguments are checked
+                    // (not a closure's: calls through `fn` values are not).
+                    ViewOrigin::Parameter { slot, closure: false, .. } if current.is_some() => {
                         self.param_thread_crossings
                             .entry(current.clone().expect("checked"))
                             .or_default()
@@ -6526,7 +6550,7 @@ impl Analyzer {
                 continue;
             };
             for origin in &variable.view_origins {
-                if let ViewOrigin::Parameter { slot, .. } = origin {
+                if let ViewOrigin::Parameter { slot, closure: false, .. } = origin {
                     self.param_exclusive_captures.entry(callable.clone()).or_default().insert(*slot);
                 }
             }
@@ -6810,11 +6834,11 @@ impl Analyzer {
             .any(|origin| matches!(origin, ViewOrigin::Parameter { .. }));
         if let Some(callable) = self.current_function.last().cloned() {
             for target_slot in current.iter().filter_map(|origin| match origin {
-                ViewOrigin::Parameter { slot, .. } => Some(*slot),
+                ViewOrigin::Parameter { slot, closure: false, .. } => Some(*slot),
                 _ => None,
             }) {
                 for source_slot in origins.iter().filter_map(|origin| match origin {
-                    ViewOrigin::Parameter { slot, .. } => Some(*slot),
+                    ViewOrigin::Parameter { slot, closure: false, .. } => Some(*slot),
                     _ => None,
                 }) {
                     if source_slot != target_slot {

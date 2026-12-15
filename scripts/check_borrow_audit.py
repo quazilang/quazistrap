@@ -560,6 +560,113 @@ fn main() i32 {{
 })
 
 
+# C20bb, C20bc (audit round 3): a closure's parameters reach its caller's
+# storage like a function's, but calls through `fn` values apply no
+# summaries: what crosses a thread or is stored through a parameter is
+# checked in the closure body.
+REJECTED.update({
+    "closure_parameter_crosses_qo": (f"""import std.io.println;
+import std.thread;
+fn work(n: usize) usize {{ thread.sleep(50 as u64); ret n; }}
+fn main() i32 {{
+    const g: fn(&String) Qoroutine[usize] = |x| qo work(x.len());
+    var q = qo work(0 as usize);
+    if (true) {{
+        const s = String.from({LONG});
+        q = g(&s);
+    }}
+    println("{{q.join().unwrap()}}");
+    ret 0;
+}}
+""", "cannot cross a thread boundary through `qoroutine.__qo_spawn`"),
+    "closure_parameter_to_named_sender": (f"""import std.thread;
+struct P {{ name: String }}
+fn work(n: usize) usize {{ ret n; }}
+fn start(p: &P) Qoroutine[usize] {{ ret qo work(p.name.len()); }}
+fn main() i32 {{
+    const g: fn(&P) Qoroutine[usize] = |p| start(p);
+    const p = P {{ name: String.from({LONG}) }};
+    ret g(&p).join().unwrap() as i32;
+}}
+""", "cannot cross a thread boundary through `start`"),
+    "closure_parameter_sent": ("""fn main() i32 {
+    const ch: Channel[fn() usize] = Channel.new(2);
+    const g: fn(&Channel[fn() usize], fn() usize) void = |c, f| c.send(f);
+    g(&ch, || 1 as usize);
+    ret 0;
+}
+""", "cannot cross a thread boundary through `Channel.send`"),
+    "closure_parameter_spawned": ("""import std.thread;
+fn main() i32 {
+    const g: fn(fn() usize) thread.JoinHandle[usize] = |f| thread.spawn(f).unwrap();
+    ret g(|| 1 as usize).join().unwrap() as i32;
+}
+""", "cannot cross a thread boundary through `thread.spawn`"),
+    "closure_stores_by_value_parameter": (f"""import std.io.println;
+fn main() i32 {{
+    var arr: Array[str] = Array.new();
+    const f: fn(&Array[str]!, String) void = |a, t| a.push(t.as_str());
+    f(&arr!, String.from({LONG}));
+    println("{{arr.get(0)}}");
+    ret 0;
+}}
+""", "cannot store a view of `t` through `a`"),
+    "closure_stores_environment_view": (f"""import std.io.println;
+fn main() i32 {{
+    var arr: Array[str] = Array.new();
+    if (true) {{
+        const s = String.from({LONG});
+        const f: fn(&Array[str]!) void = |a| a.push(s.as_str());
+        f(&arr!);
+    }}
+    println("{{arr.get(0)}}");
+    ret 0;
+}}
+""", "cannot store a view of `s` through `a`"),
+    "closure_stores_environment_reference": ("""import std.io.println;
+fn main() i32 {
+    var arr: Array[&i64] = Array.new();
+    if (true) {
+        const k: i64 = 77;
+        const f: fn(&Array[&i64]!) void = |a| a.push(&k);
+        f(&arr!);
+    }
+    println("{*arr.get(0)}");
+    ret 0;
+}
+""", "cannot store a view of `k` through `a`"),
+})
+VALID.update({
+    "closure_parameters_checked_in_body": ("""import std.io.println;
+import std.thread;
+fn total(xs: &Array[String]) usize { ret xs.len(); }
+fn main() i32 {
+    var arr: Array[str] = Array.new();
+    const s = String.from("a long string that is definitely more than 32 bytes long");
+    const put: fn(&Array[str]!, str) void = |a, t| a.push(t);
+    put(&arr!, s.as_str());
+    put(&arr!, "lit");
+    const view: fn(&String) str = |x| x.as_str();
+    println("{arr.len()} {view(&s).len()} {arr.get(1)}");
+    const ch: Channel[String] = Channel.new(4);
+    const send: fn(&Channel[String], String) void = |c, v| c.send(v);
+    send(&ch, String.from("msg"));
+    println(ch.receive().unwrap().as_str());
+    const run: fn(fn() usize) usize = |f| f();
+    println("{run(|| 7)}");
+    const spawn_owned: fn(String) thread.JoinHandle[usize] = |v| thread.spawn(|| v.len()).unwrap();
+    const h = spawn_owned(String.from("abc"));
+    println("{h.join().unwrap()}");
+    const lens: fn(&Array[String]) usize = |xs| total(xs);
+    var owned: Array[String] = Array.new();
+    owned.push(String.from("ab"));
+    println("{lens(&owned)}");
+    ret 0;
+}
+""", "2 56 lit\nmsg\n7\n3\n1\n"),
+})
+
+
 def build(qz, root, name, source):
     # Linking libc gives programs libc's allocator, which valgrind tracks.
     path = root / name
