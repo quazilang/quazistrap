@@ -60,8 +60,9 @@ receive views of its own values. All five families are fixed with
 regressions. The independent review of these fixes found one older
 unsound store (a capability carried by `Option[&T!]` into a call result),
 a leak of generic temporaries, and a false positive of the closure
-store rule; all are fixed. The false positives C20bh and C20bj are fixed;
-C20bg, C20bi, C20bk, C20bn, C20bq, C20br and the leak C20bs are open plan
+store rule; all are fixed, as are a leak of interpolated temporaries and
+the compile-time length of an interpolated literal. The false positives C20bh and C20bj are fixed;
+C20bg, C20bi, C20bk, C20bn, C20bq and C20br are open plan
 items.
 
 ## History (checkpoint notes, oldest last)

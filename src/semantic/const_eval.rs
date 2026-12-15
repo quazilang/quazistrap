@@ -465,10 +465,16 @@ impl<'a> ConstEvaluator<'a> {
                 Some(TypeKind::Float32) => Ok(Value::Float(*value as f32 as f64, true)),
                 _ => Ok(Value::Float(*value, false)),
             },
-            Literal::String(text) => {
-                self.note_text(text, expr.span)?;
-                Ok(Value::Str(text.clone()))
-            }
+            // Every literal is a format string (D-020): `{{` is one brace,
+            // and a placeholder formats at run time (`"{n} ab".len()` folded
+            // the template's length: plan C20bw).
+            Literal::String(text) => match crate::parser::format::classify_string_literal(text) {
+                crate::parser::format::StringLiteralForm::Plain(plain) => {
+                    self.note_text(&plain, expr.span)?;
+                    Ok(Value::Str(plain))
+                }
+                _ => fail(expr.span, "an interpolated string literal is not evaluated at compile time"),
+            },
             Literal::Bool(value) => Ok(Value::Bool(*value)),
             Literal::Bytes(_) => fail(expr.span, "byte strings are not evaluated at compile time"),
         }

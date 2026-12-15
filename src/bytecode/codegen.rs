@@ -8454,13 +8454,23 @@ impl<'a> FnCompiler<'a> {
         // The element selected from a fixed-array temporary (`mkt()[i].id`,
         // `"{mks()[0]}"`) is itself a temporary: the indexing destroys the
         // other elements (plan item 43).
+        // An interpolated literal in an owned context is a `fmt.format` call
+        // producing a `String` (`"{n} ..".as_str()` and `t += "{n} .."`
+        // leaked it: plan C20bs).
         let producer = matches!(
             expr.node,
             ExprKind::Call { .. }
                 | ExprKind::MethodCall { .. }
                 | ExprKind::StructInit { .. }
                 | ExprKind::Try { .. }
-        ) || self.fixed_array_temporary_element_drop(expr).is_some();
+        ) || self.fixed_array_temporary_element_drop(expr).is_some()
+            || (matches!(expr.node, ExprKind::Literal(Literal::String(_)))
+                && self
+                    .annotated_exprs
+                    .iter()
+                    .rev()
+                    .find(|annotation| annotation.span == expr.span)
+                    .is_some_and(|annotation| matches!(annotation.ty, Some(TypeKind::Named { .. }))));
         match &expr.node {
             ExprKind::Group(inner)
             | ExprKind::Spread(inner)

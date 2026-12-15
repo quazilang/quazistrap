@@ -877,6 +877,23 @@ fn main() i32 {{
 """, "a long string that is definitely more than 32 bytes long\nx\n")
 
 
+# C20bs (review of round 3): an interpolated literal used as an owned
+# temporary (`t += "{n} .."`, `"{n} ..".as_str()`, `.len()`) is destroyed.
+VALID["interpolated_temporaries_destroyed"] = (f"""import std.io.println;
+fn take(s: String) usize {{ ret s.len(); }}
+fn main() i32 {{
+    var t = String.from("x");
+    const n: i64 = 5;
+    t += "{{n}} a long string that is definitely more than 32 bytes long";
+    t.push_str("{{n}} a long string that is definitely more than 32 bytes long".as_str());
+    const l = "{{n}} a long string that is definitely more than 32 bytes long".len();
+    const k = take("{{n}} a long string that is definitely more than 32 bytes long");
+    println("{{t.len()}} {{l}} {{k}}");
+    ret 0;
+}}
+""", "117 58 58\n")
+
+
 def build(qz, root, name, source):
     # Linking libc gives programs libc's allocator, which valgrind tracks.
     path = root / name

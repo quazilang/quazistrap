@@ -124,7 +124,19 @@ view of the field (`p.name.as_str()`) stays rejected.
 Regressions: `scripts/check_borrow_audit.py` (`rebound_on_every_path`,
 `rebound_on_one_path`).
 
+## Interpolated temporaries (C20bs, C20bw)
+
+An interpolated literal used as an owned temporary
+(`t += "{n} .."`, `"{n} ..".as_str()`, `"{n} ..".len()`) had no
+full-expression owner, so the formatted `String` leaked. It is now a
+temporary like a call result. Fixing it showed that compile-time folding
+read such a literal as its raw template: `"{n} ab".len()` was 6 instead of
+4, and `"{{a}}".len()` counted both braces. Folding now applies D-020: `{{`
+is one brace and a literal with placeholders is not folded.
+
+Regression: `scripts/check_borrow_audit.py`
+(`interpolated_temporaries_destroyed`, under valgrind).
+
 ## Open findings
 
-The false positives (C20bg, C20bi, C20bk, C20bn, C20bq, C20br) and the leak found
-by the review of the round's fixes (C20bs) are open plan items.
+The false positives (C20bg, C20bi, C20bk, C20bn, C20bq, C20br) are open plan items.
