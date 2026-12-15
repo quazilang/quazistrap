@@ -94,7 +94,21 @@ recorded at the holder, which reaches the capability's owner, as for
 
 Regressions: `scripts/check_borrow_audit.py` (`carried_capability_*`).
 
+## Destructors of generic temporaries (C20bl)
+
+A generic owner's specialized destructor (`Box.free<D>`, a generic hook
+`H.free<String>`) was requested only for the types of parameters and
+declared locals. A value that only a temporary held (`mkb(4);`,
+`match mkb(4) { x: 1 }`, a guard's scrutinee) or that an iterator item
+held (`Option[Box[D]]` from `next`) leaked: `Box[D]` had no destructor at
+all and `H[String]` fell back to the unspecialized hook, which ran but left
+the storage. The types of call results and loop variables are now
+destructor roots as well.
+
+Regression: `scripts/check_borrow_audit.py`
+(`generic_owner_temporaries_destroyed`, under valgrind).
+
 ## Open findings
 
-The false positives (C20bg–C20bk, C20bn, C20bq, C20br) and the leaks found
-by the review of the round's fixes (C20bl, C20bs) are open plan items.
+The false positives (C20bg–C20bk, C20bn, C20bq, C20br) and the leak found
+by the review of the round's fixes (C20bs) are open plan items.

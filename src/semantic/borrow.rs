@@ -3119,6 +3119,11 @@ impl Analyzer {
                     // The element type: an owned element is tracked like any
                     // owned local (moves, views into it; plan C20y).
                     let ty = var_spans.get(ordinal).and_then(|span| self.bc_binding_type(var, *span));
+                    // The loop variable owns its item (`for x : it`): its
+                    // destructor is a root like a local's (plan C20bl).
+                    if let Some(ty) = &ty {
+                        self.bc_record_destructor_root(ty);
+                    }
                     loop_env.declare(var.clone(), ty.clone(), stmt.span, ordinal);
                     if let ForIter::Iter(iter) = iter
                         && !self.bc_moves_owned_array_elements(iter)
@@ -3954,6 +3959,16 @@ impl Analyzer {
             env.end_dead_loans(frame.depth, point, &frame.later);
         }
         self.bc_expr_node(expr, env, consumed);
+        // A call result is a temporary that cleanup may destroy (discarded,
+        // matched or moved into a binding): its destructor is a root like a
+        // local's, so a generic owner's specialized hook is compiled
+        // (`mkb(4);` with `mkb() Box[D]` leaked: plan C20bl).
+        if matches!(expr.node, ExprKind::Call { .. } | ExprKind::MethodCall { .. })
+            && let Some(ty) = self.bc_annotated_type(expr)
+            && matches!(self.resolve_type_aliases(&ty), TypeKind::Named { .. } | TypeKind::Array { .. })
+        {
+            self.bc_record_destructor_root(&ty);
+        }
         if (matches!(expr.node, ExprKind::Call { .. } | ExprKind::MethodCall { .. })
             || self.bc_is_user_index(expr))
             && self.bc_annotated_type(expr).is_some_and(|ty| {
@@ -6271,21 +6286,6 @@ impl Analyzer {
                         roots.insert(owner);
                     }
                 }
-                // A holder local carrying an exclusive capability (`o` of
-                // `Option[&Array[str]!]`) that a call consumes hands it to the
-                // result (`o.unwrap().push(view)`, plan C20bp): a store through
-                // the result is recorded at the holder, which reaches the
-                // capability's owner.
-                ExprKind::Ident(name)
-                    if env.lookup(name).and_then(|var| var.ty.as_ref()).is_some_and(|ty| {
-                        !matches!(self.resolve_type_aliases(ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
-                            && self.bc_may_hold_exclusive_reference(ty, &mut HashSet::new())
-                    }) =>
-                {
-                    if let Some(owner) = env.owner_root(name) {
-                        roots.insert(owner);
-                    }
-                }
                 ExprKind::Group(inner) | ExprKind::Cast { expr: inner, .. } => pending.push(inner),
                 ExprKind::StructInit { fields, .. } => pending.extend(fields.iter().map(|(_, value)| value)),
                 ExprKind::ArrayLit(elements) => pending.extend(elements.iter()),
@@ -6338,6 +6338,20 @@ impl Analyzer {
                         // A consumed receiver may hand its capability to the
                         // result (`Some(H { r: &s! }).unwrap()`).
                         pending.push(object);
+                        // A holder local carrying an exclusive capability
+                        // (`o` of `Option[&Array[str]!]`) hands it over too
+                        // (`o.unwrap().push(view)`, plan C20bp): a store
+                        // through the result is recorded at the holder, which
+                        // reaches the capability's owner.
+                        if let ExprKind::Ident(name) = &strip_groups(object).node
+                            && env.lookup(name).and_then(|var| var.ty.as_ref()).is_some_and(|ty| {
+                                !matches!(self.resolve_type_aliases(ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+                                    && self.bc_may_hold_exclusive_reference(ty, &mut HashSet::new())
+                            })
+                            && let Some(owner) = env.owner_root(name)
+                        {
+                            roots.insert(owner);
+                        }
                     }
                     // A callee keeping a parameter's exclusive capability
                     // (`fn dup(self: &W!) W { ret W { r: self.r }; }`) moves

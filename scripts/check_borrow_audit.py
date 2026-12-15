@@ -765,6 +765,39 @@ fn main() i32 {{
 })
 
 
+# C20bl (review of round 3): a generic owner that only a temporary, a match
+# binding or an iterator item holds still gets its specialized destructor.
+VALID.update({
+    "generic_owner_temporaries_destroyed": (f"""import std.io.println;
+struct D {{ s: String, id: i64 }}
+impl D {{ pub fn free(self: D) void {{ println("free {{self.id}}"); }} }}
+struct H[T] {{ v: T, id: i64 }}
+impl H[T] {{ pub fn free(self: H[T]) void {{ println("hfree {{self.id}}"); }} }}
+struct BG {{ left: i64 }}
+impl BG {{
+    fn has_next(self: &BG!) bool {{ ret self.left > 0; }}
+    fn next(self: &BG!) Option[Box[D]] {{ self.left -= 1; ret Option.Some(Box.new(D {{ s: String.from({LONG}), id: self.left + 50 }})); }}
+}}
+fn opt(b: bool) Option[i64] {{ if (b) {{ ret Option.Some(1); }} ret Option.None; }}
+fn mkb(n: i64) Box[D] {{ ret Box.new(D {{ s: String.from({LONG}), id: n }}); }}
+fn mkh(n: i64) H[String] {{ ret H {{ v: String.from({LONG}), id: n }}; }}
+fn guard(b: bool) Option[i64] {{
+    const r = match mkh(4) {{ x if opt(b)? > 0: 1, _: 0 }};
+    ret Option.Some(r);
+}}
+fn main() i32 {{
+    mkb(1);
+    const r = match mkb(2) {{ x: 3 }};
+    const g = guard(false);
+    var b = BG {{ left: 1 }};
+    for x : &b! {{ println("item"); }}
+    println("{{r}}");
+    ret 0;
+}}
+""", "free 1\nfree 2\nhfree 4\nitem\nfree 50\n3\n"),
+})
+
+
 def build(qz, root, name, source):
     # Linking libc gives programs libc's allocator, which valgrind tracks.
     path = root / name
