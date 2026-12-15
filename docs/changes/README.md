@@ -290,3 +290,4 @@ tests or examples establishing behavior.
 - [2026-12-14: Zero-length fixed arrays](2026-12-14-zero-length-arrays.md)
 - [2026-12-15: Borrow-checker audit, round 2: soundness fixes](2026-12-15-borrow-audit-round-2.md)
 - [2026-12-15: Generic implementations reached through a trait bound: parameter layout](2026-12-15-bound-specialization-layout.md)
+- [2026-12-15: Borrow-checker audit, round 3: soundness fixes](2026-12-15-borrow-audit-round-3.md)

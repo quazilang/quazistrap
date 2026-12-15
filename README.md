@@ -67,8 +67,8 @@ Readiness is reported as three separate measures, not one percentage.
 | Measure | Status |
 | --- | --- |
 | Implementation | Original compiler checklist complete except the borrow checker plan item ([D-038](docs/decisions/borrow-checker-completion.md)): 51/54 D-038 items closed (open: 8 full tracking, 11 full audit, 53 remaining "not yet" diagnostics) |
-| Verification | Every closed item has positive and negative regressions and passed the full suite (`cargo test`, `scripts/check_*.py`, std tests and valgrind); the independent borrow-checker audit (item 11) is in progress: round 1 done (seven unsafe programs found and fixed), round 2 done (twenty-five unsafe or leaking programs found and fixed, nine of them by the review of the round's fixes; some false positives open) |
-| Production-readiness blockers | Borrow checker not fully audited (D-038 item 11; some false positives open); native Windows (tiny11 VM) runs the linker matrix, the codec matrix (`check_deserialize.py --windows-run`), the whole std suite and every std target matrix |
+| Verification | Every closed item has positive and negative regressions and passed the full suite (`cargo test`, `scripts/check_*.py`, std tests and valgrind); the independent borrow-checker audit (item 11) is in progress: round 1 done (seven unsafe programs found and fixed), round 2 done (twenty-five unsafe or leaking programs found and fixed, nine of them by the review of the round's fixes; some false positives open), round 3 in progress (five unsafe or leaking program families found, three fixed) |
+| Production-readiness blockers | Borrow checker not fully audited (D-038 item 11; round 3 found closure parameters crossing threads and closure stores of their own views, both open; some false positives open); native Windows (tiny11 VM) runs the linker matrix, the codec matrix (`check_deserialize.py --windows-run`), the whole std suite and every std target matrix |
 
 Detailed notes and port reports: [docs/STATUS.md](docs/STATUS.md).
 

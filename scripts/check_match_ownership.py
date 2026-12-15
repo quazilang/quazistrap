@@ -164,6 +164,27 @@ fn main() i32 {{
     ret 0;
 }}
 """, "8 16 56 7\n"),
+    # C20bf (audit round 3): a `?` in a guard destroys the consumed scrutinee.
+    "guard_try_destroys_scrutinee": (f"""fn opt(b: bool) Option[i64] {{ if (b) {{ ret Option.Some(1); }} ret Option.None; }}
+fn g(b: bool) Option[usize] {{
+    const o: Option[String] = Option.Some(String.from({LONG}));
+    const n = match o {{ Some(s) if opt(b)? > 0: s.len(), _: 0 }};
+    ret Option.Some(n);
+}}
+fn h(b: bool) Option[usize] {{
+    const w = Owned {{ id: 5, label: String.from({LONG}) }};
+    const n = match w {{ Owned {{ id, label }} if opt(b)? > 0: label.len() + id as usize, _: 0 }};
+    ret Option.Some(n);
+}}
+fn main() i32 {{
+    const a = g(false);
+    const b = g(true);
+    const c = h(false);
+    const d = h(true);
+    println("{{}} {{}}", b.unwrap(), d.unwrap());
+    ret 0;
+}}
+""", "free 5\nfree 5\n56 61\n"),
 }
 
 REJECTED = {

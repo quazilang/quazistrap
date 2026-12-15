@@ -180,7 +180,10 @@ Besides these, `for` accepts any value whose type has
 `has_next(self: &I!) bool` and `next(self: &I!) Option[T]` methods (`I` is
 the iterator type); the loop variable
 has type `T` and the loop ends when `has_next` is false or `next` returns
-`None`.
+`None`. Each item moves out of the `Option` that `next` returned (whose
+storage is released) into the loop variable, which owns it for one
+iteration: an owned item the body does not move away is destroyed at the end
+of the iteration, also on `break`, `continue`, `ret` and `?`.
 
 ### Index-value loops
 

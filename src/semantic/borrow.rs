@@ -5159,10 +5159,16 @@ impl Analyzer {
                 // checked where it is bound, stored or returned.
                 let operands: Vec<&Expr> = elems.iter().collect();
                 self.bc_reject_aliased_carried_capabilities(&operands, false, env);
+                // Like call arguments, an element's view keeps its owner
+                // borrowed while the later elements are evaluated
+                // (`[s.as_str(), f(reset(&s!))]`, plan C20bd).
+                env.enter_scope();
                 for elem in elems {
                     let consumed = !self.bc_is_exclusive_capability(elem);
                     self.bc_expr(elem, env, consumed);
+                    self.bc_loan_view_argument(elem, env);
                 }
+                env.exit_scope();
             }
 
             ExprKind::Match { scrutinee, arms } => {
@@ -5216,9 +5222,17 @@ impl Analyzer {
                 if let Some(expanded) =
                     crate::parser::format::expand_format_call_args(std::slice::from_ref(expr))
                 {
+                    // All placeholders are evaluated before the text is
+                    // built: a placeholder keeps what it reads (its owner,
+                    // or the owner of its view) borrowed while the later
+                    // ones run (`"{s.as_str()}{s.clear()}"`, `"{s}{take(s)}"`,
+                    // plan C20bd), as the arguments of `println("{}", ..)`.
+                    env.enter_observation_scope();
                     for argument in &expanded.args {
                         self.bc_expr(argument, env, false);
+                        self.bc_loan_observation(argument, env);
                     }
+                    env.exit_scope();
                 }
             }
             ExprKind::Literal(_) => {}
@@ -5239,12 +5253,18 @@ impl Analyzer {
                 // D-037: a view in a field makes the aggregate a view value
                 // (`bc_view_origins` unions the fields); where it is bound,
                 // returned or stored decides, like for a `str`.
+                // A field's view keeps its owner borrowed while the later
+                // fields are evaluated (`W { a: s.as_str(), n: take(s) }`,
+                // plan C20bd).
+                env.enter_scope();
                 for (_, fval) in schedule {
                     // An exclusive capability stored in a field is reborrowed:
                     // the holder keeps its root exclusively borrowed instead.
                     let consumed = !self.bc_is_exclusive_capability(fval);
                     self.bc_expr(fval, env, consumed);
+                    self.bc_loan_view_argument(fval, env);
                 }
+                env.exit_scope();
             }
 
             // `r?` moves the payload out of `r` whatever uses the result

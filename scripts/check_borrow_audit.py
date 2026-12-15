@@ -455,6 +455,111 @@ fn main() i32 {{ const h = H {{ a: String.from({LONG}), b: String.from({LONG}) }
 })
 
 
+# C20bd (audit round 3): an operand evaluated before the rest of an
+# interpolation, struct literal or fixed-array literal keeps what it reads
+# borrowed until the value is built.
+REJECTED.update({
+    "interpolation_view_then_clear": (f"""import std.io.println;
+fn main() i32 {{
+    var s: String = String.from({LONG});
+    println("{{s.as_str()}}{{s.clear()}}");
+    ret 0;
+}}
+""", "cannot replace `s` while an evaluated operand needs its storage"),
+    "interpolation_owner_then_move": (f"""import std.io.println;
+fn take(x: String) i32 {{ ret 1; }}
+fn main() i32 {{
+    var s: String = String.from({LONG});
+    println("{{s}}{{take(s)}}");
+    ret 0;
+}}
+""", "cannot move `s` while it is shared-borrowed"),
+    "struct_literal_view_then_move": (f"""import std.io.println;
+struct W {{ a: str, n: i32 }}
+fn take(x: String) i32 {{ ret 1; }}
+fn show(w: W) void {{ println(w.a); }}
+fn main() i32 {{
+    var s: String = String.from({LONG});
+    show(W {{ a: s.as_str(), n: take(s) }});
+    ret 0;
+}}
+""", "cannot move `s` while it is shared-borrowed"),
+    "fixed_array_view_then_reset": (f"""import std.io.println;
+fn reset_s(s: &String!) i32 {{ s.clear(); ret 0; }}
+fn lit(n: i32) str {{ ret "zz"; }}
+fn main() i32 {{
+    var s: String = String.from({LONG});
+    const f: [str; 2] = [s.as_str(), lit(reset_s(&s!))];
+    println(f[0]);
+    ret 0;
+}}
+""", "cannot exclusively borrow `s` while it is already borrowed"),
+})
+VALID.update({
+    "literal_operands_share_owner": (f"""import std.io.println;
+struct W {{ a: str, n: usize }}
+fn main() i32 {{
+    var s: String = String.from("abc");
+    println("{{s.as_str()}} {{s.len()}} {{s}}");
+    const w = W {{ a: s.as_str(), n: s.len() }};
+    const f: [str; 2] = [s.as_str(), s.as_str()];
+    println("{{w.a}} {{w.n}} {{f[1]}}");
+    s.clear();
+    println("[{{s}}]");
+    ret 0;
+}}
+""", "abc 3 abc\nabc 3 abc\n[]\n"),
+})
+
+
+# C20be (audit round 3): the loop variable of `for x : it` over a user
+# iterator owns its item for one iteration, and `next`'s `Option` storage is
+# released (each iteration leaked both).
+VALID.update({
+    "iterator_items_destroyed": (f"""import std.io.println;
+struct D {{ s: String, id: i64 }}
+impl D {{ pub fn free(self: D) void {{ println("free {{self.id}}"); }} }}
+struct Gen {{ left: i64 }}
+impl Gen {{
+    fn has_next(self: &Gen!) bool {{ ret self.left > 0; }}
+    fn next(self: &Gen!) Option[D] {{ self.left -= 1; ret Option.Some(D {{ s: String.from({LONG}), id: self.left + 1 }}); }}
+}}
+struct Words {{ left: i64 }}
+impl Words {{
+    fn has_next(self: &Words!) bool {{ ret self.left > 0; }}
+    fn next(self: &Words!) Option[str] {{ self.left -= 1; if (self.left == 0) {{ ret Option.Some("last"); }} ret Option.Some("word"); }}
+}}
+struct Nums {{ left: i64 }}
+impl Nums {{
+    fn has_next(self: &Nums!) bool {{ ret true; }}
+    fn next(self: &Nums!) Option[i64] {{ self.left -= 1; if (self.left < 0) {{ ret Option.None; }} ret Option.Some(self.left); }}
+}}
+fn take(d: D) usize {{ ret d.s.len(); }}
+fn opt(b: bool) Option[i64] {{ if (b) {{ ret Option.Some(1); }} ret Option.None; }}
+fn early(b: bool) Option[i64] {{
+    for d : Gen {{ left: 3 }} {{ if (d.id == 2) {{ const n = opt(b)?; }} }}
+    ret Option.Some(0);
+}}
+fn main() i32 {{
+    var keep: Array[D] = Array.new();
+    for d : Gen {{ left: 3 }} {{ if (d.id == 2) {{ keep.push(d); }} }}
+    println("kept {{keep.len()}}");
+    for d : Gen {{ left: 3 }} {{ if (d.id == 2) {{ break; }} }}
+    println("broke");
+    for i, d : Gen {{ left: 2 }} {{ if (i == 0) {{ continue; }} println("i {{i}}"); }}
+    const e = early(false);
+    println("early");
+    var total: usize = 0;
+    for w : Words {{ left: 3 }} {{ total += w.len(); }}
+    for n : Nums {{ left: 3 }} {{ total += n as usize; }}
+    println("total {{total}}");
+    ret 0;
+}}
+""", "free 3\nfree 1\nkept 1\nfree 3\nfree 2\nbroke\nfree 2\ni 1\nfree 1\n"
+     "free 3\nfree 2\nearly\ntotal 15\nfree 2\n"),
+})
+
+
 def build(qz, root, name, source):
     # Linking libc gives programs libc's allocator, which valgrind tracks.
     path = root / name

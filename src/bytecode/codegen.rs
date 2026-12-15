@@ -6904,6 +6904,38 @@ impl<'a> FnCompiler<'a> {
         }
     }
 
+    /// The item type `T` of `for x : it` over an iterator of type `iterator`
+    /// (`has_next(self) bool`, `next(self) Option[T]`).
+    fn iterator_item_type(&self, iterator: &TypeKind) -> Option<TypeKind> {
+        let (owner, type_args) = match self.resolve_type(iterator) {
+            TypeKind::Named { name, type_args } => (name, type_args),
+            TypeKind::Dyn { trait_name } => (trait_name, Vec::new()),
+            _ => return None,
+        };
+        let method = format!("{owner}.next");
+        let entry = self
+            .symbol_table
+            .entries
+            .iter()
+            .find(|entry| entry.scope_depth == 0 && entry.name == method)?;
+        let TypeKind::Named { name, type_args: item } = entry.symbol.ty.as_ref()? else {
+            return None;
+        };
+        if name != "Option" || item.len() != 1 {
+            return None;
+        }
+        let mut parameters = self.impl_generic_params.get(&method).cloned().unwrap_or_default();
+        parameters.extend(entry.symbol.generic_params.iter().cloned());
+        let substitution: HashMap<String, TypeKind> = parameters
+            .into_iter()
+            .zip(type_args.iter().map(|argument| argument.node.clone()))
+            .collect();
+        Some(self.resolve_type(&crate::semantic::typecheck::substitute_type_kind(
+            &item[0].node,
+            &substitution,
+        )))
+    }
+
     fn bind(&mut self, name: String) -> u8 {
         let r = self.alloc_reg();
         self.regs.insert(name, r);
@@ -10110,7 +10142,17 @@ impl<'a> FnCompiler<'a> {
                                     None
                                 };
                                 let loop_var = vars.last().map(|s| s.as_str()).unwrap_or("_");
-                                let r_val = self.bind(loop_var.to_string());
+                                // The item `T` of `next`'s `Option[T]`: all its
+                                // slots, and its destruction (plan C20be).
+                                let item_ty = iter_ty.as_ref().and_then(|ty| self.iterator_item_type(ty));
+                                let item_slots = item_ty.as_ref().map_or(1, |ty| self.type_slot_count(ty)).max(1);
+                                let r_val = if item_slots > 1 {
+                                    let block = self.reserve_reg_block(item_slots);
+                                    self.regs.insert(loop_var.to_string(), block);
+                                    block
+                                } else {
+                                    self.bind(loop_var.to_string())
+                                };
 
                                 let loop_top = self.chunk.len() as u16;
 
@@ -10285,25 +10327,45 @@ impl<'a> FnCompiler<'a> {
                                 self.chunk.emit(ri16(Opcode::MovI, r_one, 1));
                                 self.chunk.emit(rrr(Opcode::Cmp, 0, r_tag, r_one));
                                 let jump_none = self.chunk.emit(ri16(Opcode::Jne, 0, 0));
-                                self.chunk
-                                    .emit(field_load(r_val, r_next_opt, ENUM_PAYLOAD_OFFSET));
+                                // The item moves out of the `Option`, whose
+                                // storage is released; the loop variable owns
+                                // the item for one iteration, like a body local.
+                                let payload = self.emit_inline_load(r_next_opt, ENUM_PAYLOAD_OFFSET, item_slots);
+                                self.emit_block_copy(r_val, payload, item_slots);
+                                self.emit_drop_action(r_next_opt, DropAction::ReleaseStorage);
+                                self.drop_scopes.push(Vec::new());
+                                if let Some(ty) = &item_ty {
+                                    if self.drop_action_for_type(ty).is_some() {
+                                        self.register_drop_local(loop_var, r_val, Some(ty.clone()));
+                                    } else {
+                                        self.local_types.insert(loop_var.to_string(), ty.clone());
+                                    }
+                                }
 
                                 self.loop_stack
-                                    .push(LoopFrame::new(self.drop_scopes.len()));
-                                self.compile_block(body);
+                                    .push(LoopFrame::new(self.drop_scopes.len() - 1));
+                                let exits = self.compile_block(body);
                                 let frame = self.loop_stack.pop().unwrap();
+                                if !exits {
+                                    self.emit_scope_cleanup();
+                                }
+                                // `continue` has already run this scope's cleanup.
                                 let continue_pos = self.chunk.len() as u16;
                                 for jmp in &frame.continue_jumps {
                                     self.chunk.patch_jump(*jmp, continue_pos);
                                 }
+                                self.drop_scopes.pop();
+                                self.refresh_pad();
                                 if let Some(r_index) = r_index {
                                     self.chunk.emit(rrr(Opcode::Inc, r_index, r_index, 0));
                                 }
                                 self.chunk.emit(ri16(Opcode::Jmp, 0, loop_top));
 
+                                // `None` ends the loop; its storage is released.
+                                self.chunk.patch_jump(jump_none, self.chunk.len() as u16);
+                                self.emit_drop_action(r_next_opt, DropAction::ReleaseStorage);
                                 let exit_pos = self.chunk.len() as u16;
                                 self.chunk.patch_jump(jump_exit, exit_pos);
-                                self.chunk.patch_jump(jump_none, exit_pos);
                                 for jmp in &frame.break_jumps {
                                     self.chunk.patch_jump(*jmp, exit_pos);
                                 }
@@ -13822,7 +13884,21 @@ impl<'a> FnCompiler<'a> {
 
                     // Optional guard: failed guard → try next arm.
                     if let Some(guard) = &arm.guard {
+                        // A consumed scrutinee is owned by the `match` while
+                        // the guard runs: a `?` (or a panic) in the guard
+                        // destroys it (plan C20bf). The normal path leaves
+                        // this scope without cleanup.
+                        let guarded_owner = consumed_ty.as_ref().and_then(|ty| self.drop_action_for_type(ty));
+                        if let Some(action) = guarded_owner.clone() {
+                            self.drop_scopes.push(Vec::new());
+                            let name = format!("$scrutinee{}", scrutinee.span.start);
+                            self.register_drop_action(&name, scr, action, true);
+                        }
                         let guard_val = self.compile_expr(guard);
+                        if guarded_owner.is_some() {
+                            self.drop_scopes.pop();
+                            self.refresh_pad();
+                        }
                         let zero = self.alloc_reg();
                         self.chunk.emit(ri16(Opcode::MovI, zero, 0));
                         self.chunk.emit(rrr(Opcode::Cmp, 0, guard_val, zero));

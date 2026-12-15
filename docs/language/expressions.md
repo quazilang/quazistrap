@@ -525,7 +525,8 @@ payloads or fields and are destroyed at the end of the arm unless the arm
 moves them on (also into a closure the arm returns); parts matched by `_` are
 destroyed when the arm is chosen. A guard runs before its arm is chosen and
 may only borrow: moving a binding or any other value in a guard is S10,
-because a later arm or the code after the match still uses it. Using the
+because a later arm or the code after the match still uses it. A `?` that
+leaves the function from a guard destroys the consumed value. Using the
 matched value afterwards is S10 (use of a moved value). A struct or enum
 with its own `free` hook is destroyed whole by the hook when the arm ends:
 the bindings of its fields or payloads may be read and borrowed, but moving

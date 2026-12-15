@@ -47,6 +47,16 @@ hooked values, reference pattern parts, fresh scrutinee values, generic
 struct patterns, generic trait bounds); all are fixed with regressions. Five false positives are
 fixed (one partly); the open ones are plan items.
 
+Round 3 (2026-12-15): three reviewers probed threads, `qo` and closures;
+control flow, `?` and loops; and std containers and views (about 340
+programs). They found five accepted unsafe or leaking program families and
+five false positives
+([change record](changes/2026-12-15-borrow-audit-round-3.md)). Fixed so
+far: operands of interpolations and struct and fixed-array literals keep
+what they read borrowed until the value is built; user iterator loops
+destroy their items; a `?` in a match guard destroys the consumed
+scrutinee. The others are open plan items (C20bb, C20bc, C20bg–C20bk).
+
 ## History (checkpoint notes, oldest last)
 
 D-038 item 9 (moves, partial moves, reinitialization, reborrows, branches,

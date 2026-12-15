@@ -310,6 +310,11 @@ evaluated and starts when the call begins. The other arguments may therefore
 read the owner (`a.push(a.len())`, `add(&x!, x)` with a scalar `x`), but a
 loan one of them passes into the call conflicts: `s.push_str(s.as_str())`,
 `two(&x!, &x)` and moving the owner (`give(&s!, s)`) are S10.
+The operands of a string interpolation, a struct literal and a fixed-array
+literal are evaluated before the value is built, like call arguments: what an
+operand reads or views stays borrowed while the later operands run, so
+`"{s.as_str()}{s.clear()}"`, `"{s}{take(s)}"`,
+`W { a: s.as_str(), n: take(s) }` and `[s.as_str(), f(&s!)]` are S10.
 For a temporary `&value` or `&value!` argument, the checker ends the loan
 after the call when the callee's effects are fully described
 ([D-031](../decisions/effect-driven-loans.md)): a Quazi function, a
