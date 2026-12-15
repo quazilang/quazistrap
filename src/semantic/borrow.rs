@@ -3053,7 +3053,15 @@ impl Analyzer {
             ExprKind::Call { args, named_args, .. } | ExprKind::MethodCall { args, named_args, .. } => args
                 .iter()
                 .chain(named_args.iter().map(|(_, argument)| argument))
-                .filter(|argument| matches!(strip_groups(argument).node, ExprKind::Match { .. }))
+                // A reference another call returned (`pick(a.get_ref(0), &d)`)
+                // borrowed its owner only for that call (plan C20bu).
+                .filter(|argument| {
+                    matches!(strip_groups(argument).node, ExprKind::Match { .. })
+                        || (matches!(strip_groups(argument).node, ExprKind::Call { .. } | ExprKind::MethodCall { .. })
+                            && self.bc_annotated_type(argument).is_some_and(|ty| {
+                                matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+                            }))
+                })
                 .flat_map(|argument| self.bc_borrowed_argument_origins(argument, env))
                 .filter(|origin| roots.contains(origin))
                 .collect(),

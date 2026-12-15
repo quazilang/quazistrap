@@ -836,6 +836,47 @@ REJECTED.update({
 })
 
 
+# C20bu (review of C5): a reference another call returned, passed to a
+# reference-returning call, keeps its owner borrowed while the result lives.
+REJECTED["nested_reference_call_result"] = (f"""import std.io.println;
+fn pick(x: &String, d: &String) &String {{ ret x; }}
+fn main() i32 {{
+    const d = String.from("dflt");
+    var a: Array[String] = Array.new();
+    a.push(String.from({LONG}));
+    const r = pick(a.get_ref(0), &d);
+    a.set(0, String.from("x"));
+    println(r.as_str());
+    ret 0;
+}}
+""", "cannot mutate `a` while it is shared-borrowed")
+REJECTED["nested_reference_call_ref_binding"] = (f"""import std.io.println;
+fn pick(x: &Option[String], d: &String) &String {{ ret match x {{ Some(ref v): v, None: d }}; }}
+fn main() i32 {{
+    const d = String.from("dflt");
+    var a: Array[Option[String]] = Array.new();
+    a.push(Option.Some(String.from({LONG})));
+    const r = pick(a.get_ref(0), &d);
+    a.set(0, Option.None);
+    println(r.as_str());
+    ret 0;
+}}
+""", "cannot mutate `a` while it is shared-borrowed")
+VALID["nested_reference_call_result_ends"] = (f"""import std.io.println;
+fn pick(x: &String, d: &String) &String {{ ret x; }}
+fn main() i32 {{
+    const d = String.from("dflt");
+    var a: Array[String] = Array.new();
+    a.push(String.from({LONG}));
+    const r = pick(a.get_ref(0), &d);
+    println(r.as_str());
+    a.set(0, String.from("x"));
+    println(a.get_ref(0).as_str());
+    ret 0;
+}}
+""", "a long string that is definitely more than 32 bytes long\nx\n")
+
+
 def build(qz, root, name, source):
     # Linking libc gives programs libc's allocator, which valgrind tracks.
     path = root / name

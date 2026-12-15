@@ -33,6 +33,14 @@ and so did the older `*q` with `q = &w.s` for a view field: the copy now
 keeps what the referent holds. A whole-scrutinee `ref y` on a borrowed enum
 is accepted as a read.
 
+The review also found an older hole: a reference returned by one call and
+passed straight to another reference-returning call
+(`const r = pick(a.get_ref(0), &d)`) named `a` in `r`'s origins but did
+not keep `a` borrowed, so `a.set(0, ..)` freed what `r` read (plan C20bu).
+Such an argument now keeps its owner borrowed while the result lives, as
+`const x = a.get_ref(0)` does (`check_borrow_audit.py`,
+`nested_reference_call_*`).
+
 A nested pattern inside a borrowed enum payload stays rejected; bind the
 payload with `ref` and read its fields.
 
