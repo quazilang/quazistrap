@@ -35,7 +35,12 @@ fn is_pad_drop_glue(name: &str) -> bool {
 
 /// A pad tree node (D-041): its parent and the owner it destroys
 /// (`(local?, register, guard register)`).
-type PadNodeKey = (Option<usize>, (bool, u8, u8));
+/// A pad node: its parent, then the owner (local or temporary), its
+/// registers and how it is destroyed. Registers are reused across
+/// statements, so the action is part of the key: a fixed-array argument
+/// block at the slot of an earlier element owner reused that element's node
+/// and destroyed only its first element (plan C37).
+type PadNodeKey = (Option<usize>, (bool, u8, u8, String));
 
 fn chunk_requires_generated_companions(chunk: &Chunk) -> bool {
     chunk.constants.iter().any(|constant| {
@@ -7675,8 +7680,8 @@ impl<'a> FnCompiler<'a> {
         let mut node = None;
         for entry in entries {
             let key = match &entry {
-                PadEntry::Local(local) => (true, local.reg, local.initialized),
-                PadEntry::Temporary(temp) => (false, temp.slot, 0),
+                PadEntry::Local(local) => (true, local.reg, local.initialized, format!("{:?}", local.action)),
+                PadEntry::Temporary(temp) => (false, temp.slot, 0, format!("{:?}", temp.action)),
             };
             node = Some(*self.pad_node_keys.entry((node, key)).or_insert_with(|| {
                 self.pad_nodes.push((node, entry));
@@ -8457,12 +8462,15 @@ impl<'a> FnCompiler<'a> {
         // An interpolated literal in an owned context is a `fmt.format` call
         // producing a `String` (`"{n} ..".as_str()` and `t += "{n} .."`
         // leaked it: plan C20bs).
+        // A closure literal owns its environment (moved captures) like a
+        // call result owns its value (`wf(|| t.id, boom(1))`: plan C37).
         let producer = matches!(
             expr.node,
             ExprKind::Call { .. }
                 | ExprKind::MethodCall { .. }
                 | ExprKind::StructInit { .. }
                 | ExprKind::Try { .. }
+                | ExprKind::Closure { .. }
         ) || self.fixed_array_temporary_element_drop(expr).is_some()
             || (matches!(expr.node, ExprKind::Literal(Literal::String(_)))
                 && self
@@ -8658,8 +8666,18 @@ impl<'a> FnCompiler<'a> {
             }
             !std::ptr::eq(place, expr) && matches!(&place.node, ExprKind::Ident(root) if self.regs.contains_key(root))
         };
-        if (producer || local_field || matches!(expr.node, ExprKind::Ident(_) | ExprKind::ArrayLit(_)))
-            && let Some(ty @ TypeKind::Array { .. }) = self.type_of_expr(expr)
+        // An assignment (`wa((x = mk()), ..)`) moves the assigned array on;
+        // a `match` yields one of its arms' arrays (plan C37).
+        if (producer
+            || local_field
+            || matches!(
+                strip_codegen_groups(expr).node,
+                ExprKind::Ident(_) | ExprKind::ArrayLit(_) | ExprKind::Assign { .. } | ExprKind::Match { .. }
+            ))
+            && let Some(ty @ TypeKind::Array { .. }) = self.type_of_expr(expr).or_else(|| match &strip_codegen_groups(expr).node {
+                ExprKind::Assign { value, .. } => self.type_of_expr(value),
+                _ => None,
+            })
             && let Some(action) = self.drop_action_for_type(&ty)
         {
             sites.push(((expr.span.start, expr.span.end), action, producer, false, false));
@@ -14884,6 +14902,13 @@ fn is_unresolved_layout_intrinsic_mono(
 /// An expression whose value nothing else owns: a call result or a value
 /// selected by `match`/`?`. Places (locals, fields, elements) are owned by
 /// their binding.
+fn strip_codegen_groups(expr: &Expr) -> &Expr {
+    match &expr.node {
+        ExprKind::Group(inner) => strip_codegen_groups(inner),
+        _ => expr,
+    }
+}
+
 fn is_owned_temporary_expr(expr: &Expr) -> bool {
     match &expr.node {
         ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Match { .. } => true,

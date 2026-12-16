@@ -118,6 +118,32 @@ fn main() i32 {
     # temporary, a moved capture, a `Copy` aggregate capture) are destroyed
     # when a later operand panics: the body ran in the frame next to the
     # unwinding bound, which the unwinder skipped.
+    # Plan C37: an array assigned and then passed, an array assigned inside
+    # an argument, an array `match` result and a closure literal argument
+    # are destroyed when a later operand panics. A fixed-array argument block
+    # reusing an earlier element owner's registers got that element's pad
+    # node and lost its other elements.
+    "pending_arrays_and_closures": (
+        TOKEN + """fn boom(n: i32) i32 { if n > 0 { panic("boom"); } ret n; }
+fn wa(a: [Token; 2], n: i32) i32 { ret a[0].id + n; }
+fn mk_arr(a: i32) [Token; 2] { ret [make(a), make(a + 1)]; }
+fn wf(f: fn() i32, n: i32) i32 { ret f() + n; }
+fn reassigned() i32 { var x = [make(1), make(2)]; x = [make(3), make(4)]; ret wa(x, boom(1)); }
+fn in_argument() i32 { var x = [make(5), make(6)]; ret wa((x = mk_arr(7)), boom(1)); }
+fn arm(c: bool) i32 { ret wa(match c { true: [make(9), make(10)], false: mk_arr(11) }, boom(1)); }
+fn closure() i32 { const t = make(13); ret wf(|| t.id, boom(1)); }
+fn main() i32 {
+    const a = (qo reassigned()).join().is_err();
+    const b = (qo in_argument()).join().is_err();
+    const c = (qo arm(true)).join().is_err();
+    const d = (qo closure()).join().is_err();
+    io.println("failed {a} {b} {c} {d}");
+    ret 0;
+}
+""",
+        ["free 1", "free 2", "free 3", "free 4", "free 5", "free 6", "free 7", "free 8", "free 9", "free 10",
+         "free 13", "failed true true true true"],
+    ),
     "qo_pending_operands": (
         TOKEN + """@derive(Copy)
 struct P { x: i32, y: i32 }
