@@ -159,6 +159,25 @@ method: it may move fields out even when the type has a `free` hook, and the
 hook then does not run for it; the remaining fields are destroyed one by one
 (D-028).
 
+An element of a local fixed array (or a by-value array parameter) moves out
+the same way when its index is an integer literal (D-048):
+
+```quazi
+fn first(names: [String; 2]) String {
+    const a = names[0];   // element 0 moves out; names[1] is destroyed at the end
+    ret a;
+}
+```
+
+The array then destroys only its live elements (a runtime mask, so moves on
+some paths are exact). Reading or moving the moved element, using the whole
+array, or indexing it with a runtime index (`names[i]`, which might name the
+moved element) is S10 until the element is assigned again
+(`names[0] = ...`). As for fields, the element must not be borrowed, a move
+inside a loop must be undone before the iteration ends, and an array behind
+a reference (`r[0]` with `r: &[T; N]`) or with more than 61 elements keeps
+the rule that an element cannot move out.
+
 ### Borrowed method receivers
 
 An explicit reference receiver borrows the owner. A bare move-only `self: T`

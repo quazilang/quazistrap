@@ -6471,13 +6471,24 @@ impl<'a> FnCompiler<'a> {
             // the field out (the semantic pass treats it as moved), so the
             // local's cleanup must skip it while the arm owns the payload.
             ExprKind::Field { .. } => self.field_of_owned_local(scrutinee),
-            ExprKind::Index { .. } | ExprKind::Unary { .. } => false,
+            // A literal-index element of a local fixed array moves out
+            // (D-048): its moved bit makes the array skip it.
+            ExprKind::Index { .. } => self.element_of_owned_local(scrutinee),
+            ExprKind::Unary { .. } => false,
             _ => true,
         }
     }
 
     /// Whether `expr` is a field chain `root.a.b` of a local whose cleanup is
     /// structural (so a moved field can be skipped through its drop mask).
+    fn element_of_owned_local(&self, expr: &Expr) -> bool {
+        self.constant_element_of_local(expr).is_some_and(|(root, index)| {
+            self.drop_local(&root).is_some_and(|local| {
+                matches!(local.action, DropAction::FixedArray { len, .. } if index < u64::from(len) && index + 1 < 63)
+            })
+        })
+    }
+
     fn field_of_owned_local(&self, expr: &Expr) -> bool {
         let mut root = expr;
         while let ExprKind::Field { object, .. } | ExprKind::Group(object) = &root.node {
@@ -7506,6 +7517,34 @@ impl<'a> FnCompiler<'a> {
                 let bits = structural_bit_paths(declared);
                 self.emit_masked_structural_drop(local.reg, &fields, &[], &bits, mask);
                 self.chunk.patch_jump(done, self.chunk.len() as u16);
+            }
+            // Skip each element whose moved bit is set (D-048).
+            (DropAction::FixedArray { .. }, DropAction::FixedArray { len, element_slots, element }, _)
+                if self.field_moved_guards.contains(&local.initialized) =>
+            {
+                let mask = self.alloc_reg();
+                self.chunk.emit(rrr(Opcode::Mov, mask, local.initialized, 0));
+                self.chunk.emit(ri16(Opcode::MovI, local.initialized, 0));
+                let bit = self.alloc_reg();
+                let shift = self.alloc_reg();
+                for index in 0..len {
+                    let Some(slot) = (index as usize)
+                        .checked_mul(element_slots as usize)
+                        .and_then(|offset| u8::try_from(local.reg as usize + offset).ok())
+                    else {
+                        self.codegen_error.get_or_insert_with(|| {
+                            "fixed array exceeds the 255-register QZI block limit".to_string()
+                        });
+                        break;
+                    };
+                    self.chunk.emit(ri16(Opcode::MovI, bit, 1));
+                    self.chunk.emit(ri16(Opcode::MovI, shift, (index as u16) + 1));
+                    self.chunk.emit(rrr(Opcode::Shl, bit, bit, shift));
+                    self.chunk.emit(rrr(Opcode::And, bit, bit, mask));
+                    let moved = self.chunk.emit(ri16(Opcode::Jnz, bit, 0));
+                    self.emit_drop_action(slot, (*element).clone());
+                    self.chunk.patch_jump(moved, self.chunk.len() as u16);
+                }
             }
             (DropAction::Structural(declared), DropAction::Structural(fields), _)
                 if self.field_moved_guards.contains(&local.initialized) =>
@@ -8999,6 +9038,68 @@ impl<'a> FnCompiler<'a> {
         self.field_moved_guards.insert(local.initialized);
     }
 
+    /// `root[k]` with an integer literal index: the local and the index
+    /// (D-048 element moves).
+    fn constant_element_of_local(&self, expr: &Expr) -> Option<(String, u64)> {
+        let ExprKind::Index { object, indices } = &strip_codegen_groups(expr).node else {
+            return None;
+        };
+        let ExprKind::Ident(root) = &strip_codegen_groups(object).node else {
+            return None;
+        };
+        let [index] = indices.as_slice() else { return None };
+        let ExprKind::Literal(Literal::Int(index)) = strip_codegen_groups(index).node else {
+            return None;
+        };
+        Some((root.clone(), index))
+    }
+
+    /// An element moved out of a local fixed array (D-048): bit `k + 1` of
+    /// the array's drop guard marks element `k` moved, as for a field.
+    fn move_element_out_of_local(&mut self, root: &str, index: u64) {
+        let Some(local) = self.drop_local(root).cloned() else {
+            return;
+        };
+        let DropAction::FixedArray { len, .. } = &local.action else {
+            return;
+        };
+        if index >= u64::from(*len) {
+            return;
+        }
+        if index + 1 >= 63 {
+            self.codegen_error.get_or_insert_with(|| {
+                format!("`{root}` has too many elements for element moves")
+            });
+            return;
+        }
+        let bit = self.alloc_reg();
+        self.chunk.emit(ri16(Opcode::MovI, bit, 1));
+        let shift = self.alloc_reg();
+        self.chunk.emit(ri16(Opcode::MovI, shift, (index + 1) as u16));
+        self.chunk.emit(rrr(Opcode::Shl, bit, bit, shift));
+        self.chunk.emit(rrr(Opcode::Or, local.initialized, local.initialized, bit));
+        self.field_moved_guards.insert(local.initialized);
+    }
+
+    /// For an assignment to `root[k]` of a local fixed array some element
+    /// has moved out of: the guard and the element's bit (D-048).
+    fn moved_element_bit(&mut self, target: &Expr) -> Option<(u8, u8)> {
+        let (root, index) = self.constant_element_of_local(target)?;
+        let local = self.drop_local(&root).cloned()?;
+        if !self.field_moved_guards.contains(&local.initialized)
+            || !matches!(local.action, DropAction::FixedArray { .. })
+            || index + 1 >= 63
+        {
+            return None;
+        }
+        let bit = self.alloc_reg();
+        self.chunk.emit(ri16(Opcode::MovI, bit, 1));
+        let shift = self.alloc_reg();
+        self.chunk.emit(ri16(Opcode::MovI, shift, (index + 1) as u16));
+        self.chunk.emit(rrr(Opcode::Shl, bit, bit, shift));
+        Some((local.initialized, bit))
+    }
+
     /// For an assignment to `root.a.b` of a local some field has moved out
     /// of: its drop guard, a register holding the moved bits of `a.b` and of
     /// every field nested in it, whether `a.b` itself has a bit (it may have
@@ -9082,6 +9183,11 @@ impl<'a> FnCompiler<'a> {
                     self.move_field_out_of_local(&root, &path);
                 }
             }
+            ExprKind::Index { .. } => {
+                if let Some((root, index)) = self.constant_element_of_local(expr) {
+                    self.move_element_out_of_local(&root, index);
+                }
+            }
             ExprKind::Group(inner)
             | ExprKind::Try { expr: inner }
             | ExprKind::Cast { expr: inner, .. } => self.mark_consumed_binding(inner, value),
@@ -9125,7 +9231,37 @@ impl<'a> FnCompiler<'a> {
                 self.chunk.patch_jump(empty, end);
                 self.chunk.patch_jump(different, end);
             }
+            // An element moves out only if it still holds the produced value.
+            ExprKind::Index { .. } => {
+                let Some((root, index)) = self.constant_element_of_local(expr) else {
+                    return;
+                };
+                let Some(local) = self.drop_local(&root).cloned() else {
+                    return;
+                };
+                let DropAction::FixedArray { element_slots, .. } = &local.action else {
+                    return;
+                };
+                let Some(element) = usize::try_from(index)
+                    .ok()
+                    .and_then(|index| index.checked_mul(usize::from(*element_slots)))
+                    .and_then(|offset| u8::try_from(usize::from(local.reg) + offset).ok())
+                else {
+                    return;
+                };
+                let empty = self.chunk.emit(ri16(Opcode::Jz, local.initialized, 0));
+                self.chunk.emit(rrr(Opcode::Cmp, 0, element, value));
+                let different = self.chunk.emit(ri16(Opcode::Jne, 0, 0));
+                self.move_element_out_of_local(&root, index);
+                let end = self.chunk.len() as u16;
+                self.chunk.patch_jump(empty, end);
+                self.chunk.patch_jump(different, end);
+            }
             ExprKind::Group(inner) => self.mark_consumed_arm_binding(inner, value),
+            // `place?` already consumed its operand where the arm evaluated
+            // it; its value is the payload, so the place's own guard must not
+            // be cleared again on the join (the other arm's place leaked).
+            ExprKind::Try { .. } => {}
             _ => self.mark_consumed_binding(expr, value),
         }
     }
@@ -12376,8 +12512,15 @@ impl<'a> FnCompiler<'a> {
                 // Fields moved out of the old value (`p.a.b` before `p.a =
                 // ...`) are skipped: only the remaining ones are destroyed.
                 let moved = self.moved_field_bits(target);
+                // An element moved out (D-048) holds no old value to destroy.
+                let moved_element = self.moved_element_bit(target);
                 self.store_lvalue(&address, source);
                 if let Some((old, action)) = replaced {
+                    let element_skip = moved_element.map(|(guard, bit)| {
+                        let probe = self.alloc_reg();
+                        self.chunk.emit(rrr(Opcode::And, probe, guard, bit));
+                        self.chunk.emit(ri16(Opcode::Jnz, probe, 0))
+                    });
                     let skip = moved.as_ref().and_then(|moved| moved.own).map(|own| {
                         let probe = self.alloc_reg();
                         let guard = moved.as_ref().map_or(0, |moved| moved.guard);
@@ -12393,6 +12536,13 @@ impl<'a> FnCompiler<'a> {
                     if let Some(skip) = skip {
                         self.chunk.patch_jump(skip, self.chunk.len() as u16);
                     }
+                    if let Some(skip) = element_skip {
+                        self.chunk.patch_jump(skip, self.chunk.len() as u16);
+                    }
+                }
+                if let Some((guard, bit)) = moved_element {
+                    self.chunk.emit(rrr(Opcode::Or, guard, guard, bit));
+                    self.chunk.emit(rrr(Opcode::Xor, guard, guard, bit));
                 }
                 if let Some(moved) = moved {
                     self.chunk.emit(rrr(Opcode::Or, moved.guard, moved.guard, moved.mask));

@@ -968,7 +968,10 @@ impl MoveEnv {
                 var.moved_at
                     .map(|at| (var.binding, name.clone(), at))
                     .into_iter()
-                    .chain(var.moved_fields.iter().map(move |(path, at)| (var.binding, format!("{name}.{path}"), *at)))
+                    .chain(var.moved_fields.iter().map(move |(path, at)| {
+                        let separator = if path.starts_with('[') { "" } else { "." };
+                        (var.binding, format!("{name}{separator}{path}"), *at)
+                    }))
             })
             .collect()
     }
@@ -1373,12 +1376,13 @@ impl Analyzer {
             // A field's moved bit is consulted only by code after the move,
             // so a field must be owned again before the iteration ends.
             for (binding, name, at) in &moved {
-                if name.contains('.') && reported.insert((*binding, name.clone())) {
+                if (name.contains('.') || name.contains('[')) && reported.insert((*binding, name.clone())) {
+                    let part = if name.contains('[') { "element" } else { "field" };
                     self.push_error(
                         *at,
                         "S10",
                         format!(
-                            "cannot move '{name}' inside a loop: reinitialize the field before the iteration ends, or `break`"
+                            "cannot move '{name}' inside a loop: reinitialize the {part} before the iteration ends, or `break`"
                         ),
                     );
                 }
@@ -2057,7 +2061,7 @@ impl Analyzer {
             return origins;
         }
         // A field just moved out of its local owns its storage: no view.
-        if let Some((root, path)) = field_place(expr)
+        if let Some((root, path)) = field_place(expr).or_else(|| element_place(expr))
             && env
                 .lookup(&root)
                 .is_some_and(|var| var.moved_fields.iter().any(|(field, _)| *field == path))
@@ -3308,8 +3312,9 @@ impl Analyzer {
     /// operation commits. The caller supplies a synthetic evaluation scope;
     /// these loans do not imply that an opaque callee retains no references.
     fn bc_loan_observation(&self, value: &Expr, env: &mut MoveEnv) {
-        // A field just moved out of its local is an independent owner.
-        if let Some((root, path)) = field_place(value)
+        // A field (or element, D-048) just moved out of its local is an
+        // independent owner.
+        if let Some((root, path)) = field_place(value).or_else(|| element_place(value))
             && env
                 .lookup(&root)
                 .is_some_and(|var| var.moved_fields.iter().any(|(field, _)| *field == path))
@@ -3449,6 +3454,49 @@ impl Analyzer {
     /// a reference to one) and the index is an integer literal: elements are
     /// disjoint storage. Indexes past 63 share bit 63, which only adds
     /// conflicts.
+    /// `root[k]` of a local fixed array with an integer literal index in
+    /// bounds (D-048): the root and the element's moved-path `[k]`.
+    fn bc_constant_element(&self, object: &Expr, indices: &[Expr], env: &MoveEnv) -> Option<(String, String)> {
+        let ExprKind::Ident(root) = &strip_groups(object).node else {
+            return None;
+        };
+        let [index] = indices else { return None };
+        let ExprKind::Literal(Literal::Int(index)) = strip_groups(index).node else {
+            return None;
+        };
+        let ty = env.lookup(root)?.ty.as_ref()?;
+        let TypeKind::Array { len, .. } = self.resolve_type_aliases(ty) else {
+            return None;
+        };
+        (index < len).then(|| (root.clone(), format!("[{index}]")))
+    }
+
+    /// Whether `root[k]` may move out (D-048): as for a field, the array is
+    /// a whole, unborrowed (at that element) local of this frame, and its
+    /// cleanup mask has a bit for every element.
+    fn bc_can_move_element(&self, root: &str, indices: &[Expr], env: &MoveEnv) -> bool {
+        let Some(var) = env.lookup(root) else {
+            return false;
+        };
+        let element = self.bc_element_bit(env, root, indices);
+        let captured = env
+            .capture_boundary
+            .is_some_and(|boundary| env.binding_depth(root).is_none_or(|depth| depth < boundary));
+        let borrowed = |loan: &Option<Loan>| loan.as_ref().is_some_and(|loan| loan.overlaps(element));
+        if var.moved_at.is_some()
+            || borrowed(&var.shared_borrow)
+            || borrowed(&var.exclusive_borrow)
+            || captured
+            || env.hook_parts.contains_key(&var.binding)
+        {
+            return false;
+        }
+        matches!(
+            var.ty.as_ref().map(|ty| self.resolve_type_aliases(ty)),
+            Some(TypeKind::Array { len, .. }) if len + 1 < 63
+        )
+    }
+
     fn bc_element_bit(&self, env: &MoveEnv, root: &str, indices: &[Expr]) -> Option<u64> {
         let [index] = indices else { return None };
         let ExprKind::Literal(Literal::Int(index)) = strip_groups(index).node else {
@@ -4266,13 +4314,18 @@ impl Analyzer {
 
                 // Use-after-move check (both consuming and non-consuming reads).
                 if let Some((field, moved_at)) = var.moved_fields.first() {
+                    let part = if field.starts_with('[') {
+                        format!("element `{name}{field}`")
+                    } else {
+                        format!("field `{field}`")
+                    };
                     self.push_error(
                         expr.span,
                         "S10",
                         format!(
-                            "use of partially moved value '{}' (field `{}` moved at {})",
+                            "use of partially moved value '{}' ({} moved at {})",
                             name,
-                            field,
+                            part,
                             self.span_label(*moved_at)
                         ),
                     );
@@ -4391,7 +4444,10 @@ impl Analyzer {
                 // moved field, and the field is whole again afterwards.
                 // Assigning `p.a` after `p.a.b` moved replaces the rest of
                 // the old `p.a` too (its remaining fields are destroyed).
-                let restored_field = field_place(target).filter(|(root, path)| {
+                let restored_field = field_place(target).or_else(|| match &strip_groups(target).node {
+                    ExprKind::Index { object, indices } => self.bc_constant_element(object, indices, env),
+                    _ => None,
+                }).filter(|(root, path)| {
                     let nested = format!("{path}.");
                     env.lookup(root).is_some_and(|var| {
                         var.moved_at.is_none()
@@ -4431,8 +4487,11 @@ impl Analyzer {
                 let consumed_value = !(projected && self.bc_is_exclusive_capability(value));
                 self.bc_expr(value, env, consumed_value);
                 // The value may itself move the field out (`p.a = f(p.a)`).
-                if let Some((root, path)) = field_place(target)
-                    && let Some(var) = env.lookup_mut(&root)
+                // An element assigned again is owned again (D-048).
+                if let Some((root, path)) = field_place(target).or_else(|| match &strip_groups(target).node {
+                    ExprKind::Index { object, indices } => self.bc_constant_element(object, indices, env),
+                    _ => None,
+                }) && let Some(var) = env.lookup_mut(&root)
                     && var.moved_at.is_none()
                 {
                     let nested = format!("{path}.");
@@ -5255,13 +5314,56 @@ impl Analyzer {
 
             ExprKind::Index { object, indices } => {
                 self.bc_check_contiguous_element_value_read(expr, object);
+                // D-048: `arr[k]` of a local fixed array with a literal index
+                // is a place like a field; a moved element has a moved bit.
+                let element = self.bc_constant_element(object, indices, env);
+                if let Some((root, path)) = &element
+                    && let Some((moved, at)) = env
+                        .lookup(root)
+                        .and_then(|var| var.moved_fields.iter().find(|(moved, _)| moved == path).cloned())
+                {
+                    self.push_error(
+                        expr.span,
+                        "S10",
+                        format!("use of moved element `{root}{moved}` (moved at {})", self.span_label(at)),
+                    );
+                    return;
+                }
                 if consumed
                     && self.bc_receiver_is_move_type(expr)
                     && self.bc_is_builtin_index_projection(object)
                     && !env.allows_destructor_projection_move(expr)
                     && !self.bc_is_fixed_array_temporary(object)
                 {
+                    if let Some((root, path)) = &element
+                        && self.bc_can_move_element(root, indices, env)
+                    {
+                        if let Some(var) = env.lookup_mut(root) {
+                            var.moved_fields.push((path.clone(), expr.span));
+                        }
+                        return;
+                    }
                     self.bc_reject_partial_move(expr);
+                }
+                // Reading another element of a partially moved array (a
+                // runtime index might name the moved one).
+                if let ExprKind::Ident(root) = &strip_groups(object).node
+                    && let Some((moved, at)) = env.lookup(root).and_then(|var| var.moved_fields.first().cloned())
+                {
+                    if element.is_none() {
+                        self.push_error(
+                            expr.span,
+                            "S10",
+                            format!(
+                                "use of partially moved array `{root}` (element `{root}{moved}` moved at {}): index it with a literal or assign the element again",
+                                self.span_label(at)
+                            ),
+                        );
+                    }
+                    for idx in indices {
+                        self.bc_expr(idx, env, false);
+                    }
+                    return;
                 }
                 let saved = env.field_access;
                 env.field_access = match &strip_groups(object).node {
@@ -5504,7 +5606,8 @@ impl Analyzer {
                                     expr.span,
                                     "S10",
                                     format!(
-                                        "cannot capture partially moved value '{name}' (field `{field}` moved at {})",
+                                        "cannot capture partially moved value '{name}' ({} moved at {})",
+                                        if field.starts_with('[') { format!("element `{name}{field}`") } else { format!("field `{field}`") },
                                         self.span_label(moved_at)
                                     ),
                                 );
@@ -7728,7 +7831,7 @@ impl Analyzer {
                     .bc_annotated_type(object)
                     .is_some_and(|ty| matches!(self.resolve_type_aliases(&ty), TypeKind::Array { .. })) =>
             {
-                "cannot move an element out of a fixed array by index: the remaining elements would lose their owner; borrow it (`&a[i]`), copy its contents, or move the whole array"
+                "cannot move this element out of a fixed array: only an element of a local array with an integer literal index (`a[0]`) moves out, while that element is not borrowed (D-048); borrow it (`&a[i]`), copy its contents, or move the whole array"
             }
             ExprKind::Index { .. } => {
                 "cannot move an element out of a collection by index: the remaining elements would lose their owner; borrow it (`&a[i]`, `get_ref`), take it out with `remove`, or move the whole collection"
@@ -8579,6 +8682,22 @@ fn field_place(expr: &Expr) -> Option<(String, String)> {
         }
         _ => None,
     }
+}
+
+/// `root[k]` with an integer literal index: the root and the moved-path
+/// `[k]` an element move records (D-048).
+fn element_place(expr: &Expr) -> Option<(String, String)> {
+    let ExprKind::Index { object, indices } = &strip_groups(expr).node else {
+        return None;
+    };
+    let ExprKind::Ident(root) = &strip_groups(object).node else {
+        return None;
+    };
+    let [index] = indices.as_slice() else { return None };
+    let ExprKind::Literal(Literal::Int(index)) = strip_groups(index).node else {
+        return None;
+    };
+    Some((root.clone(), format!("[{index}]")))
 }
 
 /// A scalar value cannot carry a reference or a view.

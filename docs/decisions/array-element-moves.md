@@ -26,4 +26,6 @@ arr[0] = String.from("c");   // only on a `var` array: element 0 is live again
 Destructuring (`const [a, b] = arr;`, answer Б) may be added later as a
 separate feature.
 
-Status: to implement with plan C9.
+Status: implemented for integer literal indexes (plan C9,
+`scripts/check_element_moves.py`). A named constant index (`arr[K]`) is
+not yet a place: it keeps the error.

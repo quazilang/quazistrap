@@ -65,6 +65,14 @@ the compile-time length of an interpolated literal. The false positives C20bh an
 C20bg, C20bi, C20bk, C20bn, C20bq and C20br are open plan
 items.
 
+Fixed-array element moves (D-048, 2026-12-16): an element of a local
+array moves out by an integer literal index like a field
+([change record](changes/2026-12-16-element-moves.md)). The independent
+review found that `match a[0]` and `a[0]?` freed the element twice, and
+that an arm ending in `place?` leaked the place of the arm not taken
+(also for fields, older); both are fixed with regressions
+(`scripts/check_element_moves.py`).
+
 ## History (checkpoint notes, oldest last)
 
 D-038 item 9 (moves, partial moves, reinitialization, reborrows, branches,

@@ -9208,10 +9208,19 @@ fn main() void {
             r#"struct Token { value: i32, } struct Holder { token: Token, other: Token, } fn take(token: Token) void {} fn main() void { var holder = Holder { token: Token { value: 1 }, other: Token { value: 2 } }; take(holder.token); take(holder.other); }"#,
         );
         assert!(moved.errors.is_empty(), "{:?}", moved.errors);
+        // D-048: a literal-index element of a local fixed array moves out
+        // like a field.
+        let element = analyze(
+            r#"struct Token { value: i32, } fn take(token: Token) void {} fn main() void { var tokens = [Token { value: 1 }, Token { value: 2 }]; take(tokens[0]); take(tokens[1]); tokens[0] = Token { value: 3 }; take(tokens[0]); }"#,
+        );
+        assert!(element.errors.is_empty(), "{:?}", element.errors);
         for (source, message) in [
             (r#"struct Token { value: i32, } struct Holder { token: Token, } fn take(token: Token) void {} fn consume(holder: Holder) void {} fn main() void { var holder = Holder { token: Token { value: 1 } }; take(holder.token); consume(holder); }"#, "use of partially moved value 'holder'"),
             (r#"struct Token { value: i32, } struct Holder { token: Token, } fn take(token: Token) void {} fn main() void { var holder = Holder { token: Token { value: 1 } }; take(holder.token); take(holder.token); }"#, "use of moved field `holder.token`"),
             (r#"struct Token { value: i32, } struct Holder { token: Token, } fn take(token: Token) void {} fn main() void { var holder = Holder { token: Token { value: 1 } }; var i: i32 = 0; for (i < 2) { take(holder.token); i = i + 1; } }"#, "cannot move 'holder.token' inside a loop: reinitialize the field before the iteration ends"),
+            (r#"struct Token { value: i32, } fn take(token: Token) void {} fn main() void { var tokens = [Token { value: 1 }]; take(tokens[0]); take(tokens[0]); }"#, "use of moved element `tokens[0]`"),
+            (r#"struct Token { value: i32, } fn take(token: Token) void {} fn consume(tokens: [Token; 1]) void {} fn main() void { var tokens = [Token { value: 1 }]; take(tokens[0]); consume(tokens); }"#, "use of partially moved value 'tokens' (element `tokens[0]`"),
+            (r#"struct Token { value: i32, } fn take(token: Token) void {} fn main() void { var tokens = [Token { value: 1 }]; var i: i32 = 0; for (i < 2) { take(tokens[0]); i = i + 1; } }"#, "cannot move 'tokens[0]' inside a loop: reinitialize the element"),
         ] {
             let report = analyze(source);
             assert!(
@@ -9221,13 +9230,14 @@ fn main() void {
             );
         }
         for source in [
-            r#"struct Token { value: i32, } fn take(token: Token) void {} fn main() void { var tokens = [Token { value: 1 }]; take(tokens[0]); }"#,
+            // D-048: only a literal index moves an element out.
+            r#"struct Token { value: i32, } fn take(token: Token) void {} fn main() void { var tokens = [Token { value: 1 }]; var i: usize = 0; take(tokens[i]); }"#,
             r#"struct Token { value: i32, } fn take(token: Token) void {} fn main() void { var token = Token { value: 1 }; var view: &Token = &token; take(*view); }"#,
         ] {
             let report = analyze(source);
             assert!(
                 report.errors.iter().any(|error| error.code == "S10"
-                    && (error.message.contains("cannot move an element out of a fixed array by index")
+                    && (error.message.contains("cannot move this element out of a fixed array")
                         || error.message.contains("cannot move a value out of a reference"))),
                 "partial move was accepted: {:?}",
                 report.errors

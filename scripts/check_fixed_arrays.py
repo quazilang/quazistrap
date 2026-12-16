@@ -215,7 +215,7 @@ fn main() i32 {
 """
 OWNED_FIELDS_WIDE_OUT = "a z!\nt i m1\nq\no\n2\n1\n1 0\nz\n"
 OWNED_FIELD_ERRORS = {
-    "cannot move an element out of a fixed array by index": "const s = n.names[0];",
+    "cannot move this element out of a fixed array": "const s = n.names[0];",
     "use of moved field `n.names`": "const a = n.names;\n    println(\"{}\", n.names[0]);",
     "cannot move `n` while it is shared-borrowed": "const r = &n.names[0];\n    const m = n;\n    println(\"{}\", r.len());",
 }
