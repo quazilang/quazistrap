@@ -716,17 +716,25 @@ String expressions support content comparison, slicing, and search:
 
 ```quazi
 const equal: bool = name == "Quazi";
-const slice: str = text[1:5];          // a view of the same bytes, no copy
-const reversed: String = text[::-1];   // a step builds a new String
+const slice: String = text[1:5];       // a new String holding a copy
+const window: str = text.view(1, 5);   // a view of the same bytes, no copy
+const reversed: String = text[::-1];   // a step builds a new String too
 const found: bool = text.contains("hello");
 ```
 
 `text[a:b]` (rune indices, either bound may be omitted, negative indices
-count from the end, out-of-range bounds are clamped) returns a `str` view
-into `text` without copying ([D-034](../decisions/zero-copy-slices.md)). A
-view taken from a `String` borrows it: the `String` cannot change or be
-dropped while the view is used. With a step, `text[a:b:step]`, the result is
-a new owned `String`; call `.to_string()` on a view to get one as well.
+count from the end, out-of-range bounds are clamped) returns a new owned
+`String` holding a copy of those runes ([D-043](../decisions/array-slicing.md)):
+it does not borrow `text`, so `text` may change or be dropped afterwards and
+the slice may be returned. With a step, `text[a:b:step]`, the result is a new
+`String` as well.
+
+`text.view(a, b)` ([D-046](../decisions/zero-copy-views.md)) returns the same
+runes as a `str` view into `text`, without allocating: the indices are those
+of `text[a:b]` (runes, clamped to the text; both are `usize`). A view taken
+from a `String` borrows it: the `String` cannot change or be dropped while
+the view is used. Compare one character without copying with
+`text.view(i, i + 1) == "/"`.
 
 See [primitive APIs](../PRIMITIVE_APIS.md) for the complete string method
 reference.

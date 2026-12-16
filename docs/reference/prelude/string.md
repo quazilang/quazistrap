@@ -138,6 +138,15 @@ pub fn get(self: &String, index: isize) Option[Rune]
 The rune at `index` (negative counts from the end), or `None` when out
 of range.
 
+### `String.view`
+
+```quazi
+pub fn view(self: &String, start: usize, end: usize) str
+```
+
+D-046: the runes `start..end` as a view into the String's bytes; it
+borrows the String.
+
 ### `String.reverse`
 
 ```quazi
@@ -400,6 +409,16 @@ pub fn get(self: str, index: isize) Option[Rune]
 
 The rune at `index` (negative counts from the end), or `None` when out
 of range.
+
+### `str.view`
+
+```quazi
+pub fn view(self: str, start: usize, end: usize) str
+```
+
+D-046: the runes `start..end` as a view of the same bytes: no
+allocation, no copy. Indices are the ones `text[start:end]` takes
+(runes, clamped to the text). The view borrows the text.
 
 ### `str.reverse`
 

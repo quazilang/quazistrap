@@ -21,4 +21,14 @@ Hot standard-library loops that slice one character at a time
 (`text[i:i + 1] == "/"` in path, json and url code) use `view`, so the
 copying default costs nothing there.
 
-Status: to implement with plan C26 (string slices copy).
+Status: `text.view(a, b)` implemented 2026-12-16 (plan C26 stage A; indices
+are the rune indices of `text[a:b]`, as `usize`); `a.view(i, j)` for arrays
+is plan C26 stage B.
+
+Measured 2026-12-16 (640k one-rune slices of a 3200-rune text,
+`text[i:i + 1].as_str() == "/"` against `text.view(i, i + 1) == "/"`): the
+copy costs no measurable time; both are dominated by walking the runes to
+resolve the indices (O(length) per call, as before). The `text[a:b]` indices
+are runes, so `view` takes the same rune indices: the standard library's
+scanning loops index runes and stay correct for non-ASCII text. An O(1)
+byte-offset view is a separate API (backlog C26c).

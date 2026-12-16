@@ -21,7 +21,7 @@ arrays copy".
 
 Status: implemented 2026-12-13 for `Array[T]` (C15 stage A), local fixed
 arrays and `[T]` slices (C15 stage B, prelude `__slice_copy[E]`), all in
-`scripts/check_array_slicing.py`; strings (C26) pending. A fixed array in a
+`scripts/check_array_slicing.py`; strings (C26 stage A) implemented 2026-12-16. A fixed array in a
 struct field, behind a reference or in an `Array` element may be stored
 packed, so only local arrays (and their rows `g[i]`) are sliced or lent as
 `[T]`; the others are S04/S08 with a hint to copy them into a local first.

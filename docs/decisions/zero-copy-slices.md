@@ -1,10 +1,9 @@
 # D-034: `text[a:b]` is a zero-copy `str` view
 
 > **Superseded in part (2026-12-13, [D-043](array-slicing.md)):** the
-> maintainer decided that slices of strings and arrays copy. `text[a:b]` will
-> return an owned `String` (implementation_plan C26); until that lands the
-> view described below is the implemented behavior. Whether a zero-copy view
-> stays available under another spelling is question В50.
+> maintainer decided that slices of strings and arrays copy. `text[a:b]`
+> returns an owned `String` since 2026-12-16 (plan C26); the zero-copy view
+> below is spelled `text.view(a, b)` ([D-046](zero-copy-views.md)).
 
 Decided 2026-11-30 (asks В40, option А; the maintainer left the choice open
 and leaned to А, chosen by Claude).

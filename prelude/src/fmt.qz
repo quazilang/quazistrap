@@ -46,8 +46,7 @@ pub fn format(template: str, ...args: Display) String {
             scalar += 2;
         } else {
             // Slice whole Unicode scalars; a non-ASCII byte alone is not UTF-8.
-            const piece = template[scalar:scalar + 1];
-            result.push_str(piece.as_str());
+            result.push_str(template.view(scalar, scalar + 1));
             if (first < 128) { index++; }
             else if (first < 224) { index += 2; }
             else if (first < 240) { index += 3; }

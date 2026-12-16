@@ -42,7 +42,8 @@ handlers or infinite loops that always exit through `core.exit`) use `!`.
 Immutable borrowed UTF-8 text. `str` and `&str` are interchangeable. Indexes
 count Unicode scalar values (`Rune`, an alias of `u32`). Negative indexes
 count from the end. `text[start:end:step]` follows Python's clamped,
-end-exclusive slice rules. `len()` counts scalars; `bytes_len()` reports
+end-exclusive slice rules and returns a new `String`; `text.view(start, end)`
+is the zero-copy `str` view of the same runes (D-043, D-046). `len()` counts scalars; `bytes_len()` reports
 encoded UTF-8 byte length.
 
 A `str` is a view: a pointer and a byte length (two machine words,

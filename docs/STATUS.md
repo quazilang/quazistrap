@@ -65,6 +65,11 @@ the compile-time length of an interpolated literal. The false positives C20bh an
 C20bg, C20bi, C20bk, C20bn, C20bq and C20br are open plan
 items.
 
+String slices (D-043, D-046, 2026-12-16): `text[a:b]` returns an owned
+`String`; the zero-copy view is `text.view(a, b)`
+([change record](changes/2026-12-16-string-slices-copy.md)). Array views
+`a.view(i, j)` are pending (plan C26 stage B).
+
 Fixed-array element moves (D-048, 2026-12-16): an element of a local
 array moves out by an integer literal index like a field
 ([change record](changes/2026-12-16-element-moves.md)). The independent

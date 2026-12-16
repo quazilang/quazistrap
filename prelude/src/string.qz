@@ -191,10 +191,22 @@ impl str {
             | ((__string_byte_at(self, offset + 3) & 63) as Rune));
     }
 
-    // Compiler target for Python-style `text[start:end:step]` syntax.
-    // D-034: `text[a:b]` (rune indices, negative from the end, clamped) as a
-    // view of the same bytes: no allocation, no copy.
+    // Compiler target for `text[a:b]` (D-043): a new String holding the
+    // runes `a..b` (rune indices, negative from the end, clamped).
     pub fn __view(self: str, start_value: isize, end_value: isize,
+        start_omitted: bool, end_omitted: bool) String {
+        ret self.__rune_view(start_value, end_value, start_omitted, end_omitted).to_string();
+    }
+
+    // D-046: the runes `start..end` as a view of the same bytes: no
+    // allocation, no copy. Indices are the ones `text[start:end]` takes
+    // (runes, clamped to the text). The view borrows the text.
+    pub fn view(self: str, start: usize, end: usize) str {
+        ret self.__rune_view(start as isize, end as isize, false, false);
+    }
+
+    // `text[a:b]` bounds (D-034) resolved to a view of the same bytes.
+    pub fn __rune_view(self: str, start_value: isize, end_value: isize,
         start_omitted: bool, end_omitted: bool) str {
         const rune_count: isize = self.rune_len() as isize;
         var start: isize = start_value;
@@ -803,10 +815,15 @@ impl String {
     // The rune at `index` (negative counts from the end), or `None` when out
     // of range.
     pub fn get(self: &String, index: isize) Option[Rune] { ret self.data.get(index); }
-    // D-034: a view into the String's bytes; it borrows the String.
+    // Compiler target for `text[a:b]` (D-043): a new String.
     pub fn __view(self: &String, start: isize, end: isize,
-        start_omitted: bool, end_omitted: bool) str {
+        start_omitted: bool, end_omitted: bool) String {
         ret self.data.__view(start, end, start_omitted, end_omitted);
+    }
+    // D-046: the runes `start..end` as a view into the String's bytes; it
+    // borrows the String.
+    pub fn view(self: &String, start: usize, end: usize) str {
+        ret self.data.view(start, end);
     }
     pub fn __slice(self: &String, start: isize, end: isize, step: isize,
         start_omitted: bool, end_omitted: bool) String {

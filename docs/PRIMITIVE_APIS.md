@@ -16,14 +16,17 @@ const count: usize = text.len();        // 3
 const encoded: usize = text.bytes_len(); // 7
 const lambda: Rune = text[1];           // U+03BB
 const smile: Rune = text[-1];           // U+1F642
-const tail: str = text[1:];              // "λ🙂", a view (no copy)
+const tail: String = text[1:];           // "λ🙂", a copy
+const window: str = text.view(1, 3);     // "λ🙂", a view (no copy)
 const backwards: String = text[::-1];    // "🙂λA"
 ```
 
 - `get(index)` accepts positive or negative scalar indexes and returns
   `Option[Rune]`; indexing returns `Rune` and panics when out of bounds.
-- `text[start:end]` is a zero-copy `str` view of those runes (D-034); with a
-  step, `text[start:end:step]` builds a new `String`.
+- `text[start:end]` builds a new `String` holding those runes (D-043); so
+  does `text[start:end:step]`. `text.view(start, end)` (`usize` rune indices,
+  clamped like a slice) is the zero-copy `str` view of the same runes; it
+  borrows `text` (D-046).
 - Both follow Python's clamped, end-exclusive slice rules.
   Bounds may be omitted or negative, and the step may be negative. A zero step
   panics. Slicing walks UTF-8 boundaries and never splits an encoded scalar.

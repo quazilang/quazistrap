@@ -50,7 +50,7 @@ fn main() i32 {
     io.println("{s1.len()} {v1.bytes_len()} {s1 == s2} {v1 == s2.as_str()}");
     // D-034: `[a:b]` is a view of the same bytes (no copy, no NUL after it).
     const outer: str = "xHOMEx";
-    const inner = outer[1:5];
+    const inner = outer.view(1, 5);
     var shared = false;
     unsafe { shared = core.str_as_ptr(inner) == core.str_as_ptr(outer) + 1; }
     const inner_len = inner.bytes_len();
