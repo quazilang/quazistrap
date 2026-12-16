@@ -126,6 +126,17 @@ S08 with a hint to write `&a`. Only a local array variable or parameter (or
 a row `&g[i]` of one) can be lent this way: an array in a struct field, behind
 a reference or in an `Array` element is S08 (copy it into a local first).
 
+A slice is read-only: `xs[i] = v` (or `xs[i] += v`, or a field of an
+element) through a `[T]` is S07, as through a shared reference. Copying a
+slice copies its address and length, like a `str`.
+
+`a.view(i, j)` ([D-046](../decisions/zero-copy-views.md)) is the slice of
+the elements `i..j` of a local fixed array (or a row `g[k]`) or of another
+`[T]` slice, without copying: it borrows the array like `&a` (or holds what
+the receiving slice holds), checks `i <= j <= len` at run time (a panic
+otherwise) and has the same restrictions as `&a`. `Array[T]` has no `view`
+yet: its heap elements are laid out differently from a slice (plan C26).
+
 ### `Array[T]`
 
 Owned growable collection from the prelude. Supports `push`, `get`, `set`,

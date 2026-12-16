@@ -7412,10 +7412,11 @@ impl<'a> FnCompiler<'a> {
             // Arrays containing owned elements still fail closed until
             // recursive element drop is supported by codegen.
             TypeKind::Array { elem_ty, .. } => self.type_requires_structural_drop(&elem_ty.node),
+            // A `[T]` slice is a read-only view (address and length): it
+            // owns nothing (D-046).
             TypeKind::Named { .. }
             | TypeKind::Fn { .. }
             | TypeKind::Dyn { .. }
-            | TypeKind::Slice { .. }
             | TypeKind::FlexibleArray { .. } => true,
             _ => false,
         }
@@ -10763,6 +10764,50 @@ impl<'a> FnCompiler<'a> {
         Some(dst)
     }
 
+    /// `a.view(i, j)` of a local fixed array or a `[T]` slice (D-046): the
+    /// slice `{address of element i, j - i}` of the same storage, after
+    /// checking `i <= j <= len`. Slice elements descend from the base
+    /// address (register blocks), so element `i` is `base - i * stride`.
+    fn compile_fixed_or_slice_window(&mut self, object: &Expr, args: &[Expr], span: Span) -> Option<u8> {
+        let object_ty = self.type_of_expr(object).map(|ty| self.resolve_type(&ty))?;
+        let [start, end] = args else { return None };
+        let element_slots = self.sequence_element_slots(Some(&object_ty));
+        let (base, length) = match &object_ty {
+            TypeKind::Array { len, .. } => {
+                let block = self.compile_expr(object);
+                let block_length = self.fixed_array_block_length(len.saturating_mul(element_slots as u64));
+                let base = self.alloc_reg();
+                self.chunk.emit(mem_lea_block(block, base, 0, block_length));
+                let length = self.emit_length_constant(*len);
+                (base, length)
+            }
+            TypeKind::Slice { .. } => {
+                let value = self.compile_value(object);
+                let slice = self.load_reference_value(value, self.type_of_expr(object));
+                (slice, slice + 1)
+            }
+            _ => return None,
+        };
+        let start = self.compile_value(start);
+        let end = self.compile_value(end);
+        for (low, high) in [(start, end), (end, length)] {
+            self.chunk.emit(rrr(Opcode::Cmp, 0, low, high));
+            let in_bounds = self.chunk.emit(ri16(Opcode::Ja, 0, 0));
+            let skip = self.chunk.emit(ri16(Opcode::Jmp, 0, 0));
+            self.chunk.patch_jump(in_bounds, self.chunk.len() as u16);
+            self.emit_language_panic(span, "view range out of bounds");
+            self.chunk.patch_jump(skip, self.chunk.len() as u16);
+        }
+        let stride = self.alloc_reg();
+        self.chunk.emit(ri16(Opcode::MovI, stride, (8 * element_slots).min(u16::MAX as usize) as u16));
+        let offset = self.alloc_reg();
+        self.chunk.emit(rrr(Opcode::Mul, offset, start, stride));
+        let dst = self.reserve_reg_block(2);
+        self.chunk.emit(rrr(Opcode::Sub, dst, base, offset));
+        self.chunk.emit(rrr(Opcode::Sub, dst + 1, end, start));
+        Some(dst)
+    }
+
     /// Emit a call to a named function. `arg_bases` carries one base register
     /// per *logical* argument; multi-slot parameters are expanded to the
     /// recorded number of consecutive slots before `CallIdx` is emitted.
@@ -13055,6 +13100,11 @@ impl<'a> FnCompiler<'a> {
                 // slice calls the prelude `__slice_copy[T]` with the slice.
                 if method == "__view"
                     && let Some(dst) = self.compile_fixed_or_slice_view(object, args)
+                {
+                    return dst;
+                }
+                if method == "view"
+                    && let Some(dst) = self.compile_fixed_or_slice_window(object, args, expr.span)
                 {
                     return dst;
                 }

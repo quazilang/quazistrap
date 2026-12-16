@@ -2056,7 +2056,43 @@ impl Analyzer {
         array_like.then(|| self.bc_without_frame_buffers(self.bc_view_origins(object, env), env))
     }
 
+    /// `a.view(i, j)` of a local fixed array or a `[T]` slice (D-046) is a
+    /// slice of the same storage: it borrows the array like `&a`, or holds
+    /// what the receiving slice holds.
+    fn bc_window_origins(&self, expr: &Expr, env: &MoveEnv) -> Option<BTreeSet<ViewOrigin>> {
+        let ExprKind::MethodCall { object, method, .. } = &expr.node else {
+            return None;
+        };
+        if method != "view"
+            || !self
+                .bc_annotated_type(expr)
+                .is_some_and(|ty| matches!(self.resolve_type_aliases(&ty), TypeKind::Slice { .. }))
+        {
+            return None;
+        }
+        match self.bc_annotated_type(object).map(|ty| self.resolve_type_aliases(&ty))? {
+            // The array's own storage, plus what its elements hold
+            // (`[str; 2]`): like `&a` passed where a `[T]` is expected.
+            // Whatever the element type, the slice points into the local
+            // array's own register block (rows `g[i]` included).
+            TypeKind::Array { .. } => {
+                let mut origins = self.bc_view_origins(object, env);
+                if let ExprKind::Ident(name) = &projection_base(object).node
+                    && let Some(root) = env.owner_root(name)
+                {
+                    origins.insert(ViewOrigin::Owner(root));
+                }
+                Some(origins)
+            }
+            TypeKind::Slice { .. } => Some(self.bc_view_origins(object, env)),
+            _ => None,
+        }
+    }
+
     fn bc_view_origins_inner(&self, expr: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
+        if let Some(origins) = self.bc_window_origins(expr, env) {
+            return origins;
+        }
         if let Some(origins) = self.bc_array_slice_copy_origins(expr, env) {
             return origins;
         }
@@ -2684,9 +2720,10 @@ impl Analyzer {
                 visiting.remove(&name);
                 result
             }
-            TypeKind::Array { elem_ty, .. } | TypeKind::Slice { elem_ty } => {
-                self.bc_contains_owned_storage(&elem_ty.node, visiting, fuel)
-            }
+            TypeKind::Array { elem_ty, .. } => self.bc_contains_owned_storage(&elem_ty.node, visiting, fuel),
+            // A `[T]` slice views storage owned elsewhere (D-046): an
+            // `Option[[String]]` holds no owner of its own.
+            TypeKind::Slice { .. } => false,
             // A trait object owns its boxed value; a closure owns its
             // environment (review 2026-12-09: `&self.f` of a by-value
             // parameter's closure field escaped the call).
@@ -4021,6 +4058,10 @@ impl Analyzer {
             | TypeKind::RawPtr { .. }
             | TypeKind::CFn { .. }
             | TypeKind::Ref { .. } => false,
+            // A `[T]` slice is a shared, read-only view (like `str`):
+            // copying it copies the address and length, and the copy keeps
+            // the same origins (D-046).
+            TypeKind::Slice { .. } => false,
             TypeKind::Named { name, type_args } if type_args.is_empty() => {
                 // A generic parameter moves unless it is bounded by `Copy`
                 // (maintainer answer В23А): a template cannot know that an
@@ -4035,7 +4076,7 @@ impl Analyzer {
             TypeKind::Named { .. } => !self.is_copy_type(&resolved),
             // D-045: a fixed array of `Copy` elements is `Copy`.
             TypeKind::Array { .. } => !self.is_copy_type(&resolved),
-            // All other types (slices, dyn Trait, etc.) are move types.
+            // All other types (dyn Trait, etc.) are move types.
             _ => true,
         }
     }

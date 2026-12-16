@@ -67,8 +67,13 @@ items.
 
 String slices (D-043, D-046, 2026-12-16): `text[a:b]` returns an owned
 `String`; the zero-copy view is `text.view(a, b)`
-([change record](changes/2026-12-16-string-slices-copy.md)). Array views
-`a.view(i, j)` are pending (plan C26 stage B).
+([change record](changes/2026-12-16-string-slices-copy.md)). `a.view(i, j)` of
+local fixed arrays and slices is the zero-copy `[T]`
+([change record](changes/2026-12-16-array-views.md)); slices are read-only
+(writing through `[T]` changed an array lent as `&a`, older) and own
+nothing. Its independent review found no unsafe program; two rejections of
+safe programs it found are fixed. `Array[T].view` waits for the
+maintainer (В53).
 
 Fixed-array element moves (D-048, 2026-12-16): an element of a local
 array moves out by an integer literal index like a field

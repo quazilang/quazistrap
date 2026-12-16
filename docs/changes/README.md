@@ -295,3 +295,4 @@ tests or examples establishing behavior.
 - [2026-12-15: Pending array and closure operands destroyed on a panic](2026-12-15-pending-operands-on-panic.md)
 - [2026-12-16: Moving fixed-array elements by literal index (D-048)](2026-12-16-element-moves.md)
 - [2026-12-16: `text[a:b]` copies; `text.view(a, b)` is the view (D-043, D-046)](2026-12-16-string-slices-copy.md)
+- [2026-12-16: `a.view(i, j)` for fixed arrays and slices; slices are read-only](2026-12-16-array-views.md)

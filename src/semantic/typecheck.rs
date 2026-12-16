@@ -5872,6 +5872,11 @@ impl Analyzer {
                         };
                         let builtin_ty = match method.as_str() {
                             "len" => Some(TypeKind::Usize),
+                            // D-046: `a.view(i, j)` of a local fixed array or
+                            // a `[T]` slice is a `[T]` of the same elements.
+                            "view" if self.window_element(object_eval.ty.as_ref()).is_some() => {
+                                self.fixed_or_slice_window(object, object_eval.ty.as_ref(), &arg_evals, expr.span)
+                            }
                             "to_string" => {
                                 self.push_error(expr.span, "S04", "to_string() requires an owned Display implementation; enable the prelude or provide one".to_string());
                                 None
@@ -9496,6 +9501,43 @@ impl Analyzer {
         Some(result)
     }
 
+    /// The element type of a receiver `view` applies to (D-046): a fixed
+    /// array or a `[T]` slice held directly, not through a reference.
+    fn window_element(&self, object_ty: Option<&TypeKind>) -> Option<TypeKind> {
+        match self.resolve_type_aliases(object_ty?) {
+            TypeKind::Array { elem_ty, .. } | TypeKind::Slice { elem_ty } => Some(elem_ty.node),
+            _ => None,
+        }
+    }
+
+    /// `a.view(i, j)` (D-046): the elements `i..j` of a local fixed array or
+    /// a `[T]` slice as a `[T]` slice of the same storage (bounds-checked at
+    /// run time). A fixed array must be a local place: elsewhere its layout
+    /// may be packed, unlike the register blocks a slice reads.
+    fn fixed_or_slice_window(&mut self, object: &Expr, object_ty: Option<&TypeKind>, args: &[ExprEval], span: Span) -> Option<TypeKind> {
+        let element = self.window_element(object_ty)?;
+        let fixed = matches!(self.resolve_type_aliases(object_ty?), TypeKind::Array { .. });
+        if args.len() != 2 {
+            self.push_error(span, "S08", format!("view() takes 2 arguments (start, end), got {}", args.len()));
+        } else if args.iter().any(|arg| arg.ty.as_ref().is_some_and(|ty| !Self::is_integer(&self.resolve_type_aliases(ty)))) {
+            self.push_error(span, "S08", "view() bounds must be integers (`usize` element indices)".to_string());
+        }
+        if fixed {
+            let borrowed = Spanned::new(
+                ExprKind::Unary { op: UnaryOpKind::Ref, expr: Box::new(object.clone()) },
+                object.span,
+            );
+            if !self.is_local_fixed_array_place(&borrowed) {
+                self.push_error(
+                    span,
+                    "S04",
+                    "only a local fixed-size array has a view; copy the elements into a local array first".to_string(),
+                );
+            }
+        }
+        Some(TypeKind::Slice { elem_ty: Box::new(Spanned::new(element, span)) })
+    }
+
     /// `&a` or `&a[i]...` where `a` is a local variable or parameter that
     /// holds a fixed array itself (not a reference to one): its elements are
     /// register-slot blocks, the layout a `[T]` slice reads.
@@ -9581,6 +9623,8 @@ impl Analyzer {
             | TypeKind::RawPtr { .. }
             | TypeKind::CFn { .. }
             | TypeKind::Ref { .. } => true,
+            // A `[T]` slice is a read-only view, copied like `str` (D-046).
+            TypeKind::Slice { .. } => true,
             TypeKind::Named { name, type_args } if type_args.is_empty() => {
                 // A generic parameter is Copy only under a `Copy` bound.
                 if self.current_generic_params.iter().any(|scope| scope.contains(&name)) {
@@ -11433,10 +11477,14 @@ impl Analyzer {
     fn lvalue_contains_shared_deref(&self, target: &Expr) -> bool {
         match &target.node {
             ExprKind::Group(inner) => self.lvalue_contains_shared_deref(inner),
+            // A `[T]` slice is a shared view of its elements (a lent `&a`,
+            // a `view`, a variadic buffer): writing through it would change
+            // storage only shared-borrowed (plan C26: `xs[0] = 5` changed a
+            // `const` array lent as `&a`).
             ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => {
                 matches!(
                     self.assignment_operand_type(object),
-                    Some(TypeKind::Ref { .. })
+                    Some(TypeKind::Ref { .. } | TypeKind::Slice { .. })
                 ) || self.lvalue_contains_shared_deref(object)
             }
             ExprKind::Unary {
