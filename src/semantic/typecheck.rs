@@ -5725,7 +5725,7 @@ impl Analyzer {
                                         crate::parser::format::expand_format_call_args(args)
                                     {
                                         for argument in &expanded.args {
-                                            self.type_check_expr(argument, reachable);
+                                            self.type_check_placeholder(argument, reachable);
                                         }
                                         self.check_format_specs(&expanded);
                                     }
@@ -7817,6 +7817,16 @@ impl Analyzer {
     /// D-020: an ordinary string literal is a format string. Without
     /// placeholders it is a `str` whose `{{`/`}}` are single braces; with
     /// `{expr}` placeholders it formats to an owned `String`.
+    /// A `{expr}` placeholder of an interpolated template. A `void` call
+    /// has no value to format (`"{nothing()}"` printed a garbage register,
+    /// plan C20bt).
+    fn type_check_placeholder(&mut self, argument: &Expr, reachable: bool) {
+        let eval = self.type_check_expr(argument, reachable);
+        if matches!(eval.ty.as_ref().map(|ty| self.resolve_type_aliases(ty)), Some(TypeKind::Void)) {
+            self.push_error(argument.span, "S01", "a `void` expression has no value to interpolate".to_string());
+        }
+    }
+
     fn type_check_string_literal(&mut self, expr: &Expr, text: &str, reachable: bool) -> ExprEval {
         let view = TypeKind::Ref {
             inner: Box::new(Spanned::new(TypeKind::Str, expr.span)),
@@ -7845,7 +7855,7 @@ impl Analyzer {
                 {
                     self.format_placeholder_depth += 1;
                     for argument in &expanded.args {
-                        self.type_check_expr(argument, reachable);
+                        self.type_check_placeholder(argument, reachable);
                     }
                     self.format_placeholder_depth -= 1;
                     self.check_format_specs(&expanded);
@@ -8086,7 +8096,7 @@ impl Analyzer {
                 self.format_placeholder_depth += 1;
                 for arg in &expanded.args {
                     if !args.iter().any(|explicit| explicit.span == arg.span) {
-                        self.type_check_expr(arg, true);
+                        self.type_check_placeholder(arg, true);
                     }
                 }
                 self.format_placeholder_depth -= 1;

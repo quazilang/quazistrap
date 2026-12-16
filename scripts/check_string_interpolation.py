@@ -88,6 +88,15 @@ fn main() i32 {
 """
 
 
+VOID = r"""import std.io;
+fn nothing() void { }
+fn main() i32 {
+    io.println("[{nothing()}]");
+    const s = "[{nothing()}]";
+    ret 0;
+}
+"""
+
 TEMPLATES = r"""import std.io;
 fn main() void {
     io.println(`a {x} b`);
@@ -254,6 +263,10 @@ def check(qz, root):
     output = run([str(qz), "check"], case).stdout
     for message in ("unmatched `{`", "unmatched `}`", "`{}` has no argument outside a format call"):
         assert message in output, output
+    # Plan C20bt: a `void` placeholder printed a garbage register.
+    case = project(root, "void", VOID)
+    output = run([str(qz), "check"], case).stdout
+    assert output.count("a `void` expression has no value to interpolate") == 2, output
     case = project(root, "templates", TEMPLATES)
     assert invoke([str(qz), "run", *common], case) == "a {x} b\nc {{y}}\ne {z}\nf {w} 1\n"
     case = project(root, "closure", CLOSURE)
@@ -270,7 +283,7 @@ def check(qz, root):
     case = project(root, "try", TRY)
     output = invoke([str(qz), "run", *common], case)
     assert output == "failures 200000 small growth true\n", output
-    print("PASS string interpolation: literals, escapes, raw, templates, verbatim values, native/QZI, 3 diagnostics, use-after-move in placeholders, closure captures, raw and placeholder-free templates, no leak when `?` leaves a placeholder, plain str variadics, variadic method forms")
+    print("PASS string interpolation: literals, escapes, raw, templates, verbatim values, native/QZI, 3 diagnostics, void placeholders rejected, use-after-move in placeholders, closure captures, raw and placeholder-free templates, no leak when `?` leaves a placeholder, plain str variadics, variadic method forms")
 
 
 def main():
