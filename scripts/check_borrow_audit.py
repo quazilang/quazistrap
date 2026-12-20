@@ -977,6 +977,89 @@ fn main() i32 {{ const r = apply(S {{ s: String.from({LONG}), v: "v" }}, dup); i
 """, "specialization `apply<S>`"),
     # Second re-audit: an untyped local bound from a bound `Index`, and a
     # concrete argument named like another type parameter.
+    # A `str` result through `&v` borrows what `v` views; a local view
+    # still ties the result to its owner (plan C20cf).
+    "str_reference_argument_of_local_view": (f"""import std.io;
+fn id(s: &str) str {{ ret *s; }}
+fn bad() str {{ const s = String.from({LONG}); const v = s.as_str(); ret id(&v); }}
+fn main() void {{ const r = bad(); io.println("{{r}}"); }}
+""", "it borrows `s`"),
+    "str_reference_argument_through_fn_value": (f"""import std.io;
+fn call(f: fn(&str) str, v: str) str {{ ret f(&v); }}
+fn bad() str {{ const s = String.from({LONG}); const v = s.as_str(); ret call(|p| *p, v); }}
+fn main() void {{ const r = bad(); io.println("{{r}}"); }}
+""", "it borrows `s`"),
+    "owned_field_element_of_local": (f"""import std.io;
+struct G {{ a: Array[str] }}
+fn put(g: &G!, s: &String) void {{ g.a.push(s.as_str()); }}
+fn bad() str {{ const s = String.from({LONG}); var g = G {{ a: Array.new() }}; put(&g!, &s); ret g.a[0]; }}
+fn main() void {{ const r = bad(); io.println("{{r}}"); }}
+""", "cannot return a borrowed value"),
+    # A `fn` value's reference parameters reborrow (plan C20ca); aliasing
+    # and a held exclusive result are still errors.
+    "fn_value_exclusive_reference_aliased": ("""import std.io;
+fn both(a: &String!, b: &String!) usize { a.push_str("1"); b.push_str("2"); ret a.len(); }
+fn run(f: fn(&String!, &String!) usize, s: &String!) usize { ret f(s, s); }
+fn main() void { var s = String.from("ab"); const n = run(both, &s!); io.println("{n}"); }
+""", "together with another use of `s`"),
+    "fn_value_exclusive_result_held": ("""import std.io;
+fn me(a: &String!) &String! { ret a; }
+fn run(f: fn(&String!) &String!, s: &String!) usize { const r = f(s); s.push_str("x"); r.push_str("y"); ret r.len(); }
+fn main() void { var s = String.from("ab"); const n = run(me, &s!); io.println("{n}"); }
+""", "cannot use `s` while it is exclusively borrowed"),
+    # A nested generic holding an owner still lends it (plan C20cc).
+    "nested_generic_owner_view_escapes": (f"""import std.io;
+struct W[T] {{ v: T }}
+fn bad() str {{ var w: W[W[String]] = W {{ v: W {{ v: String.from({LONG}) }} }}; ret w.v.v.as_str(); }}
+fn main() void {{ const r = bad(); io.println("{{r}}"); }}
+""", "it borrows `w`"),
+    # Review of C20cf: a `for` element binding holds none of what its
+    # container's elements view, so `h.a[0]` keeps borrowing `h`.
+    "loop_binding_field_element_escapes": (f"""import std.io;
+struct G {{ a: Array[str] }}
+fn bad() str {{ const s = String.from({LONG}); var gs: Array[G] = Array.new(); var g = G {{ a: Array.new() }}; g.a.push(s.as_str()); gs.push(g); for h : gs {{ ret h.a[0]; }} ret ""; }}
+fn main() void {{ const r = bad(); io.println("{{r}}"); }}
+""", "it borrows `h`"),
+    "loop_binding_fixed_field_element_stored": (f"""import std.io;
+struct G {{ a: [str; 1] }}
+fn bad() str {{ const s = String.from({LONG}); var gs: Array[G] = Array.new(); gs.push(G {{ a: [s.as_str()] }}); var out: str = ""; for h : gs {{ out = h.a[0]; }} ret out; }}
+fn main() void {{ const r = bad(); io.println("{{r}}"); }}
+""", "S10"),
+    # Plan C20bk: a referent that owns text still lends it to a `str` result.
+    "str_result_through_owning_referent": ("""import std.io;
+fn first(a: &Array[String]) str { ret a.get_ref(0).as_str(); }
+fn main() void { var arr: Array[String] = Array.new(); arr.push(String.from("a long string that lives on the heap!!")); const v = first(&arr); const x = arr.remove(0); io.println("{v} {x}"); }
+""", "cannot mutate `arr` while it is shared-borrowed"),
+    "str_result_through_view_array_of_local": (f"""import std.io;
+fn first(a: &Array[str]) str {{ ret a[0]; }}
+fn bad() str {{ const s = String.from({LONG}); var arr: Array[str] = Array.new(); arr.push(s.as_str()); ret first(&arr); }}
+fn main() void {{ const r = bad(); io.println("{{r}}"); }}
+""", "it borrows `s`"),
+    # Review of C20bk: an `unsafe` view of a byte buffer lends its owner,
+    # and a consuming loop's element holds what the container held.
+    "str_view_of_byte_array_referent": ("""import std.io;
+import std.core;
+fn view(x: &Array[u8]) str { unsafe { ret core.str_from_ptr(x.as_ptr()); } }
+fn mk() str {
+    var x: Array[u8] = Array.new();
+    for i : 0..40 { x.push(65 + (i % 26) as u8); }
+    x.push(0);
+    ret view(&x);
+}
+fn main() void { const v = mk(); io.println("{v}"); }
+""", "it borrows `x`"),
+    "consuming_loop_struct_element_through_reference": (f"""import std.io;
+struct W {{ t: str }}
+fn first(w: &W) str {{ ret w.t; }}
+fn bad() str {{ const s = String.from({LONG}); var ws: Array[W] = Array.new(); ws.push(W {{ t: s.as_str() }}); for w : ws {{ ret first(&w); }} ret ""; }}
+fn main() void {{ const v = bad(); io.println("{{v}}"); }}
+""", "it borrows `s`"),
+    "consuming_loop_struct_element_by_value": (f"""import std.io;
+struct W {{ t: str }}
+fn take(w: W) str {{ ret w.t; }}
+fn bad() str {{ const s = String.from({LONG}); var ws: Array[W] = Array.new(); ws.push(W {{ t: s.as_str() }}); for w : ws {{ ret take(w); }} ret ""; }}
+fn main() void {{ const v = bad(); io.println("{{v}}"); }}
+""", "it borrows `s`"),
     "generic_untyped_index_local": (f"""import std.io;
 struct Own {{ s: String, }}
 impl Index[usize, str] for Own {{ fn index(self: &Own, i: usize) str {{ ret self.s.as_str(); }} }}
@@ -1030,6 +1113,65 @@ fn main() i32 {{ const x: i32 = 5; var vs: Array[&i32] = Array.new(); var m = M 
 """, "1 5\n"),
     # A trait-bound call in a specialization uses the concrete
     # implementation's summary: `pick` returns an argument, not `p`.
+    # Plan C20cf: an element of a by-value parameter's field, and a `str`
+    # result through `&v` of a by-value `v: str`, borrow only what the
+    # parameter holds.
+    "by_value_field_element_and_str_reference": (f"""import std.io;
+struct G {{ a: Array[str] }}
+fn first(g: G) str {{ ret g.a[0]; }}
+fn id(s: &str) str {{ ret *s; }}
+fn direct(v: str) str {{ ret id(&v); }}
+fn call(f: fn(&str) str, v: str) str {{ ret f(&v); }}
+fn main() void {{
+    var a: Array[str] = Array.new();
+    a.push("hi");
+    const x = first(G {{ a: a }});
+    const y = direct("hey");
+    const z = call(id, "yo");
+    io.println("{{x}} {{y}} {{z}}");
+}}
+""", "hi hey yo\n"),
+    "fn_value_reference_parameters_reborrow": ("""import std.io;
+fn grow(s: &String!) usize { s.push_str("x"); ret s.len(); }
+fn twice(f: fn(&String!) usize, s: &String!) usize { const a = f(s); const b = f(s); ret a + b; }
+fn peek(a: &String) usize { ret a.len(); }
+fn look(f: fn(&String) usize, s: &String!) usize { const n = f(s); s.push_str("z"); ret n + f(s); }
+fn main() void {
+    var s = String.from("ab");
+    const n = twice(grow, &s!);
+    const m = look(peek, &s!);
+    io.println("{n} {m} {s}");
+}
+""", "7 9 abxxz\n"),
+    # Plan C20cc: `W[W[str]]` holds views, it owns nothing; reading
+    # `w.v.v` does not borrow `w`.
+    "nested_generic_view_read": ("""import std.io;
+struct W[T] { v: T }
+fn main() void {
+    const s = String.from("heap");
+    var w: W[W[str]] = W { v: W { v: s.as_str() } };
+    const v = w.v.v;
+    w = W { v: W { v: "x" } };
+    io.println("{v} {w.v.v}");
+}
+""", "heap x\n"),
+    # Plan C20bk: a `str` result through `&x` where `x` owns no text
+    # borrows only what `x` views.
+    "str_result_through_view_referent": ("""import std.io;
+struct P { name: str, alias: str }
+fn nm(p: &P) str { ret p.name; }
+fn first(a: &Array[str]) str { ret a[0]; }
+fn main() void {
+    var arr: Array[str] = Array.new();
+    arr.push("one");
+    const v = first(&arr);
+    arr.push("two");
+    var p = P { name: "x", alias: "a" };
+    const w = nm(&p);
+    p = P { name: "y", alias: "b" };
+    io.println("{v} {arr.len()} {w} {p.name}");
+}
+""", "one 2 x y\n"),
     "generic_bound_call_concrete_summary": (f"""import std.io;
 trait Pick[T] {{ fn pick(self: &Self, a: T, b: T) T; fn bump(self: &Self!) void; }}
 struct Chooser {{ count: i32, }}

@@ -2268,6 +2268,10 @@ impl Analyzer {
             let mut roots = BTreeSet::new();
             for slot in retained {
                 for argument in slots.get(slot).into_iter().flatten() {
+                    if self.bc_str_result_through_str_reference(expr, argument) {
+                        roots.extend(self.bc_call_argument_origins(expr, argument, env));
+                        continue;
+                    }
                     roots.extend(self.bc_borrowed_argument_origins(argument, env));
                     roots.extend(self.bc_referent_view_origins(argument, env));
                     // A result may point into a `dyn` receiver's own storage.
@@ -2295,7 +2299,7 @@ impl Analyzer {
             for slot in &retained {
                 if let Some(arguments) = slots.get(*slot) {
                     for argument in arguments {
-                        roots.extend(self.bc_borrowed_argument_origins(argument, env));
+                        roots.extend(self.bc_call_argument_origins(expr, argument, env));
                         if let ExprKind::MethodCall { object, .. } = &expr.node
                             && std::ptr::eq(*argument, object.as_ref())
                             && !self.bc_has_consuming_receiver(expr)
@@ -2364,7 +2368,28 @@ impl Analyzer {
                     }
                 }) =>
             {
-                self.bc_without_frame_buffers(self.bc_view_origins(object, env), env)
+                // `g.a[0]` of a by-value parameter `g`: the element is what
+                // `g` holds (the caller's views), not a loan of `g` (plan
+                // C20cf; `g.a` alone is the field's storage). Only a
+                // parameter's origins are known complete: a `for` element
+                // binding holds none of what its container's elements view
+                // (review of C20cf: `for h : gs { ret h.a[0]; }` escaped).
+                let parameter_held = self
+                    .bc_owned_field_path_root(object)
+                    .filter(|root| env.owner_root(root).is_some_and(|owner| owner.scope_depth == 0))
+                    .and_then(|root| env.lookup(root))
+                    .map(|var| var.view_origins.clone())
+                    .filter(|held| {
+                        !held.is_empty()
+                            && held.iter().all(|origin| {
+                                matches!(origin, ViewOrigin::Parameter { reference_root: None, closure: false, .. })
+                            })
+                    });
+                let held = match parameter_held {
+                    Some(held) => held,
+                    None => self.bc_view_origins(object, env),
+                };
+                self.bc_without_frame_buffers(held, env)
             }
             // A user `impl Index` is a method call: its result may also
             // carry what its index arguments borrow (`m[s.as_str()]`
@@ -2390,7 +2415,7 @@ impl Analyzer {
                     roots.extend(self.bc_owner_origins(object, env));
                 }
                 for argument in args.iter().chain(named_args.iter().map(|(_, arg)| arg)) {
-                    roots.extend(self.bc_borrowed_argument_origins(argument, env));
+                    roots.extend(self.bc_call_argument_origins(expr, argument, env));
                 }
                 if !self
                     .bounded_trait_calls
@@ -2412,7 +2437,7 @@ impl Analyzer {
                 let mut roots: BTreeSet<_> = args
                     .iter()
                     .chain(named_args.iter().map(|(_, arg)| arg))
-                    .flat_map(|argument| self.bc_borrowed_argument_origins(argument, env))
+                    .flat_map(|argument| self.bc_call_argument_origins(expr, argument, env))
                     .collect();
                 let constructor = matches!(&callee.node, ExprKind::Ident(variant)
                     if self.bc_is_enum_constructor(expr, variant));
@@ -2661,6 +2686,87 @@ impl Analyzer {
             .collect()
     }
 
+    /// What a call's result may borrow through one argument. A `str`
+    /// result reached through `&v` with `v: str` points at the bytes `v`
+    /// views, never at `v`'s own slot: no safe `str` addresses a `str`
+    /// value (plan C20cf: `ret f(&v)` of a by-value `v: str` was rejected).
+    fn bc_call_argument_origins(&self, call: &Expr, argument: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
+        if self.bc_str_result_through_str_reference(call, argument)
+            && let ExprKind::Unary { expr: inner, .. } = &strip_groups(argument).node
+        {
+            return self.bc_view_origins(inner, env);
+        }
+        self.bc_borrowed_argument_origins(argument, env)
+    }
+
+    /// `call` yields a `str` and `argument` is `&v` (or `&v!`) of a `v`
+    /// whose value owns no text: a `str` only views bytes some owner keeps
+    /// (a `String`, `Bytes`), so such a result points where `v`'s views and
+    /// references point, never into `v` (`v: str`; plan C20bk:
+    /// `first(&arr)` returning `a[0]` of an `Array[str]`).
+    fn bc_str_result_through_str_reference(&self, call: &Expr, argument: &Expr) -> bool {
+        let is_str = |expr: &Expr| {
+            self.bc_annotated_type(expr)
+                .is_some_and(|ty| matches!(self.resolve_type_aliases(&ty), TypeKind::Str))
+        };
+        is_str(call)
+            && matches!(&strip_groups(argument).node,
+                ExprKind::Unary { op: UnaryOpKind::Ref | UnaryOpKind::RefMut, expr: inner }
+                    if self.bc_annotated_type(inner).is_some_and(|ty| !self.bc_may_own_text(&ty, &mut HashSet::new())))
+    }
+
+    /// Whether a value of `ty` may own the bytes a `str` views. Views and
+    /// references own nothing (what they reach is their origin); numbers
+    /// (inline bytes), unknown types, trait objects, closures and types
+    /// with a `free` hook may.
+    fn bc_may_own_text(&self, ty: &TypeKind, visiting: &mut HashSet<String>) -> bool {
+        let resolved = self.resolve_type_aliases(ty);
+        if visiting.len() >= 64 {
+            return true;
+        }
+        match &resolved {
+            // Inline numbers are bytes an `unsafe` view may address
+            // (`str_from_ptr(x.as_ptr())` of an `Array[u8]`, review of
+            // C20bk): only views and references own nothing.
+            TypeKind::Str | TypeKind::Ref { .. } | TypeKind::MutRef { .. } | TypeKind::Void => false,
+            TypeKind::Array { elem_ty, .. } | TypeKind::Slice { elem_ty } => self.bc_may_own_text(&elem_ty.node, visiting),
+            TypeKind::Named { name, type_args } => {
+                if name == "String" {
+                    return true;
+                }
+                if name == "Array" || name == "Option" {
+                    return type_args.iter().any(|argument| self.bc_may_own_text(&argument.node, visiting));
+                }
+                if self.consuming_receiver_methods.contains(&format!("{name}.free")) {
+                    return true;
+                }
+                let key = resolved.to_string();
+                if !visiting.insert(key.clone()) {
+                    return false;
+                }
+                let parameters = self.struct_generic_params.get(name).cloned().unwrap_or_default();
+                let substitutions: HashMap<String, TypeKind> = parameters
+                    .into_iter()
+                    .zip(type_args.iter().map(|argument| argument.node.clone()))
+                    .collect();
+                let fields: Option<Vec<TypeKind>> = self
+                    .struct_defs
+                    .get(name)
+                    .map(|fields| fields.iter().map(|(_, ty)| ty.clone()).collect())
+                    .or_else(|| self.enums.get(name).map(|info| info.variant_fields.values().flatten().cloned().collect()));
+                let result = match fields {
+                    None => true,
+                    Some(fields) => fields.iter().any(|field| {
+                        self.bc_may_own_text(&super::typecheck::substitute_type_kind(field, &substitutions), visiting)
+                    }),
+                };
+                visiting.remove(&key);
+                result
+            }
+            _ => true,
+        }
+    }
+
     fn bc_borrowed_argument_origins(&self, expr: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
         let origins = self.bc_borrowed_argument_origins_inner(expr, env);
         // As in `bc_view_origins`: only a type that can hold a reference to
@@ -2740,7 +2846,9 @@ impl Analyzer {
             return true;
         }
         *fuel -= 1;
-        match self.resolve_type_aliases(ty) {
+        let resolved = self.resolve_type_aliases(ty);
+        let instance = resolved.to_string();
+        match resolved {
             TypeKind::Named { name, type_args } => {
                 if self
                     .consuming_receiver_methods
@@ -2748,7 +2856,10 @@ impl Analyzer {
                 {
                     return true;
                 }
-                if !visiting.insert(name.clone()) {
+                // Keyed by the instance: `W[W[str]]` nests `W` without
+                // recursing (plan C20cc: it was taken as an owner).
+                let key = instance;
+                if !visiting.insert(key.clone()) {
                     return true;
                 }
                 let parameters = self
@@ -2784,20 +2895,15 @@ impl Analyzer {
                         .iter()
                         .any(|arg| self.bc_contains_owned_storage(&arg.node, visiting, fuel))
                     || fields.is_some_and(|fields| {
+                        // A structural substitution: resolving `T := W[str]`
+                        // again without name lookup failed and counted as an
+                        // owner (plan C20cc). Aliases resolve on recursion.
                         fields.into_iter().any(|field| {
-                            crate::type_resolution::resolve_type(
-                                field,
-                                &self.type_aliases,
-                                &substitutions,
-                                &HashSet::new(),
-                                |_| None,
-                            )
-                            .map_or(true, |field| {
-                                self.bc_contains_owned_storage(&field, visiting, fuel)
-                            })
+                            let field = super::typecheck::substitute_type_kind(field, &substitutions);
+                            self.bc_contains_owned_storage(&field, visiting, fuel)
                         })
                     });
-                visiting.remove(&name);
+                visiting.remove(&key);
                 result
             }
             TypeKind::Array { elem_ty, .. } => self.bc_contains_owned_storage(&elem_ty.node, visiting, fuel),
@@ -3356,6 +3462,15 @@ impl Analyzer {
                             None => self.bc_element_origins(iter, outer),
                         };
                         loop_env.set_view_origins(var, origins);
+                    } else if let ForIter::Iter(iter) = iter {
+                        // A consuming loop moves each owned element into the
+                        // binding: it holds what the container held (review
+                        // of C20bk: `for w : ws { ret take(w); }` with
+                        // `W { t: str }` returned a view of a local).
+                        let held = self.bc_view_origins(iter, outer);
+                        if !held.is_empty() {
+                            loop_env.set_view_origins(var, held);
+                        }
                     }
                 }
                 // Holders are tracked as in any block: `forget_holder`
@@ -6003,6 +6118,21 @@ impl Analyzer {
         positional_index: usize,
         named_argument: Option<&str>,
     ) -> CallArgumentEffect {
+        // As for a direct call, a reference parameter of the `fn` value's
+        // type reborrows its argument (plan C20ca: `f(s)` with
+        // `f: fn(&String!) usize` moved `s: &String!`).
+        if named_argument.is_none()
+            && let ExprKind::Call { callee, .. } = &call.node
+            && let Some(TypeKind::Fn { params, .. }) =
+                self.bc_annotated_type(callee).map(|ty| self.resolve_type_aliases(&ty))
+            && let Some(parameter) = params.get(positional_index)
+        {
+            match self.resolve_type_aliases(&parameter.node) {
+                TypeKind::Ref { .. } => return CallArgumentEffect::SharedBorrow,
+                TypeKind::MutRef { .. } => return CallArgumentEffect::ExclusiveBorrow,
+                _ => {}
+            }
+        }
         if named_argument.is_some() || !self.bc_indirect_direct_call(call) {
             return CallArgumentEffect::Consume;
         }
@@ -9208,6 +9338,35 @@ fn borrow_checked_bodies(program: &Program) -> Vec<(&Item, Option<String>)> {
 }
 
 /// The local at the root of a field/element path (`a`, `self.keys`, `w.v[0]`).
+impl Analyzer {
+    /// The local a field path (`g.a`, `g.inner.a`) projects by value from:
+    /// no step and no root is a reference, so the path's contents are part of
+    /// the local's value and hold no more than it holds.
+    fn bc_owned_field_path_root<'e>(&self, expr: &'e Expr) -> Option<&'e str> {
+        let by_value = |expr: &Expr| {
+            self.bc_annotated_type(expr).is_some_and(|ty| {
+                !matches!(
+                    self.resolve_type_aliases(&ty),
+                    TypeKind::Ref { .. } | TypeKind::MutRef { .. } | TypeKind::RawPtr { .. }
+                )
+            })
+        };
+        let mut place = strip_groups(expr);
+        let mut fields = 0;
+        while let ExprKind::Field { object, .. } = &place.node {
+            if !by_value(place) {
+                return None;
+            }
+            fields += 1;
+            place = strip_groups(object);
+        }
+        match &place.node {
+            ExprKind::Ident(name) if fields > 0 && by_value(place) => Some(name),
+            _ => None,
+        }
+    }
+}
+
 fn place_root_ident(expr: &Expr) -> Option<&str> {
     let mut place = strip_groups(expr);
     while let ExprKind::Field { object, .. } | ExprKind::Index { object, .. } = &place.node {
