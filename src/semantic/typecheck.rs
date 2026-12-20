@@ -1483,7 +1483,7 @@ impl Analyzer {
     /// concrete receiver type. Imports can retain a qualified display name
     /// while impl symbols use the declaring leaf name, so both canonical keys
     /// are considered here rather than in each method-call check.
-    fn explicit_method_receiver_capabilities(
+    pub(super) fn explicit_method_receiver_capabilities(
         &self,
         receiver_ty: &TypeKind,
         method: &str,
@@ -2520,19 +2520,99 @@ impl Analyzer {
                             }
                             ForIter::Iter(expr) => {
                                 let iter_eval = self.type_check_expr(expr, true);
-                                let iter_ty = iter_eval.ty.as_ref().map(|t| {
+                                let resolved_iter_eval_ty = iter_eval
+                                    .ty
+                                    .as_ref()
+                                    .map(|t| self.resolve_type_aliases(t));
+                                let iter_ty = resolved_iter_eval_ty.as_ref().map(|t| {
                                     if let TypeKind::Ref { inner } | TypeKind::MutRef { inner } = t
                                     {
-                                        &inner.node
+                                        self.resolve_type_aliases(&inner.node)
                                     } else {
-                                        t
+                                        t.clone()
                                     }
                                 });
-                                let iterator_item = iter_ty.and_then(|ty| self.iterator_item_type(ty));
+                                let iterator_item =
+                                    iter_ty.as_ref().and_then(|ty| self.iterator_item_type(ty));
                                 if iterator_item.is_some()
-                                    && let Some(TypeKind::Named { name, type_args }) =
-                                        iter_ty.map(|ty| self.resolve_type_aliases(ty))
+                                    && let Some(ref inner_ty @ TypeKind::Named { ref name, ref type_args }) =
+                                        iter_ty
                                 {
+                                    let declared_leaf =
+                                        name.rsplit('.').next().unwrap_or(name.as_str());
+                                    let mut reported_receiver_error = false;
+                                    for method in ["has_next", "next"] {
+                                        let (shared_ok, exclusive_ok) = self
+                                            .explicit_method_receiver_capabilities(inner_ty, method);
+                                        let consuming = self
+                                            .consuming_receiver_methods
+                                            .contains(&format!("{name}.{method}"))
+                                            || self
+                                                .consuming_receiver_methods
+                                                .contains(&format!("{declared_leaf}.{method}"));
+                                        if !reported_receiver_error {
+                                            if consuming {
+                                                self.push_error(
+                                                    expr.span,
+                                                    "S07",
+                                                    format!(
+                                                        "iterator method `{method}` takes `self` by value, which a `for` loop cannot call repeatedly; declare `self: &Self!` (or `self: &Self`)"
+                                                    ),
+                                                );
+                                                reported_receiver_error = true;
+                                            } else if matches!(
+                                                resolved_iter_eval_ty,
+                                                Some(TypeKind::Ref { .. })
+                                            ) || self.expr_dereferences_shared_reference(expr)
+                                            {
+                                                if !shared_ok {
+                                                    let message = if exclusive_ok {
+                                                        format!(
+                                                            "method `{method}` takes an exclusive receiver (`&Self!`); call it through `&value!`, not a shared reference"
+                                                        )
+                                                    } else {
+                                                        format!(
+                                                            "method `{method}` takes `self` by value, so it cannot be called through a shared reference; declare `self: &Self` for a read-only method"
+                                                        )
+                                                    };
+                                                    self.push_error(expr.span, "S07", message);
+                                                    reported_receiver_error = true;
+                                                }
+                                            } else if matches!(
+                                                resolved_iter_eval_ty,
+                                                Some(TypeKind::MutRef { .. })
+                                            ) && !shared_ok
+                                                && !exclusive_ok
+                                            {
+                                                self.push_error(
+                                                    expr.span,
+                                                    "S07",
+                                                    format!(
+                                                        "method `{method}` takes `self` by value, so it cannot be called through a reference; call it on the value itself (it moves), or declare `self: &Self!` to change it in place"
+                                                    ),
+                                                );
+                                                reported_receiver_error = true;
+                                            }
+                                        }
+                                        if let Some(sym) = self
+                                            .resolve_symbol(&format!("{name}.{method}"))
+                                            .or_else(|| {
+                                                self.resolve_symbol(&format!(
+                                                    "{declared_leaf}.{method}"
+                                                ))
+                                            })
+                                            && sym.unsafe_fn
+                                            && self.unsafe_depth == 0
+                                        {
+                                            self.push_error(
+                                                expr.span,
+                                                "S11",
+                                                format!(
+                                                    "call to unsafe method `{name}.{method}` requires unsafe block or unsafe fn context"
+                                                ),
+                                            );
+                                        }
+                                    }
                                     let from = self
                                         .current_function
                                         .last()
@@ -2540,6 +2620,7 @@ impl Analyzer {
                                         .unwrap_or_else(|| "__program__".to_string());
                                     for method in ["has_next", "next"] {
                                         let base = format!("{name}.{method}");
+                                        self.resolve_for_read(&base);
                                         let target = if type_args.is_empty() {
                                             base
                                         } else {
@@ -2558,13 +2639,13 @@ impl Analyzer {
                                                     mangled_name: mangled.clone(),
                                                 });
                                             }
-                                            self.resolve_for_read(&base);
                                             mangled
                                         };
                                         self.add_dependency_edge(DependencyKind::Call, &from, &target);
                                     }
                                 }
                                 let prelude_array = iter_ty
+                                    .as_ref()
                                     .map(|ty| self.resolve_type_aliases(ty))
                                     .and_then(|ty| match ty {
                                         TypeKind::Named { name, type_args }
@@ -2582,7 +2663,7 @@ impl Analyzer {
                                 // destroyed twice (by the loop and the array).
                                 // `Copy` aggregates (D-045) are copied: the
                                 // loop walks a copy of the array (plan C31).
-                                if let Some(TypeKind::Array { elem_ty, .. }) = iter_ty
+                                if let Some(TypeKind::Array { elem_ty, .. }) = &iter_ty
                                     && crate::runtime_layout::runtime_move_kind(
                                         &self.resolve_type_aliases(&elem_ty.node),
                                     ) == crate::runtime_layout::MoveKind::Owned
@@ -2602,7 +2683,7 @@ impl Analyzer {
                                 // may give each to the loop variable (plan
                                 // item 49; a `[Tok]` parameter iterated by
                                 // value freed the caller's elements).
-                                if let Some(TypeKind::Slice { elem_ty }) = iter_ty
+                                if let Some(TypeKind::Slice { elem_ty }) = &iter_ty
                                     && crate::runtime_layout::runtime_move_kind(
                                         &self.resolve_type_aliases(&elem_ty.node),
                                     ) == crate::runtime_layout::MoveKind::Owned

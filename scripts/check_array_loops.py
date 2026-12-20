@@ -31,6 +31,17 @@ impl Step[T] {
 fn count_steps[T](steps: Step[T]) usize { var it = steps; var n: usize = 0; for x : it { n += 1; } ret n; }
 // An iterator through a reference parameter (plan C20cr: ran no iterations).
 fn drain(c: &Countdown!) i32 { var total: i32 = 0; for v : c { total = total + v + 1; } total }
+// An iterator replaced in place through a field reference (`&h.it!`).
+struct SwapIter { tag: String, n: i32 }
+impl SwapIter {
+    fn has_next(self: &SwapIter!) bool { ret self.n < 2; }
+    fn next(self: &SwapIter!) Option[i32] {
+        const k = self.n + 1;
+        *self = SwapIter { tag: String.from("replaced-iterator-storage-32-bytes"), n: k };
+        ret Some(k);
+    }
+}
+struct SwapHolder { it: SwapIter }
 fn sum(values: &Array[i32]) i32 {
     var total: i32 = 0;
     for value : values { total = total + value; }
@@ -89,7 +100,10 @@ fn main() i32 {
     var more: Array[u8] = Array.new();
     more.push(1 as u8);
     var down = Countdown { left: 3 };
-    println("{} {} {}", stepped, count_steps(Step { items: more, at: 0 }), drain(&down!));
+    var holder = SwapHolder { it: SwapIter { tag: String.from("initial-iterator-storage-32-bytes!"), n: 0 } };
+    var swapped: i32 = 0;
+    for k : &holder.it! { swapped = swapped + k; }
+    println("{} {} {} {} {}", stepped, count_steps(Step { items: more, at: 0 }), drain(&down!), swapped, holder.it.n);
     var n: usize = 0;
     var checksum: usize = 0;
     for (n < ROUNDS) { checksum = checksum + round(n); n++; }
@@ -97,7 +111,7 @@ fn main() i32 {
     0
 }
 """
-EXPECTED = "30\n6 5\n0 10\n1 20\n0 7\n1 8\n0 1\n1 0\n15 3 16\n9 1 6\n"
+EXPECTED = "30\n6 5\n0 10\n1 20\n0 7\n1 8\n0 1\n1 0\n15 3 16\n9 1 6 3 2\n"
 
 
 def run(command, root):

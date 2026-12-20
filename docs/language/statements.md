@@ -186,10 +186,18 @@ iteration: an owned item the body does not move away is destroyed at the end
 of the iteration, also on `break`, `continue`, `ret` and `?`.
 An item that can hold no views (`String`, numbers) borrows nothing from the
 iterator. An iterator the loop consumes is destroyed when the loop ends, so a
-view item of one that owns text (`Some(self.s.as_str())`) cannot outlive the
-loop or be bound in the body; iterate `&it!` to keep the iterator and its
-text alive. A reference to an iterator (`for x : g` with `g: &I!`) advances
-the referent.
+view item of one that owns text (`Some(self.s.as_str())`) or any reference
+item (`&T`) cannot outlive the loop or be bound in the body; iterate `&it!` to
+keep the iterator and its text alive. A reference to an iterator (`for x : g`
+with `g: &I!`) advances the referent; iterating through a shared reference
+(`&I` or `&c`) requires both `has_next` and `next` to take `self: &I`, and
+neither method may take `self` by value. When the iterator is advanced
+through a reference and its item may view the iterator itself (a reference
+item, or a `str` of an iterator that owns text), the item lives one iteration:
+the next `next` may free what it views, so it cannot be saved outside the body,
+also not on `break` or `ret` (copy it: `String.from(x)`). A `str` item of an
+iterator that only views text (`struct Words { src: str, at: usize }`) views
+what the iterator views and can be kept.
 
 ### Index-value loops
 

@@ -1170,6 +1170,172 @@ fn main() void {{
     io.println("{{keep}}");
 }}
 """, "borrowed from a temporary owner"),
+    # Mutating iterator iterated through a shared `&C` reference parameter.
+    "mutating_iterator_through_shared_ref_param": (f"""import std.io;
+struct C {{ s: String, n: usize }}
+impl C {{
+    fn has_next(self: &C!) bool {{ ret self.n < 1; }}
+    fn next(self: &C!) Option[usize] {{ self.n = self.n + 1; self.s = String.from({LONG}); ret Some(self.n); }}
+}}
+fn walk(r: &C) usize {{ var t: usize = 0; for x : r {{ t = t + x; }} ret t; }}
+fn main() void {{ const c = C {{ s: String.from({LONG}), n: 0 }}; const v = c.s.as_str(); io.println("{{walk(&c)}} {{v}}"); }}
+""", "takes an exclusive receiver", "S07"),
+    # Mutating iterator iterated through `&c` on a `const` (or shared `&c`).
+    "mutating_iterator_through_const_shared_ref": (f"""import std.io;
+struct C {{ s: String, n: usize }}
+impl C {{
+    fn has_next(self: &C!) bool {{ ret self.n < 1; }}
+    fn next(self: &C!) Option[usize] {{ self.n = self.n + 1; self.s = String.from({LONG}); ret Some(self.n); }}
+}}
+fn main() void {{ const c = C {{ s: String.from({LONG}), n: 0 }}; const v = c.s.as_str(); for x : &c {{ io.println("{{x}}"); }} io.println("{{v}}"); }}
+""", "takes an exclusive receiver", "S07"),
+    # Consuming `self` receiver on `next` cannot be called repeatedly by `for`.
+    "iterator_consuming_next_receiver": (f"""import std.io;
+struct Bad {{ s: String }}
+impl Bad {{
+    fn has_next(self: &Bad) bool {{ ret true; }}
+    fn next(self: Bad) Option[usize] {{ ret Some(self.s.len()); }}
+}}
+fn main() void {{ const b = Bad {{ s: String.from({LONG}) }}; for x : b {{ io.println("{{x}}"); break; }} }}
+""", "takes `self` by value", "S07"),
+    # Saving borrowed items across iterations of `&c!` (Array.push and str, plus continue).
+    "iterator_mutref_saves_borrowed_item_across_iterations": (f"""import std.io;
+struct C {{ s: String, n: usize }}
+impl C {{
+    fn has_next(self: &C!) bool {{ ret self.n < 2; }}
+    fn next(self: &C!) Option[str] {{ self.n = self.n + 1; self.s = String.from({LONG}); ret Some(self.s.as_str()); }}
+}}
+fn main() void {{
+    var c = C {{ s: String.from({LONG}), n: 0 }};
+    var keep: Array[str] = Array.new();
+    for x : &c! {{ keep.push(x); }}
+    io.println("{{keep[0]}}");
+}}
+""", "item of the iteration"),
+    "iterator_mutref_saves_str_on_continue": (f"""import std.io;
+struct C {{ s: String, n: usize }}
+impl C {{
+    fn has_next(self: &C!) bool {{ ret self.n < 2; }}
+    fn next(self: &C!) Option[str] {{ self.n = self.n + 1; self.s = String.from({LONG}); ret Some(self.s.as_str()); }}
+}}
+fn main() void {{
+    var c = C {{ s: String.from({LONG}), n: 0 }};
+    var keep: str = "x";
+    for x : &c! {{ if (keep.len() == 1) {{ keep = x; continue; }} break; }}
+    io.println("{{keep}}");
+}}
+""", "item of the iteration"),
+    "iterator_param_mutref_preloop_view": (f"""import std.io;
+struct C {{ s: String, n: usize }}
+impl C {{
+    fn has_next(self: &C!) bool {{ ret self.n < 2; }}
+    fn next(self: &C!) Option[str] {{ self.n = self.n + 1; self.s = String.from({LONG}); ret Some(self.s.as_str()); }}
+}}
+fn walk(r: &C!) void {{ const v = r.s.as_str(); for x : r {{ io.println("{{x}}"); break; }} io.println("{{v}}"); }}
+fn main() void {{ var c = C {{ s: String.from({LONG}), n: 0 }}; walk(&c!); }}
+""", "as an exclusive reference while it is borrowed"),
+    "iterator_call_mutref_saves_borrowed_item": (f"""import std.io;
+struct C {{ s: String, n: usize }}
+impl C {{
+    fn has_next(self: &C!) bool {{ ret self.n < 2; }}
+    fn next(self: &C!) Option[str] {{ self.n = self.n + 1; self.s = String.from({LONG}); ret Some(self.s.as_str()); }}
+}}
+struct H {{ it: C }}
+fn get(h: &H!) &C! {{ ret &h.it!; }}
+fn main() void {{
+    var h = H {{ it: C {{ s: String.from({LONG}), n: 0 }} }};
+    var keep: Array[str] = Array.new();
+    for x : get(&h!) {{ keep.push(x); }}
+    io.println("{{keep[0]}}");
+}}
+""", "item of the iteration"),
+    "iterator_if_expr_mutref_saves_borrowed_item": (f"""import std.io;
+struct C {{ s: String, n: usize }}
+impl C {{
+    fn has_next(self: &C!) bool {{ ret self.n < 2; }}
+    fn next(self: &C!) Option[str] {{ self.n = self.n + 1; self.s = String.from({LONG}); ret Some(self.s.as_str()); }}
+}}
+fn pick(cond: bool) void {{
+    var c1 = C {{ s: String.from({LONG}), n: 0 }};
+    var c2 = C {{ s: String.from({LONG}), n: 0 }};
+    var keep: str = "";
+    var first = true;
+    for x : if cond {{ &c1! }} else {{ &c2! }} {{ if first {{ keep = x; first = false; }} }}
+    io.println("{{keep}}");
+}}
+fn main() void {{ pick(true); }}
+""", "item of the iteration"),
+    "iterator_mutref_holding_mutref_string_saves_item": (f"""import std.io;
+struct MutIter {{ s: &String!, n: usize }}
+impl MutIter {{
+    fn has_next(self: &MutIter!) bool {{ ret self.n < 2; }}
+    fn next(self: &MutIter!) Option[str] {{ self.n = self.n + 1; *self.s = String.from({LONG}); ret Some(self.s.as_str()); }}
+}}
+fn main() void {{
+    var s = String.from({LONG});
+    var it = MutIter {{ s: &s!, n: 0 }};
+    var keep: str = "";
+    var first = true;
+    for x : &it! {{ if first {{ keep = x; first = false; }} }}
+    io.println("{{keep}}");
+}}
+""", "while a string view or reference borrows `s`"),
+    "iterator_method_through_mutref_var_saves_item": (f"""import std.io;
+struct C {{ s: String, n: usize }}
+impl C {{
+    fn has_next(self: &C!) bool {{ ret self.n < 2; }}
+    fn next(self: &C!) Option[str] {{ self.n = self.n + 1; self.s = String.from({LONG}); ret Some(self.s.as_str()); }}
+}}
+struct H {{ it: C }}
+impl H {{ fn iter(self: &H!) &C! {{ ret &self.it!; }} }}
+fn main() void {{
+    var h = H {{ it: C {{ s: String.from({LONG}), n: 0 }} }};
+    var r = &h!;
+    var keep: str = "";
+    var first = true;
+    for x : r.iter() {{ if first {{ keep = x; first = false; }} }}
+    io.println("{{keep}}");
+}}
+""", "item of the iteration"),
+    # Review of C20cs: a view item of a text-owning iterator advanced
+    # through a reference lives one iteration, whatever the iterable's form
+    # (`match`, a call on a reference variable, after `break`).
+    "iterator_match_iterable_saves_item": ("""import std.io;
+struct C { s: String, n: usize }
+impl C {
+    fn has_next(self: &C!) bool { ret self.n < 3; }
+    fn next(self: &C!) Option[str] { self.n = self.n + 1; self.s = String.from("replacement-heap-text-over-32-bytes"); ret Some(self.s.as_str()); }
+}
+fn main() void { var c1 = C { s: String.from("initial-heap-text-over-32-bytes!!"), n: 0 }; var c2 = C { s: String.from("initial-heap-text-over-32-bytes!!"), n: 0 }; var k = 0; var keep: str = ""; var first = true; for x : match k { 0: &c1!, _: &c2! } { if first { keep = x; first = false; } } io.println("{keep}"); }
+""", "would outlive its owner `<item of the iteration 0>`"),
+    "iterator_call_on_reference_variable_saves_item": ("""import std.io;
+struct C { s: String, n: usize }
+impl C {
+    fn has_next(self: &C!) bool { ret self.n < 3; }
+    fn next(self: &C!) Option[str] { self.n = self.n + 1; self.s = String.from("replacement-heap-text-over-32-bytes"); ret Some(self.s.as_str()); }
+}
+fn get(h: &C!) &C! { ret h; }
+fn main() void { var c = C { s: String.from("initial-heap-text-over-32-bytes!!"), n: 0 }; var first = true; var keep: str = ""; var r = &c!; for x : get(r) { if first { keep = x; first = false; } } io.println("{keep}"); }
+""", "would outlive its owner `<item of the iteration 0>`"),
+    "iterator_item_saved_on_break_then_reassigned": ("""import std.io;
+struct C { s: String, n: usize }
+impl C {
+    fn has_next(self: &C!) bool { ret self.n < 3; }
+    fn next(self: &C!) Option[str] { self.n = self.n + 1; self.s = String.from("replacement-heap-text-over-32-bytes"); ret Some(self.s.as_str()); }
+}
+fn main() void { var c = C { s: String.from("initial-heap-text-over-32-bytes!!"), n: 0 }; var keep: str = ""; for x : if true { &c! } else { &c! } { keep = x; break; } c.n = 0; c.s = String.from("again-another-heap-text-over-32-b"); io.println("{keep}"); }
+""", "would outlive its owner `<item of the iteration 0>`"),
+    # Review of C20cs: an exclusive reference nested in an iterator's field
+    # lets `next` reallocate the text its items view.
+    "iterator_nested_exclusive_reference_field": ("""import std.io;
+struct Inner { r: &String! }
+struct W { inner: Inner, at: usize }
+impl W {
+    fn has_next(self: &W!) bool { ret self.at < 3; }
+    fn next(self: &W!) Option[str] { self.at = self.at + 1; self.inner.r.push_str("-appended-text-that-forces-realloc-of-buffer"); ret Some(self.inner.r.as_str()); }
+}
+fn main() void { var s = String.from("initial-heap-text-over-32-bytes!!"); var w = W { inner: Inner { r: &s! }, at: 0 }; var keep: str = ""; var first = true; for x : &w! { if first { keep = x; first = false; } } io.println("{keep}"); }
+""", "item of the iteration"),
     "generic_untyped_index_local": (f"""import std.io;
 struct Own {{ s: String, }}
 impl Index[usize, str] for Own {{ fn index(self: &Own, i: usize) str {{ ret self.s.as_str(); }} }}
@@ -1329,7 +1495,13 @@ impl Words {
     fn has_next(self: &Words!) bool { ret self.at < self.src.len(); }
     fn next(self: &Words!) Option[str] { if self.at >= self.src.len() { ret None; } self.at = self.src.len(); ret Some(self.src); }
 }
+struct Borrowed { s: String, n: usize }
+impl Borrowed {
+    fn has_next(self: &Borrowed!) bool { ret self.n < 2; }
+    fn next(self: &Borrowed!) Option[str] { self.n = self.n + 1; self.s = String.from("updated-heap-text-over-32-bytes!!"); ret Some(self.s.as_str()); }
+}
 fn first(g: &Gen!) Option[String] { for d : g { ret Some(d); } ret None; }
+fn walk_views(r: &Borrowed!) usize { var total: usize = 0; for x : r { const y = x; total = total + y.len(); } ret total; }
 fn main() void {
     var g = Gen { n: 2 };
     for x : g { io.println("{x}"); }
@@ -1338,9 +1510,17 @@ fn main() void {
     const s = String.from("abcdefghijklmnopqrstuvwxyz012345");
     var keep: str = "";
     for w : Words { src: s.as_str(), at: 0 } { const y = w; keep = y; }
-    io.println("{keep}");
+    var w2 = Words { src: s.as_str(), at: 0 };
+    var kept_words: Array[str] = Array.new();
+    for w : &w2! { kept_words.push(w); }
+    var w3 = Words { src: s.as_str(), at: 0 };
+    var wr = &w3!;
+    for w : wr { kept_words.push(w); }
+    var b = Borrowed { s: String.from("initial-heap-text-over-32-bytes!!"), n: 0 };
+    const n = walk_views(&b!);
+    io.println("{keep} {kept_words.len()} {n}");
 }
-""", "an item with a long heap text\nan item with a long heap text\nan item with a long heap text\nabcdefghijklmnopqrstuvwxyz012345\n"),
+""", "an item with a long heap text\nan item with a long heap text\nan item with a long heap text\nabcdefghijklmnopqrstuvwxyz012345 2 66\n"),
     "generic_bound_call_concrete_summary": (f"""import std.io;
 trait Pick[T] {{ fn pick(self: &Self, a: T, b: T) T; fn bump(self: &Self!) void; }}
 struct Chooser {{ count: i32, }}
@@ -1388,11 +1568,13 @@ def main():
     failures = []
     with tempfile.TemporaryDirectory(prefix="quazi-borrow-audit-") as directory:
         root = Path(directory)
-        for name, (source, message) in REJECTED.items():
+        for name, entry in REJECTED.items():
+            source, message = entry[0], entry[1]
+            code = entry[2] if len(entry) > 2 else "S10"
             built, _ = build(qz, root, f"rejected_{name}", source)
             text = built.stdout + built.stderr
-            if built.returncode == 0 or "error[S10]" not in text or message not in text:
-                failures.append(f"rejected {name}: expected S10 {message!r}, got {text[-300:]!r}")
+            if built.returncode == 0 or f"error[{code}]" not in text or message not in text:
+                failures.append(f"rejected {name}: expected {code} {message!r}, got {text[-300:]!r}")
         for name, (source, expected) in VALID.items():
             built, binary = build(qz, root, name, source)
             if built.returncode != 0:

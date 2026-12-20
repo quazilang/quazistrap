@@ -9954,7 +9954,9 @@ impl<'a> FnCompiler<'a> {
                         }
                         ForIter::Iter(expr) => {
                             let iter_key = (expr.span.start, expr.span.end);
-                            let mut iter_ty = self.type_of_span(iter_key);
+                            let mut iter_ty = self
+                                .type_of_span(iter_key)
+                                .map(|ty| self.resolve_type(&ty));
                             let original_expr = expr.clone();
                             let mut expr = expr;
                             // `for x : r` with `r: &[T; N]`: walk the
@@ -9965,13 +9967,21 @@ impl<'a> FnCompiler<'a> {
                                 if let Some(TypeKind::Ref { inner } | TypeKind::MutRef { inner }) =
                                     &iter_ty
                                 {
-                                    if let ExprKind::Unary {
+                                    if self.iterator_item_type(&inner.node).is_some() {
+                                        // A reference to an iterator (`g: &Gen!`,
+                                        // `&c!`, `&h.it!`): evaluate the reference
+                                        // once and pass it directly to `has_next` /
+                                        // `next` (preserving projected field and
+                                        // element slots for in-place replacement).
+                                        iter_ty = Some(self.resolve_type(&inner.node));
+                                        true
+                                    } else if let ExprKind::Unary {
                                         op: UnaryOpKind::Ref | UnaryOpKind::RefMut,
                                         expr: inner_expr,
                                     } = &expr.node
                                     {
                                         expr = inner_expr;
-                                        iter_ty = Some(inner.node.clone());
+                                        iter_ty = Some(self.resolve_type(&inner.node));
                                         true
                                     } else if matches!(
                                         self.resolve_type(&inner.node),
@@ -9979,17 +9989,11 @@ impl<'a> FnCompiler<'a> {
                                     ) {
                                         // A reference-typed value (`values: &Array[T]`):
                                         // its methods take the reference itself.
-                                        iter_ty = Some(inner.node.clone());
+                                        iter_ty = Some(self.resolve_type(&inner.node));
                                         true
                                     } else if matches!(self.resolve_type(&inner.node), TypeKind::Array { .. }) {
                                         array_reference = iter_ty.clone();
                                         iter_ty = Some(self.resolve_type(&inner.node));
-                                        true
-                                    } else if self.iterator_item_type(&inner.node).is_some() {
-                                        // A reference to an iterator (`g: &Gen!`):
-                                        // `has_next`/`next` take it as is (it
-                                        // ran no iterations: plan C20cr).
-                                        iter_ty = Some(inner.node.clone());
                                         true
                                     } else {
                                         false
@@ -10344,9 +10348,13 @@ impl<'a> FnCompiler<'a> {
                                     );
                                 }
                                 let iter_key = (expr.span.start, expr.span.end);
-                                let iter_ty = self.type_of_span(iter_key).map(|ty| match ty {
-                                    TypeKind::Ref { inner } | TypeKind::MutRef { inner } => inner.node,
-                                    other => other,
+                                let iter_ty = self.type_of_span(iter_key).map(|ty| {
+                                    match self.resolve_type(&ty) {
+                                        TypeKind::Ref { inner } | TypeKind::MutRef { inner } => {
+                                            self.resolve_type(&inner.node)
+                                        }
+                                        other => other,
+                                    }
                                 });
 
                                 // `for value : iterator` or `for index, value : iterator`.
@@ -10393,7 +10401,8 @@ impl<'a> FnCompiler<'a> {
                                         };
                                         let receiver = self.prepare_method_receiver(
                                             iter_reg,
-                                            self.type_of_expr(expr),
+                                            self.type_of_expr(expr)
+                                                .map(|ty| self.resolve_type(&ty)),
                                             &target,
                                         );
                                         self.emit_call_by_name(&target, &[receiver], r_has_next);
@@ -10474,7 +10483,8 @@ impl<'a> FnCompiler<'a> {
                                         };
                                         let receiver = self.prepare_method_receiver(
                                             iter_reg,
-                                            self.type_of_expr(expr),
+                                            self.type_of_expr(expr)
+                                                .map(|ty| self.resolve_type(&ty)),
                                             &target,
                                         );
                                         self.emit_call_by_name(&target, &[receiver], r_next_opt);

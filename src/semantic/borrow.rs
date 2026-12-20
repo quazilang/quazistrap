@@ -944,17 +944,85 @@ impl MoveEnv {
 
     /// Take the moved state of every owner from `other` (the same function
     /// at a deeper or equal scope).
-    fn adopt_moves(&mut self, other: &MoveEnv) {
-        for scope in &mut self.scopes {
+    fn adopt_back_edge(&mut self, other: &MoveEnv) {
+        let outer = self.scopes.len();
+        for (depth, scope) in self.scopes.iter_mut().enumerate() {
             for var in scope.values_mut() {
-                if let Some(source) =
-                    other.scopes.iter().flat_map(|scope| scope.values()).find(|source| source.binding == var.binding)
+                if let Some(source) = other
+                    .scopes
+                    .get(depth)
+                    .and_then(|s| s.values().find(|source| source.binding == var.binding))
                 {
                     var.moved_at = source.moved_at;
                     var.moved_fields = source.moved_fields.clone();
+                    var.view_origins = source.view_origins.clone();
+                    var.field_origins = source.field_origins.clone();
+                    var.shared_borrow = source.shared_borrow.filter(|loan| loan.scope_depth < outer);
+                    var.exclusive_borrow = source.exclusive_borrow.filter(|loan| loan.scope_depth < outer);
+                    var.pending_storage = source.pending_storage.filter(|loan| loan.scope_depth < outer);
                 }
             }
         }
+        let live = self.loan_snapshot();
+        let bindings: BTreeSet<BindingId> = self
+            .scopes
+            .iter()
+            .flat_map(|scope| scope.values().map(|var| var.binding))
+            .collect();
+        self.loan_holders.clear();
+        for (key, holders) in &other.loan_holders {
+            if !live.contains_key(key) {
+                continue;
+            }
+            let filtered: BTreeSet<(BindingId, String)> = holders
+                .iter()
+                .filter(|(holder, _)| bindings.contains(holder))
+                .cloned()
+                .collect();
+            if !filtered.is_empty() {
+                self.loan_holders.insert(*key, filtered);
+            }
+        }
+    }
+
+    fn apply_moves_only(&mut self, branch: &MoveEnv) {
+        let outer = self.scopes.len();
+        for (depth, scope) in branch.scopes.iter().enumerate().take(outer) {
+            for (name, var) in scope {
+                let root = OwnerRoot {
+                    binding: var.binding,
+                    name: name.clone(),
+                    scope_depth: depth,
+                    field: None,
+                };
+                let Some(current) = self.root_mut(&root) else {
+                    continue;
+                };
+                if let Some(at) = var.moved_at {
+                    current.moved_at = Some(at);
+                }
+                for (field, at) in &var.moved_fields {
+                    if !current.moved_fields.iter().any(|(moved, _)| moved == field) {
+                        current.moved_fields.push((field.clone(), *at));
+                    }
+                }
+            }
+        }
+    }
+
+    fn loan_depth_snapshot(&self) -> BTreeMap<(BindingId, bool), (String, Span, Option<u64>, usize)> {
+        let mut loans = BTreeMap::new();
+        for scope in &self.scopes {
+            for (name, var) in scope {
+                if let Some(loan) = var.shared_borrow {
+                    loans.insert((var.binding, false), (name.clone(), loan.at, loan.field, loan.scope_depth));
+                }
+                if let Some(loan) = var.exclusive_borrow {
+                    loans.insert((var.binding, true), (name.clone(), loan.at, loan.field, loan.scope_depth));
+                }
+            }
+        }
+        loans
     }
 
     /// Owners declared outside the innermost loop that are moved now, whole
@@ -1490,14 +1558,15 @@ impl Analyzer {
         let mut states = continues.iter();
         if self.bc_block_leaves_branch(body, true) {
             // The end of the body is unreachable: the back edge carries only
-            // what the `continue` paths moved.
+            // what the `continue` paths moved and borrowed.
             let Some(first) = states.next() else {
                 return false;
             };
-            loop_env.adopt_moves(first);
+            loop_env.adopt_back_edge(first);
         }
         for state in states {
-            loop_env.apply_branch_moves(state);
+            loop_env.apply_moves_only(state);
+            loop_env.join_exit_borrows(state);
         }
         true
     }
@@ -2720,9 +2789,34 @@ impl Analyzer {
                     }))
     }
 
+    /// Whether iterating `inner_ty` via `has_next`/`next` requires exclusive
+    /// (mutating) access to the iterator on each step.
+    /// Whether an item of iterator `inner_ty` may view the iterator itself:
+    /// it may hold a reference or slice, or a `str` of an iterator that may
+    /// own text. A `str` of a view-only iterator (`Words { src: str }`)
+    /// views what the iterator views, which `next` leaves alone.
+    fn bc_iterator_items_may_view_iterator(&self, inner_ty: &TypeKind) -> bool {
+        self.iterator_item_type(inner_ty).is_some_and(|item| {
+            self.bc_may_hold_borrowed_views(&item)
+                && (!self.bc_holds_only_text_views(&item, &mut HashSet::new())
+                    || self.bc_iterator_may_own_text(inner_ty))
+        })
+    }
+
+    fn bc_iterator_mutates(&self, inner_ty: &TypeKind) -> bool {
+        if self.iterator_item_type(inner_ty).is_none() {
+            return false;
+        }
+        let (shared_has, _) = self.explicit_method_receiver_capabilities(inner_ty, "has_next");
+        let (shared_next, _) = self.explicit_method_receiver_capabilities(inner_ty, "next");
+        !(shared_has && shared_next)
+    }
+
     /// `bc_may_own_text` for an iterator's own fields, where a plain scalar
     /// field (a position, a count) holds no bytes safe code can view: an
     /// iterator over a `str` (`split`) yields views of what it views.
+    /// An exclusive reference field (`&String!`) can reallocate its referent
+    /// during `next()`, so it counts as owning mutable text too.
     fn bc_iterator_may_own_text(&self, ty: &TypeKind) -> bool {
         let TypeKind::Named { name, type_args } = self.resolve_type_aliases(ty) else {
             return true;
@@ -2740,8 +2834,59 @@ impl Analyzer {
             .collect();
         fields.iter().any(|(_, field)| {
             let field = self.resolve_type_aliases(&super::typecheck::substitute_type_kind(field, &substitutions));
-            !control_flow::is_plain_scalar(&field) && self.bc_may_own_text(&field, &mut HashSet::new())
+            // `next` may reallocate text behind an exclusive reference at
+            // any depth (`Inner { r: &String! }`, review of C20cs).
+            self.bc_reaches_exclusive_reference(&field, &mut HashSet::new())
+                || (!control_flow::is_plain_scalar(&field) && self.bc_may_own_text(&field, &mut HashSet::new()))
         })
+    }
+
+    /// Whether a value of `ty` may reach an exclusive reference (`&T!`)
+    /// through its fields, elements or payloads; unknown types may.
+    fn bc_reaches_exclusive_reference(&self, ty: &TypeKind, visiting: &mut HashSet<String>) -> bool {
+        let resolved = self.resolve_type_aliases(ty);
+        if visiting.len() >= 64 {
+            return true;
+        }
+        match &resolved {
+            TypeKind::MutRef { .. } => true,
+            TypeKind::Ref { .. } | TypeKind::Str | TypeKind::Void => false,
+            _ if control_flow::is_plain_scalar(&resolved) => false,
+            TypeKind::Array { elem_ty, .. } | TypeKind::Slice { elem_ty } => {
+                self.bc_reaches_exclusive_reference(&elem_ty.node, visiting)
+            }
+            TypeKind::Named { name, type_args } => {
+                if name == "String" {
+                    return false;
+                }
+                if name == "Array" || name == "Option" {
+                    return type_args.iter().any(|argument| self.bc_reaches_exclusive_reference(&argument.node, visiting));
+                }
+                let key = resolved.to_string();
+                if !visiting.insert(key.clone()) {
+                    return false;
+                }
+                let parameters = self.struct_generic_params.get(name).cloned().unwrap_or_default();
+                let substitutions: HashMap<String, TypeKind> = parameters
+                    .into_iter()
+                    .zip(type_args.iter().map(|argument| argument.node.clone()))
+                    .collect();
+                let fields: Option<Vec<TypeKind>> = self
+                    .struct_defs
+                    .get(name)
+                    .map(|fields| fields.iter().map(|(_, ty)| ty.clone()).collect())
+                    .or_else(|| self.enums.get(name).map(|info| info.variant_fields.values().flatten().cloned().collect()));
+                let result = match fields {
+                    None => true,
+                    Some(fields) => fields.iter().any(|field| {
+                        self.bc_reaches_exclusive_reference(&super::typecheck::substitute_type_kind(field, &substitutions), visiting)
+                    }),
+                };
+                visiting.remove(&key);
+                result
+            }
+            _ => true,
+        }
     }
 
     /// Whether a value of `ty` may own the bytes a `str` views. Views and
@@ -3027,7 +3172,7 @@ impl Analyzer {
     /// by value (not a reference value, whose views are its referent's).
     fn bc_view_element_place<'e>(&self, iterable: &'e Expr) -> Option<&'e Expr> {
         let container = match &strip_groups(iterable).node {
-            ExprKind::Unary { op: UnaryOpKind::Ref, expr } => expr.as_ref(),
+            ExprKind::Unary { op: UnaryOpKind::Ref | UnaryOpKind::RefMut, expr } => expr.as_ref(),
             _ => strip_groups(iterable),
         };
         let by_value = self.bc_annotated_type(container).is_some_and(|ty| {
@@ -3044,7 +3189,7 @@ impl Analyzer {
     /// them held by value, not reached through a reference variable).
     fn bc_view_element_container<'e>(&self, iterable: &'e Expr) -> Option<&'e Expr> {
         let container = match &strip_groups(iterable).node {
-            ExprKind::Unary { op: UnaryOpKind::Ref, expr } => expr.as_ref(),
+            ExprKind::Unary { op: UnaryOpKind::Ref | UnaryOpKind::RefMut, expr } => expr.as_ref(),
             _ => strip_groups(iterable),
         };
         let element = match self.resolve_type_aliases(&self.bc_annotated_type(container)?) {
@@ -3236,6 +3381,15 @@ impl Analyzer {
                 } else {
                     roots
                 };
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                return arms
+                    .iter()
+                    .flat_map(|arm| {
+                        let arm_env = self.bc_match_arm_env(scrutinee, arm, env);
+                        self.bc_owner_origins(&arm.expr, &arm_env)
+                    })
+                    .collect();
             }
             _ => {}
         }
@@ -3501,9 +3655,25 @@ impl Analyzer {
                 self.bc_record_loop_exit(loop_env);
                 loop_env.enter_scope();
                 for (ordinal, var) in vars.iter().enumerate() {
+                    let iterable_ty = match iter {
+                        ForIter::Iter(iter) => self.bc_annotated_type(iter).map(|ty| self.resolve_type_aliases(&ty)),
+                        ForIter::Range { .. } => None,
+                    };
+                    let inner_iterable_ty = iterable_ty.as_ref().map(|ty| match ty {
+                        TypeKind::Ref { inner } | TypeKind::MutRef { inner } => {
+                            self.resolve_type_aliases(&inner.node)
+                        }
+                        other => other.clone(),
+                    });
+                    let iterator_item = inner_iterable_ty
+                        .as_ref()
+                        .and_then(|ty| self.iterator_item_type(ty));
                     // The element type: an owned element is tracked like any
                     // owned local (moves, views into it; plan C20y).
-                    let ty = var_spans.get(ordinal).and_then(|span| self.bc_binding_type(var, *span));
+                    let ty = var_spans
+                        .get(ordinal)
+                        .and_then(|span| self.bc_binding_type(var, *span))
+                        .or_else(|| (ordinal + 1 == vars.len()).then(|| iterator_item.clone()).flatten());
                     // The loop variable owns its item (`for x : it`): its
                     // destructor is a root like a local's (plan C20bl).
                     if let Some(ty) = &ty {
@@ -3526,42 +3696,89 @@ impl Analyzer {
                         // (`String`, numbers) borrows nothing from the
                         // iterator (plan C20bn: `for x : it` with `String`
                         // items made `x` a view of `it`).
-                        let iterable_ty = self.bc_annotated_type(iter).map(|ty| self.resolve_type_aliases(&ty));
                         let by_reference = matches!(iterable_ty, Some(TypeKind::Ref { .. } | TypeKind::MutRef { .. }));
-                        let iterator_item = iterable_ty
-                            .clone()
-                            .map(|ty| match ty {
-                                TypeKind::Ref { inner } | TypeKind::MutRef { inner } => inner.node,
-                                other => other,
-                            })
-                            .and_then(|ty| self.iterator_item_type(&ty));
                         let owned_iterator_item =
                             iterator_item.as_ref().is_some_and(|item| !self.bc_may_hold_borrowed_views(item));
                         // An item that may view the iterator itself
-                        // (`Some(self.s.as_str())`) of an iterator the loop
-                        // consumes views the loop's own copy, which dies with
-                        // the loop (plan C20cq: `for x : c { keep = x; }`
-                        // kept a view of the freed `c.s`).
+                        // (`Some(self.s.as_str())`, or any `&T` / `[T]`
+                        // reference) of an iterator the loop consumes views
+                        // the loop's own copy, which dies with the loop
+                        // (plan C20cq: `for x : c { keep = x; }` kept a view
+                        // of the freed `c.s`).
+                        let may_view_iterator = iterator_item.as_ref().is_some_and(|item| {
+                            !self.bc_holds_only_text_views(item, &mut HashSet::new())
+                                || inner_iterable_ty
+                                    .as_ref()
+                                    .is_some_and(|ty| self.bc_iterator_may_own_text(ty))
+                        });
                         let consumed_iterator = iterator_item.is_some()
                             && !owned_iterator_item
                             && !by_reference
-                            && iterable_ty.as_ref().is_some_and(|ty| self.bc_iterator_may_own_text(ty));
+                            && may_view_iterator;
+                        // An item that may view an iterator advanced through a
+                        // reference (`&c!`, `get(&c!)`, `r`, a `match` of
+                        // them) lives one iteration: the next `next` may free
+                        // what it views. It views a hidden owner of this
+                        // iteration's scope, so it cannot be saved outside the
+                        // body (review of C20cs: `match`, call and branch
+                        // iterables escaped the back-edge check).
+                        let iteration_item = by_reference && !owned_iterator_item && may_view_iterator;
                         let origins = match self.bc_view_element_container(iter) {
                             _ if owned_iterator_item => BTreeSet::new(),
+                            _ if iteration_item => {
+                                let owner = format!("<item of the iteration {ordinal}>");
+                                loop_env.declare(owner.clone(), Some(TypeKind::Named { name: "String".to_string(), type_args: Vec::new() }), stmt.span, vars.len() + ordinal);
+                                loop_env
+                                    .owner_root(&owner)
+                                    .map(|root| BTreeSet::from([ViewOrigin::Owner(root)]))
+                                    .unwrap_or_else(|| BTreeSet::from([ViewOrigin::Temporary]))
+                            }
                             _ if consumed_iterator => {
                                 // Not `c` itself: the loop moved it.
                                 let mut origins = self.bc_view_origins(iter, outer);
                                 origins.insert(ViewOrigin::Temporary);
                                 origins
                             }
+                            // A non-owning text-view iterator (`Words { src: str, at: usize }`)
+                            // yields views of what it views, never of the iterator struct itself
+                            // (even when reached through a reference variable `wr = &w!`).
+                            _ if iterator_item.is_some() && !may_view_iterator => self
+                                .bc_element_origins(iter, outer)
+                                .into_iter()
+                                .flat_map(|origin| match &origin {
+                                    ViewOrigin::Owner(root)
+                                        // The iterator owns no text, so its
+                                        // items view what it views, which is
+                                        // part of what its root views (not
+                                        // through a reference root, C20cp).
+                                        if outer.root(root).and_then(|var| var.ty.as_ref()).is_some_and(|ty| {
+                                            !matches!(
+                                                    self.resolve_type_aliases(ty),
+                                                    TypeKind::Ref { .. } | TypeKind::MutRef { .. }
+                                                )
+                                        }) =>
+                                    {
+                                        outer
+                                            .root(root)
+                                            .map(|var| var.view_origins.clone())
+                                            .unwrap_or_default()
+                                    }
+                                    _ => BTreeSet::from([origin]),
+                                })
+                                .collect(),
                             // `str` or reference elements point where they
                             // point, not into the container (plan C20l).
                             Some(container) => self.bc_without_frame_buffers(self.bc_view_origins(container, outer), outer),
                             // Only a container held by value or borrowed
                             // in place (`&arr`): through a reference value
                             // (`const r = &arr; for x : r`) its views are the
-                            // referent's (review of C20z).
-                            None if copied_element && self.bc_view_element_place(iter).is_some() => {
+                            // referent's (review of C20z). Never for a user
+                            // iterator whose `next` may synthesize views from
+                            // its own storage.
+                            None if iterator_item.is_none()
+                                && copied_element
+                                && self.bc_view_element_place(iter).is_some() =>
+                            {
                                 let container = self.bc_view_element_place(iter).expect("checked above");
                                 self.bc_without_frame_buffers(self.bc_view_origins(container, outer), outer)
                             }
@@ -4170,59 +4387,128 @@ impl Analyzer {
                 }
             }
             StmtKind::For { kind, body } => {
-                // Evaluate iterable/range bounds BEFORE entering the loop scope so
-                // that moves of the iterable happen at the outer loop depth (matching
-                // Rust's `for x in collection` semantics).
-                if let ForLoop::Each { iter, .. } = kind {
-                    match iter {
-                        ForIter::Range { start, end, .. } => {
-                            self.bc_expr(start, env, false);
-                            self.bc_expr(end, env, false);
-                        }
-                        ForIter::Iter(expr) => {
-                            // `for x : iterable` moves the iterable (like Rust's
-                            // `for x in collection`). Borrow with `for x : &collection`.
-                            self.bc_expr(expr, env, true);
-                        }
-                    }
+                // Evaluate range bounds BEFORE entering the loop scope so
+                // any moves happen at the outer loop depth.
+                if let ForLoop::Each {
+                    iter: ForIter::Range { start, end, .. },
+                    ..
+                } = kind
+                {
+                    self.bc_expr(start, env, false);
+                    self.bc_expr(end, env, false);
                 }
                 let mut loop_env = env.clone();
                 loop_env.enter_scope();
-                // A temporary iterable carrying exclusive capabilities
-                // (`for r : [arr_of(&w!)]`) keeps their roots exclusively
-                // borrowed through the loop (review 2026-12-09).
-                if let ForLoop::Each { iter: ForIter::Iter(iterable), .. } = kind
-                    && !is_place_expr(iterable)
+                let mut iterator_mutates = false;
+                if let ForLoop::Each {
+                    iter: ForIter::Iter(iterable),
+                    ..
+                } = kind
                 {
-                    let depth = loop_env.scopes.len() - 1;
-                    for root in self.bc_exclusive_roots(&[iterable], env) {
-                        loop_env.extend_holder_loan(&root, true, iterable.span, depth);
+                    let iterable_ty = self
+                        .bc_annotated_type(iterable)
+                        .map(|ty| self.resolve_type_aliases(&ty));
+                    let inner_ty = iterable_ty.as_ref().map(|ty| match ty {
+                        TypeKind::Ref { inner } | TypeKind::MutRef { inner } => {
+                            self.resolve_type_aliases(&inner.node)
+                        }
+                        other => other.clone(),
+                    });
+                    // Only items that may view the iterator can be invalidated
+                    // by advancing it (review: `Words { src: str }` reached
+                    // through `get(&h!)` or `&h.it!` was rejected).
+                    iterator_mutates = inner_ty
+                        .as_ref()
+                        .is_some_and(|ty| self.bc_iterator_mutates(ty) && self.bc_iterator_items_may_view_iterator(ty));
+                    // Evaluate the iterable in `loop_env` (still at outer
+                    // `loop_depth`), so temporary borrows (`&c!`, `get(&h!)`)
+                    // stay scoped to the loop while by-value moves (`for x : c`)
+                    // propagate back into `env`.
+                    if matches!(iterable_ty, Some(TypeKind::MutRef { .. })) {
+                        if self.bc_is_exclusive_capability(iterable)
+                            && let ExprKind::Ident(name) = &projection_base(iterable).node
+                        {
+                            let name = name.clone();
+                            let field = self.bc_root_field(iterable, &loop_env);
+                            if let Some(loan) = loop_env
+                                .lookup(&name)
+                                .and_then(|variable| {
+                                    variable.shared_borrow.or(variable.exclusive_borrow)
+                                })
+                                .filter(|loan| loan.overlaps(field))
+                            {
+                                self.push_error(
+                                    iterable.span,
+                                    "S10",
+                                    format!(
+                                        "cannot use `{name}` as an exclusive reference while it is borrowed (borrowed at {})",
+                                        self.loan_label(loan.at)
+                                    ),
+                                );
+                            } else if iterator_mutates {
+                                self.bc_check_exclusive_referents(&name, iterable.span, &loop_env);
+                            }
+                            self.bc_expr(iterable, &mut loop_env, false);
+                            loop_env.mark_reference_borrowed(
+                                &name,
+                                iterable.span,
+                                iterator_mutates,
+                                field,
+                            );
+                        } else {
+                            self.bc_expr(iterable, &mut loop_env, false);
+                        }
+                    } else if matches!(iterable_ty, Some(TypeKind::Ref { .. })) {
+                        self.bc_expr(iterable, &mut loop_env, false);
+                    } else {
+                        // `for x : iterable` moves the iterable (like Rust's
+                        // `for x in collection`). Borrow with `for x : &collection`.
+                        self.bc_expr(iterable, &mut loop_env, true);
                     }
-                    // Views and references the temporary holds keep their
-                    // owners shared-borrowed through the loop (plan C20b:
-                    // `for k : [s.as_str()] { s.push_str(..) }` read freed
-                    // storage).
-                    for origin in self.bc_borrowed_argument_origins(iterable, env) {
-                        if let ViewOrigin::Owner(root) = origin {
-                            loop_env.extend_holder_loan(&root, false, iterable.span, depth);
+                    // A temporary iterable carrying exclusive capabilities
+                    // (`for r : [arr_of(&w!)]`, `for x : get(&h!)`) keeps their
+                    // roots exclusively borrowed through the loop. Do not add a
+                    // spurious shared borrow on those same exclusive roots, or
+                    // an outer holder's shared borrow will look unchanged at
+                    // the back edge.
+                    if !is_place_expr(iterable) {
+                        let depth = loop_env.scopes.len() - 1;
+                        let exclusive_roots = self.bc_exclusive_roots(&[iterable], &loop_env);
+                        for root in &exclusive_roots {
+                            loop_env.extend_holder_loan(root, true, iterable.span, depth);
+                        }
+                        // Views and references the temporary holds keep their
+                        // owners shared-borrowed through the loop (plan C20b:
+                        // `for k : [s.as_str()] { s.push_str(..) }` read freed
+                        // storage).
+                        for origin in self.bc_borrowed_argument_origins(iterable, &loop_env) {
+                            if let ViewOrigin::Owner(root) = origin
+                                && !exclusive_roots.iter().any(|exclusive| {
+                                    exclusive.binding == root.binding
+                                        && (exclusive.field.is_none()
+                                            || exclusive.field == root.field)
+                                })
+                            {
+                                loop_env.extend_holder_loan(&root, false, iterable.span, depth);
+                            }
                         }
                     }
-                }
-                // A local iterated by value is owned by the loop until it
-                // ends: assigning it in the body would free the storage the
-                // loop still reads (plan C20c: `for r : v { v = Array.new(); }`).
-                // A `Copy` iterable (a fixed array of `Copy` values, D-045) is
-                // iterated as a snapshot: the local stays assignable.
-                if let ForLoop::Each { iter: ForIter::Iter(iterable), .. } = kind
-                    && let ExprKind::Ident(name) = &strip_groups(iterable).node
-                    && env
-                        .lookup(name)
-                        .and_then(|variable| variable.ty.as_ref())
-                        .is_some_and(|ty| self.bc_is_move_type(ty))
-                    && let Some(root) = env.owner_root(name)
-                {
-                    let depth = loop_env.scopes.len() - 1;
-                    loop_env.extend_holder_loan(&root, true, iterable.span, depth);
+                    // A local iterated by value is owned by the loop until it
+                    // ends: assigning it in the body would free the storage the
+                    // loop still reads (plan C20c: `for r : v { v = Array.new(); }`).
+                    // A `Copy` iterable (a fixed array of `Copy` values, D-045) is
+                    // iterated as a snapshot: the local stays assignable.
+                    if let ExprKind::Ident(name) = &strip_groups(iterable).node
+                        && !matches!(iterable_ty, Some(TypeKind::Ref { .. } | TypeKind::MutRef { .. }))
+                        && env
+                            .lookup(name)
+                            .and_then(|variable| variable.ty.as_ref())
+                            .is_some_and(|ty| self.bc_is_move_type(ty))
+                        && let Some(root) = env.owner_root(name)
+                    {
+                        let depth = loop_env.scopes.len() - 1;
+                        loop_env.extend_holder_loan(&root, true, iterable.span, depth);
+                    }
                 }
                 // Initialization runs once; its owners persist across iterations.
                 if let ForLoop::CStyle {
@@ -4233,12 +4519,25 @@ impl Analyzer {
                 }
                 loop_env.loop_depth += 1;
                 let outer = env.clone();
-                let at_entry = loop_env.loan_snapshot();
+                let at_entry = loop_env.loan_depth_snapshot();
                 let entry_moved: BTreeSet<(BindingId, String)> =
                     loop_env.moved_loop_outer_owners().into_iter().map(|(binding, name, _)| (binding, name)).collect();
                 self.bc_loop_exits.push(LoopExits { entry_moved: entry_moved.clone(), ..Default::default() });
                 let reachable = self.bc_loop_iteration(stmt, kind, body, &outer, &mut loop_env);
                 let mut exits = self.bc_loop_exits.pop().unwrap_or_default();
+                // Advancing a mutating iterator (`has_next`/`next` with `&Self!`)
+                // on the back edge writes its referent: any borrowed item saved
+                // into an outer binding or container that survives to the next
+                // iteration conflicts with that write.
+                if reachable
+                    && iterator_mutates
+                    && let ForLoop::Each {
+                        iter: ForIter::Iter(iterable),
+                        ..
+                    } = kind
+                {
+                    self.bc_check_iterator_back_edge_advance(iterable, &outer, &loop_env);
+                }
                 self.bc_check_back_edge(stmt, kind, body, &outer, &loop_env, reachable, &mut exits);
                 // A loan created in the body that outlives the iteration is
                 // live on the back edge: check the body once more under it,
@@ -4268,7 +4567,7 @@ impl Analyzer {
                 let dangling = loop_env.kill_body_origins(loop_depth);
                 let carried = (outer_view
                     && loop_env
-                        .loan_snapshot()
+                        .loan_depth_snapshot()
                         .into_iter()
                         .any(|(key, value)| at_entry.get(&key) != Some(&value)))
                     || dangling;
@@ -4299,6 +4598,7 @@ impl Analyzer {
                 }
                 loop_env.exit_scope();
                 env.apply_branch_moves(&loop_env);
+                env.join_exit_borrows(&loop_env);
                 // A `break` path leaves the loop with its owners moved, and
                 // with what its outer references and holders borrow there.
                 for (binding, name, at) in exits.breaks {
@@ -6959,7 +7259,14 @@ impl Analyzer {
                             }),
                     );
                     if let ExprKind::MethodCall { object, .. } = &expr.node
-                        && (!is_place_expr(object) || self.bc_has_consuming_receiver(expr))
+                        && (!is_place_expr(object)
+                            || self.bc_has_consuming_receiver(expr)
+                            || (self.bc_annotated_type(expr).is_some_and(|ty| {
+                                matches!(self.resolve_type_aliases(&ty), TypeKind::MutRef { .. })
+                            }) && !self.bc_has_explicit_shared_receiver(expr)
+                                && retained.as_ref().is_none_or(|kept| {
+                                    kept.iter().any(|kept| std::ptr::eq(*kept, object.as_ref()))
+                                })))
                     {
                         // A consumed receiver may hand its capability to the
                         // result (`Some(H { r: &s! }).unwrap()`).
@@ -8570,6 +8877,130 @@ impl Analyzer {
         if let ExprKind::Ident(name) = &projection_base(argument).node {
             let name = name.clone();
             self.bc_reject_write_into_borrowed_referents(&name, argument.span, env);
+        }
+    }
+
+    /// Check that an exclusive reference `name` does not mutate any owner it
+    /// exclusively borrows while a shared view/reference borrows that owner
+    /// (ignoring owners only shared-viewed through `name`'s referent, such as
+    /// `src: str` inside `Words`).
+    fn bc_check_exclusive_referents(&mut self, name: &str, at: Span, env: &MoveEnv) {
+        let Some(variable) = env.lookup(name) else {
+            return;
+        };
+        let origins: Vec<ViewOrigin> = variable.view_origins.iter().cloned().collect();
+        for origin in &origins {
+            if let Some(root) = origin.storage_root()
+                && env.root(root).is_some_and(|var| {
+                    var.exclusive_borrow.is_some_and(|exclusive| {
+                        var.shared_borrow.is_some_and(|shared| {
+                            exclusive.field.is_none() || shared.overlaps(exclusive.field)
+                        })
+                    })
+                })
+            {
+                self.push_error(
+                    at,
+                    "S10",
+                    format!(
+                        "cannot mutate through `{name}` while a string view or reference borrows owner `{}`",
+                        root.name
+                    ),
+                );
+            }
+        }
+    }
+
+    /// Check that advancing a mutating iterator on the loop's back edge does
+    /// not write into any storage still shared-borrowed by an outer binding or
+    /// container from an earlier iteration.
+    fn bc_check_iterator_back_edge_advance(
+        &mut self,
+        iterable: &Expr,
+        outer: &MoveEnv,
+        loop_env: &MoveEnv,
+    ) {
+        if let ExprKind::Unary {
+            op: UnaryOpKind::RefMut,
+            expr: place,
+        } = &strip_groups(iterable).node
+        {
+            if let Some(name) = projection_root_ident(place) {
+                if loop_env.lookup(name).and_then(|v| v.ty.as_ref()).is_some_and(|ty| {
+                    matches!(
+                        self.resolve_type_aliases(ty),
+                        TypeKind::Ref { .. } | TypeKind::MutRef { .. }
+                    )
+                }) {
+                    self.bc_check_exclusive_referents(name, iterable.span, loop_env);
+                }
+                self.bc_reject_writes_into_held_referents(place, loop_env, iterable.span);
+                self.bc_reject_writes_through_reference_fields(place, loop_env, false);
+                let written = self.bc_root_field(place, loop_env);
+                if let Some(borrowed_at) = loop_env
+                    .lookup(name)
+                    .and_then(|variable| variable.shared_borrow)
+                    .filter(|loan| loan.overlaps(written))
+                    .map(|loan| loan.at)
+                {
+                    self.push_error(
+                        iterable.span,
+                        "S10",
+                        format!(
+                            "cannot mutate `{name}` while it is shared-borrowed (borrowed at {})",
+                            self.loan_label(borrowed_at)
+                        ),
+                    );
+                }
+            }
+            return;
+        }
+        if self.bc_is_exclusive_capability(iterable)
+            && let ExprKind::Ident(name) = &projection_base(iterable).node
+        {
+            self.bc_check_exclusive_referents(name, iterable.span, loop_env);
+            self.bc_reject_writes_through_reference_fields(iterable, loop_env, true);
+            return;
+        }
+        let mut mutated_roots = self.bc_exclusive_roots(&[iterable], loop_env);
+        for origin in self.bc_view_origins(iterable, outer) {
+            if let ViewOrigin::Owner(root) = origin
+                && outer
+                    .root(&root)
+                    .is_some_and(|var| var.exclusive_borrow.is_some())
+            {
+                mutated_roots.insert(root);
+            }
+        }
+        for root in mutated_roots {
+            if loop_env
+                .root(&root)
+                .and_then(|v| v.ty.as_ref())
+                .is_some_and(|ty| {
+                    matches!(
+                        self.resolve_type_aliases(ty),
+                        TypeKind::Ref { .. } | TypeKind::MutRef { .. }
+                    )
+                })
+            {
+                self.bc_check_exclusive_referents(&root.name, iterable.span, loop_env);
+            }
+            if let Some(borrowed_at) = loop_env
+                .root(&root)
+                .and_then(|variable| variable.shared_borrow)
+                .filter(|loan| loan.overlaps(root.field))
+                .map(|loan| loan.at)
+            {
+                self.push_error(
+                    iterable.span,
+                    "S10",
+                    format!(
+                        "cannot mutate `{}` while it is shared-borrowed (borrowed at {})",
+                        root.name,
+                        self.loan_label(borrowed_at)
+                    ),
+                );
+            }
         }
     }
 
