@@ -2712,7 +2712,12 @@ impl Analyzer {
         is_str(call)
             && matches!(&strip_groups(argument).node,
                 ExprKind::Unary { op: UnaryOpKind::Ref | UnaryOpKind::RefMut, expr: inner }
-                    if self.bc_annotated_type(inner).is_some_and(|ty| !self.bc_may_own_text(&ty, &mut HashSet::new())))
+                    if self.bc_annotated_type(inner).is_some_and(|ty| {
+                        // `&r` of a reference variable lends its referent,
+                        // which `r`'s own origins omit (plan C20cp).
+                        !matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+                            && !self.bc_may_own_text(&ty, &mut HashSet::new())
+                    }))
     }
 
     /// Whether a value of `ty` may own the bytes a `str` views. Views and
@@ -2764,6 +2769,51 @@ impl Analyzer {
                 result
             }
             _ => true,
+        }
+    }
+
+    /// Whether a value of `ty` can retain no views but `str` ones (no
+    /// references, slices, pointers, closures or unknown types): what a
+    /// callee stores into it only views text bytes.
+    fn bc_holds_only_text_views(&self, ty: &TypeKind, visiting: &mut HashSet<String>) -> bool {
+        let resolved = self.resolve_type_aliases(ty);
+        if visiting.len() >= 64 {
+            return false;
+        }
+        match &resolved {
+            TypeKind::Str | TypeKind::Void => true,
+            _ if control_flow::is_plain_scalar(&resolved) => true,
+            TypeKind::Array { elem_ty, .. } => self.bc_holds_only_text_views(&elem_ty.node, visiting),
+            TypeKind::Named { name, type_args } => {
+                if name == "String" {
+                    return true;
+                }
+                if name == "Array" || name == "Option" {
+                    return type_args.iter().all(|argument| self.bc_holds_only_text_views(&argument.node, visiting));
+                }
+                let key = resolved.to_string();
+                if !visiting.insert(key.clone()) {
+                    return true;
+                }
+                let parameters = self.struct_generic_params.get(name).cloned().unwrap_or_default();
+                let substitutions: HashMap<String, TypeKind> = parameters
+                    .into_iter()
+                    .zip(type_args.iter().map(|argument| argument.node.clone()))
+                    .collect();
+                let fields: Option<Vec<TypeKind>> = self
+                    .struct_defs
+                    .get(name)
+                    .map(|fields| fields.iter().map(|(_, ty)| ty.clone()).collect())
+                    .or_else(|| self.enums.get(name).map(|info| info.variant_fields.values().flatten().cloned().collect()));
+                let result = fields.is_some_and(|fields| {
+                    fields.iter().all(|field| {
+                        self.bc_holds_only_text_views(&super::typecheck::substitute_type_kind(field, &substitutions), visiting)
+                    })
+                });
+                visiting.remove(&key);
+                result
+            }
+            _ => false,
         }
     }
 
@@ -6282,9 +6332,40 @@ impl Analyzer {
             let (Some(targets), Some(sources)) = (slots.get(target_slot), slots.get(source_slot)) else {
                 continue;
             };
+            // Every target retains only `str` views and the source is `&v` of
+            // a `v` owning no text: what the callee stores points where `v`'s
+            // views point, never into `v`, as for a `str` result (C20bk;
+            // plan C20cn: `a.push(*b.get_ref(0))` tied `a` to `b`).
+            let text_only_targets = !captured.contains(&source_slot)
+                && targets.iter().all(|target| {
+                    let referent = match &strip_groups(target).node {
+                        ExprKind::Unary { op: UnaryOpKind::Ref | UnaryOpKind::RefMut, expr: place } => {
+                            self.bc_annotated_type(place)
+                        }
+                        _ => self.bc_annotated_type(target).map(|ty| match self.resolve_type_aliases(&ty) {
+                            TypeKind::Ref { inner } | TypeKind::MutRef { inner } => inner.node,
+                            other => other,
+                        }),
+                    };
+                    referent.is_some_and(|ty| self.bc_holds_only_text_views(&ty, &mut HashSet::new()))
+                });
             let origins: BTreeSet<ViewOrigin> = sources
                 .iter()
                 .flat_map(|source| {
+                    if text_only_targets
+                        && !self.bc_is_implicit_receiver_borrow(call, source)
+                        && let ExprKind::Unary { op: UnaryOpKind::Ref | UnaryOpKind::RefMut, expr: inner } =
+                            &strip_groups(source).node
+                        && self.bc_annotated_type(inner).is_some_and(|ty| {
+                            // A reference variable (`&r` of `r = &s`) lends
+                            // its referent, which its own origins omit
+                            // (review of C20cn: `out.push((*r).as_str())`).
+                            !matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+                                && !self.bc_may_own_text(&ty, &mut HashSet::new())
+                        })
+                    {
+                        return self.bc_view_origins(inner, env);
+                    }
                     let mut origins = self.bc_referent_view_origins(source, env);
                     // `d.reg(&out!)` lends `d` itself, like `P.reg(&d, ..)`
                     // (plan C20x: a view of `self` stored into `out`).

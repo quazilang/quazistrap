@@ -1107,6 +1107,55 @@ fn main() void {{
 fn put(a: &Array[str]!, b: str) void {{ a.push(b); }}
 fn main() void {{ var arr: Array[str] = Array.new(); if true {{ const s = String.from({LONG}); put(&arr!, s.as_str()); }} io.println("{{arr[0]}}"); }}
 """, "refers to an unavailable owner `s`"),
+    # Plan C20cn: a `str` copied out of another parameter's elements is
+    # still a view of the inner owner.
+    "element_view_through_second_parameter": (f"""import std.io;
+fn f(a: &Array[str]!, b: &Array[str]!, s: str) void {{ b.push(s); a.push(b[0]); }}
+fn main() void {{
+    var a: Array[str] = Array.new();
+    var b: Array[str] = Array.new();
+    if true {{ const s = String.from({LONG}); f(&a!, &b!, s.as_str()); }}
+    io.println("{{a[0]}}");
+}}
+""", "refers to an unavailable owner `s`"),
+    # A target that can hold references still borrows the source itself.
+    "reference_into_second_parameter": ("""import std.io;
+fn f(a: &Array[&Array[str]]!, b: &Array[str]) void { a.push(b); }
+fn main() void {
+    var a: Array[&Array[str]] = Array.new();
+    if true { var b: Array[str] = Array.new(); b.push("x"); f(&a!, &b); }
+    io.println("{a.len()}");
+}
+""", "refers to an unavailable owner `b`"),
+    # Review of C20cn: `&r` of a reference variable lends its referent.
+    "store_through_reference_variable_source": (f"""import std.io;
+fn f(out: &Array[str]!, r: &&String) void {{ const x: &String = *r; out.push(x.as_str()); }}
+fn main() void {{
+    var out: Array[str] = Array.new();
+    if true {{ var s = String.from({LONG}); const r = &s; f(&out!, &r); }}
+    io.println("{{out[0]}}");
+}}
+""", "refers to an unavailable owner `s`"),
+    "store_through_reference_variable_views": (f"""import std.io;
+fn f(out: &Array[str]!, r: &&Array[str]) void {{ const a: &Array[str] = *r; out.push(a[0]); }}
+fn main() void {{
+    var out: Array[str] = Array.new();
+    var s = String.from({LONG});
+    if true {{ var a: Array[str] = Array.new(); a.push(s.as_str()); const r = &a; f(&out!, &r); }}
+    s = String.from("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz");
+    io.println("{{out[0]}}");
+}}
+""", "cannot mutate `s` while it is shared-borrowed"),
+    # Plan C20cp (pre-existing, review of C20cn): a `str` result through
+    # `&r` of a reference variable views what `r` refers to.
+    "str_result_through_reference_variable": (f"""import std.io;
+fn g(r: &&String) str {{ const x: &String = *r; ret x.as_str(); }}
+fn main() void {{
+    var o: str = "";
+    if true {{ var s = String.from({LONG}); const r = &s; o = g(&r); }}
+    io.println("{{o}}");
+}}
+""", "refers to an unavailable owner `s`"),
     "generic_untyped_index_local": (f"""import std.io;
 struct Own {{ s: String, }}
 impl Index[usize, str] for Own {{ fn index(self: &Own, i: usize) str {{ ret self.s.as_str(); }} }}
@@ -1241,6 +1290,18 @@ fn main() void {
 fn bump(a: &Array[i32]!) usize { a.push(1); ret a.len(); }
 fn main() void { var nums: Array[i32] = Array.new(); const m = bump(&nums!) + nums.len(); io.println("{m}"); }
 """, "2\n"),
+    # Plan C20cn: `a.push(b[0])` stores what `b` views, not `b`.
+    "element_view_of_second_parameter_is_not_its_borrow": ("""import std.io;
+fn f(a: &Array[str]!, b: &Array[str]!, s: str) void { b.push(s); a.push(b[0]); }
+fn main() void {
+    const s = String.from("abcdefghijklmnopqrstuvwxyz0123");
+    var a: Array[str] = Array.new();
+    var b: Array[str] = Array.new();
+    f(&a!, &b!, s.as_str());
+    b.push("z");
+    io.println("{a[0]} {b.len()}");
+}
+""", "abcdefghijklmnopqrstuvwxyz0123 2\n"),
     "generic_bound_call_concrete_summary": (f"""import std.io;
 trait Pick[T] {{ fn pick(self: &Self, a: T, b: T) T; fn bump(self: &Self!) void; }}
 struct Chooser {{ count: i32, }}

@@ -41,3 +41,22 @@ type that return a scalar or nothing (`Array.push`, `Array.len`,
 templates, so a direct call to them still uses the conservative store
 rules: what a callee pushes is still assumed stored. Regressions:
 `callee_push_keeps_effects_complete`, `store_through_callee_push`.
+
+## Stores of what another parameter views (plan C20cn)
+
+`fn f(a: &Array[str]!, b: &Array[str]!, s: str) { b.push(s); a.push(b[0]); }`
+records the store `a <- b`. At a call `f(&a!, &b!, s.as_str())` that store
+kept `a` tied to `b` itself (and later uses of `b` were errors). When every
+target can retain only `str` views and the source is `&v` of a `v` owning
+no text, a stored `str` can only point where `v`'s views point: the store
+now records those, not `v`, like a `str` result (C20bk). A target that can
+hold references (`Array[&Array[str]]`) still borrows `v`, and so does a
+reference variable `v` (`&r` of `r = &s` lends `s`; found by the review). Regressions:
+`element_view_of_second_parameter_is_not_its_borrow`,
+`element_view_through_second_parameter`, `reference_into_second_parameter`.
+
+Fixed a hole (pre-existing, plan C20cp) found by the review: a `str`
+result through `&r` of a reference variable (`r = &s; o = g(&r)`) was not
+tied to `s`, because the C20bk rule saw `r` as owning no text. Reference
+variables are excluded there too. Regression:
+`str_result_through_reference_variable`.
