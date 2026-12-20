@@ -1060,6 +1060,48 @@ fn take(w: W) str {{ ret w.t; }}
 fn bad() str {{ const s = String.from({LONG}); var ws: Array[W] = Array.new(); ws.push(W {{ t: s.as_str() }}); for w : ws {{ ret take(w); }} ret ""; }}
 fn main() void {{ const v = bad(); io.println("{{v}}"); }}
 """, "it borrows `s`"),
+    # C20bq/C20br: complete effects through pure intrinsics and closed
+    # `fn`-value calls keep real stores visible.
+    "closed_fn_value_target_stores": (f"""import std.io;
+fn put(a: &Array[str]!, b: &String) void {{ a.push(b.as_str()); }}
+fn outer(a: &Array[str]!, b: &String, f: fn(&Array[str]!, &String) void) usize {{ f(a, b); ret a.len(); }}
+fn main() void {{ var arr: Array[str] = Array.new(); if true {{ const s = String.from({LONG}); const n = outer(&arr!, &s, put); io.println("{{n}}"); }} io.println("{{arr[0]}}"); }}
+""", "refers to an unavailable owner `s`"),
+    "local_closure_stores_through_parameter": (f"""import std.io;
+fn outer(a: &Array[str]!, b: &String) usize {{ const f: fn(&Array[str]!, &String) void = |x, y| x.push(y.as_str()); f(a, b); ret a.len(); }}
+fn main() void {{ var arr: Array[str] = Array.new(); if true {{ const s = String.from({LONG}); const n = outer(&arr!, &s); io.println("{{n}}"); }} io.println("{{arr[0]}}"); }}
+""", "refers to an unavailable owner `s`"),
+    "store_beside_string_len": (f"""import std.io;
+fn outer(a: &Array[str]!, b: &String) usize {{ a.push(b.as_str()); ret a.len() + b.len(); }}
+fn main() void {{ var arr: Array[str] = Array.new(); if true {{ const s = String.from({LONG}); const n = outer(&arr!, &s); io.println("{{n}}"); }} io.println("{{arr[0]}}"); }}
+""", "refers to an unavailable owner `s`"),
+    # Review of C20bq: a closure typed over its creator's type parameter
+    # `S`, which shadows `struct S`, is a possible target of any `fn` value.
+    "shadowed_parameter_closure_target": (f"""import std.io;
+struct S {{ k: i32, }}
+fn nop(x: &Array[str]!, y: &String, z: i32) void {{ }}
+fn mk[S](d: S) fn(&Array[str]!, &String, S) void {{ ret |x, y, z| x.push(y.as_str()); }}
+fn main() void {{
+    var arr: Array[str] = Array.new();
+    var f: fn(&Array[str]!, &String, i32) void = nop;
+    f = mk(5);
+    if true {{ const s = String.from({LONG}); f(&arr!, &s, 7); }}
+    io.println("{{arr[0]}}");
+}}
+""", "refers to an unavailable owner `s`"),
+    "shadowed_parameter_closure_through_summary": (f"""import std.io;
+struct S {{ k: i32, }}
+fn nop(x: &Array[str]!, y: &String, z: i32) void {{ }}
+fn mk[S](d: S) fn(&Array[str]!, &String, S) void {{ ret |x, y, z| x.push(y.as_str()); }}
+fn outer(a: &Array[str]!, b: &String, f: fn(&Array[str]!, &String, i32) void) usize {{ f(a, b, 7); ret a.len(); }}
+fn main() void {{
+    var arr: Array[str] = Array.new();
+    const t = String.from("x");
+    const n0 = outer(&arr!, &t, nop);
+    if true {{ const s = String.from({LONG}); const n = outer(&arr!, &s, mk(5)); io.println("{{n}}"); }}
+    io.println("{{arr[0]}}");
+}}
+""", "refers to an unavailable owner `s`"),
     "generic_untyped_index_local": (f"""import std.io;
 struct Own {{ s: String, }}
 impl Index[usize, str] for Own {{ fn index(self: &Own, i: usize) str {{ ret self.s.as_str(); }} }}
@@ -1172,6 +1214,22 @@ fn main() void {
     io.println("{v} {arr.len()} {w} {p.name}");
 }
 """, "one 2 x y\n"),
+    # Plan C20br: `b.len()` (pure intrinsics) and C20bq: a local closure
+    # call keep a callee's summaries complete.
+    "complete_effects_through_len_and_local_closure": ("""import std.io;
+fn sizes(a: &Array[str]!, b: &String) usize { ret a.len() + b.len(); }
+fn bump(a: &Array[i32]!) usize { const g: fn(i32) i32 = |x| x + 1; ret a.len() + g(0) as usize; }
+fn main() void {
+    var arr: Array[str] = Array.new();
+    arr.push("k");
+    if true { const s = String.from("inner"); const n = sizes(&arr!, &s); io.println("{n}"); }
+    arr.push("z");
+    var nums: Array[i32] = Array.new();
+    nums.push(5);
+    const m = bump(&nums!) + nums.len();
+    io.println("{arr.len()} {m}");
+}
+""", "6\n2 3\n"),
     "generic_bound_call_concrete_summary": (f"""import std.io;
 trait Pick[T] {{ fn pick(self: &Self, a: T, b: T) T; fn bump(self: &Self!) void; }}
 struct Chooser {{ count: i32, }}

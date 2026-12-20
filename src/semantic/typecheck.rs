@@ -4414,7 +4414,7 @@ impl Analyzer {
                         && let resolved @ (TypeKind::Fn { .. } | TypeKind::CFn { .. }) =
                             self.resolve_type_aliases(fn_ty)
                     {
-                        self.record_source_call_effect(OwnershipCallEffect::Opaque);
+                        self.record_indirect_call_effect(&resolved);
                         self.annotate_expr(
                             callee,
                             &ExprEval {
@@ -4489,8 +4489,11 @@ impl Analyzer {
                     self.push_error(callee.span, "S04", msg);
                     return ExprEval::default();
                 } else {
-                    self.record_source_call_effect(OwnershipCallEffect::Opaque);
                     let callee_eval = indirect_callee.expect("checked indirect callee");
+                    match callee_eval.ty.as_ref() {
+                        Some(ty @ TypeKind::Fn { .. }) => self.record_indirect_call_effect(&ty.clone()),
+                        _ => self.record_source_call_effect(OwnershipCallEffect::Opaque),
+                    }
                     match callee_eval.ty.as_ref() {
                         Some(resolved @ (TypeKind::Fn { .. } | TypeKind::CFn { .. })) => {
                             let (params, return_ty, is_c) = match resolved {

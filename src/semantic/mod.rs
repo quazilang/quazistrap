@@ -199,6 +199,8 @@ pub struct Analyzer {
     /// Source-body call facts for the conservative ownership shortcut. Unlike
     /// `call_dependencies`, this records indirect and opaque calls explicitly.
     pub(super) source_call_effects: HashMap<String, Vec<OwnershipCallEffect>>,
+    /// The `fn` types of `OwnershipCallEffect::Indirect` calls.
+    pub(super) indirect_call_types: Vec<TypeKind>,
     /// Method calls recorded as opaque while their target is unresolved:
     /// (caller, index in its effects, call span). D-031 resolves statically
     /// dispatched ones to direct effects once bodies are checked.
@@ -2855,6 +2857,7 @@ impl Analyzer {
             pure_value_intrinsics: HashSet::new(),
             retention_annotation_index: HashMap::new(),
             source_call_effects: HashMap::new(),
+            indirect_call_types: Vec::new(),
             method_call_effects: Vec::new(),
             ownership_call_sites: HashMap::new(),
             ownership_target_places: HashMap::new(),
@@ -3991,6 +3994,7 @@ impl Analyzer {
         self.pure_value_intrinsics.clear();
         self.retention_annotation_index.clear();
         self.source_call_effects.clear();
+        self.indirect_call_types.clear();
         self.method_call_effects.clear();
         self.uncertified_loans.clear();
         self.param_view_stores.clear();
@@ -4625,7 +4629,7 @@ impl Analyzer {
                     // may hold stay borrowed through the certificate's
                     // retained slots (`bc_result_retained_arguments`), and
                     // stores through arguments through its store pairs.
-                    direct_call_eligible: (self.source_function_symbols.contains(&entry.name)
+                    direct_call_eligible: ((self.source_function_symbols.contains(&entry.name)
                         || self
                             .certified_effects
                             .get(&entry.name)
@@ -4636,7 +4640,8 @@ impl Analyzer {
                             .symbol
                             .attributes
                             .iter()
-                            .any(|attribute| attribute == "intrinsic"),
+                            .any(|attribute| attribute == "intrinsic"))
+                        || self.intrinsic_has_complete_effects(&entry.symbol),
                     source_effects_verified: false,
                     transitive_effects_verified: false,
                 })
@@ -4644,6 +4649,28 @@ impl Analyzer {
             .collect::<Vec<_>>();
         summaries.sort_by(|left, right| left.callable.cmp(&right.callable));
         summaries
+    }
+
+    /// A compiler intrinsic that can neither store nor hand back a view:
+    /// safe, not generic or variadic, taking only plain scalars and `str`
+    /// views and returning a plain scalar or nothing (`__string_strlen`,
+    /// `__string_byte_at`). Its effects are fully described, so callers
+    /// such as `String.len` keep complete summaries (plan C20br: every
+    /// function calling `b.len()` was opaque, and its callers assumed it
+    /// stored `b`'s views into its exclusive arguments).
+    fn intrinsic_has_complete_effects(&self, symbol: &Symbol) -> bool {
+        let plain = |ty: &TypeKind| control_flow::is_plain_scalar(&self.resolve_type_aliases(ty));
+        // Only the prelude's own declarations: a user `@intrinsic` naming
+        // an intrinsic with another signature is not trusted.
+        symbol.attributes.iter().any(|attribute| attribute == "intrinsic")
+            && self.is_prelude_span(symbol.span)
+            && !symbol.unsafe_fn
+            && !symbol.variadic
+            && symbol.generic_params.is_empty()
+            && symbol.params.iter().all(|param| {
+                plain(param) || matches!(self.resolve_type_aliases(param), TypeKind::Str)
+            })
+            && symbol.ty.as_ref().is_none_or(|ty| plain(ty) || matches!(self.resolve_type_aliases(ty), TypeKind::Void))
     }
 
     /// Refine source-call eligibility using the direct/opaque call facts
@@ -4659,6 +4686,31 @@ impl Analyzer {
             .map(|summary| summary.callable.clone())
             .collect::<BTreeSet<_>>();
         let mut verified = candidates.clone();
+        // D-031: in a closed program a call through a `fn` value reaches only
+        // the address-taken functions and closure literals of its shape; it
+        // is as complete as all of them (plan C20bq: every function calling
+        // a local closure was opaque, so its callers kept exclusive
+        // arguments borrowed). The target scan reads the summaries' bodies.
+        self.ownership_signature_index = summaries
+            .iter()
+            .map(|summary| (summary.callable.clone(), summary.clone()))
+            .collect();
+        self.closed_targets_cache.borrow_mut().clear();
+        let indirect_targets: Vec<Option<Vec<String>>> = self
+            .indirect_call_types
+            .clone()
+            .iter()
+            .map(|ty| {
+                self.closed_function_value_targets(ty).map(|targets| {
+                    targets
+                        .callees
+                        .into_iter()
+                        .chain(targets.closures.into_iter().map(|(creator, _, _)| creator))
+                        .collect()
+                })
+            })
+            .collect();
+        self.closed_targets_cache.borrow_mut().clear();
 
         loop {
             let next = verified
@@ -4670,6 +4722,10 @@ impl Analyzer {
                         .flatten()
                         .all(|effect| match effect {
                             OwnershipCallEffect::Direct(callee) => verified.contains(callee),
+                            OwnershipCallEffect::Indirect(index) => indirect_targets
+                                .get(*index)
+                                .and_then(Option::as_ref)
+                                .is_some_and(|targets| targets.iter().all(|target| verified.contains(target))),
                             OwnershipCallEffect::Opaque | OwnershipCallEffect::Unavailable => false,
                         })
                 })
@@ -4738,6 +4794,20 @@ impl Analyzer {
                 *effect = OwnershipCallEffect::Direct(target.clone());
             }
         }
+    }
+
+    /// A call through a `fn` value of type `ty` (a `CFn` stays opaque).
+    pub(super) fn record_indirect_call_effect(&mut self, ty: &TypeKind) {
+        // Inside a generic body a type parameter may shadow a declared type:
+        // the site's shape is unknown there.
+        let in_scope: Vec<String> = self.current_generic_params.iter().flatten().cloned().collect();
+        if !matches!(ty, TypeKind::Fn { .. }) || self.mentions_type_parameter(ty, &in_scope) {
+            self.record_source_call_effect(OwnershipCallEffect::Opaque);
+            return;
+        }
+        self.indirect_call_types.push(ty.clone());
+        let index = self.indirect_call_types.len() - 1;
+        self.record_source_call_effect(OwnershipCallEffect::Indirect(index));
     }
 
     pub(super) fn record_source_call_effect(&mut self, effect: OwnershipCallEffect) {
@@ -6131,7 +6201,9 @@ fn main() void {}
             effects("blocked").calls,
             vec![OwnershipCallEffect::Direct("opaque".to_string())]
         );
-        assert_eq!(effects("indirect").calls, vec![OwnershipCallEffect::Opaque]);
+        // A `fn`-value call; the program declares a bodyless function, so
+        // its targets are not closed and the call stays unverified.
+        assert_eq!(effects("indirect").calls, vec![OwnershipCallEffect::Indirect(0)]);
         assert_eq!(
             effects("opaque").calls,
             vec![OwnershipCallEffect::Unavailable]
@@ -6158,6 +6230,25 @@ fn main() void {}
                 .calls,
             vec![OwnershipCallEffect::Opaque]
         );
+    }
+
+    #[test]
+    fn closed_function_value_calls_keep_source_effects_verified() {
+        // Plan C20bq: a local closure called in `outer` left it opaque.
+        let report = analyze(
+            r#"
+struct Token { value: i32 }
+fn outer(t: &Token!) i32 { const g: fn(i32) i32 = |x| x + 1; t.value = g(t.value); ret t.value; }
+fn main() void { var t = Token { value: 1 }; const n = outer(&t!) + t.value; }
+"#,
+        );
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let outer = report
+            .callable_ownership_summaries
+            .iter()
+            .find(|summary| summary.callable == "outer")
+            .unwrap();
+        assert!(outer.source_effects_verified && outer.direct_call_eligible, "{outer:?}");
     }
 
     #[test]

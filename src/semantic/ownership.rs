@@ -256,11 +256,12 @@ impl Analyzer {
         };
         // The site type is the declared one: inside a generic function a
         // `fn(T)` would match no concrete candidate and look closed-empty.
+        let in_scope: Vec<String> = self.current_generic_params.iter().flatten().cloned().collect();
         if params
             .iter()
             .map(|param| &param.node)
             .chain(std::iter::once(&return_ty.node))
-            .any(|ty| self.mentions_unknown_type_name(ty))
+            .any(|ty| self.mentions_unknown_type_name(ty) || self.mentions_type_parameter(ty, &in_scope))
         {
             return None;
         }
@@ -308,11 +309,19 @@ impl Analyzer {
             // A closure typed over a generic parameter (`fn(T) T` in a
             // generic creator) may flow to a concrete `fn` value of any
             // specialization: its shape cannot be compared.
+            // A creator's type parameter may shadow a declared type (`S` of
+            // `mk[S]` and `struct S`): compared as that type, the closure was
+            // skipped as a non-match (review of C20bq).
+            let creator_generics = closure
+                .creator
+                .as_ref()
+                .map(|creator| self.generic_params_for_function(creator))
+                .unwrap_or_default();
             if closure_params
                 .iter()
                 .map(|param| &param.node)
                 .chain(std::iter::once(&closure_return.node))
-                .any(|ty| self.mentions_unknown_type_name(ty))
+                .any(|ty| self.mentions_unknown_type_name(ty) || self.mentions_type_parameter(ty, &creator_generics))
             {
                 return None;
             }
@@ -385,6 +394,26 @@ impl Analyzer {
 
     /// A named type without arguments that is not a declared type: a generic
     /// parameter (or something unknown), so the type is not concrete.
+    /// Whether `ty` names one of `names` (type parameters), which may
+    /// shadow a declared type of the same spelling.
+    pub(super) fn mentions_type_parameter(&self, ty: &TypeKind, names: &[String]) -> bool {
+        match ty {
+            TypeKind::Named { name, type_args } => {
+                names.iter().any(|parameter| parameter == name)
+                    || type_args.iter().any(|argument| self.mentions_type_parameter(&argument.node, names))
+            }
+            TypeKind::Ref { inner } | TypeKind::MutRef { inner } | TypeKind::RawPtr { inner, .. } => {
+                self.mentions_type_parameter(&inner.node, names)
+            }
+            TypeKind::Array { elem_ty, .. } | TypeKind::Slice { elem_ty } => self.mentions_type_parameter(&elem_ty.node, names),
+            TypeKind::Fn { params, return_ty } => {
+                params.iter().any(|param| self.mentions_type_parameter(&param.node, names))
+                    || self.mentions_type_parameter(&return_ty.node, names)
+            }
+            _ => false,
+        }
+    }
+
     fn mentions_unknown_type_name(&self, ty: &TypeKind) -> bool {
         match self.resolve_type_aliases(ty) {
             TypeKind::Named { name, type_args } => {

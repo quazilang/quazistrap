@@ -418,6 +418,10 @@ pub enum OwnershipCallEffect {
     /// Function values, dispatch, foreign/QZI calls, and recovery paths do not
     /// have a closed safe target set yet.
     Opaque,
+    /// A call through a `fn` value: entry `n` of the analyzer's
+    /// `indirect_call_types`. In a closed program its targets are known
+    /// (`closed_function_value_targets`); otherwise it is `Opaque`.
+    Indirect(usize),
     /// A declaration has no source body from which effects can be derived.
     Unavailable,
 }
