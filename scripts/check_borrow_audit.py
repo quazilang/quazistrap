@@ -1102,6 +1102,11 @@ fn main() void {{
     io.println("{{arr[0]}}");
 }}
 """, "refers to an unavailable owner `s`"),
+    # Plan C20ck: a callee pushing a view still stores it.
+    "store_through_callee_push": (f"""import std.io;
+fn put(a: &Array[str]!, b: str) void {{ a.push(b); }}
+fn main() void {{ var arr: Array[str] = Array.new(); if true {{ const s = String.from({LONG}); put(&arr!, s.as_str()); }} io.println("{{arr[0]}}"); }}
+""", "refers to an unavailable owner `s`"),
     "generic_untyped_index_local": (f"""import std.io;
 struct Own {{ s: String, }}
 impl Index[usize, str] for Own {{ fn index(self: &Own, i: usize) str {{ ret self.s.as_str(); }} }}
@@ -1230,6 +1235,12 @@ fn main() void {
     io.println("{arr.len()} {m}");
 }
 """, "6\n2 3\n"),
+    # Plan C20ck: a callee that pushes onto an `Array` keeps complete
+    # effects; its exclusive argument is free after the call.
+    "callee_push_keeps_effects_complete": ("""import std.io;
+fn bump(a: &Array[i32]!) usize { a.push(1); ret a.len(); }
+fn main() void { var nums: Array[i32] = Array.new(); const m = bump(&nums!) + nums.len(); io.println("{m}"); }
+""", "2\n"),
     "generic_bound_call_concrete_summary": (f"""import std.io;
 trait Pick[T] {{ fn pick(self: &Self, a: T, b: T) T; fn bump(self: &Self!) void; }}
 struct Chooser {{ count: i32, }}

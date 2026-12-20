@@ -4651,6 +4651,25 @@ impl Analyzer {
         summaries
     }
 
+    /// See `refresh_source_ownership_effects`: a safe prelude method of a
+    /// `@contiguous_elements` type returning a plain scalar or nothing.
+    fn is_trusted_container_mutator(&self, callable: &str) -> bool {
+        let Some((owner, _)) = callable.rsplit_once('.') else {
+            return false;
+        };
+        let Some(symbol) = self.resolve_symbol(callable) else {
+            return false;
+        };
+        self.contiguous_element_contracts.contains_key(owner)
+            && self.is_prelude_span(symbol.span)
+            && !symbol.unsafe_fn
+            && !symbol.variadic
+            && symbol.ty.as_ref().is_none_or(|ty| {
+                let ty = self.resolve_type_aliases(ty);
+                control_flow::is_plain_scalar(&ty) || matches!(ty, TypeKind::Void)
+            })
+    }
+
     /// A compiler intrinsic that can neither store nor hand back a view:
     /// safe, not generic or variadic, taking only plain scalars and `str`
     /// views and returning a plain scalar or nothing (`__string_strlen`,
@@ -4712,11 +4731,24 @@ impl Analyzer {
             .collect();
         self.closed_targets_cache.borrow_mut().clear();
 
+        // A prelude `@contiguous_elements` container's methods that hand
+        // nothing back (`Array.push`, `Array.set`) reach the buffer through
+        // pointer intrinsics, but their contract is the checker's own: they
+        // store their arguments into `self`. Their summaries stay
+        // conservative (they are generic templates), so a caller's store
+        // through them is still assumed; only the caller no longer becomes
+        // opaque (plan C20ck: every function pushing onto an `Array` was).
+        let trusted: BTreeSet<String> = verified
+            .iter()
+            .filter(|callable| self.is_trusted_container_mutator(callable))
+            .cloned()
+            .collect();
+
         loop {
             let next = verified
                 .iter()
                 .filter(|callable| {
-                    self.source_call_effects
+                    trusted.contains(*callable) || self.source_call_effects
                         .get(*callable)
                         .into_iter()
                         .flatten()

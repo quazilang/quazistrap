@@ -31,3 +31,13 @@ stay opaque, so a callee that pushes onto an `Array` is still opaque
 Regressions: `scripts/check_borrow_audit.py`
 (`complete_effects_through_len_and_local_closure` and three rejected
 stores), unit test `closed_function_value_calls_keep_source_effects_verified`.
+
+## Container mutators (plan C20ck)
+
+A user function calling `a.push(..)` was opaque too: `Array.push` reaches
+the generic `__ptr_store`. Safe prelude methods of a `@contiguous_elements`
+type that return a scalar or nothing (`Array.push`, `Array.len`,
+`Array.is_empty`, `Array.free`) now keep complete effects. They are generic
+templates, so a direct call to them still uses the conservative store
+rules: what a callee pushes is still assumed stored. Regressions:
+`callee_push_keeps_effects_complete`, `store_through_callee_push`.
