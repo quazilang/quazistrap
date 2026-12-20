@@ -297,3 +297,4 @@ tests or examples establishing behavior.
 - [2026-12-16: `text[a:b]` copies; `text.view(a, b)` is the view (D-043, D-046)](2026-12-16-string-slices-copy.md)
 - [2026-12-16: `a.view(i, j)` for fixed arrays and slices; slices are read-only](2026-12-16-array-views.md)
 - [2026-12-20: Generic bodies are borrow-checked per specialization](2026-12-20-generic-borrow-specializations.md)
+- [2026-12-20: Calls through bounds check arguments; `c[i]` uses `Index`](2026-12-20-bound-index-and-arguments.md)

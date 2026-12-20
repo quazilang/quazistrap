@@ -68,6 +68,11 @@ impl Sink[T] for Slot[T] { fn put(self: &Slot[T]!, v: T) void { self.v = v; } }
 fn fill[S: Sink[str]](d: &S!, s: str) void { d.put(s); }
 fn fill3[S: Sink[[i64; 3]]](d: &S!, a: [i64; 3]) void { d.put(a); }
 fn describe[T: Hashed + Named](x: &T) u64 { println("{x.label()}"); ret x.hash_code() + 1; }
+// `c[i]` through an `Index` bound compiles the concrete `index` even when
+// nothing calls it directly (plan C20ce: it read the value as an array).
+struct Grid { cells: Array[i64] }
+impl Index[usize, i64] for Grid { fn index(self: &Grid, i: usize) i64 { ret self.cells.get(i); } }
+fn at[C: Index[usize, i64]](c: C, i: usize) i64 { const x: i64 = c[i]; ret x; }
 fn inner[T: Hashed](x: &T) u64 { ret x.hash_code(); }
 fn outer[U: Hashed](x: &U) u64 { ret inner[U](x) + 1; }
 fn main() i32 {
@@ -101,6 +106,10 @@ fn main() i32 {
     var arr: Slot[[i64; 3]] = Slot { v: [0, 0, 0] };
     fill3(&arr!, [1, 2, 3]);
     println("{slot.v} {arr.v[0]} {arr.v[2]}");
+    var cells: Array[i64] = Array.new();
+    cells.push(7);
+    cells.push(8);
+    println("{at(Grid { cells: cells }, 1)}");
     ret 0;
 }
 """
@@ -128,6 +137,16 @@ INVALID = [
      "a type alias cannot bound `T` by `Named` yet"),
     ("trait Visit { fn visit[V: Named](self: &Self, v: &V) u64; }\nfn main() i32 { ret 0; }\n",
      "a trait method cannot bound `V` by `Named` yet"),
+    # Arguments of bound calls are checked against the bound's signature.
+    ("trait Get { fn get(self: &Self, i: usize) i64; }\n"
+     "fn a[C: Get](c: &C) i64 { ret c.get(\"x\"); }\nfn main() i32 { ret 0; }\n",
+     "arg 1: expected usize, got &str"),
+    ("fn a[C: Index[usize, i64]](c: &C) i64 { ret c[\"x\"]; }\nfn main() i32 { ret 0; }\n",
+     "arg 1: expected usize, got &str"),
+    ("fn a[C: Index[usize, i64]](c: &C) i64 { ret c[0, 1]; }\nfn main() i32 { ret 0; }\n",
+     "`index` expects 1 argument(s), got 2"),
+    ("fn a[T](c: &T) i64 { ret c[0]; }\nfn main() i32 { ret 0; }\n",
+     "no method `index` on `T`"),
 ]
 
 
@@ -150,7 +169,7 @@ def main():
         result = subprocess.run([qz, "run", "--silent", "--no-incremental"], cwd=valid,
                                 text=True, capture_output=True, timeout=600)
         assert result.returncode == 0, result.stdout + result.stderr
-        assert result.stdout == "pt\nint\n42 22 102 115\n42 2003 9 4\n6 1007\n42 true 3\n14 5 8\npt none ptpt\nmulti-slot 1 3\n", result.stdout
+        assert result.stdout == "pt\nint\n42 22 102 115\n42 2003 9 4\n6 1007\n42 true 3\n14 5 8\npt none ptpt\nmulti-slot 1 3\n8\n", result.stdout
         for index, (source, message) in enumerate(INVALID):
             invalid = project(root, f"invalid{index}", PRELUDE + source)
             result = subprocess.run([qz, "check"], cwd=invalid, text=True,

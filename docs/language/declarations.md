@@ -182,6 +182,16 @@ borrow from their arguments, so the result of `T.make(...)` is a fresh owner.
 A trait method without `self` and without `@associated` keeps the legacy
 implicit receiver.
 
+A call through a bound (`x.method(..)`, and `c[i]` for `C: Index[I, E]`)
+checks its arguments against the bound's signature, and each specialization
+calls its concrete implementation:
+
+```quazi
+fn at[C: Index[usize, i64]](c: &C, i: usize) i64 { ret c[i]; }
+```
+
+`c["x"]` there is an `S08` error, and `c[i]` on an unbounded `T` is `S04`.
+
 ### Generic traits
 
 ```quazi

@@ -5949,6 +5949,15 @@ impl Analyzer {
                                 expr.span,
                             ) =>
                             {
+                                if named_arg_evals.is_empty() {
+                                    self.check_bound_call_arguments(
+                                        object_eval.ty.as_ref(),
+                                        method,
+                                        args,
+                                        &arg_evals,
+                                        expr.span,
+                                    );
+                                }
                                 bounded
                             }
                             _ => {
@@ -6964,6 +6973,34 @@ impl Analyzer {
                         }
                         return_ty
                     } else {
+                        None
+                    }
+                } else if let Some(param_ty @ TypeKind::Named { name, type_args }) = &object_value_ty
+                    && type_args.is_empty()
+                    && self.current_generic_params.iter().any(|scope| scope.contains(name))
+                {
+                    // `c[i]` with `c: C` and `C: Index[..]`: the bound's
+                    // `index`. Recording it as a bound method call makes each
+                    // specialization compile its concrete `index` (without it
+                    // `c[0]` read the value as an array: plan C20ce).
+                    if index_reads_value {
+                        let result = self
+                            .bounded_generic_method(Some(param_ty), "index", expr.span)
+                            .flatten();
+                        self.check_bound_call_arguments(
+                            Some(param_ty),
+                            "index",
+                            indices,
+                            &idx_evals,
+                            expr.span,
+                        );
+                        result
+                    } else {
+                        self.push_error(
+                            expr.span,
+                            "S04",
+                            format!("cannot assign through `[]` on the type parameter `{name}`"),
+                        );
                         None
                     }
                 } else {
@@ -9093,6 +9130,79 @@ impl Analyzer {
     /// `x.method()` where `x: T` and `T` has trait bounds: the method comes
     /// from a bound trait (its return type), or it is an error. `None` when
     /// the receiver is not a bounded generic parameter.
+    /// The bound signature `bounded_generic_method` resolved `method` of a
+    /// bounded type parameter to, with `Self` replaced by that parameter.
+    fn bounded_generic_signature(
+        &self,
+        receiver: Option<&TypeKind>,
+        method: &str,
+    ) -> Option<super::TraitMethodSignature> {
+        let receiver = receiver.map(|ty| match self.resolve_type_aliases(ty) {
+            TypeKind::Ref { inner } | TypeKind::MutRef { inner } => inner.node.clone(),
+            other => other,
+        })?;
+        let TypeKind::Named { name: param, type_args } = &receiver else {
+            return None;
+        };
+        if !type_args.is_empty()
+            || !self.current_generic_params.iter().any(|scope| scope.contains(param))
+        {
+            return None;
+        }
+        let mut signature = self
+            .current_generic_bounds()
+            .into_iter()
+            .filter(|(bounded, _)| bounded == param)
+            .find_map(|(_, bound)| self.bound_trait_signatures(&bound)?.get(method).cloned())?;
+        signature.params = signature
+            .params
+            .iter()
+            .map(|ty| substitute_self_type(ty, &receiver))
+            .collect();
+        signature.return_ty = substitute_self_type(&signature.return_ty, &receiver);
+        Some(signature)
+    }
+
+    /// Check the arguments of a call through a bound (`c.get(i)`, `c[i]`)
+    /// against the bound's signature: they were not checked, so `c.get("x")`
+    /// passed a `str` where the implementation reads a `usize` (plan C20ce).
+    fn check_bound_call_arguments(
+        &mut self,
+        receiver: Option<&TypeKind>,
+        method: &str,
+        args: &[Expr],
+        evals: &[ExprEval],
+        span: Span,
+    ) {
+        let Some(signature) = self.bounded_generic_signature(receiver, method) else {
+            return;
+        };
+        // A method generic over its own parameters is checked per instance.
+        if !signature.generic_params.is_empty() {
+            return;
+        }
+        let params = &signature.params[usize::from(signature.has_explicit_receiver).min(signature.params.len())..];
+        if params.len() != args.len() {
+            self.push_error(
+                span,
+                "S08",
+                format!("`{method}` expects {} argument(s), got {}", params.len(), args.len()),
+            );
+            return;
+        }
+        for (index, ((argument, eval), expected)) in args.iter().zip(evals).zip(params).enumerate() {
+            if let Some(actual) = &eval.ty
+                && !self.check_argument_compat(argument, expected, actual)
+            {
+                self.push_error(
+                    argument.span,
+                    "S08",
+                    format!("arg {}: expected {expected}, got {actual}", index + 1),
+                );
+            }
+        }
+    }
+
     fn bounded_generic_method(
         &mut self,
         receiver: Option<&TypeKind>,
