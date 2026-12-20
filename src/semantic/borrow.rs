@@ -1250,92 +1250,140 @@ impl Analyzer {
     }
 
     fn run_borrow_check_round(&mut self, program: &Program) {
-        for item in &program.items {
-            // Skip @cfg-disabled items.
-            let attrs = match &item.node {
-                ItemKind::Fn { attributes, .. } => Some(attributes),
-                _ => None,
+        for (item, impl_type) in borrow_checked_bodies(program) {
+            let callable = self.bc_body_callable(item, impl_type.as_deref());
+            let generic_params = self.generic_params_for_function(&callable);
+            self.bc_check_body(callable, generic_params, item, impl_type.is_some());
+        }
+    }
+
+    /// The callable name the borrow pass checks `item` under: a function's
+    /// module-qualified name, or `Type.method` for an impl method.
+    fn bc_body_callable(&self, item: &Item, impl_type: Option<&str>) -> String {
+        let ItemKind::Fn { name, .. } = &item.node else {
+            unreachable!("borrow_checked_bodies yields functions");
+        };
+        match impl_type {
+            Some(type_name) => format!("{type_name}.{name}"),
+            None => self
+                .module_path_for_span(item.span)
+                .map(|module| format!("{module}.{name}"))
+                .unwrap_or_else(|| name.clone()),
+        }
+    }
+
+    /// Borrow-checks one function or method body under `generic_params`
+    /// (the template's own, or none while a specialization's concrete types
+    /// are substituted, see `validate_borrow_specializations`).
+    fn bc_check_body(&mut self, callable: String, generic_params: Vec<String>, item: &Item, method: bool) {
+        let ItemKind::Fn { name, params, body: Some(body), .. } = &item.node else {
+            return;
+        };
+        self.current_function.push(callable);
+        self.current_generic_params.push(generic_params);
+        let mut env = if method {
+            let has_consuming_receiver = params.first().is_some_and(|param| {
+                param.name == "self"
+                    && !matches!(
+                        self.resolve_type_aliases(&self.bc_specialized(param.ty.node.clone())),
+                        TypeKind::Ref { .. } | TypeKind::MutRef { .. }
+                    )
+            });
+            let is_consuming_destructor = has_consuming_receiver && name.rsplit('.').next() == Some("free");
+            if is_consuming_destructor {
+                MoveEnv::for_consuming_destructor("self".to_string())
+            } else if has_consuming_receiver {
+                MoveEnv::for_consuming_receiver("self".to_string())
+            } else {
+                MoveEnv::new()
+            }
+        } else {
+            MoveEnv::new()
+        };
+        for (slot, p) in params.iter().enumerate() {
+            self.bc_declare_parameter(p, slot, &mut env);
+        }
+        self.bc_block(body, &mut env);
+        self.current_generic_params.pop();
+        let _ = self.current_function.pop();
+    }
+
+    /// Rechecks the body of every generic function or method for each of its
+    /// concrete specializations whose type arguments may hold borrowed views
+    /// (plan C20bx). A template checks a parameter `T` as a value that
+    /// borrows nothing; instantiated as `str`, `&String` or a holder of
+    /// them, `ret f(&s)` returns a view of a dead local. The recheck runs the
+    /// same analysis with the concrete types substituted. It reports only
+    /// diagnostics, keyed by source span (the first specialization that
+    /// fails names itself); summaries the template run recorded are kept.
+    pub(super) fn validate_borrow_specializations(
+        &mut self,
+        program: &Program,
+        concrete: &BTreeSet<OwnershipCallableId>,
+        checkpoint: &mut impl FnMut() -> Result<(), crate::cancel::Cancelled>,
+    ) -> Result<(), crate::cancel::Cancelled> {
+        let mut bodies: HashMap<String, (&Item, bool)> = HashMap::new();
+        for (item, impl_type) in borrow_checked_bodies(program) {
+            // The prelude's containers move elements in and out of raw
+            // storage through intrinsics that carry no borrow facts; their
+            // templates are trusted and summarized for callers.
+            if self.is_prelude_span(item.span) {
+                continue;
+            }
+            bodies.insert(self.bc_body_callable(item, impl_type.as_deref()), (item, impl_type.is_some()));
+        }
+        let mut seen = BTreeSet::new();
+        let mut reported: HashSet<(usize, usize)> = self.errors.iter().map(|error| (error.span.start, error.span.end)).collect();
+        let mut diagnostics = Vec::new();
+        let monomorphizations = self.monomorphizations.clone();
+        for mono in &monomorphizations {
+            checkpoint()?;
+            let Some(&(item, method)) = bodies.get(&mono.fn_name) else {
+                continue;
             };
-            if let Some(attrs) = attrs
-                && !super::item_should_include(attrs)
+            let identity = self.ownership_callable_id(&mono.fn_name, &mono.type_args);
+                if !concrete.contains(&identity) || !seen.insert(identity) {
+                continue;
+            }
+            let parameters = self.generic_params_for_function(&mono.fn_name);
+            if parameters.len() != mono.type_args.len()
+                || !mono.type_args.iter().any(|ty| self.bc_may_hold_borrowed_views(&self.resolve_type_aliases(ty)))
             {
                 continue;
             }
-            match &item.node {
-                ItemKind::Fn {
-                    name,
-                    params,
-                    body: Some(body),
-                    ..
-                } => {
-                    self.current_function.push(
-                        self.module_path_for_span(item.span)
-                            .map(|module| format!("{module}.{name}"))
-                            .unwrap_or_else(|| name.clone()),
-                    );
-                    let callable = self
-                        .current_function
-                        .last()
-                        .expect("pushed callable")
-                        .clone();
-                    self.current_generic_params
-                        .push(self.generic_params_for_function(&callable));
-                    let mut env = MoveEnv::new();
-                    for (slot, p) in params.iter().enumerate() {
-                        self.bc_declare_parameter(p, slot, &mut env);
-                    }
-                    self.bc_block(body, &mut env);
-                    self.current_generic_params.pop();
-                    let _ = self.current_function.pop();
+            let substitution: HashMap<String, TypeKind> = parameters
+                .into_iter()
+                .zip(mono.type_args.iter().map(|ty| self.resolve_type_aliases(ty)))
+                .collect();
+            let errors = self.errors.len();
+            let saved = (
+                self.param_view_stores.clone(),
+                self.param_exclusive_captures.clone(),
+                self.param_thread_crossings.clone(),
+                self.pending_contiguous_value_reads.len(),
+                self.monomorphizations.len(),
+            );
+            self.borrow_specialization = substitution;
+            self.bc_check_body(mono.fn_name.clone(), Vec::new(), item, method);
+            self.borrow_specialization.clear();
+            let found = self.errors.split_off(errors);
+            self.param_view_stores = saved.0;
+            self.param_exclusive_captures = saved.1;
+            self.param_thread_crossings = saved.2;
+            self.pending_contiguous_value_reads.truncate(saved.3);
+            self.monomorphizations.truncate(saved.4);
+            for error in found {
+                if error.code == "S10" && reported.insert((error.span.start, error.span.end)) {
+                    diagnostics.push(SemanticError {
+                        span: error.span,
+                        code: error.code,
+                        message: format!("specialization `{}`: {}", mono.mangled_name, error.message),
+                    });
                 }
-                ItemKind::Impl {
-                    for_ty, methods, ..
-                } => {
-                    let type_name = crate::semantic::declare::type_kind_base_name(&for_ty.node);
-                    for m in methods {
-                        if let ItemKind::Fn {
-                            name,
-                            params,
-                            body: Some(body),
-                            ..
-                        } = &m.node
-                        {
-                            self.current_function.push(format!("{type_name}.{name}"));
-                            let callable = self
-                                .current_function
-                                .last()
-                                .expect("pushed callable")
-                                .clone();
-                            self.current_generic_params
-                                .push(self.generic_params_for_function(&callable));
-                            let has_consuming_receiver = params.first().is_some_and(|param| {
-                                param.name == "self"
-                                    && !matches!(
-                                        self.resolve_type_aliases(&param.ty.node),
-                                        TypeKind::Ref { .. } | TypeKind::MutRef { .. }
-                                    )
-                            });
-                            let is_consuming_destructor =
-                                has_consuming_receiver && name.rsplit('.').next() == Some("free");
-                            let mut env = if is_consuming_destructor {
-                                MoveEnv::for_consuming_destructor("self".to_string())
-                            } else if has_consuming_receiver {
-                                MoveEnv::for_consuming_receiver("self".to_string())
-                            } else {
-                                MoveEnv::new()
-                            };
-                            for (slot, p) in params.iter().enumerate() {
-                                self.bc_declare_parameter(p, slot, &mut env);
-                            }
-                            self.bc_block(body, &mut env);
-                            self.current_generic_params.pop();
-                            let _ = self.current_function.pop();
-                        }
-                    }
-                }
-                _ => {}
             }
         }
+        self.errors.extend(diagnostics);
+        Ok(())
     }
 
     /// An owner declared outside a loop and moved inside it reaches the next
@@ -1927,14 +1975,10 @@ impl Analyzer {
     }
 
     fn bc_declare_parameter(&mut self, parameter: &Param, slot: usize, env: &mut MoveEnv) {
-        self.bc_record_destructor_root(&parameter.ty.node);
-        env.declare(
-            parameter.name.clone(),
-            Some(parameter.ty.node.clone()),
-            parameter.name_span,
-            0,
-        );
-        let mut origins = self.bc_parameter_origins(&parameter.name, &parameter.ty.node, slot, false, env);
+        let ty = self.bc_specialized(parameter.ty.node.clone());
+        self.bc_record_destructor_root(&ty);
+        env.declare(parameter.name.clone(), Some(ty.clone()), parameter.name_span, 0);
+        let mut origins = self.bc_parameter_origins(&parameter.name, &ty, slot, false, env);
         // A variadic slice's buffer belongs to this call's frame: the slice
         // (or a closure capturing it) must not outlive the call, while its
         // elements still borrow what the caller passed (D-038 item 1).
@@ -2096,13 +2140,19 @@ impl Analyzer {
         if let Some(origins) = self.bc_array_slice_copy_origins(expr, env) {
             return origins;
         }
-        // A field just moved out of its local owns its storage: no view.
+        // A field (or element) just moved out of its local owns its storage:
+        // it is no view of the local. It still holds what it held inside the
+        // local (`o = q.i` with `q: Out { i: In { s: s.as_str() } }` kept a
+        // view of `s` after `s` died, plan C20by): those are the local's own
+        // held origins.
         if let Some((root, path)) = field_place(expr).or_else(|| element_place(expr))
-            && env
-                .lookup(&root)
-                .is_some_and(|var| var.moved_fields.iter().any(|(field, _)| *field == path))
+            && let Some(var) = env.lookup(&root)
+            && var.moved_fields.iter().any(|(field, _)| *field == path)
         {
-            return BTreeSet::new();
+            let may_hold = self
+                .bc_annotated_type(expr)
+                .is_none_or(|ty| self.bc_may_hold_borrowed_views(&ty));
+            return if may_hold { var.view_origins.clone() } else { BTreeSet::new() };
         }
         if self
             .bc_resolved_call_name(expr)
@@ -2130,12 +2180,17 @@ impl Analyzer {
             // An owned element moves out with what it owns (a closure's
             // environment, plan item 42; an aggregate holding closures or
             // views): it borrows what the container's elements borrow, not
-            // the container. A `str` element keeps its retention path.
-            if ty.as_ref().is_some_and(|ty| !matches!(ty, TypeKind::Str | TypeKind::Slice { .. }))
+            // the container. A `str` element likewise points where it pointed
+            // inside the container, not into its buffer (plan C20bx:
+            // `HashMap[str, V].remove` kept `self` borrowed).
+            if ty.as_ref().is_some_and(|ty| !matches!(ty, TypeKind::Slice { .. }))
                 && let ExprKind::MethodCall { object, .. } = &expr.node
-                && let ExprKind::Ident(container) = &strip_groups(object).node
+                && let Some(container) = place_root_ident(object)
                 && let Some(var) = env.lookup(container)
             {
+                // A container reached through a path (`self.keys.remove(i)`)
+                // holds what its root holds (plan C20bx: a hash map's
+                // removal kept `self` borrowed in `HashMap[str, V]`).
                 let own = env.owner_root(container).map(|root| root.binding);
                 return var
                     .view_origins
@@ -2166,6 +2221,28 @@ impl Analyzer {
         }
         if let ExprKind::Group(inner) = &expr.node {
             return self.bc_view_origins(inner, env);
+        }
+        // In a specialization recheck, a local bound from such an
+        // unannotated result (`const v = c[0];`) has no type either; it
+        // holds what it was bound to.
+        if !self.borrow_specialization.is_empty()
+            && self.bc_annotated_type(expr).is_none()
+            && let ExprKind::Ident(name) = &expr.node
+            && let Some(var) = env.lookup(name)
+            && var.ty.is_none()
+        {
+            return var.view_origins.clone();
+        }
+        // In a specialization recheck, `c[i]` through a bound `Index` has no
+        // annotation of its concrete result: the implementation may lend
+        // `c` itself (plan C20bx).
+        if !self.borrow_specialization.is_empty()
+            && self.bc_annotated_type(expr).is_none()
+            && let ExprKind::Index { object, .. } = &expr.node
+        {
+            let mut roots = self.bc_view_origins(object, env);
+            roots.extend(self.bc_owner_origins(object, env));
+            return roots;
         }
         if !self
             .bc_annotated_type(expr)
@@ -2435,6 +2512,7 @@ impl Analyzer {
                         })
                         .and(annotation.ty.clone())
                 })
+                .map(|ty| self.bc_specialized(ty))
                 .unwrap_or(TypeKind::Error);
             // Matching transfers an owned payload into this binding. Its own
             // storage is now rooted here, while embedded external loans remain
@@ -2511,6 +2589,7 @@ impl Analyzer {
                 })
                 .and(annotation.ty.clone())
         })
+        .map(|ty| self.bc_specialized(ty))
     }
 
     /// The bindings of `pattern` (matching a value of `ty`) inside a struct
@@ -2529,6 +2608,7 @@ impl Analyzer {
                 .rev()
                 .find(|annotation| annotation.span == pattern.span)
                 .and_then(|annotation| annotation.ty.clone())
+                .map(|ty| self.bc_specialized(ty))
         };
         let resolved = ty.cloned().or_else(annotated).map(|ty| self.resolve_type_aliases(&ty));
         let hooked = match &resolved {
@@ -3736,7 +3816,7 @@ impl Analyzer {
             StmtKind::Var {
                 name, ty, value, ..
             } => {
-                let var_ty = ty.as_ref().map(|t| t.node.clone()).or_else(|| {
+                let var_ty = ty.as_ref().map(|t| self.bc_specialized(t.node.clone())).or_else(|| {
                     value
                         .as_ref()
                         .and_then(|value| self.bc_annotated_type(value))
@@ -3771,7 +3851,7 @@ impl Analyzer {
             } => {
                 let var_ty = ty
                     .as_ref()
-                    .map(|t| t.node.clone())
+                    .map(|t| self.bc_specialized(t.node.clone()))
                     .or_else(|| self.bc_annotated_type(value));
                 let reborrow = self.bc_is_reborrow_binding(var_ty.as_ref(), value);
                 self.bc_expr(value, env, !reborrow);
@@ -5688,6 +5768,21 @@ impl Analyzer {
     fn bc_annotated_type(&self, expr: &Expr) -> Option<TypeKind> {
         self.retention_annotation(expr)
             .and_then(|annotation| annotation.ty.clone())
+            .map(|ty| self.bc_specialized(ty))
+    }
+
+    /// `ty`, written in the template being rechecked, with the concrete
+    /// arguments of its specialization substituted all at once
+    /// (`validate_borrow_specializations`). Only types read from the
+    /// template (annotations, declared parameter and binding types) pass
+    /// through here, once: a concrete argument named like another template
+    /// parameter (`apply[B, i32]` of `apply[A, B]`) is not substituted again.
+    fn bc_specialized(&self, ty: TypeKind) -> TypeKind {
+        if self.borrow_specialization.is_empty() {
+            ty
+        } else {
+            super::typecheck::substitute_type_kind(&ty, &self.borrow_specialization)
+        }
     }
 
     pub(super) fn bc_is_enum_constructor(&self, expr: &Expr, variant: &str) -> bool {
@@ -5931,6 +6026,34 @@ impl Analyzer {
     fn bc_resolved_call_name(&self, expr: &Expr) -> Option<&str> {
         self.retention_annotation(expr)
             .and_then(|annotation| annotation.resolved_fn.as_deref())
+            .or_else(|| self.bc_specialized_bound_call(expr))
+    }
+
+    /// In a specialization recheck, a call through a trait bound
+    /// (`p.pick(a, b)`, `c[0]` with `C: Index[..]`) has no resolved target
+    /// in the template; with the receiver's concrete type substituted it is
+    /// that type's implementation (`Chooser.pick`, `Own.index`), whose
+    /// summaries apply as in the hand-written concrete program (plan C20bx).
+    pub(super) fn bc_specialized_bound_call(&self, expr: &Expr) -> Option<&str> {
+        if self.borrow_specialization.is_empty() {
+            return None;
+        }
+        let (object, method) = match &expr.node {
+            ExprKind::MethodCall { object, method, .. } => (object, method.as_str()),
+            ExprKind::Index { object, .. } => (object, "index"),
+            _ => return None,
+        };
+        let receiver = match self.resolve_type_aliases(&self.bc_annotated_type(object)?) {
+            TypeKind::Ref { inner } | TypeKind::MutRef { inner } => self.resolve_type_aliases(&inner.node),
+            other => other,
+        };
+        let TypeKind::Named { name, .. } = receiver else {
+            return None;
+        };
+        let target = format!("{name}.{method}");
+        self.ownership_signature_index
+            .get_key_value(&target)
+            .map(|(key, _)| key.as_str())
     }
 
     fn bc_has_explicit_shared_receiver(&self, expr: &Expr) -> bool {
@@ -8188,6 +8311,18 @@ impl Analyzer {
             return;
         };
         for origin in &variable.view_origins {
+            // What `name`'s referent holds through another shared reference
+            // parameter (`self.values.push(value)` with `value: &V`) is no
+            // storage `name` writes: a shared referent is never written, and
+            // `name` cannot alias it (plan C20bx: `HashMap[K, &V].insert`).
+            if let ViewOrigin::Parameter { reference_root: Some(root), .. } = origin
+                && root.name != name
+                && env.root(root).and_then(|var| var.ty.as_ref()).is_some_and(|ty| {
+                    matches!(self.resolve_type_aliases(ty), TypeKind::Ref { .. })
+                })
+            {
+                continue;
+            }
             // An exclusive reference into one field (`&p.a!`) writes only
             // that field: a shared loan of another field (`&p.b`) is
             // unaffected (field-level loans).
@@ -9047,4 +9182,39 @@ fn collect_slot_borrows(body: &Expr, out: &mut Vec<(String, Span)>) {
     }
     let mut copy = body.clone();
     crate::parser::visit::MutVisitor::visit_expr(&mut Finder(out), &mut copy);
+}
+
+/// Every function and impl method body the borrow pass checks, with the
+/// impl's type name for methods (`@cfg`-disabled functions excluded).
+fn borrow_checked_bodies(program: &Program) -> Vec<(&Item, Option<String>)> {
+    let mut bodies = Vec::new();
+    for item in &program.items {
+        match &item.node {
+            ItemKind::Fn { attributes, body: Some(_), .. } if super::item_should_include(attributes) => {
+                bodies.push((item, None));
+            }
+            ItemKind::Impl { for_ty, methods, .. } => {
+                let type_name = crate::semantic::declare::type_kind_base_name(&for_ty.node);
+                for method in methods {
+                    if matches!(&method.node, ItemKind::Fn { body: Some(_), .. }) {
+                        bodies.push((method, Some(type_name.clone())));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    bodies
+}
+
+/// The local at the root of a field/element path (`a`, `self.keys`, `w.v[0]`).
+fn place_root_ident(expr: &Expr) -> Option<&str> {
+    let mut place = strip_groups(expr);
+    while let ExprKind::Field { object, .. } | ExprKind::Index { object, .. } = &place.node {
+        place = strip_groups(object);
+    }
+    match &place.node {
+        ExprKind::Ident(name) => Some(name),
+        _ => None,
+    }
 }

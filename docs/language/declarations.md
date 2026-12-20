@@ -28,6 +28,21 @@ A matching `Some`, `Ok` or `Err` argument can infer a direct type parameter
 from its payload. Other call arguments must provide any remaining type
 information, or the caller can supply explicit type arguments.
 
+A generic body is borrow-checked once with its type parameters, and again
+for every specialization whose type arguments may hold borrowed views
+(`str`, references, closures, aggregates holding them). A value of type
+`U` that borrows a local of the body cannot escape when `U` is such a type:
+
+```quazi
+fn with_temp[R](f: fn(&String) R) R {
+    const s = String.from("scratch");
+    ret f(&s);
+}
+// with_temp(length) with R = usize: accepted
+// with_temp(view) with R = str: S10, specialization `with_temp<str>`:
+//   cannot return a borrowed value ... it borrows `s`
+```
+
 ### Variadic functions
 
 ```quazi

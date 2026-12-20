@@ -5871,7 +5871,11 @@ impl Analyzer {
                             inner: Box::new(Spanned::new(TypeKind::Str, expr.span)),
                         };
                         let builtin_ty = match method.as_str() {
-                            "len" => Some(TypeKind::Usize),
+                            // Built in only for text, arrays, slices and
+                            // bytes; a struct without its own `len` falls
+                            // through to "no method" (`Box[String].len()`
+                            // reached code generation, plan C20bo).
+                            "len" if !self.receiver_is_concrete_struct(object_eval.ty.as_ref()) => Some(TypeKind::Usize),
                             // D-046: `a.view(i, j)` of a local fixed array or
                             // a `[T]` slice is a `[T]` of the same elements.
                             "view" if self.window_element(object_eval.ty.as_ref()).is_some() => {
@@ -9509,6 +9513,24 @@ impl Analyzer {
         let from = self.current_function.last().cloned().unwrap_or_else(|| "__program__".to_string());
         self.add_dependency_edge(DependencyKind::Call, &from, &mono_name);
         Some(result)
+    }
+
+    /// Whether a method receiver (through references) is a declared struct
+    /// or enum type, not a generic parameter: its methods come only from
+    /// its `impl` blocks.
+    fn receiver_is_concrete_struct(&self, ty: Option<&TypeKind>) -> bool {
+        let Some(ty) = ty else { return false };
+        let receiver = match self.resolve_type_aliases(ty) {
+            TypeKind::Ref { inner } | TypeKind::MutRef { inner } => self.resolve_type_aliases(&inner.node),
+            other => other,
+        };
+        match &receiver {
+            TypeKind::Named { name, .. } => {
+                (self.struct_defs.contains_key(name) || self.enums.contains_key(name))
+                    && !self.current_generic_params.iter().any(|scope| scope.contains(name))
+            }
+            _ => false,
+        }
     }
 
     /// The element type of a receiver `view` applies to (D-046): a fixed

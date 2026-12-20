@@ -16,3 +16,9 @@ target/*
 
 # Local Graphify index, caches, and reports.
 /graphify-out/
+
+# Local build artifacts
+*.o
+__pycache__/
+*.pyc
+/muslbuild.sh

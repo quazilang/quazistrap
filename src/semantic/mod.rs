@@ -417,6 +417,14 @@ pub struct Analyzer {
     pub(super) contiguous_element_contracts: HashMap<String, ContiguousElementContract>,
     /// Generic source reads to validate after concrete specialization closure.
     pending_contiguous_value_reads: Vec<(String, Span, TypeKind)>,
+    /// The concrete type arguments of the generic body the borrow checker
+    /// is rechecking for one specialization (plan C20bx); empty otherwise.
+    /// Type resolution substitutes them for the template's parameters.
+    borrow_specialization: HashMap<String, TypeKind>,
+    /// `is_closed_program` keyed by the sizes of the callable tables.
+    closed_program_cache: std::cell::Cell<Option<((usize, usize), bool)>>,
+    /// `closed_function_value_targets` answers (see `ClosedTargetsKey`).
+    closed_targets_cache: std::cell::RefCell<HashMap<ownership::ClosedTargetsKey, Option<ownership::ClosedTargets>>>,
     arithmetic: ArithmeticFacts,
     power: PowerFacts,
     /// The place currently being typed for replacement, not a value read.
@@ -2947,6 +2955,9 @@ impl Analyzer {
             consuming_receiver_methods: std::collections::HashSet::new(),
             contiguous_element_contracts: HashMap::new(),
             pending_contiguous_value_reads: Vec::new(),
+            borrow_specialization: HashMap::new(),
+            closed_program_cache: std::cell::Cell::new(None),
+            closed_targets_cache: std::cell::RefCell::new(HashMap::new()),
             arithmetic: ArithmeticFacts::default(),
             power: PowerFacts::default(),
             place_write_target_span: None,
@@ -3235,6 +3246,19 @@ impl Analyzer {
             // carry; the capabilities in the callable's signature govern them.
             ..Default::default()
         })
+    }
+
+    /// Whether `span` lies in the built-in prelude, whose generic containers
+    /// read their elements out of raw storage through intrinsics.
+    pub(super) fn is_prelude_span(&self, span: Span) -> bool {
+        static ROOT: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+        let Some(root) = ROOT.get_or_init(|| crate::loader::find_builtin_prelude_root()?.canonicalize().ok()) else {
+            return false;
+        };
+        self.is_library_span(span)
+            && self.source_files.iter().find(|file| file.contains(span)).is_some_and(|file| {
+                std::path::Path::new(&file.path).canonicalize().is_ok_and(|path| path.starts_with(root))
+            })
     }
 
     /// Whether `span` lies in the standard library or the prelude (not in a
@@ -3604,6 +3628,7 @@ impl Analyzer {
             &concrete_specializations,
             &mut checkpoint,
         )?;
+        self.validate_borrow_specializations(program, &concrete_specializations, &mut checkpoint)?;
 
         self.validate_display_specializations(&concrete_specializations, &mut checkpoint)?;
         self.validate_arithmetic_specializations(&concrete_specializations, &mut checkpoint)?;
@@ -4036,6 +4061,9 @@ impl Analyzer {
         self.consuming_receiver_methods.clear();
         self.contiguous_element_contracts.clear();
         self.pending_contiguous_value_reads.clear();
+        self.borrow_specialization.clear();
+        self.closed_program_cache.set(None);
+        self.closed_targets_cache.borrow_mut().clear();
         self.arithmetic.clear();
         self.power.clear();
         self.place_write_target_span = None;
@@ -5232,6 +5260,22 @@ mod tests {
         let program = parse_program(src);
         let mut analyzer = Analyzer::new();
         analyzer.analyze_program(&program)
+    }
+
+    #[test]
+    fn builtin_len_is_not_a_method_of_every_struct() {
+        // Plan C20bo: `Box[String].len()` reached code generation.
+        let report = analyze(
+            "struct B[T] { v: T, }\nstruct P { n: i32, }\nfn main() void { const b = B { v: 1 }; const p = P { n: 2 }; const x = b.len(); const y = p.len(); }\n",
+        );
+        let missing = report
+            .errors
+            .iter()
+            .filter(|error| error.code == "S04" && error.message.contains("no method `len`"))
+            .count();
+        assert_eq!(missing, 2, "{:?}", report.errors);
+        let builtin = analyze("fn main() void { const a: [i32; 2] = [1, 2]; const n = a.len(); const m = \"ab\".len(); }\n");
+        assert!(builtin.errors.iter().all(|error| !error.message.contains("len")), "{:?}", builtin.errors);
     }
 
     #[test]

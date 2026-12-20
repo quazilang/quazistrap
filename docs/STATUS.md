@@ -75,6 +75,19 @@ nothing. Its independent review found no unsafe program; two rejections of
 safe programs it found are fixed. `Array[T].view` waits for the
 maintainer (В53).
 
+Focused audit of D-038 item 8 (C18, 2026-12-16): two reviewers probed
+nested aggregates and generics, and closures, `dyn` and indirect calls
+(about 330 programs). They found two accepted unsafe families, both fixed
+with regressions in `scripts/check_borrow_audit.py`: a generic body could
+return or store a value of its type parameter that borrowed its own local
+once the parameter was instantiated with a view (`ret f(&s)` with
+`U = str`); and a field or element moved out of a local lost what it held.
+Two re-audits (2026-12-16, 2026-12-20; about 60 more probes) showed that
+heuristics on the template were unsound or over-strict, so generic bodies
+are now also borrow-checked for each concrete specialization whose type
+arguments may hold views (prelude containers excepted). False positives
+are open plan items (C20ca-C20cf).
+
 Fixed-array element moves (D-048, 2026-12-16): an element of a local
 array moves out by an integer literal index like a field
 ([change record](changes/2026-12-16-element-moves.md)). The independent

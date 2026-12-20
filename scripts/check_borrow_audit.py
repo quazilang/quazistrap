@@ -894,6 +894,168 @@ fn main() i32 {{
 """, "117 58 58\n")
 
 
+REJECTED.update({
+    # C18 audit (2026-12-16): a field moved out of a local keeps what it
+    # held (plan C20by).
+    "moved_field_keeps_held_view": (f"""import std.io;
+struct In {{ s: str }}
+struct Out {{ i: In }}
+fn main() i32 {{ var o = In {{ s: "x" }}; if true {{ const s = String.from({LONG}); const q = Out {{ i: In {{ s: s.as_str() }} }}; o = q.i; }} io.println("{{o.s}}"); ret 0; }}
+""", "would outlive its owner `s`"),
+    "moved_enum_field_payload": (f"""import std.io;
+enum E {{ A(str), B }}
+struct H {{ e: E }}
+fn main() i32 {{ var keep: str = "k"; if true {{ const s = String.from({LONG}); const h = H {{ e: E.A(s.as_str()) }}; keep = match h.e {{ A(v): v, B: "b", }}; }} io.println(keep); ret 0; }}
+""", "would outlive its owner `s`"),
+    "moved_field_keeps_exclusive_loan": (f"""import std.io;
+struct EI {{ r: &String! }}
+struct EO {{ i: EI }}
+fn main() i32 {{ var t = String.from("t"); var s = String.from({LONG}); var o = EI {{ r: &t! }}; if true {{ var w = EO {{ i: EI {{ r: &s! }} }}; o = w.i; }} const v = s.as_str(); o.r.push_str({LONG}); io.println(v); ret 0; }}
+""", "borrows owner `s`"),
+    # A call producing a template `U` holds what its arguments borrow
+    # (plan C20bx).
+    "generic_result_borrows_local": (f"""import std.io;
+fn view(p: &String) str {{ ret p.as_str(); }}
+fn mk[U](f: fn(&String) U) U {{ const s = String.from({LONG}); ret f(&s); }}
+fn main() i32 {{ const r = mk(view); io.println("{{r}}"); ret 0; }}
+""", "it borrows `s`"),
+    "generic_result_stored_through_parameter": (f"""import std.io;
+fn view(p: &String) str {{ ret p.as_str(); }}
+fn mk[U](f: fn(&String) U, out: &Option[U]!) void {{ const s = String.from({LONG}); *out = Some(f(&s)); }}
+fn main() i32 {{ var o: Option[str] = None; mk(view, &o!); io.println("{{o.unwrap()}}"); ret 0; }}
+""", "would outlive `s`"),
+    # Review of C20bx: a template value keeps what it holds through
+    # locals, `if`/`match`, fields, `unwrap` and generic helpers.
+    "generic_result_through_local": (f"""import std.io;
+fn view(p: &String) str {{ ret p.as_str(); }}
+fn pr(x: str) void {{ io.println(x); }}
+fn mk[U](f: fn(&String) U, g: fn(U) void, d: U) void {{ var k: U = d; if true {{ const s = String.from({LONG}); const t = f(&s); k = t; }} g(k); }}
+fn main() i32 {{ mk(view, pr, "d"); ret 0; }}
+""", "would outlive its owner `s`"),
+    "generic_result_through_helper": (f"""import std.io;
+fn view(p: &String) str {{ ret p.as_str(); }}
+fn id[V](v: V) V {{ ret v; }}
+fn mk[U](f: fn(&String) U) U {{ const s = String.from({LONG}); const x = f(&s); ret id(x); }}
+fn main() i32 {{ const r = mk(view); io.println("{{r}}"); ret 0; }}
+""", "it borrows `s`"),
+    "generic_result_through_match_and_unwrap": (f"""import std.io;
+fn view(p: &String) str {{ ret p.as_str(); }}
+struct W[T] {{ v: T }}
+fn mk[U](f: fn(&String) U, c: bool) U {{ const s = String.from({LONG}); const o: Option[U] = Some(f(&s)); const w = W {{ v: o.unwrap() }}; ret if c {{ w.v }} else {{ w.v }}; }}
+fn main() i32 {{ const r = mk(view, true); io.println("{{r}}"); ret 0; }}
+""", "it borrows `s`"),
+    # A trait-bound receiver may lend itself (`c[0]`, `c.get()` with
+    # `C: Index[usize, T]` / `C: G[T]` and `T = str`).
+    "generic_index_bound_lends_receiver": (f"""import std.io;
+struct S {{ s: String }}
+impl Index[usize, str] for S {{ fn index(self: &S, i: usize) str {{ ret self.s.as_str(); }} }}
+fn first[T, C: Index[usize, T]](c: C) T {{ ret c[0]; }}
+fn main() i32 {{ const r = first[str, S](S {{ s: String.from({LONG}) }}); io.println(r); ret 0; }}
+""", "it borrows `c`"),
+    "generic_trait_bound_lends_receiver": (f"""import std.io;
+struct S {{ s: String }}
+trait G[T] {{ fn get(self: &Self) T; }}
+impl G[str] for S {{ fn get(self: &S) str {{ ret self.s.as_str(); }} }}
+fn first[T, C: G[T]](c: C) T {{ ret c.get(); }}
+fn main() i32 {{ const r = first[str, S](S {{ s: String.from({LONG}) }}); io.println(r); ret 0; }}
+""", "it borrows `c`"),
+    # Re-audit of C20bx (heuristics replaced by specialization rechecks):
+    # a user container's method may lend its own storage as `T`, and a
+    # struct `T` may point into another `T`.
+    "generic_container_method_lends_itself": (f"""import std.io;
+fn view(p: &String) str {{ ret p.as_str(); }}
+struct H[T] {{ s: String, d: T }}
+impl H[T] {{ fn get(self: &H[T], f: fn(&String) T) T {{ ret f(&self.s); }} }}
+fn g[T](h: H[T], f: fn(&String) T) T {{ ret h.get(f); }}
+fn main() i32 {{ const h: H[str] = H {{ s: String.from({LONG}), d: "d" }}; const r = g[str](h, view); io.println(r); ret 0; }}
+""", "specialization `g<str>`"),
+    "generic_struct_result_points_into_argument": (f"""import std.io;
+struct S {{ s: String, v: str }}
+fn dup(p: &S) S {{ ret S {{ s: String.from("o"), v: p.s.as_str() }}; }}
+fn apply[T](v: T, f: fn(&T) T) T {{ ret f(&v); }}
+fn main() i32 {{ const r = apply(S {{ s: String.from({LONG}), v: "v" }}, dup); io.println(r.v); ret 0; }}
+""", "specialization `apply<S>`"),
+    # Second re-audit: an untyped local bound from a bound `Index`, and a
+    # concrete argument named like another type parameter.
+    "generic_untyped_index_local": (f"""import std.io;
+struct Own {{ s: String, }}
+impl Index[usize, str] for Own {{ fn index(self: &Own, i: usize) str {{ ret self.s.as_str(); }} }}
+fn look[O, C: Index[usize, O]](c: C) O {{ const v = c[0]; ret v; }}
+fn main() i32 {{ const r = look[str, Own](Own {{ s: String.from({LONG}) }}); io.println("{{r}}"); ret 0; }}
+""", "specialization `look<str,Own>`"),
+    "generic_argument_named_like_parameter": (f"""import std.io;
+struct B {{ s: str, }}
+fn apply[A, B](g: fn(&String) A, x: B) A {{ const s = String.from({LONG}); ret g(&s); }}
+fn main() void {{ const v = apply[B, i32](|p| B {{ s: p.as_str() }}, 5); const t = v.s; io.println("{{t}}"); }}
+""", "specialization `apply<B,i32>`"),
+    "generic_trait_result_borrows_local": (f"""import std.io;
+trait G[U] {{ fn get(self: &Self, p: &String) U; }}
+struct K {{ k: i32 }}
+impl G[str] for K {{ fn get(self: &K, p: &String) str {{ ret p.as_str(); }} }}
+fn mk[U, T: G[U]](t: &T) U {{ const s = String.from({LONG}); ret t.get(&s); }}
+fn main() i32 {{ const k = K {{ k: 1 }}; const r = mk[str, K](&k); io.println("{{r}}"); ret 0; }}
+""", "it borrows `s`"),
+})
+VALID.update({
+    # An element removed from a `T` container field is what it held, not a
+    # loan of the container (`self.keys.remove(i)` in a hash map).
+    "generic_container_element_is_held": (f"""import std.io;
+struct M[K] {{ keys: Array[K], n: i32 }}
+impl M[K] {{ fn rotate(self: &M[K]!) void {{ const k: K = self.keys.remove(0); self.n = 2; self.keys.push(k); }} }}
+fn main() i32 {{ var ks: Array[str] = Array.new(); var m = M {{ keys: ks, n: 0 }}; m.keys.push("a"); m.keys.push("b"); m.rotate(); io.println("{{m.keys.get(0)}}"); ret 0; }}
+""", "b\n"),
+    # A specialization whose type arguments hold no views is not rechecked
+    # (plan C20bz), and `HashMap[str, V].remove` keeps no loan of the map.
+    "generic_owned_result_of_local_borrow": (f"""import std.io;
+import std.collections.hash_map.HashMap;
+fn ln(p: &String) usize {{ ret p.len(); }}
+fn with_temp[R](f: fn(&String) R) R {{ const s = String.from({LONG}); ret f(&s); }}
+fn main() i32 {{
+    var m: HashMap[str, i32] = HashMap.new();
+    m.insert("a", 1); m.insert("b", 2); m.insert("c", 3);
+    const x = m.remove("a");
+    io.println("{{with_temp(ln)}} {{m.len()}}");
+    ret 0;
+}}
+""", "56 2\n"),
+    # Writing through `self` cannot reach the referent of a shared
+    # reference parameter it stored (`HashMap[K, &V].insert`).
+    "stored_shared_reference_parameter": (f"""import std.io;
+struct M {{ values: Array[&i32], n: i32 }}
+impl M {{
+    fn place(self: &M!) void {{ self.n = self.n + 1; }}
+    fn ins(self: &M!, value: &i32) void {{ self.values.push(value); self.place(); }}
+}}
+fn main() i32 {{ const x: i32 = 5; var vs: Array[&i32] = Array.new(); var m = M {{ values: vs, n: 0 }}; m.ins(&x); io.println("{{m.n}} {{*m.values.get(0)}}"); ret 0; }}
+""", "1 5\n"),
+    # A trait-bound call in a specialization uses the concrete
+    # implementation's summary: `pick` returns an argument, not `p`.
+    "generic_bound_call_concrete_summary": (f"""import std.io;
+trait Pick[T] {{ fn pick(self: &Self, a: T, b: T) T; fn bump(self: &Self!) void; }}
+struct Chooser {{ count: i32, }}
+impl Pick[str] for Chooser {{
+    fn pick(self: &Chooser, a: str, b: str) str {{ if a.len() >= b.len() {{ ret a; }} ret b; }}
+    fn bump(self: &Chooser!) void {{ self.count = self.count + 1; }}
+}}
+fn choose_and_bump[T, P: Pick[T]](p: &P!, a: T, b: T) T {{ const x: T = p.pick(a, b); p.bump(); ret x; }}
+fn keep[T, P: Pick[T]](p: P, a: T, b: T) T {{ ret p.pick(a, b); }}
+fn main() void {{
+    const s1 = String.from({LONG});
+    const s2 = String.from("short");
+    var c = Chooser {{ count: 0 }};
+    const r = choose_and_bump[str, Chooser](&c!, s1.as_str(), s2.as_str());
+    const k = keep[str, Chooser](Chooser {{ count: 0 }}, s2.as_str(), s1.as_str());
+    io.println("{{r.len()}} {{k.len()}}");
+}}
+""", "56 56\n"),
+    # C18 audit: a nested generic read borrows the owner, not the holder.
+    "nested_generic_moved_read": (f"""import std.io;
+struct W[T] {{ v: T }}
+fn main() i32 {{ const s = String.from({LONG}); var v: str = "k"; if true {{ const w: W[W[str]] = W {{ v: W {{ v: s.as_str() }} }}; const x = w.v; v = x.v; }} io.println(v); ret 0; }}
+""", "a long string that is definitely more than 32 bytes long\n"),
+})
+
+
 def build(qz, root, name, source):
     # Linking libc gives programs libc's allocator, which valgrind tracks.
     path = root / name

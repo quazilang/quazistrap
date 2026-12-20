@@ -61,7 +61,17 @@ pub(super) struct SourceOwnershipCall {
     pub(super) function_value: Option<TypeKind>,
 }
 
+/// The cache key of `closed_function_value_targets`.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) struct ClosedTargetsKey {
+    generics: Vec<String>,
+    wanted: Vec<String>,
+    wanted_return: String,
+    tables: (usize, usize, usize),
+}
+
 /// The targets of a closed indirect call (`OwnershipCallTarget::Closed`).
+#[derive(Clone)]
 pub(super) struct ClosedTargets {
     pub(super) callees: Vec<String>,
     /// Closure literals: creator and source span.
@@ -257,6 +267,31 @@ impl Analyzer {
         let shape = |ty: &TypeKind| canonical_ownership_type(&self.resolve_type_aliases(ty));
         let wanted: Vec<String> = params.iter().map(|param| shape(&param.node)).collect();
         let wanted_return = shape(&return_ty.node);
+        // Every call through a `fn` value asks; the scan below is linear in
+        // the program's closures and address-taken functions (a
+        // specialization recheck multiplied it, plan C20bx). Its answer
+        // depends on the signature shape, the generic parameters in scope
+        // (closure types over them are unknown) and those tables.
+        let key = ClosedTargetsKey {
+            generics: self.current_generic_params.iter().flatten().cloned().collect(),
+            wanted: wanted.clone(),
+            wanted_return: wanted_return.clone(),
+            tables: (
+                self.ownership_signature_index.len(),
+                self.closure_values.len(),
+                self.address_taken_functions.len(),
+            ),
+        };
+        if let Some(cached) = self.closed_targets_cache.borrow().get(&key) {
+            return cached.clone();
+        }
+        let targets = self.scan_closed_function_value_targets(&wanted, &wanted_return);
+        self.closed_targets_cache.borrow_mut().insert(key, targets.clone());
+        targets
+    }
+
+    fn scan_closed_function_value_targets(&self, wanted: &[String], wanted_return: &str) -> Option<ClosedTargets> {
+        let shape = |ty: &TypeKind| canonical_ownership_type(&self.resolve_type_aliases(ty));
         let mut closures = Vec::new();
         for closure in &self.closure_values {
             let (closure_ty, creator) = (&closure.ty, &closure.creator);
@@ -283,7 +318,7 @@ impl Analyzer {
             }
             let same_signature = closure_params
                 .iter()
-                .zip(&wanted)
+                .zip(wanted)
                 .all(|(actual, wanted)| shape(&actual.node) == *wanted)
                 && shape(&closure_return.node) == wanted_return;
             if !same_signature {
@@ -331,7 +366,7 @@ impl Analyzer {
             let matches = symbol
                 .params
                 .iter()
-                .zip(&wanted)
+                .zip(wanted)
                 .all(|(actual, wanted)| shape(actual) == *wanted)
                 && shape(&actual_return) == wanted_return;
             if !matches {
@@ -375,6 +410,21 @@ impl Analyzer {
     /// An executable whose every callable has a source body: no QZI
     /// dependency can add callables the analysis does not see.
     pub(super) fn is_closed_program(&self) -> bool {
+        // Queried for every call through a `fn` value; the answer depends
+        // only on the declared callables, which the borrow pass no longer
+        // changes (a specialization recheck multiplied the cost, plan C20bx).
+        let key = (self.ownership_signature_index.len(), self.source_function_symbols.len());
+        if let Some((cached_key, closed)) = self.closed_program_cache.get()
+            && cached_key == key
+        {
+            return closed;
+        }
+        let closed = self.compute_closed_program();
+        self.closed_program_cache.set(Some((key, closed)));
+        closed
+    }
+
+    fn compute_closed_program(&self) -> bool {
         let Some(main) = self.resolve_symbol("main") else {
             return false;
         };

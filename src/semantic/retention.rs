@@ -295,6 +295,11 @@ impl Analyzer {
     }
 
     pub(super) fn retention_resolved_target(&self, expression: &Expr) -> Option<&str> {
+        // A specialization recheck resolves trait-bound calls to the
+        // receiver's concrete implementation (plan C20bx).
+        if let Some(target) = self.bc_specialized_bound_call(expression) {
+            return Some(target);
+        }
         let key = (expression.span.start, expression.span.end);
         let source_site = self
             .current_function
