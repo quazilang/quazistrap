@@ -2720,6 +2720,30 @@ impl Analyzer {
                     }))
     }
 
+    /// `bc_may_own_text` for an iterator's own fields, where a plain scalar
+    /// field (a position, a count) holds no bytes safe code can view: an
+    /// iterator over a `str` (`split`) yields views of what it views.
+    fn bc_iterator_may_own_text(&self, ty: &TypeKind) -> bool {
+        let TypeKind::Named { name, type_args } = self.resolve_type_aliases(ty) else {
+            return true;
+        };
+        if self.consuming_receiver_methods.contains(&format!("{name}.free")) {
+            return true;
+        }
+        let Some(fields) = self.struct_defs.get(&name) else {
+            return self.bc_may_own_text(ty, &mut HashSet::new());
+        };
+        let parameters = self.struct_generic_params.get(&name).cloned().unwrap_or_default();
+        let substitutions: HashMap<String, TypeKind> = parameters
+            .into_iter()
+            .zip(type_args.iter().map(|argument| argument.node.clone()))
+            .collect();
+        fields.iter().any(|(_, field)| {
+            let field = self.resolve_type_aliases(&super::typecheck::substitute_type_kind(field, &substitutions));
+            !control_flow::is_plain_scalar(&field) && self.bc_may_own_text(&field, &mut HashSet::new())
+        })
+    }
+
     /// Whether a value of `ty` may own the bytes a `str` views. Views and
     /// references own nothing (what they reach is their origin); numbers
     /// (inline bytes), unknown types, trait objects, closures and types
@@ -3497,7 +3521,39 @@ impl Analyzer {
                             !matches!(resolved, TypeKind::Ref { .. } | TypeKind::MutRef { .. } | TypeKind::RawPtr { .. })
                                 && !self.bc_is_move_type(&resolved)
                         });
+                        // An iterator's item moves out of the `Option` its
+                        // `next` returned: one that can hold no views
+                        // (`String`, numbers) borrows nothing from the
+                        // iterator (plan C20bn: `for x : it` with `String`
+                        // items made `x` a view of `it`).
+                        let iterable_ty = self.bc_annotated_type(iter).map(|ty| self.resolve_type_aliases(&ty));
+                        let by_reference = matches!(iterable_ty, Some(TypeKind::Ref { .. } | TypeKind::MutRef { .. }));
+                        let iterator_item = iterable_ty
+                            .clone()
+                            .map(|ty| match ty {
+                                TypeKind::Ref { inner } | TypeKind::MutRef { inner } => inner.node,
+                                other => other,
+                            })
+                            .and_then(|ty| self.iterator_item_type(&ty));
+                        let owned_iterator_item =
+                            iterator_item.as_ref().is_some_and(|item| !self.bc_may_hold_borrowed_views(item));
+                        // An item that may view the iterator itself
+                        // (`Some(self.s.as_str())`) of an iterator the loop
+                        // consumes views the loop's own copy, which dies with
+                        // the loop (plan C20cq: `for x : c { keep = x; }`
+                        // kept a view of the freed `c.s`).
+                        let consumed_iterator = iterator_item.is_some()
+                            && !owned_iterator_item
+                            && !by_reference
+                            && iterable_ty.as_ref().is_some_and(|ty| self.bc_iterator_may_own_text(ty));
                         let origins = match self.bc_view_element_container(iter) {
+                            _ if owned_iterator_item => BTreeSet::new(),
+                            _ if consumed_iterator => {
+                                // Not `c` itself: the loop moved it.
+                                let mut origins = self.bc_view_origins(iter, outer);
+                                origins.insert(ViewOrigin::Temporary);
+                                origins
+                            }
                             // `str` or reference elements point where they
                             // point, not into the container (plan C20l).
                             Some(container) => self.bc_without_frame_buffers(self.bc_view_origins(container, outer), outer),

@@ -1156,6 +1156,20 @@ fn main() void {{
     io.println("{{o}}");
 }}
 """, "refers to an unavailable owner `s`"),
+    # Plan C20cq (pre-existing): an iterator the loop consumes yields a
+    # view of its own `String`; the loop's copy dies with the loop.
+    "consumed_iterator_self_view_escapes": (f"""import std.io;
+struct Chars {{ s: String, i: usize }}
+impl Chars {{
+    fn has_next(self: &Chars!) bool {{ ret self.i < 1; }}
+    fn next(self: &Chars!) Option[str] {{ if self.i >= 1 {{ ret None; }} self.i += 1; ret Some(self.s.as_str()); }}
+}}
+fn main() void {{
+    var keep: str = "";
+    if true {{ var c = Chars {{ s: String.from({LONG}), i: 0 }}; for x : c {{ keep = x; }} }}
+    io.println("{{keep}}");
+}}
+""", "borrowed from a temporary owner"),
     "generic_untyped_index_local": (f"""import std.io;
 struct Own {{ s: String, }}
 impl Index[usize, str] for Own {{ fn index(self: &Own, i: usize) str {{ ret self.s.as_str(); }} }}
@@ -1302,6 +1316,31 @@ fn main() void {
     io.println("{a[0]} {b.len()}");
 }
 """, "abcdefghijklmnopqrstuvwxyz0123 2\n"),
+    # Plan C20bn: owned iterator items borrow nothing from the iterator;
+    # an iterator over a `str` yields views of what it views.
+    "owned_and_viewing_iterator_items": ("""import std.io;
+struct Gen { n: i32 }
+impl Gen {
+    fn has_next(self: &Gen!) bool { ret self.n > 0; }
+    fn next(self: &Gen!) Option[String] { if self.n <= 0 { ret None; } self.n -= 1; ret Some(String.from("an item with a long heap text")); }
+}
+struct Words { src: str, at: usize }
+impl Words {
+    fn has_next(self: &Words!) bool { ret self.at < self.src.len(); }
+    fn next(self: &Words!) Option[str] { if self.at >= self.src.len() { ret None; } self.at = self.src.len(); ret Some(self.src); }
+}
+fn first(g: &Gen!) Option[String] { for d : g { ret Some(d); } ret None; }
+fn main() void {
+    var g = Gen { n: 2 };
+    for x : g { io.println("{x}"); }
+    var h = Gen { n: 3 };
+    match first(&h!) { Some(v): io.println("{v}"), None: io.println("none") };
+    const s = String.from("abcdefghijklmnopqrstuvwxyz012345");
+    var keep: str = "";
+    for w : Words { src: s.as_str(), at: 0 } { const y = w; keep = y; }
+    io.println("{keep}");
+}
+""", "an item with a long heap text\nan item with a long heap text\nan item with a long heap text\nabcdefghijklmnopqrstuvwxyz012345\n"),
     "generic_bound_call_concrete_summary": (f"""import std.io;
 trait Pick[T] {{ fn pick(self: &Self, a: T, b: T) T; fn bump(self: &Self!) void; }}
 struct Chooser {{ count: i32, }}

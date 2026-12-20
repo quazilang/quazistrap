@@ -4,7 +4,8 @@
 owning elements (String) moved out one by one with `continue`, `break` and
 moves into another array, borrowed arrays through a reference parameter (also two-slot `str`
 elements),
-`for index, value` over a has_next/next iterator, and inclusive `a..=b`
+`for index, value` over a has_next/next iterator, a generic iterator only
+a loop calls, and inclusive `a..=b`
 ranges (including one ending at the type's maximum). Peak memory must not
 grow with the iteration count (no leak, no double free). Native and QZI."""
 
@@ -20,6 +21,16 @@ impl Countdown {
     fn has_next(self: &Countdown) bool { ret self.left > 0; }
     fn next(self: &Countdown!) Option[i32] { self.left = self.left - 1; Some(self.left) }
 }
+// A generic iterator only a `for` loop calls (plan C20bm), also from a
+// generic function.
+struct Step[T] { items: Array[T], at: usize }
+impl Step[T] {
+    fn has_next(self: &Step[T]!) bool { ret self.at < self.items.len(); }
+    fn next(self: &Step[T]!) Option[T] { if self.at >= self.items.len() { ret None; } const v = self.items[self.at]; self.at += 1; ret Some(v); }
+}
+fn count_steps[T](steps: Step[T]) usize { var it = steps; var n: usize = 0; for x : it { n += 1; } ret n; }
+// An iterator through a reference parameter (plan C20cr: ran no iterations).
+fn drain(c: &Countdown!) i32 { var total: i32 = 0; for v : c { total = total + v + 1; } total }
 fn sum(values: &Array[i32]) i32 {
     var total: i32 = 0;
     for value : values { total = total + value; }
@@ -70,6 +81,15 @@ fn main() i32 {
     for k : 0..=10 { if k % 2 == 0 { continue; } if k > 7 { break; } odd = odd + k; }
     for e : 5..=4 { odd = odd + 100; }
     println("{} {} {}", through, top, odd);
+    var raw: Array[i32] = Array.new();
+    raw.push(4);
+    raw.push(5);
+    var stepped: i32 = 0;
+    for v : Step { items: raw, at: 0 } { stepped = stepped + v; }
+    var more: Array[u8] = Array.new();
+    more.push(1 as u8);
+    var down = Countdown { left: 3 };
+    println("{} {} {}", stepped, count_steps(Step { items: more, at: 0 }), drain(&down!));
     var n: usize = 0;
     var checksum: usize = 0;
     for (n < ROUNDS) { checksum = checksum + round(n); n++; }
@@ -77,7 +97,7 @@ fn main() i32 {
     0
 }
 """
-EXPECTED = "30\n6 5\n0 10\n1 20\n0 7\n1 8\n0 1\n1 0\n15 3 16\n"
+EXPECTED = "30\n6 5\n0 10\n1 20\n0 7\n1 8\n0 1\n1 0\n15 3 16\n9 1 6\n"
 
 
 def run(command, root):

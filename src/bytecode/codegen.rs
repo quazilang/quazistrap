@@ -9985,6 +9985,12 @@ impl<'a> FnCompiler<'a> {
                                         array_reference = iter_ty.clone();
                                         iter_ty = Some(self.resolve_type(&inner.node));
                                         true
+                                    } else if self.iterator_item_type(&inner.node).is_some() {
+                                        // A reference to an iterator (`g: &Gen!`):
+                                        // `has_next`/`next` take it as is (it
+                                        // ran no iterations: plan C20cr).
+                                        iter_ty = Some(inner.node.clone());
+                                        true
                                     } else {
                                         false
                                     }
@@ -10338,7 +10344,10 @@ impl<'a> FnCompiler<'a> {
                                     );
                                 }
                                 let iter_key = (expr.span.start, expr.span.end);
-                                let iter_ty = self.type_of_span(iter_key);
+                                let iter_ty = self.type_of_span(iter_key).map(|ty| match ty {
+                                    TypeKind::Ref { inner } | TypeKind::MutRef { inner } => inner.node,
+                                    other => other,
+                                });
 
                                 // `for value : iterator` or `for index, value : iterator`.
                                 let r_index = if vars.len() >= 2 {

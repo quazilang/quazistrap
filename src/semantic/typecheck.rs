@@ -2543,9 +2543,23 @@ impl Analyzer {
                                         let target = if type_args.is_empty() {
                                             base
                                         } else {
+                                            // Only the loop calls them: request
+                                            // the specialization like a method
+                                            // call would (plan C20bm).
                                             let arguments: Vec<TypeKind> =
                                                 type_args.iter().map(|arg| arg.node.clone()).collect();
-                                            mangle_monomorphized(&base, &arguments)
+                                            let mangled = mangle_monomorphized(&base, &arguments);
+                                            if !self.has_monomorphization(&base, &arguments, &mangled) {
+                                                let params = self.generic_params_for_function(&base);
+                                                self.record_specialization_layout(&base, &params, &arguments);
+                                                self.monomorphizations.push(MonomorphizationInfo {
+                                                    fn_name: base.clone(),
+                                                    type_args: arguments,
+                                                    mangled_name: mangled.clone(),
+                                                });
+                                            }
+                                            self.resolve_for_read(&base);
+                                            mangled
                                         };
                                         self.add_dependency_edge(DependencyKind::Call, &from, &target);
                                     }
@@ -7713,7 +7727,7 @@ impl Analyzer {
 
     /// The item type `T` of an iterator: a named type whose methods
     /// `has_next(self) bool` and `next(self) Option[T]` drive `for x : it`.
-    fn iterator_item_type(&self, ty: &TypeKind) -> Option<TypeKind> {
+    pub(super) fn iterator_item_type(&self, ty: &TypeKind) -> Option<TypeKind> {
         let TypeKind::Named { name, type_args } = self.resolve_type_aliases(ty) else {
             return None;
         };

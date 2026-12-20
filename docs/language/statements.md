@@ -184,6 +184,12 @@ has type `T` and the loop ends when `has_next` is false or `next` returns
 storage is released) into the loop variable, which owns it for one
 iteration: an owned item the body does not move away is destroyed at the end
 of the iteration, also on `break`, `continue`, `ret` and `?`.
+An item that can hold no views (`String`, numbers) borrows nothing from the
+iterator. An iterator the loop consumes is destroyed when the loop ends, so a
+view item of one that owns text (`Some(self.s.as_str())`) cannot outlive the
+loop or be bound in the body; iterate `&it!` to keep the iterator and its
+text alive. A reference to an iterator (`for x : g` with `g: &I!`) advances
+the referent.
 
 ### Index-value loops
 

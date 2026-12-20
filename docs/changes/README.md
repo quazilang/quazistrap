@@ -300,3 +300,4 @@ tests or examples establishing behavior.
 - [2026-12-20: Calls through bounds check arguments; `c[i]` uses `Index`](2026-12-20-bound-index-and-arguments.md)
 - [2026-12-20: Fewer false borrow errors: by-value fields, `&str` and `fn`-value arguments, nested generics](2026-12-20-by-value-element-and-str-reference.md)
 - [2026-12-20: Pure intrinsics and closed `fn`-value calls keep effects complete](2026-12-20-complete-effects-intrinsics-fn-values.md)
+- [2026-12-20: Iterator loops: generic iterators, owned items, references](2026-12-20-iterator-loops.md)
