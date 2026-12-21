@@ -304,3 +304,4 @@ tests or examples establishing behavior.
 - [2026-12-21: Returning a `ref` binding of `match &param.field`](2026-12-21-match-ref-return.md)
 - [2026-12-21: Field-path view attribution](2026-12-21-field-path-origins.md)
 - [2026-12-21: Fixed-array view elements](2026-12-21-fixed-array-view-elements.md)
+- [2026-12-21: `[]` on a type without `Index`](2026-12-21-index-without-impl.md)

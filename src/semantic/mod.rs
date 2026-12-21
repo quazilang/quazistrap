@@ -14056,6 +14056,28 @@ fn main() i32 {
     }
 
     #[test]
+    fn structs_without_index_cannot_be_indexed() {
+        // Plan C20cy: `p[0]` on a struct or enum without `impl Index` was
+        // typed unknown and compiled into a garbage read.
+        let report = analyze(
+            r#"
+struct P { x: i64 }
+enum E { A, B }
+fn main() i32 {
+    const p = P { x: 1 };
+    const e = E.A;
+    const a = p[0];
+    const b = e[1];
+    0
+}
+"#,
+        );
+        let messages: Vec<&str> = report.errors.iter().map(|error| error.message.as_str()).collect();
+        assert!(messages.iter().any(|m| m.starts_with("`P` cannot be indexed: it does not implement `Index`")), "{messages:?}");
+        assert!(messages.iter().any(|m| m.starts_with("`E` cannot be indexed")), "{messages:?}");
+    }
+
+    #[test]
     fn ffi_functions_may_return_never() {
         let report = analyze(
             r#"

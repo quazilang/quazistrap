@@ -7204,6 +7204,22 @@ impl Analyzer {
                             self.push_error(expr.span, "S04", format!("`{ty}` cannot be indexed{hint}"));
                             None
                         }
+                        // A struct or enum without `impl Index` defines no
+                        // `[]`: it was typed unknown and read garbage
+                        // (`b[0]` of a `Box[[str; 2]]`, plan C20cy).
+                        // `Array` is indexed by code generation itself
+                        // (`Array.index` / `Array.set`).
+                        Some(ty @ TypeKind::Named { name, .. })
+                            if name != "Array"
+                                && (self.struct_defs.contains_key(name.as_str()) || self.enums.contains_key(name.as_str())) =>
+                        {
+                            self.push_error(
+                                expr.span,
+                                "S04",
+                                format!("`{ty}` cannot be indexed: it does not implement `Index`"),
+                            );
+                            None
+                        }
                         _ => None,
                     }
                 };
