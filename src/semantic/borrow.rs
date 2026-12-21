@@ -399,7 +399,7 @@ impl MoveEnv {
         closed_function_value: &dyn Fn(&TypeKind) -> bool,
         may_hold_borrows: &dyn Fn(&TypeKind) -> bool,
         is_aggregate: &dyn Fn(&TypeKind) -> bool,
-        deref_of_reference_to_reference: &dyn Fn(&Expr) -> bool,
+        holds_no_reference_slot: &dyn Fn(&TypeKind) -> bool,
     ) {
         // Only locals a statement can store a reference or view into become
         // holders: those it declares or assigns, method receivers that may
@@ -499,25 +499,21 @@ impl MoveEnv {
             }
             _ => BTreeMap::new(),
         };
-        // A reference copied out of a reference to a reference (`const q =
-        // *pp` with `pp = &r`, `r = &x`) is `r`'s pointer: it holds every
-        // loan `r` holds except loans of shared reference variables such as
-        // `r` itself, whose rebinding never touches what they referred to
-        // (plan C20ao). A loan of an exclusive reference `r` was reborrowed
-        // from (`r = p.get_ref(0)`, `p = &h!`) stays (review of C20ao).
+        // A value that cannot hold a reference variable's slot (`const q =
+        // *pp` with `pp = &r`, `r = &x`, or `const q = pick(&r)`, `q:
+        // &String`) is never a pointer into `r`: it holds every loan except
+        // loans of shared reference variables such as `r` itself, whose
+        // rebinding never touches what they referred to (plans C20ao, C20g).
+        // A loan of an exclusive reference `r` was reborrowed from (`r =
+        // p.get_ref(0)`, `p = &h!`) stays (review of C20ao). A copied `&&T`
+        // (`*ppp`) may point at a reference variable and keeps its loan.
         let reference_copies: BTreeSet<BindingId> = match &stmt.node {
-            StmtKind::Var { name, value: Some(value), .. } | StmtKind::Const { name, value, .. }
-                if deref_of_reference_to_reference(value) =>
-            {
-                self.lookup(name)
-                    // One level only (checked with aliases resolved by
-                    // `deref_of_reference_to_reference`): a copied `&&T`
-                    // (`*ppp`) still points at a reference variable.
-                    .filter(|var| var.ty.as_ref().is_some_and(|ty| matches!(ty, TypeKind::Ref { .. })))
-                    .map(|var| var.binding)
-                    .into_iter()
-                    .collect()
-            }
+            StmtKind::Var { name, value: Some(_), .. } | StmtKind::Const { name, .. } => self
+                .lookup(name)
+                .filter(|var| var.ty.as_ref().is_some_and(holds_no_reference_slot))
+                .map(|var| var.binding)
+                .into_iter()
+                .collect(),
             _ => BTreeSet::new(),
         };
         let shared_reference_roots: BTreeSet<BindingId> = self
@@ -2164,20 +2160,10 @@ impl Analyzer {
             TypeKind::Array { .. } => true,
             _ => false,
         };
-        // `*e` where `e: &&T` (shared all the way) and `T`, aliases
-        // resolved, is no reference: the copied reference points at `T`.
-        let deref_of_reference_to_reference = |value: &Expr| match &strip_groups(value).node {
-            ExprKind::Unary { op: UnaryOpKind::Deref, expr: inner } => self.bc_annotated_type(inner).is_some_and(|ty| {
-                let TypeKind::Ref { inner: copied } = self.resolve_type_aliases(&ty) else {
-                    return false;
-                };
-                let TypeKind::Ref { inner: target } = self.resolve_type_aliases(&copied.node) else {
-                    return false;
-                };
-                !matches!(self.resolve_type_aliases(&target.node), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
-            }),
-            _ => false,
-        };
+        // A holder whose type cannot hold a reference variable's slot
+        // (`bc_may_hold_reference_slot`): `const q = *pp` or `pick(&r)`
+        // giving `q: &String` keeps what `r` refers to, not `r`.
+        let holds_no_reference_slot = |ty: &TypeKind| !self.bc_may_hold_reference_slot(ty);
         env.track_loan_holders(
             stmt,
             local_later,
@@ -2188,7 +2174,7 @@ impl Analyzer {
             &closed_function_value,
             &may_hold_borrows,
             &is_aggregate,
-            &deref_of_reference_to_reference,
+            &holds_no_reference_slot,
         );
     }
 
@@ -2368,7 +2354,15 @@ impl Analyzer {
                         return matches!(pointee, TypeKind::Ref { .. } | TypeKind::MutRef { .. })
                             || visit(analyzer, &pointee, active, fuel, query);
                     }
-                    TypeKind::Str | TypeKind::Slice { .. } => return false,
+                    // A slice points at its elements like a reference: a
+                    // `[&&T]` holds reference variables' slots (review of
+                    // plan C20g).
+                    TypeKind::Slice { elem_ty } => {
+                        let pointee = analyzer.resolve_type_aliases(&elem_ty.node);
+                        return matches!(pointee, TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+                            || visit(analyzer, &pointee, active, fuel, query);
+                    }
+                    TypeKind::Str => return false,
                     _ => {}
                 }
             }

@@ -3413,6 +3413,161 @@ fn main() void {{
 """, "while it is shared-borrowed"),
 })
 
+VALID.update({
+    # Plan C20g: a call result that cannot hold a reference variable's slot
+    # (`pick(&r)` giving `&String`) keeps what `r` refers to, not `r`.
+    "reference_call_result_releases_reference_variable": (f"""import std.io;
+fn pick(rr: &&String) &String {{ ret *rr; }}
+fn main() void {{
+    const x = String.from("x");
+    const y = String.from("y");
+    var r = &x;
+    const q = pick(&r);
+    r = &y;
+    io.println(q.as_str());
+    io.println(r.as_str());
+}}
+""", "x\ny\n"),
+})
+
+REJECTED.update({
+    "reference_call_result_keeps_referent": (f"""import std.io;
+fn pick(rr: &&String) &String {{ ret *rr; }}
+fn main() void {{
+    var x = String.from("a long string that is definitely more than 32 bytes long");
+    const y = String.from("y");
+    var r = &x;
+    const q = pick(&r);
+    r = &y;
+    x.push_str("grow the buffer well beyond its current capacity now");
+    io.println(q.as_str());
+}}
+""", "while it is shared-borrowed"),
+    "reference_to_reference_call_result_keeps_variable": (f"""import std.io;
+fn same(rr: &&String) &&String {{ ret rr; }}
+fn main() void {{
+    const x = String.from("x");
+    const y = String.from("y");
+    var r = &x;
+    const q = same(&r);
+    r = &y;
+    const s: &String = *q;
+    io.println(s.as_str());
+}}
+""", "while it is shared-borrowed"),
+    "reference_call_result_keeps_other_argument": (f"""import std.io;
+fn first(rr: &&String, o: &String) &String {{ ret o; }}
+fn main() void {{
+    const x = String.from("x");
+    var o = String.from("a long string that is definitely more than 32 bytes long");
+    var r = &x;
+    const q = first(&r, &o);
+    o.push_str("grow the buffer well beyond its current capacity now");
+    io.println(q.as_str());
+}}
+""", "while it is shared-borrowed"),
+    "reference_slot_holder_struct_keeps_variable": (f"""import std.io;
+struct H {{ p: &&String, }}
+fn wrap(rr: &&String) H {{ ret H {{ p: rr }}; }}
+fn main() void {{
+    const x = String.from("x");
+    const y = String.from("y");
+    var r = &x;
+    const h = wrap(&r);
+    r = &y;
+    const s: &String = *h.p;
+    io.println(s.as_str());
+}}
+""", "while it is shared-borrowed"),
+    "generic_reference_call_result_keeps_variable": (f"""import std.io;
+fn pick[T](rr: &T) &T {{ ret rr; }}
+fn main() void {{
+    const x = String.from("x");
+    const y = String.from("y");
+    var r = &x;
+    const q = pick(&r);
+    r = &y;
+    const s: &String = *q;
+    io.println(s.as_str());
+}}
+""", "while it is shared-borrowed"),
+    "reference_read_from_array_keeps_referent": (f"""import std.io;
+fn get(v: &Array[&String]) &String {{ ret *v.get_ref(0); }}
+fn main() void {{
+    var x = String.from("a long string that is definitely more than 32 bytes long");
+    var v: Array[&String] = Array.new();
+    v.push(&x);
+    const q = get(&v);
+    x.push_str("grow the buffer well beyond its current capacity now");
+    io.println(q.as_str());
+}}
+""", "while it is shared-borrowed"),
+    "view_call_result_keeps_referent": (f"""import std.io;
+fn view(rr: &&String) str {{ const s: &String = *rr; ret s.as_str(); }}
+fn main() void {{
+    var x = String.from("a long string that is definitely more than 32 bytes long");
+    const y = String.from("y");
+    var r = &x;
+    const q = view(&r);
+    r = &y;
+    x.push_str("grow the buffer well beyond its current capacity now");
+    io.println(q);
+}}
+""", "while it is shared-borrowed"),
+})
+
+REJECTED.update({
+    # Review of plan C20g: a slice of `&&T` holds reference variables' slots.
+    "slice_of_reference_slots_keeps_variable": (f"""import std.io;
+
+fn main() void {{
+    const x = String.from("x");
+    var r = &x;
+    const a: [&&String; 1] = [&r];
+    const s = a.view(0, 1);
+    if (true) {{
+        var y = String.from("a long string that is definitely more than 32 bytes long");
+        r = &y;
+    }}
+    const t: &&String = s[0];
+    const u: &String = *t;
+    io.println(u.as_str());
+}}
+""", "while it is shared-borrowed"),
+    "optional_slice_of_reference_slots_keeps_variable": (f"""import std.io;
+fn show(v: [&&String]) void {{ const t: &&String = v[0]; const u: &String = *t; io.println(u.as_str()); }}
+fn main() void {{
+    const x = String.from("x");
+    var r = &x;
+    const a: [&&String; 1] = [&r];
+    const s: Option[[&&String]] = Option.Some(a.view(0, 1));
+    if (true) {{
+        var y = String.from("a long string that is definitely more than 32 bytes long");
+        r = &y;
+    }}
+    match s {{
+        Some(v): show(v),
+        None: io.println("none"),
+    }}
+}}
+""", "while it is shared-borrowed"),
+    "struct_slice_of_reference_slots_keeps_variable": (f"""import std.io;
+struct W {{ s: [&&String], }}
+fn show(w: &W) void {{ const t: &&String = w.s[0]; const u: &String = *t; io.println(u.as_str()); }}
+fn main() void {{
+    const x = String.from("x");
+    var r = &x;
+    const a: [&&String; 1] = [&r];
+    const w = W {{ s: a.view(0, 1) }};
+    if (true) {{
+        var y = String.from("a long string that is definitely more than 32 bytes long");
+        r = &y;
+    }}
+    show(&w);
+}}
+""", "while it is shared-borrowed"),
+})
+
 
 def build(qz, root, name, source):
     # Linking libc gives programs libc's allocator, which valgrind tracks.
