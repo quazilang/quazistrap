@@ -3292,6 +3292,73 @@ fn main() void {{
 """, "a long string that is definitely more than 32 bytes long 1 2\n"),
 })
 
+VALID.update({
+    # Plan C20bv: a `match` on a local reference to a parameter's field
+    # may be returned (`const r = &b.o; ret match r { Some(ref v): v, .. }`).
+    "returned_match_on_local_reference": (f"""import std.io;
+struct B {{ o: Option[String], }}
+fn name(b: &B, d: &String) &String {{ const r = &b.o; ret match r {{ Some(ref v): v, None: d }}; }}
+fn main() void {{
+    const d = String.from("dflt");
+    const b = B {{ o: Option.Some(String.from("val")) }};
+    const e = B {{ o: Option.None }};
+    io.println(name(&b, &d).as_str());
+    io.println(name(&e, &d).as_str());
+}}
+""", "val\ndflt\n"),
+})
+
+REJECTED.update({
+    "returned_match_on_local_reference_to_local": (f"""import std.io;
+struct B {{ o: Option[String], }}
+fn name(d: &String) &String {{ const b = B {{ o: Option.Some(String.from("v")) }}; const r = &b.o; ret match r {{ Some(ref v): v, None: d }}; }}
+fn main() void {{
+    const d = String.from("d");
+    io.println(name(&d).as_str());
+}}
+""", "does not outlive this function"),
+    "returned_match_on_rebound_local_reference": (f"""import std.io;
+struct B {{ o: Option[String], }}
+fn name(b: &B, d: &String) &String {{ var o2: Option[String] = Option.Some(String.from("w")); var r = &b.o; r = &o2; ret match r {{ Some(ref v): v, None: d }}; }}
+fn main() void {{
+    const d = String.from("d");
+    const b = B {{ o: Option.Some(String.from("v")) }};
+    io.println(name(&b, &d).as_str());
+}}
+""", "does not outlive this function"),
+    "returned_match_on_local_reference_keeps_argument": (f"""import std.io;
+struct B {{ o: Option[String], }}
+fn name(b: &B, d: &String) &String {{ const r = &b.o; ret match r {{ Some(ref v): v, None: d }}; }}
+fn main() void {{
+    const d = String.from("d");
+    var b = B {{ o: Option.Some(String.from("v")) }};
+    const n = name(&b, &d);
+    b.o = Option.None;
+    io.println(n.as_str());
+}}
+""", "while it is shared-borrowed"),
+    "returned_match_on_exclusive_local_reference_keeps_argument": (f"""import std.io;
+struct B {{ o: Option[String], }}
+fn name(b: &B!, d: &String) &String {{ const r = &b.o!; ret match r {{ Some(ref v): v, None: d }}; }}
+fn main() void {{
+    const d = String.from("d");
+    var b = B {{ o: Option.Some(String.from("v")) }};
+    const n = name(&b!, &d);
+    b.o = Option.None;
+    io.println(n.as_str());
+}}
+""", "while it is exclusively borrowed"),
+    "returned_match_on_local_element_reference": (f"""import std.io;
+struct B {{ o: Option[String], }}
+fn name(bs: &Array[B], d: &String) &String {{ var arr: Array[Option[String]] = Array.new(); arr.push(Option.Some(String.from("w"))); const r = arr.get_ref(0); ret match r {{ Some(ref v): v, None: d }}; }}
+fn main() void {{
+    const d = String.from("d");
+    var bs: Array[B] = Array.new();
+    io.println(name(&bs, &d).as_str());
+}}
+""", "does not outlive this function"),
+})
+
 
 def build(qz, root, name, source):
     # Linking libc gives programs libc's allocator, which valgrind tracks.

@@ -12894,7 +12894,11 @@ impl Analyzer {
                     ExprKind::Unary { op: UnaryOpKind::Ref | UnaryOpKind::RefMut, expr: inner } => inner.as_ref(),
                     _ => scrutinee.as_ref(),
                 };
-                addressable_place_root(place).is_some_and(parameter)
+                // Or a local reference (`const r = &b.o; match r { .. }`,
+                // plan C20bv): the ownership pass checks what it borrows
+                // (`bc_reject_reference_escape`), as for `ret r`.
+                (addressable_place_root(place).is_some_and(parameter)
+                    || addressable_ident(place).is_some_and(reference_local))
                     && arms.iter().all(|arm| match &strip_expr_groups(&arm.expr).node {
                         ExprKind::Ident(name)
                             if crate::parser::ast::pattern_all_bindings(&arm.pattern).contains(name) =>
