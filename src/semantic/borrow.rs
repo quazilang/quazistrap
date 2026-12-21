@@ -95,6 +95,9 @@ enum ViewOrigin {
 enum TypeQuery {
     Views { storage: bool, owned_strings: bool },
     ReferenceSlot,
+    /// Views other than through exclusive references: `&T!` itself only
+    /// carries its exclusive loan; what its referent holds still counts.
+    SharedViews,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -2025,8 +2028,13 @@ impl Analyzer {
             let resolved = analyzer.resolve_type_aliases(ty);
             let (storage, owned_strings) = match query {
                 TypeQuery::Views { storage, owned_strings } => (storage, owned_strings),
-                TypeQuery::ReferenceSlot => (false, true),
+                TypeQuery::ReferenceSlot | TypeQuery::SharedViews => (false, true),
             };
+            if query == TypeQuery::SharedViews
+                && let TypeKind::MutRef { inner } = &resolved
+            {
+                return visit(analyzer, &inner.node, active, fuel, query);
+            }
             if owned_strings && analyzer.is_checked_owned_string(&resolved) {
                 return false;
             }
@@ -3769,6 +3777,15 @@ impl Analyzer {
                 format!("reference `{name}` would point into a temporary owner; keep the owner in a local binding"),
             );
         }
+        // A binding whose type can hold only exclusive references (`var w =
+        // W { h: h }` with `H { r: &String! }`) keeps its roots exclusively
+        // borrowed, never shared: a shared loan would outlive every view
+        // and freeze `w` (plan C20db).
+        let exclusive_only = !is_reference
+            && env
+                .lookup(name)
+                .and_then(|variable| variable.ty.as_ref())
+                .is_some_and(|ty| !self.type_may_contain_query(ty, TypeQuery::SharedViews));
         for origin in roots.iter().filter(|_| is_view) {
             if matches!(origin, ViewOrigin::UnverifiedCall) {
                 self.push_error(value.span, "S10", "cannot store an aggregate containing string views or references without source result-retention facts; rebuild the dependency from source before using this result".to_string());
@@ -3784,7 +3801,12 @@ impl Analyzer {
                         format!("{holder_kind} `{name}` would outlive its owner `{}`", root.name),
                     );
                 }
-                env.extend_holder_loan(root, exclusive.iter().any(|candidate| candidate.binding == root.binding), value.span, binding_depth);
+                env.extend_holder_loan(
+                    root,
+                    exclusive_only || exclusive.iter().any(|candidate| candidate.binding == root.binding),
+                    value.span,
+                    binding_depth,
+                );
             }
         }
         // An exclusive parameter capability moves to the new binding. Its

@@ -1946,6 +1946,36 @@ struct S { s: str }
 fn first(r: &S) str { ret r.s; }
 fn main() void { const s = S { s: "static text" }; var h = s; const v = (&h).s; h = S { s: "other" }; io.println("{v} {h.s}"); }
 """, "static text other\n"),
+    # Plan C20db: a holder of only `&T!` moved into an aggregate after the
+    # views of its referent ended.
+    "holder_moved_into_aggregate_after_view": ("""import std.io;
+struct H { r: &String! }
+struct W { h: H }
+fn grow(h: H) void { h.r.push_str("..............................................................................................."); }
+fn main() i32 {
+    var t = String.from("abcdefghijklmnopqrstuvwxyz0123456789");
+    var h = H { r: &t! };
+    const v = h.r.as_str();
+    io.println("{v}");
+    var w = W { h: h };
+    grow(w.h);
+    io.println("{t.len()}");
+    ret 0;
+}
+""", 'abcdefghijklmnopqrstuvwxyz0123456789\n131\n'),
+    "holders_moved_after_views_end": ("""import std.io;
+struct H { r: &String! }
+struct W { h: H }
+fn grow(h: H) void { h.r.push_str("..............................................................................................."); }
+fn growa(a: [H; 1]) void { io.println("a"); }
+fn main() void {
+    var t = String.from("abcdefghijklmnopqrstuvwxyz0123456789");
+    if true { var h = H { r: &t! }; const v = h.r.as_str(); io.println("{v}"); grow(h); }
+    if true { var h = H { r: &t! }; const v = h.r.as_str(); io.println("{v}"); var w = W { h: h }; grow(w.h); }
+    if true { var h = H { r: &t! }; const v = h.r.as_str(); io.println("{v}"); growa([h]); }
+    io.println("{t.len()}");
+}
+""", 'abcdefghijklmnopqrstuvwxyz0123456789\nabcdefghijklmnopqrstuvwxyz0123456789...............................................................................................\nabcdefghijklmnopqrstuvwxyz0123456789..............................................................................................................................................................................................\na\n226\n'),
     "generic_bound_call_concrete_summary": (f"""import std.io;
 trait Pick[T] {{ fn pick(self: &Self, a: T, b: T) T; fn bump(self: &Self!) void; }}
 struct Chooser {{ count: i32, }}

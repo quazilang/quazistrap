@@ -84,3 +84,11 @@ the moved-holder check also covers a holder moved out of a field
 (`w.h.grow_self()`), and `&h` of a holder that reaches `&T!` is checked
 like `&h!`, because a callee taking `&H` may still write through `h.r`.
 Regressions: four `holder_*` programs in `check_borrow_audit.py`.
+
+Follow-up (plan C20db): a binding whose type can hold only exclusive
+references (`var w = W { h: h }` with `H { r: &String! }`) extended a
+shared loan of each root its value names, so `t` stayed shared-borrowed
+for as long as `w` lived and `grow(w.h)` was rejected after every view
+had ended. Such a binding now keeps its roots exclusively borrowed only
+(`TypeQuery::SharedViews` ignores `&T!` itself but not what its referent
+holds). Regressions: two valid programs in `check_borrow_audit.py`.
