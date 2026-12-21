@@ -23,6 +23,98 @@ from pathlib import Path
 LONG = '"a long string that is definitely more than 32 bytes long"'
 
 REJECTED = {
+    # Plan C20dk: an `Array[str]` element copied by `get` still views its
+    # owner.
+    "array_get_copy_outlives_owner": (f"""import std.io;
+fn main() i32 {{
+    var a: Array[str] = Array.new();
+    var t: str = "";
+    if (true) {{ const src = String.from({LONG}); a.push(src.as_str()); t = a.get(0); }}
+    io.println("{{t}}");
+    ret 0;
+}}
+""", "would outlive its owner `src`"),
+    "array_get_copy_then_owner_grows": (f"""import std.io;
+fn main() i32 {{
+    var src = String.from({LONG});
+    var a: Array[str] = Array.new();
+    a.push(src.as_str());
+    const t = a.get(0);
+    src.push_str({LONG});
+    io.println("{{t}}");
+    ret 0;
+}}
+""", "cannot mutate `src`"),
+    "array_get_via_ref_outlives_owner": (f"""import std.io;
+fn main() i32 {{
+    var a: Array[str] = Array.new();
+    var t: str = "";
+    if (true) {{ const src = String.from({LONG}); a.push(src.as_str()); const r = &a; t = r.get(0); }}
+    io.println("{{t}}");
+    ret 0;
+}}
+""", "would outlive its owner `src`"),
+    "array_get_via_ref_then_owner_grows": (f"""import std.io;
+fn main() i32 {{
+    var src = String.from({LONG});
+    var a: Array[str] = Array.new();
+    a.push(src.as_str());
+    const r = &a;
+    const t = r.get(0);
+    src.push_str({LONG});
+    io.println("{{t}}");
+    ret 0;
+}}
+""", "cannot mutate `src`"),
+    "array_get_struct_with_string_and_str_outlives_owner": (f"""import std.io;
+struct S {{ buf: String, tag: str }}
+fn main() i32 {{
+    var a: Array[str] = Array.new();
+    var t: str = "";
+    if (true) {{
+        const s = S {{ buf: String.from({LONG}), tag: "static" }};
+        a.push(s.buf.as_str());
+        t = a.get(0);
+    }}
+    io.println("{{t}}");
+    ret 0;
+}}
+""", "would outlive its owner `s`"),
+    # Review of C20dk/C20dl: a struct holding `&String!` (`Pair`) can mutate
+    # the text that its sibling `Array[str]` views, so `p.names.get(0)` must
+    # keep `p` borrowed.
+    "mut_ref_holder_array_get_then_mutate": (f"""import std.io;
+struct Pair {{ s: &String!, names: Array[str] }}
+fn bad(p: &Pair!) void {{
+    const t = p.names.get(0);
+    p.s.push_str({LONG});
+    io.println("{{t}}");
+}}
+fn main() i32 {{
+    var s = String.from({LONG});
+    var a: Array[str] = Array.new();
+    a.push(s.as_str());
+    var p = Pair {{ s: &s!, names: a }};
+    bad(&p!);
+    ret 0;
+}}
+""", "cannot mutate through `p`"),
+    "mut_ref_holder_array_index_then_mutate": (f"""import std.io;
+struct Pair {{ s: &String!, names: Array[str] }}
+fn bad(p: &Pair!) void {{
+    const t = p.names[0];
+    p.s.push_str({LONG});
+    io.println("{{t}}");
+}}
+fn main() i32 {{
+    var s = String.from({LONG});
+    var a: Array[str] = Array.new();
+    a.push(s.as_str());
+    var p = Pair {{ s: &s!, names: a }};
+    bad(&p!);
+    ret 0;
+}}
+""", "cannot mutate through `p`"),
     # Review of round 2: a by-value reference part (`Some(r)` of an
     # `Option[&String]`) keeps what it refers to.
     "reference_binding_outlives_owner": (f"""import std.io.println;
@@ -219,6 +311,43 @@ fn main() i32 {{
 }
 
 VALID = {
+    # Plan C20dk/C20dl: `a.get(0)`, `h.names.get(0)`, `h.names[0]`,
+    # `r.inner.text`, and `self.toks.get_ref(self.pos).text` copy the `str`
+    # view out without keeping the storage-free container or holder borrowed.
+    "array_get_copy_then_push": ("""import std.io;
+struct Tok { text: str }
+struct H { names: Array[str], inner: Tok, n: i32 }
+struct Parser { toks: Array[Tok], pos: usize }
+impl Parser {
+    fn bump(self: &Parser!) str {
+        const t = self.toks.get_ref(self.pos).text;
+        self.pos = self.pos + 1;
+        ret t;
+    }
+}
+fn main() i32 {
+    const src = String.from("ab");
+    var a: Array[str] = Array.new();
+    a.push(src.as_str());
+    const t = a.get(0);
+    const ra: &Array[str] = &a;
+    const t0 = ra[0];
+    a.push("z");
+    var h = H { names: Array.new(), inner: Tok { text: src.view(0, 1) }, n: 0 };
+    h.names.push(src.as_str());
+    const t1 = h.names.get(0);
+    const t2 = h.names[0];
+    h.names.push("z");
+    const r = &h;
+    const t3 = r.inner.text;
+    h.inner = Tok { text: "z" };
+    var p = Parser { toks: Array.new(), pos: 0 };
+    p.toks.push(Tok { text: src.view(0, 1) });
+    const t4 = p.bump();
+    io.println("{t} {t0} {a.len()} {t1} {t2} {h.names.len()} {t3} {h.inner.text} {t4} {p.pos}");
+    ret 0;
+}
+""", "ab ab 2 ab ab 2 a z a 1\n"),
     # C20ay: a fixed-array field (or a whole local array in a struct
     # literal) moved into an operand before a `?` exit is destroyed.
     "array_field_operand_early_exit": (f"""import std.io.println;
@@ -1013,13 +1142,13 @@ struct W[T] {{ v: T }}
 fn bad() str {{ var w: W[W[String]] = W {{ v: W {{ v: String.from({LONG}) }} }}; ret w.v.v.as_str(); }}
 fn main() void {{ const r = bad(); io.println("{{r}}"); }}
 """, "it borrows `w`"),
-    # Review of C20cf: a `for` element binding holds none of what its
-    # container's elements view, so `h.a[0]` keeps borrowing `h`.
+    # Review of C20cf (updated by C20cj/C20dl): `for h : gs` carries `gs`'s
+    # viewed owner `s`, so `ret h.a[0]` still rejects the escape as borrowing `s`.
     "loop_binding_field_element_escapes": (f"""import std.io;
 struct G {{ a: Array[str] }}
 fn bad() str {{ const s = String.from({LONG}); var gs: Array[G] = Array.new(); var g = G {{ a: Array.new() }}; g.a.push(s.as_str()); gs.push(g); for h : gs {{ ret h.a[0]; }} ret ""; }}
 fn main() void {{ const r = bad(); io.println("{{r}}"); }}
-""", "it borrows `h`"),
+""", "it borrows `s`"),
     "loop_binding_fixed_field_element_stored": (f"""import std.io;
 struct G {{ a: [str; 1] }}
 fn bad() str {{ const s = String.from({LONG}); var gs: Array[G] = Array.new(); gs.push(G {{ a: [s.as_str()] }}); var out: str = ""; for h : gs {{ out = h.a[0]; }} ret out; }}
