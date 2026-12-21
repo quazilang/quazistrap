@@ -1571,6 +1571,19 @@ fn main() void {
     io.println("{}", h.g);
 }
 """, "cannot mutate `s` while it is shared-borrowed"),
+    # Plan C20m: constant-index element attribution of fixed arrays.
+    "element_overwrite_keeps_other_element_view": ("""import std.io;
+fn main() void { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); var a: [str; 2] = ["x", "y"]; a[1] = t.as_str(); a[0] = "s"; t.push_str("0123456789012345678901234567890123456789012345678901234567890123456789"); io.println("{a[1]}"); }
+""", "cannot mutate `t` while it is shared-borrowed"),
+    "dynamic_index_store_keeps_views": ("""import std.io;
+fn main() void { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); var a: [str; 2] = ["x", "y"]; a[0] = t.as_str(); const i: usize = 1; a[i] = "s"; t.push_str("0123456789012345678901234567890123456789012345678901234567890123456789"); io.println("{a[0]}"); }
+""", "cannot mutate `t` while it is shared-borrowed"),
+    "dynamic_index_copy_keeps_view": ("""import std.io;
+fn main() void { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); var a: [str; 2] = ["x", "y"]; a[0] = t.as_str(); const i: usize = 0; const o = a[i]; a[0] = "s"; t.push_str("0123456789012345678901234567890123456789012345678901234567890123456789"); io.println("{o}"); }
+""", "cannot mutate `t` while it is shared-borrowed"),
+    "array_copy_keeps_element_view": ("""import std.io;
+fn main() void { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); var a: [str; 2] = ["x", "y"]; a[0] = t.as_str(); const b = a; a[0] = "s"; t.push_str("0123456789012345678901234567890123456789012345678901234567890123456789"); io.println("{b[0]}"); }
+""", "cannot mutate `t` while it is shared-borrowed"),
     "generic_untyped_index_local": (f"""import std.io;
 struct Own {{ s: String, }}
 impl Index[usize, str] for Own {{ fn index(self: &Own, i: usize) str {{ ret self.s.as_str(); }} }}

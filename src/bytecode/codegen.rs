@@ -3700,6 +3700,9 @@ enum LvalueAddr {
         idx: u8,
         literal: Option<u64>,
         block_length: u8,
+        /// Register slots of one element (`[str; 2]`: 2); `idx` and
+        /// `literal` are slot offsets when it exceeds 1.
+        slots: u8,
     },
 }
 
@@ -5230,15 +5233,25 @@ impl<'a> FnCompiler<'a> {
                     && let Some((base, flat, total)) = self.nested_fixed_array_place(target)
                 {
                     let element = self.resolve_type(&elem_ty.node);
-                    if crate::runtime_layout::runtime_value_layout(&element)
+                    let element_slots = crate::runtime_layout::runtime_value_layout(&element)
                         .slot_count()
-                        .unwrap_or(1)
-                        > 1
+                        .unwrap_or(1);
+                    // A multi-slot leaf with nothing to destroy (`[[str; 2]; 2]`)
+                    // is written slot by slot; a whole row is not.
+                    let slots = if element_slots > 1
+                        && element_slots <= u8::MAX as usize
+                        && !matches!(element, TypeKind::Array { .. })
+                        && self.drop_action_for_type(&element).is_none()
                     {
-                        self.codegen_error.get_or_insert_with(|| {
-                            "assigning a whole nested fixed-array row is not supported yet; assign its elements".to_string()
-                        });
-                    }
+                        element_slots as u8
+                    } else {
+                        if element_slots > 1 {
+                            self.codegen_error.get_or_insert_with(|| {
+                                "assigning a whole nested fixed-array row is not supported yet; assign its elements".to_string()
+                            });
+                        }
+                        1
+                    };
                     let block_length = self.fixed_array_block_length(total as u64);
                     match flat {
                         FlatIndex::Literal(n) => LvalueAddr::IndexFixed {
@@ -5246,15 +5259,43 @@ impl<'a> FnCompiler<'a> {
                             idx: 0,
                             literal: Some(n),
                             block_length,
+                            slots,
                         },
                         FlatIndex::Register(idx) => LvalueAddr::IndexFixed {
                             base,
                             idx,
                             literal: None,
                             block_length,
+                            slots,
                         },
                     }
+                } else if let Some(TypeKind::Array { elem_ty, .. }) = &obj_ty
+                    && let element = self.resolve_type(&elem_ty.node)
+                    && let Some(slots) = crate::runtime_layout::runtime_value_layout(&element)
+                        .slot_count()
+                        .filter(|slots| *slots > 1 && *slots <= u8::MAX as usize)
+                    && !matches!(element, TypeKind::Array { .. })
+                    && self.drop_action_for_type(&element).is_none()
+                    && let Some((base, flat, total)) = self.fixed_array_place(target)
+                {
+                    // An element of several slots with nothing to destroy
+                    // (`a[0] = t.as_str()` of a `[str; 2]`, plan C20m): every
+                    // slot is written.
+                    let block_length = self.fixed_array_block_length(total as u64);
+                    let (idx, literal) = match flat {
+                        FlatIndex::Literal(n) => (0, Some(n)),
+                        FlatIndex::Register(idx) => (idx, None),
+                    };
+                    LvalueAddr::IndexFixed { base, idx, literal, block_length, slots: slots as u8 }
                 } else {
+                    // A fixed array reached through a field or element
+                    // (`w.m[0][0]`, `v[0][1]` of an `Array`) compiles to a
+                    // copy here: the write was lost (review of plan C20m).
+                    if !self.is_register_fixed_array_local(object) {
+                        self.codegen_error.get_or_insert_with(|| {
+                            "assigning an element of a fixed array that is not a local variable is not supported yet; copy the array into a local, assign, and store it back".to_string()
+                        });
+                    }
                     // A whole row of a nested fixed array (`a[1] = [6, 7]`)
                     // spans several slots; this address names one (it wrote
                     // the row's first value into the wrong element).
@@ -5284,6 +5325,7 @@ impl<'a> FnCompiler<'a> {
                             idx: 0,
                             literal: Some(*n),
                             block_length,
+                            slots: 1,
                         }
                     } else {
                         let idx = self.compile_value(index);
@@ -5296,6 +5338,7 @@ impl<'a> FnCompiler<'a> {
                             idx,
                             literal: None,
                             block_length,
+                            slots: 1,
                         }
                     }
                 }
@@ -5373,6 +5416,7 @@ impl<'a> FnCompiler<'a> {
                 idx,
                 literal,
                 block_length,
+                slots,
             } => {
                 if let Some(n) = literal {
                     return *base + *n as u8;
@@ -5384,8 +5428,10 @@ impl<'a> FnCompiler<'a> {
                 let offset = self.alloc_reg();
                 self.chunk.emit(rrr(Opcode::Mul, offset, *idx, eight));
                 self.chunk.emit(rrr(Opcode::Sub, ptr, ptr, offset));
-                let dst = self.alloc_reg();
-                self.chunk.emit(mem_load(ptr, dst, 0));
+                let dst = self.reserve_reg_block(usize::from(*slots));
+                for slot in 0..*slots {
+                    self.chunk.emit(mem_load(ptr, dst + slot, -(i16::from(slot) * 8)));
+                }
                 dst
             }
         }
@@ -5439,6 +5485,16 @@ impl<'a> FnCompiler<'a> {
         self.fixed_array_place(expr)
     }
 
+    /// A local (or by-value parameter) whose fixed-array value lives in its
+    /// own registers.
+    fn is_register_fixed_array_local(&self, object: &Expr) -> bool {
+        let ExprKind::Ident(name) = &strip_codegen_groups(object).node else {
+            return false;
+        };
+        self.regs.contains_key(name.as_str())
+            && matches!(self.type_of_expr(object).map(|ty| self.resolve_type(&ty)), Some(TypeKind::Array { .. }))
+    }
+
     fn fixed_array_place(&mut self, expr: &Expr) -> Option<(u8, FlatIndex, usize)> {
         let ExprKind::Index { object, indices } = &expr.node else {
             return None;
@@ -5454,6 +5510,12 @@ impl<'a> FnCompiler<'a> {
         let (base, parent, total) = match self.fixed_array_place(object) {
             Some(place) => place,
             None => {
+                // Only a fixed array held in a local's registers is
+                // addressed in place: anything else (`w.m`, `v[0]` of an
+                // `Array`) compiles to a copy, and a write to it was lost.
+                if !self.is_register_fixed_array_local(object) {
+                    return None;
+                }
                 let total = usize::try_from(len).ok()?.checked_mul(element_slots)?;
                 (self.compile_expr(object), FlatIndex::Literal(0), total)
             }
@@ -5612,10 +5674,13 @@ impl<'a> FnCompiler<'a> {
                 idx,
                 literal,
                 block_length,
+                slots,
             } => {
                 if let Some(n) = literal {
-                    let elem_reg = *base + *n as u8;
-                    self.chunk.emit(rrr(Opcode::Mov, elem_reg, src, 0));
+                    for slot in 0..*slots {
+                        let elem_reg = *base + *n as u8 + slot;
+                        self.chunk.emit(rrr(Opcode::Mov, elem_reg, src + slot, 0));
+                    }
                 } else {
                     let ptr = self.alloc_reg();
                     self.chunk.emit(mem_lea_block(*base, ptr, 0, *block_length));
@@ -5624,7 +5689,9 @@ impl<'a> FnCompiler<'a> {
                     let offset = self.alloc_reg();
                     self.chunk.emit(rrr(Opcode::Mul, offset, *idx, eight));
                     self.chunk.emit(rrr(Opcode::Sub, ptr, ptr, offset));
-                    self.chunk.emit(mem_store(ptr, src, 0));
+                    for slot in 0..*slots {
+                        self.chunk.emit(mem_store(ptr, src + slot, -(i16::from(slot) * 8)));
+                    }
                 }
             }
         }

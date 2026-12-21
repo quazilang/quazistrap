@@ -1346,17 +1346,27 @@ fn projection_base(expr: &Expr) -> &Expr {
 
 /// `o.i.s` as the root `o` and the dotted field path `i.s`; `None` for a
 /// place reached through an index, dereference or call.
+/// An element at an integer literal index is the segment `[k]` (`a[0].s`
+/// is `[0].s`).
 fn field_path(expr: &Expr) -> Option<(&str, String)> {
-    match &expr.node {
-        ExprKind::Group(inner) => field_path(inner),
-        ExprKind::Field { object, name } => match &strip_groups(object).node {
-            ExprKind::Ident(root) => Some((root.as_str(), name.clone())),
-            _ => {
-                let (root, path) = field_path(object)?;
-                Some((root, format!("{path}.{name}")))
-            }
+    let (object, segment) = match &expr.node {
+        ExprKind::Group(inner) => return field_path(inner),
+        ExprKind::Field { object, name } => (object, name.clone()),
+        ExprKind::Index { object, indices } => match indices.as_slice() {
+            [index] => match strip_groups(index).node {
+                ExprKind::Literal(Literal::Int(k)) => (object, format!("[{k}]")),
+                _ => return None,
+            },
+            _ => return None,
         },
-        _ => None,
+        _ => return None,
+    };
+    match &strip_groups(object).node {
+        ExprKind::Ident(root) => Some((root.as_str(), segment)),
+        _ => {
+            let (root, path) = field_path(object)?;
+            Some((root, format!("{path}.{segment}")))
+        }
     }
 }
 
@@ -2574,7 +2584,12 @@ impl Analyzer {
                                 matches!(origin, ViewOrigin::Parameter { reference_root: None, closure: false, .. })
                             })
                     });
-                let held = match parameter_held {
+                // `a[0]` of a local fixed array attributed by element holds
+                // only what that element holds (plan C20m).
+                let element_held = self.bc_field_path(expr).and_then(|(name, path)| {
+                    Some(field_origins_at(&env.lookup(name)?.exact_field_origins()?, &path))
+                });
+                let held = match parameter_held.or(element_held) {
                     Some(held) => held,
                     None => self.bc_view_origins(object, env),
                 };
@@ -3763,7 +3778,7 @@ impl Analyzer {
     /// Attribute a struct local's view origins to its fields when it is bound
     /// from a struct literal (see `OwnedVar::field_origins`).
     fn bc_note_field_origins(&self, name: &str, value: &Expr, env: &mut MoveEnv) {
-        if !matches!(strip_groups(value).node, ExprKind::StructInit { .. }) {
+        if !matches!(strip_groups(value).node, ExprKind::StructInit { .. } | ExprKind::ArrayLit(_)) {
             return;
         }
         let map = self.bc_value_field_origins(value, env);
@@ -3781,14 +3796,24 @@ impl Analyzer {
     /// reference or pointer field (`q.r.s` with `r: &I` lands in the
     /// referent, not in `q`).
     fn bc_field_path<'e>(&self, expr: &'e Expr) -> Option<(&'e str, String)> {
+        // Every object on the path is a struct (for a field) or a fixed
+        // array (for an element) held inline, the root included.
         let mut place = strip_groups(expr);
-        while let ExprKind::Field { object, .. } = &place.node {
-            let object = strip_groups(object);
-            if matches!(object.node, ExprKind::Field { .. })
-                && self
-                    .bc_annotated_type(object)
-                    .is_none_or(|ty| !matches!(self.resolve_type_aliases(&ty), TypeKind::Named { .. }))
-            {
+        loop {
+            let (object, element) = match &place.node {
+                ExprKind::Field { object, .. } => (strip_groups(object), false),
+                ExprKind::Index { object, .. } => (strip_groups(object), true),
+                _ => break,
+            };
+            let ok = match &object.node {
+                ExprKind::Ident(_) if !element => true,
+                _ => self.bc_annotated_type(object).is_some_and(|ty| match self.resolve_type_aliases(&ty) {
+                    TypeKind::Named { .. } => !element,
+                    TypeKind::Array { .. } => element,
+                    _ => false,
+                }),
+            };
+            if !ok {
                 return None;
             }
             place = object;
@@ -3800,8 +3825,17 @@ impl Analyzer {
     /// the whole value): a struct literal is split into its fields, nested
     /// literals into theirs (plan C20cc: `o.i.s = "static"`).
     fn bc_value_field_origins(&self, value: &Expr, env: &MoveEnv) -> BTreeMap<String, BTreeSet<ViewOrigin>> {
-        let ExprKind::StructInit { fields, .. } = &strip_groups(value).node else {
-            return BTreeMap::from([(String::new(), self.bc_borrowed_argument_origins(value, env))]);
+        let fields: Vec<(String, &Expr)> = match &strip_groups(value).node {
+            ExprKind::StructInit { fields, .. } => fields.iter().map(|(field, value)| (field.clone(), value)).collect(),
+            // A fixed-array literal is split into its elements (plan C20m).
+            ExprKind::ArrayLit(elements)
+                if self
+                    .bc_annotated_type(value)
+                    .is_some_and(|ty| matches!(self.resolve_type_aliases(&ty), TypeKind::Array { .. })) =>
+            {
+                elements.iter().enumerate().map(|(k, value)| (format!("[{k}]"), value)).collect()
+            }
+            _ => return BTreeMap::from([(String::new(), self.bc_borrowed_argument_origins(value, env))]),
         };
         let mut map = BTreeMap::new();
         for (field, field_value) in fields {

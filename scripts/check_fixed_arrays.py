@@ -34,6 +34,40 @@ fn main() i32 {
 }
 '''
 NESTED_OUT = "8 8 6\n3 3\n80 10 10 129\n"
+# Plan C20m: an element of several slots (`str`) is written whole, by
+# literal and by dynamic index, also inside a nested array; a later
+# overwrite releases the view of `t`.
+VIEW_ELEMENTS = r'''import std.io;
+fn main() i32 {
+    var t = String.from("abcdefghijklmnopqrstuvwxyz0123");
+    var a: [str; 3] = ["x", "y", "z"];
+    a[1] = t.as_str();
+    var i: usize = 2;
+    a[i] = "dyn";
+    i = 0;
+    a[i] = a[1];
+    var n: [[str; 2]; 2] = [["p", "q"], ["r", "s"]];
+    n[1][0] = t.as_str();
+    n[i][1] = "w";
+    io.println("{a[0]} {a[1]} {a[2]} {n[0][0]} {n[0][1]} {n[1][0]} {n[1][1]}");
+    var b: [str; 2] = ["x", t.as_str()];
+    const o = b[0];
+    b[1] = "static";
+    a[0] = "s"; a[1] = "s"; n[1][0] = "s";
+    t.push_str("0123456789012345678901234567890123456789");
+    io.println("{o} {b[1]} {t.len()}");
+    ret 0;
+}
+'''
+# Review of plan C20m: an element of a fixed array that is not held in a
+# local's registers (a struct field's nested array, an `Array` element) was
+# written into a copy and the write was lost; it is a codegen error now.
+NON_LOCAL_ELEMENT_WRITES = {
+    "field_nested": "struct W { n: i64, m: [[i64; 2]; 2] }\nfn main() i32 { var w = W { n: 1, m: [[1, 2], [3, 4]] }; w.m[1][0] = 9; ret w.m[1][0] as i32; }\n",
+    "field_nested_view": "struct W { n: i64, m: [[str; 2]; 2] }\nfn main() i32 { var w = W { n: 1, m: [[\"a\", \"b\"], [\"c\", \"d\"]] }; w.m[0][0] = \"x\"; ret w.m[0][0].len() as i32; }\n",
+    "array_element": "fn main() i32 { var v: Array[[i64; 2]] = Array.new(); v.push([1, 2]); v[0][1] = 7; ret v[0][1] as i32; }\n",
+}
+VIEW_ELEMENTS_OUT = "abcdefghijklmnopqrstuvwxyz0123 abcdefghijklmnopqrstuvwxyz0123 dyn p w abcdefghijklmnopqrstuvwxyz0123 s\nx static 70\n"
 OWNED = r'''import std.io.println;
 struct R { id: i32 }
 impl R { fn free(self: R) void { println("drop {self.id}"); } }
@@ -444,7 +478,7 @@ def main():
     common = ["--no-incremental", "--no-color", "--silent"]
     with tempfile.TemporaryDirectory(prefix="quazi-fixed-arrays-") as directory:
         root = Path(directory)
-        for name, source, expected in (("nested", NESTED, NESTED_OUT), ("owned", OWNED, OWNED_OUT),
+        for name, source, expected in (("nested", NESTED, NESTED_OUT), ("view_elements", VIEW_ELEMENTS, VIEW_ELEMENTS_OUT), ("owned", OWNED, OWNED_OUT),
                                        ("fields", FIELDS, FIELDS_OUT),
                                        ("variadic", VARIADIC, VARIADIC_OUT),
                                        ("enums", ENUMS, ENUMS_OUT),
@@ -478,6 +512,10 @@ def main():
         path = project(root, "ref_result", REF_RESULT, False)
         output = run([qz, "check"], path, expected=1)
         assert "cannot move an element out of a" in output, output
+        for name, source in NON_LOCAL_ELEMENT_WRITES.items():
+            path = project(root, f"non_local_{name}", source, False)
+            output = run([qz, "build", "--silent", "--no-incremental", "-o", str(path / "a.out")], path, expected=1)
+            assert "not a local variable" in output, (name, output)
         for name, source in TEMP_VIEWS.items():
             path = project(root, f"temp_view_{name}", source, False)
             output = run([qz, "check"], path, expected=1)
