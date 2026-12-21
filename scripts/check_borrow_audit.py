@@ -1729,6 +1729,34 @@ fn main() void {
     var h = H { r: &t! }; const v = h.r.as_str(); const w = [h]; grow(w[0]); io.println("{v}");
 }
 """, "may write through"),
+    # Plan C20cd: aggregate and reference copies out of attributed fields.
+    "aggregate_field_copy_keeps_its_view": ("""import std.io;
+struct P { a: str, b: str }
+struct Q { p: P, w: str }
+fn main() i32 { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); var q = Q { p: P { a: t.as_str(), b: "y" }, w: "z" }; const o = q.p; t.push_str("0123456789012345678901234567890123456789012345678901234567890123456789"); io.println("{o.a}"); ret 0; }
+""", "cannot mutate `t` while it is shared-borrowed"),
+    "reference_field_copy_keeps_referent": ("""import std.io;
+struct Q { r: &String, w: str }
+fn main() i32 { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); var q = Q { r: &t, w: "z" }; const o = q.r; t.push_str("0123456789012345678901234567890123456789012345678901234567890123456789"); io.println("{o.len()}"); ret 0; }
+""", "cannot mutate `t` while it is shared-borrowed"),
+    "aggregate_field_copy_after_store": ("""import std.io;
+struct P { a: str, b: str }
+struct Q { p: P, w: str }
+fn main() i32 { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); var q = Q { p: P { a: "x", b: "y" }, w: "z" }; q.p.a = t.as_str(); const o = q.p; t.push_str("0123456789012345678901234567890123456789012345678901234567890123456789"); io.println("{o.a}"); ret 0; }
+""", "cannot mutate `t` while it is shared-borrowed"),
+    "aggregate_field_copy_outlives_block": ("""import std.io;
+struct P { a: str, b: str }
+struct Q { p: P, w: str }
+fn main() i32 { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); var o = P { a: "", b: "" }; if true { var q = Q { p: P { a: "x", b: "y" }, w: "z" }; q.p = P { a: t.as_str(), b: "k" }; o = q.p; } t.push_str("0123456789012345678901234567890123456789012345678901234567890123456789"); io.println("{o.a}"); ret 0; }
+""", "cannot mutate `t` while it is shared-borrowed"),
+    "reference_field_copy_after_rebind": ("""import std.io;
+struct Q { r: &String, w: str }
+fn main() i32 { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); const u = String.from("abcdefghijklmnopqrstuvwxyz0123"); var q = Q { r: &u, w: "z" }; q.r = &t; const o = q.r; t.push_str("0123456789012345678901234567890123456789012345678901234567890123456789"); io.println("{o.len()}"); ret 0; }
+""", "cannot mutate `t` while it is shared-borrowed"),
+    "reference_field_copy_in_loop": ("""import std.io;
+struct Q { r: &String, w: str }
+fn main() i32 { const z = String.from("x"); var o: &String = &z; var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); const u = String.from("abcdefghijklmnopqrstuvwxyz0123"); var q = Q { r: &u, w: "z" }; for i : 0..2 { if i == 1 { o = q.r; } q.r = &t; } t.push_str("0123456789012345678901234567890123456789012345678901234567890123456789"); io.println("{o.len()}"); ret 0; }
+""", "cannot mutate `t` while it is shared-borrowed"),
     "generic_untyped_index_local": (f"""import std.io;
 struct Own {{ s: String, }}
 impl Index[usize, str] for Own {{ fn index(self: &Own, i: usize) str {{ ret self.s.as_str(); }} }}
@@ -2005,6 +2033,21 @@ fn main() void {
     io.println("{t.len()}");
 }
 """, 'abcdefghijklmnopqrstuvwxyz0123456789\nabcdefghijklmnopqrstuvwxyz0123456789...............................................................................................\nabcdefghijklmnopqrstuvwxyz0123456789..............................................................................................................................................................................................\na\n226\n'),
+    # Plan C20cd: copies of other fields do not take `q.w`'s view.
+    "aggregate_field_copy_leaves_sibling_view": ("""import std.io;
+struct P { a: str, b: str }
+struct Q { p: P, w: str }
+fn main() i32 { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); var q = Q { p: P { a: "x", b: "y" }, w: t.as_str() }; const o = q.p; t.push_str("0123456789012345678901234567890123456789012345678901234567890123456789"); io.println("{o.a}"); ret 0; }
+""", 'x\n'),
+    "reference_field_copy_leaves_sibling_view": ("""import std.io;
+struct Q { r: &String, w: str }
+fn main() i32 { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); const u = String.from("abcdefghijklmnopqrstuvwxyz0123"); var q = Q { r: &u, w: t.as_str() }; const o = q.r; t.push_str("0123456789012345678901234567890123456789012345678901234567890123456789"); io.println("{o.len()}"); ret 0; }
+""", '30\n'),
+    "owned_field_moved_leaves_sibling_view": ("""import std.io;
+struct Q { s: String, v: str }
+fn take(s: String) usize { ret s.len(); }
+fn main() i32 { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); var q = Q { s: String.from("abcdefghijklmnopqrstuvwxyz0123"), v: t.as_str() }; const n = take(q.s); t.push_str("0123456789012345678901234567890123456789012345678901234567890123456789"); io.println("{n}"); ret 0; }
+""", '30\n'),
     "generic_bound_call_concrete_summary": (f"""import std.io;
 trait Pick[T] {{ fn pick(self: &Self, a: T, b: T) T; fn bump(self: &Self!) void; }}
 struct Chooser {{ count: i32, }}

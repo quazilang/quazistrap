@@ -35,8 +35,9 @@ struct OwnedVar {
     /// direct field stores). Overwriting a field then drops what only that
     /// field held (D-038 item 6). `None`: attribution unknown.
     field_origins: Option<BTreeMap<String, BTreeSet<ViewOrigin>>>,
-    /// A `str` bound from a field path of a local with an exact attribution
-    /// (`const o = q.a`): it holds only what that path holds (plan C20cd).
+    /// A value reaching no `&T!` bound from a field path of a local with an
+    /// exact attribution (`const o = q.a`): it holds only what that path
+    /// holds (plan C20cd).
     field_copy: bool,
 }
 
@@ -478,17 +479,17 @@ impl MoveEnv {
                     .into_iter()
                     .collect()
             }
-            // A `str` copied from a field of a local whose fields' origins
-            // are known exactly (`const o = q.a`) holds what that field
-            // holds, not every loan `q` holds (plan C20cd). Only a `str`: a
-            // reference or aggregate copied out may carry an exclusive
-            // capability, whose holder freeze is a loan of `q` itself
-            // (`const a = w.r; const b = w.r;` with `r: &i32!`).
+            // A value copied from a field of a local whose fields' origins
+            // are known exactly (`const o = q.a`, `q.p`, `q.r`) holds what
+            // that field holds, not every loan `q` holds (plan C20cd). Not a
+            // value reaching `&T!` (`field_copy` is false for it): a copied
+            // capability's holder freeze is a loan of `q` itself (`const a =
+            // w.r; const b = w.r;` with `r: &i32!`).
             StmtKind::Var { name, value: Some(value), .. } | StmtKind::Const { name, value, .. }
                 if field_path(value).is_some() || matches!(strip_groups(value).node, ExprKind::Field { .. }) =>
             {
                 self.lookup(name)
-                    .filter(|var| var.field_copy && matches!(var.ty, Some(TypeKind::Str)))
+                    .filter(|var| var.field_copy)
                     .map(|var| (var.binding, var.view_origins.clone()))
                     .into_iter()
                     .collect()
@@ -2359,7 +2360,18 @@ impl Analyzer {
             let may_hold = self
                 .bc_annotated_type(expr)
                 .is_none_or(|ty| self.bc_may_hold_borrowed_views(&ty));
-            return if may_hold { var.view_origins.clone() } else { BTreeSet::new() };
+            if !may_hold {
+                return BTreeSet::new();
+            }
+            // With an exact attribution, only what that field held (plan
+            // C20cd: `const o = q.p` took what only `q.w` views).
+            let capability = self
+                .bc_annotated_type(expr)
+                .is_none_or(|ty| self.bc_reaches_exclusive_reference(&ty, &mut HashSet::new()));
+            return match (var.exact_field_origins().filter(|_| !capability), self.bc_field_path(expr)) {
+                (Some(map), Some((_, path))) => field_origins_at(&map, &path),
+                _ => var.view_origins.clone(),
+            };
         }
         if self
             .bc_resolved_call_name(expr)
@@ -3839,9 +3851,18 @@ impl Analyzer {
         };
         env.set_view_origins(name, roots);
         self.bc_note_field_origins(name, value, env);
-        let field_copy = self.bc_field_path(value).is_some_and(|(root, _)| {
-            root != name && env.lookup(root).is_some_and(|var| var.exact_field_origins().is_some())
-        }) || self.bc_str_field_through_storage_free_reference(value);
+        // A copy that may carry an exclusive capability (`const a = w.r`
+        // with `r: &i32!`) freezes the holder itself, so only values
+        // reaching no `&T!` qualify.
+        // `const r: &String = c.buf` with `buf: &String!` is a reborrow of
+        // the capability: the value's type counts as well.
+        let reaches = |ty: Option<TypeKind>| ty.is_none_or(|ty| self.bc_reaches_exclusive_reference(&ty, &mut HashSet::new()));
+        let carries_capability =
+            reaches(env.lookup(name).and_then(|var| var.ty.clone())) || reaches(self.bc_annotated_type(value));
+        let field_copy = !carries_capability
+            && (self.bc_field_path(value).is_some_and(|(root, _)| {
+                root != name && env.lookup(root).is_some_and(|var| var.exact_field_origins().is_some())
+            }) || self.bc_str_field_through_storage_free_reference(value));
         if let Some(depth) = env.binding_depth(name) {
             env.scopes[depth].get_mut(name).expect("binding exists").field_copy = field_copy;
         }
@@ -7958,7 +7979,16 @@ impl Analyzer {
             && let ExprKind::Ident(name) = &projection_base(argument).node
             && let Some(variable) = env.lookup(name)
         {
-            origins.extend(variable.view_origins.iter().cloned());
+            // With an exact attribution, what that field holds (plan C20cd:
+            // `const o = q.r` took what only `q.w` views).
+            // A `&T!` read back keeps the holder's whole capability.
+            let capability = self
+                .bc_annotated_type(argument)
+                .is_none_or(|ty| self.bc_reaches_exclusive_reference(&ty, &mut HashSet::new()));
+            match (variable.exact_field_origins().filter(|_| !capability), self.bc_field_path(argument)) {
+                (Some(map), Some((_, path))) => origins.extend(field_origins_at(&map, &path)),
+                _ => origins.extend(variable.view_origins.iter().cloned()),
+            }
         }
         if let ExprKind::Unary { op: UnaryOpKind::Ref | UnaryOpKind::RefMut, expr: place } = &argument.node {
             origins.extend(self.bc_view_origins(place, env));

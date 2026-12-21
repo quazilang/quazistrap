@@ -96,3 +96,11 @@ holds). Regressions: two valid programs in `check_borrow_audit.py`.
 Follow-up (plan C20dd, pre-existing, review of C20db): a holder moved out
 of a fixed-array element (`grow(w[0])`) is checked like one moved out of a
 field. Regressions: two `holder_*array*` programs.
+
+Follow-up (plan C20cd, rest): an aggregate moved out of an attributed
+field (`const o = q.p`) and a reference copied out of one (`const o =
+q.r`) hold only what that field path holds, and the binding joins only
+those loans. Values that reach a `&T!` (in the binding's or the value's
+type, `const r: &String = c.buf` with `buf: &String!`) keep the holder's
+whole capability. Regressions: six unsafe and three safe programs in
+`check_borrow_audit.py`.
