@@ -8469,7 +8469,10 @@ impl<'a> FnCompiler<'a> {
             | ExprKind::Try { expr: inner } => self.expr_has_retained_storage(inner),
             // A field belongs to its object: a place (`(c.f)()`, `c.name;`),
             // a referent (`(get(&c).f)()`) or a temporary struct, which is
-            // destroyed as a whole (`mkc().f;`).
+            // destroyed as a whole (`mkc().f;`). An owned field moved out of
+            // a struct temporary (`mk2().b;`) is no longer part of it: the
+            // discard destroys it (plan C20i).
+            ExprKind::Field { .. } if self.struct_temporary_field_drop(expr).is_some() => false,
             ExprKind::Field { object, .. } => {
                 !matches!(object.node, ExprKind::Index { .. }) || self.expr_has_retained_storage(object)
             }
@@ -8556,6 +8559,43 @@ impl<'a> FnCompiler<'a> {
         self.drop_action_for_type(&element)
     }
 
+    /// A single-slot owning field selected from a struct temporary
+    /// (`mk().a`, `P { .. }.b`, `mk().inner.a`): it is a temporary itself,
+    /// and the projection destroys the struct's other fields and its
+    /// storage (plan C20i). Analysis admits only structs destructible field
+    /// by field (no `free` hook, not a C struct).
+    fn struct_temporary_field_drop(&self, expr: &Expr) -> Option<DropAction> {
+        let ExprKind::Field { object, .. } = &strip_codegen_groups(expr).node else {
+            return None;
+        };
+        if !self.is_struct_temporary(object) {
+            return None;
+        }
+        let field = self.type_of_expr(expr)?;
+        if !matches!(field, TypeKind::Named { .. })
+            || crate::runtime_layout::runtime_value_layout(&field).slot_count().unwrap_or(1) != 1
+        {
+            return None;
+        }
+        self.drop_action_for_type(&field)
+    }
+
+    /// A struct value the full expression owns, destructible field by field:
+    /// a call, `?` or struct literal result, or an owning struct field of one.
+    fn is_struct_temporary(&self, object: &Expr) -> bool {
+        let object = strip_codegen_groups(object);
+        let structural = self
+            .type_of_expr(object)
+            .and_then(|ty| self.drop_action_for_type(&ty))
+            .is_some_and(|action| matches!(action, DropAction::Structural(_)));
+        structural
+            && match &object.node {
+                ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Try { .. } | ExprKind::StructInit { .. } => true,
+                ExprKind::Field { .. } => self.struct_temporary_field_drop(object).is_some(),
+                _ => false,
+            }
+    }
+
     fn expression_owner_sites(
         &self,
         expr: &Expr,
@@ -8579,6 +8619,7 @@ impl<'a> FnCompiler<'a> {
                 | ExprKind::Try { .. }
                 | ExprKind::Closure { .. }
         ) || self.fixed_array_temporary_element_drop(expr).is_some()
+            || self.struct_temporary_field_drop(expr).is_some()
             || (matches!(expr.node, ExprKind::Literal(Literal::String(_)))
                 && self
                     .annotated_exprs
@@ -13949,6 +13990,34 @@ impl<'a> FnCompiler<'a> {
                     let address = self.alloc_reg();
                     self.chunk.emit(rrr(Opcode::Add, address, base, offset));
                     return address;
+                }
+                // An owning field of a struct temporary moves out of it; the
+                // other fields and the storage are destroyed here (plan C20i).
+                if self.struct_temporary_field_drop(expr).is_some()
+                    && let Some(DropAction::Structural(fields)) =
+                        self.type_of_expr(object).and_then(|ty| self.drop_action_for_type(&ty))
+                {
+                    let obj = self.compile_aggregate_object(object);
+                    let byte_offset = self.field_offset(object, name);
+                    let dst = self.alloc_reg();
+                    self.chunk.emit(field_load(dst, obj, byte_offset));
+                    let bits = structural_bit_paths(&fields);
+                    let Some(index) = bits.iter().position(|path| path.as_slice() == [byte_offset]) else {
+                        self.codegen_error.get_or_insert_with(|| {
+                            format!("field `{name}` of a temporary has no structural cleanup entry")
+                        });
+                        return dst;
+                    };
+                    if index + 1 >= 63 {
+                        self.codegen_error.get_or_insert_with(|| {
+                            "a temporary has too many owned fields for a field move".to_string()
+                        });
+                        return dst;
+                    }
+                    let mask = self.emit_u64_constant(1 | (1u64 << (index + 1)));
+                    self.emit_masked_structural_drop(obj, &fields, &[], &bits, mask);
+                    self.transfer_expression_temporary(obj);
+                    return dst;
                 }
                 let obj = self.compile_aggregate_object(object);
                 if let Some(layout) = self.bit_field_layout(object, name) {

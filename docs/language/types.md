@@ -236,8 +236,12 @@ the call and may write through that receiver. A direct inherent call to a bare
 move-only `self: T` receiver consumes a local or temporary owner. A field of
 a struct local can move out (see [place-level moves](safety.md#move-types)),
 and so can the element selected from a fixed array returned by a call
-(`take(make_tokens()[i])`: the other elements are destroyed); other indexed
-elements and dereferences cannot.
+(`take(make_tokens()[i])`: the other elements are destroyed), and an owned
+struct, enum or container field of a struct temporary without a `free` hook
+(`take(make_pair().a)`, `P { .. }.b`: the other fields are destroyed at the
+projection, the moved field when its new owner is); fixed-array, closure and
+trait-object fields of a temporary, other indexed elements and dereferences
+cannot.
 References never cross a thread boundary: values that move to another
 thread must be `Transfer` ([values that cross
 threads](expressions.md#values-that-cross-threads)).

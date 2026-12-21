@@ -2853,6 +2853,14 @@ impl Analyzer {
             | ExprKind::Unary { expr: inner, .. }
             | ExprKind::Try { expr: inner } => self.bc_view_origins(inner, env),
             // `p.name` narrows the origin to that field of `p`.
+            // An owned field moved out of a struct temporary (`mk().a`,
+            // plan C20i) takes its storage along: it holds only its views.
+            ExprKind::Field { .. } if self.bc_moves_temporary_field(expr) =>
+            {
+                let mut origins = self.bc_owner_origins(expr, env);
+                origins.remove(&ViewOrigin::Temporary);
+                origins
+            }
             ExprKind::Field { .. } => {
                 let mut origins = self.bc_owner_origins(expr, env);
                 // A `str` field of a local that owns no storage (no `free`
@@ -3504,6 +3512,15 @@ impl Analyzer {
     fn bc_borrowed_argument_origins_inner(&self, expr: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
         if let Some(origins) = self.bc_array_slice_copy_origins(expr, env) {
             return origins;
+        }
+        // An owned field moved out of a struct temporary (`mk().a`, plan
+        // C20i) owns its storage: it borrows only views it holds itself.
+        if self.bc_moves_temporary_field(strip_groups(expr)) {
+            return if self.bc_annotated_type(expr).is_some_and(|ty| self.bc_is_view_value(&ty)) {
+                self.bc_view_origins(expr, env).into_iter().filter(|origin| *origin != ViewOrigin::Temporary).collect()
+            } else {
+                BTreeSet::new()
+            };
         }
         // An `if`/`match` yielding a reference borrows what any arm's
         // reference borrows (each in its arm's bindings).
@@ -6908,6 +6925,13 @@ impl Analyzer {
                     && !env.allows_destructor_projection_move(expr)
                     && !env.allows_returned_receiver_field_move(expr)
                 {
+                    // A field of a by-value temporary (`take(mk().a)`,
+                    // `P { .. }.b`): code generation destroys the other
+                    // fields at the projection (plan C20i).
+                    if place.is_none() && self.bc_moves_temporary_field(expr) {
+                        self.bc_expr(object, env, true);
+                        return;
+                    }
                     if let Some((root, path)) = &place
                         && self.bc_can_move_field(root, self.bc_root_field(expr, env), env)
                         && self.bc_field_chain_movable(object)
@@ -9680,6 +9704,44 @@ impl Analyzer {
         self.struct_defs.contains_key(name)
             && (own_receiver || !self.consuming_receiver_methods.contains(&format!("{name}.free")))
             && !self.repr_c_structs.contains(name)
+    }
+
+    /// `mk().a`: an owned field of a struct temporary that moves out (plan
+    /// C20i). Like code generation, only a one-word owned struct, enum or
+    /// container field: a fixed array is a register block, and closures and
+    /// trait objects keep their own ownership path.
+    fn bc_moves_temporary_field(&self, expr: &Expr) -> bool {
+        let ExprKind::Field { object, .. } = &expr.node else {
+            return false;
+        };
+        self.bc_is_struct_temporary(object)
+            && self.bc_receiver_is_move_type(expr)
+            && self
+                .bc_annotated_type(expr)
+                .is_some_and(|ty| matches!(self.resolve_type_aliases(&ty), TypeKind::Named { .. }))
+    }
+
+    /// A struct value owned by the full expression rather than by a place,
+    /// destructible field by field: a call, method call, `?` or struct
+    /// literal result, or such a value's struct field (plan C20i).
+    fn bc_is_struct_temporary(&self, object: &Expr) -> bool {
+        let object = strip_groups(object);
+        let Some(TypeKind::Named { name, .. }) =
+            self.bc_annotated_type(object).map(|ty| self.resolve_type_aliases(&ty))
+        else {
+            return false;
+        };
+        if !self.struct_defs.contains_key(&name)
+            || self.consuming_receiver_methods.contains(&format!("{name}.free"))
+            || self.repr_c_structs.contains(&name)
+        {
+            return false;
+        }
+        match &object.node {
+            ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Try { .. } | ExprKind::StructInit { .. } => true,
+            ExprKind::Field { object: parent, .. } => self.bc_is_struct_temporary(parent),
+            _ => false,
+        }
     }
 
     /// Every struct on the way to a nested field (`p.inner` in

@@ -255,10 +255,11 @@ fn mk2() T2 { ret T2 { a: Tok { id: 3 }, b: Tok { id: 4 } }; }
 fn main() void {
   mkc().f;
   println("a");
+  // Plan C20i: `b` moves out; the projection destroys `a` first.
   mk2().b;
   println("b");
 }
-""", 'drop 2\ndrop 1\na\ndrop 4\ndrop 3\nb\n'),
+""", 'drop 2\ndrop 1\na\ndrop 3\ndrop 4\nb\n'),
     "temporary_field_callee": (r"""import std.io.println;
 struct Tok { id: i32 }
 impl Tok { fn free(self: Tok) void { println("drop {self.id}"); } }

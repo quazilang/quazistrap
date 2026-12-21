@@ -2761,6 +2761,92 @@ fn main() void {{
 struct W[T] {{ v: T }}
 fn main() i32 {{ const s = String.from({LONG}); var v: str = "k"; if true {{ const w: W[W[str]] = W {{ v: W {{ v: s.as_str() }} }}; const x = w.v; v = x.v; }} io.println(v); ret 0; }}
 """, "a long string that is definitely more than 32 bytes long\n"),
+    # Plan C20i: an owned field moves out of a struct temporary; the other
+    # fields are destroyed at the projection, a pending field on `?`.
+    "temporary_struct_field_moves": (f"""import std.io;
+struct P2 {{ a: String, b: String }}
+fn mkp2() P2 {{ ret P2 {{ a: String.from("aa"), b: String.from("bb") }}; }}
+struct R {{ id: i32 }}
+impl R {{ fn free(self: R) void {{ io.println("free"); }} }}
+struct In {{ a: String, r: R }}
+impl In {{ fn free(self: In) void {{ io.println("hook"); }} }}
+struct Out {{ i: In, c: String, n: i32 }}
+fn mko() Out {{ ret Out {{ i: In {{ a: String.from("ia"), r: R {{ id: 1 }} }}, c: String.from("cc"), n: 3 }}; }}
+fn take(s: String) usize {{ ret s.len(); }}
+fn chk(f: bool) Result[i32, i32] {{ if f {{ ret Err(1); }} ret Ok(2); }}
+struct Q {{ x: String, y: String }}
+fn two(s: String, n: i32) usize {{ ret s.len() + (n as usize); }}
+fn pend(f: bool) Result[usize, i32] {{ ret Ok(two(mkp2().a, chk(f)?)); }}
+fn lit(f: bool) Result[usize, i32] {{ const q = Q {{ x: mkp2().b, y: if chk(f)? > 0 {{ mkp2().a }} else {{ mkp2().b }} }}; ret Ok(q.x.len() + q.y.len()); }}
+fn first() String {{ ret mkp2().a; }}
+fn main() i32 {{
+    const x = take(mko().c);
+    const z: String = mkp2().b;
+    const w = mko().n;
+    const i = mko().i;
+    const y = take(Q {{ x: String.from("q"), y: String.from("yy") }}.y);
+    io.println("{{x}} {{z}} {{w}} {{i.a}} {{first()}} {{y}}");
+    match pend(true) {{ Ok(n): io.println("{{n}}"), Err(e): io.println("e{{e}}"), }};
+    match lit(false) {{ Ok(n): io.println("{{n}}"), Err(e): io.println("e{{e}}"), }};
+    match lit(true) {{ Ok(n): io.println("{{n}}"), Err(e): io.println("e{{e}}"), }};
+    var acc = String.from("q");
+    for k : 0..2 {{ acc = mkp2().b; }}
+    io.println(acc.as_str());
+    ret 0;
+}}
+""", "hook\nfree\nhook\nfree\n2 bb 3 ia aa 2\ne1\n4\ne1\nbb\nhook\nfree\n"),
+})
+
+REJECTED.update({
+    # Plan C20i: a view of a temporary's field still dangles, and a struct
+    # with a `free` hook stays whole.
+    "temporary_field_view_dangles": (f"""import std.io;
+struct P2 {{ a: String, b: String }}
+fn mkp2() P2 {{ ret P2 {{ a: String.from("aa"), b: String.from("bb") }}; }}
+struct R {{ id: i32 }}
+impl R {{ fn free(self: R) void {{ io.println("free"); }} }}
+struct In {{ a: String, r: R }}
+impl In {{ fn free(self: In) void {{ io.println("hook"); }} }}
+struct Out {{ i: In, c: String, n: i32 }}
+fn mko() Out {{ ret Out {{ i: In {{ a: String.from("ia"), r: R {{ id: 1 }} }}, c: String.from("cc"), n: 3 }}; }}
+fn take(s: String) usize {{ ret s.len(); }}
+fn chk(f: bool) Result[i32, i32] {{ if f {{ ret Err(1); }} ret Ok(2); }}
+fn main() i32 {{ const v = mkp2().a.as_str(); io.println(v); ret 0; }}
+""", "temporary owner"),
+    # C20i review: fixed arrays, closures and trait objects are not one-word
+    # owners code generation moves out of a temporary (use-after-free).
+    "temporary_array_field_stays_whole": (f"""import std.io;
+struct A {{ f: [String; 2], b: String }}
+fn mk() A {{ ret A {{ f: [String.from("x"), String.from("y")], b: String.from("b") }}; }}
+fn main() i32 {{ const f = mk().f; io.println(f[0].as_str()); ret 0; }}
+""", "S10"),
+    "temporary_closure_field_stays_whole": (f"""import std.io;
+struct A {{ c: fn() String, b: String }}
+fn mk() A {{ const s = String.from({LONG}); ret A {{ c: || String.from(s.as_str()), b: String.from("b") }}; }}
+fn take(c: fn() String) usize {{ ret c().len(); }}
+fn main() i32 {{ io.println("{{take(mk().c)}}"); ret 0; }}
+""", "S10"),
+    "temporary_dyn_field_stays_whole": (f"""import std.io;
+trait Get {{ fn get(self: &Self) i32; }}
+struct N {{ n: i32 }}
+impl Get for N {{ fn get(self: &N) i32 {{ ret self.n; }} }}
+struct A {{ d: dyn Get, b: String }}
+fn mk() A {{ ret A {{ d: N {{ n: 4 }}, b: String.from("b") }}; }}
+fn main() i32 {{ const d = mk().d; io.println("{{d.get()}}"); ret 0; }}
+""", "S10"),
+    "temporary_hook_field_stays_whole": (f"""import std.io;
+struct P2 {{ a: String, b: String }}
+fn mkp2() P2 {{ ret P2 {{ a: String.from("aa"), b: String.from("bb") }}; }}
+struct R {{ id: i32 }}
+impl R {{ fn free(self: R) void {{ io.println("free"); }} }}
+struct In {{ a: String, r: R }}
+impl In {{ fn free(self: In) void {{ io.println("hook"); }} }}
+struct Out {{ i: In, c: String, n: i32 }}
+fn mko() Out {{ ret Out {{ i: In {{ a: String.from("ia"), r: R {{ id: 1 }} }}, c: String.from("cc"), n: 3 }}; }}
+fn take(s: String) usize {{ ret s.len(); }}
+fn chk(f: bool) Result[i32, i32] {{ if f {{ ret Err(1); }} ret Ok(2); }}
+fn main() i32 {{ const n = take(mko().i.a); io.println("{{n}}"); ret 0; }}
+""", "cannot move this field out"),
 })
 
 
