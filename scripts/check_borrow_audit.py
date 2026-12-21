@@ -1623,6 +1623,83 @@ fn grow(w: W) void { w.h.r.push_str("...........................................
 fn growh(h: H) void { h.r.push_str("..............................................................................................."); }
 fn main() void { var t = String.from("abcdefghijklmnopqrstuvwxyz0123456789"); var h = H { r: &t! }; const v = h.r.as_str(); grow(W { h: h }); io.println("{v}"); }
 """, "which `h` may write through"),
+    # Plan C20cc: a `str` field read through a reference to a storage-free value.
+    "ref_field_read_keeps_held_view": ("""import std.io;
+struct S { s: str }
+fn main() void { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); var a: Array[S] = Array.new(); a.push(S { s: t.as_str() }); const v = a.get_ref(0).s; a.push(S { s: "more" }); t.push_str("0123456789012345678901234567890123456789012345678901234567890123456789"); io.println("{v}"); }
+""", "cannot mutate `t` while it is shared-borrowed"),
+    "ref_variable_field_read_keeps_held_view": ("""import std.io;
+struct S { s: str }
+fn main() void { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); const h = S { s: t.as_str() }; const r = &h; const v = r.s; t.push_str("0123456789012345678901234567890123456789012345678901234567890123456789"); io.println("{v}"); }
+""", "cannot mutate `t` while it is shared-borrowed"),
+    "get_ref_field_read_after_set_keeps_view": ("""import std.io;
+struct S { s: str }
+fn main() void { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); var a: Array[S] = Array.new(); a.push(S { s: t.as_str() }); const v = a.get_ref(0).s; a.set(0, S { s: "x" }); t.push_str("0123456789012345678901234567890123456789012345678901234567890123456789"); io.println("{v}"); }
+""", "cannot mutate `t` while it is shared-borrowed"),
+    "get_ref_field_read_outlives_container": ("""import std.io;
+struct S { s: str }
+fn main() void { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); var v: str = ""; if true { var a: Array[S] = Array.new(); a.push(S { s: t.as_str() }); v = a.get_ref(0).s; } t.push_str("0123456789012345678901234567890123456789012345678901234567890123456789"); io.println("{v}"); }
+""", "cannot mutate `t` while it is shared-borrowed"),
+    "get_ref_field_read_outlives_owner": ("""import std.io;
+struct S { s: str }
+fn main() void { var v: str = ""; if true { const t = String.from("abcdefghijklmnopqrstuvwxyz0123"); var a: Array[S] = Array.new(); a.push(S { s: t.as_str() }); v = a.get_ref(0).s; } io.println("{v}"); }
+""", "would outlive its owner `t`"),
+    # Review of C20cz (plan C20da): a holder moved out of a field, a consuming
+    # receiver through a field, and `&h` of a holder written through.
+    "holder_field_moved_into_call": ("""import std.io;
+struct H { r: &String! }
+fn grow(h: H) void { h.r.push_str("..............................................................................................."); }
+struct W { h: H }
+fn main() void {
+    var t = String.from("abcdefghijklmnopqrstuvwxyz0123456789");
+    var t2 = String.from("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789");
+    var w = W { h: H { r: &t! } };
+    const v = w.h.r.as_str();
+    grow(w.h);
+    io.println("{v}");
+}
+""", "may write through"),
+    "holder_field_reassigned_moved_into_call": ("""import std.io;
+struct H { r: &String! }
+impl H { fn grow_self(self: H) void { self.r.push_str("..............................................................................................."); } }
+fn grow(h: H) void { h.r.push_str("..............................................................................................."); }
+struct W { h: H }
+fn main() void {
+    var t = String.from("abcdefghijklmnopqrstuvwxyz0123456789");
+    var t2 = String.from("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789");
+    var h = H { r: &t! };
+    var w = W { h: H { r: &t2! } };
+    const v = h.r.as_str();
+    w.h = h;
+    grow(w.h);
+    io.println("{v}");
+}
+""", "may write through"),
+    "holder_field_consuming_receiver": ("""import std.io;
+struct H { r: &String! }
+impl H { fn grow_self(self: H) void { self.r.push_str("..............................................................................................."); } }
+fn grow(h: H) void { h.r.push_str("..............................................................................................."); }
+struct W { h: H }
+fn main() void {
+    var t = String.from("abcdefghijklmnopqrstuvwxyz0123456789");
+    var t2 = String.from("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789");
+    var w = W { h: H { r: &t! } };
+    const v = w.h.r.as_str();
+    w.h.grow_self();
+    io.println("{v}");
+}
+""", "may write through"),
+    "holder_shared_reference_written_through": ("""import std.io;
+struct H { r: &String! }
+fn growsr(h: &H) void { h.r.push_str("..............................................................................................."); }
+fn main() void {
+    var t = String.from("abcdefghijklmnopqrstuvwxyz0123456789");
+    var h = H { r: &t! };
+    const v = h.r.as_str();
+    growsr(&h);
+    io.println("{v}");
+}
+""", "may write through"),
     "generic_untyped_index_local": (f"""import std.io;
 struct Own {{ s: String, }}
 impl Index[usize, str] for Own {{ fn index(self: &Own, i: usize) str {{ ret self.s.as_str(); }} }}
@@ -1860,6 +1937,15 @@ struct H { r: &String! }
 fn grow(h: H) void { h.r.push_str("xy"); }
 fn main() void { var t = String.from("abcdefghijklmnopqrstuvwxyz0123456789"); if true { var h = H { r: &t! }; h.r.push_str("1"); grow(h); } io.println("{t}"); }
 """, "abcdefghijklmnopqrstuvwxyz01234567891xy\n"),
+    "get_ref_field_read_releases_container": ("""import std.io;
+struct S { s: str }
+fn main() void { var a: Array[S] = Array.new(); a.push(S { s: "static text" }); const v = a.get_ref(0).s; a.push(S { s: "more" }); io.println("{v} {a.len()}"); }
+""", "static text 2\n"),
+    "ref_field_read_releases_holder": ("""import std.io;
+struct S { s: str }
+fn first(r: &S) str { ret r.s; }
+fn main() void { const s = S { s: "static text" }; var h = s; const v = (&h).s; h = S { s: "other" }; io.println("{v} {h.s}"); }
+""", "static text other\n"),
     "generic_bound_call_concrete_summary": (f"""import std.io;
 trait Pick[T] {{ fn pick(self: &Self, a: T, b: T) T; fn bump(self: &Self!) void; }}
 struct Chooser {{ count: i32, }}

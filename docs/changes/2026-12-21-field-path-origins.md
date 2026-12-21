@@ -68,3 +68,19 @@ by-value argument (`grow(h)`) or a consuming receiver (`h.grow()`) let the
 callee write through it while a view taken through it was alive. It is now
 checked like `&h!` (`bc_reject_moved_holder_capability`). Regressions:
 four `holder_*` programs (also a holder moved inside a struct literal argument) in `check_borrow_audit.py`.
+
+Follow-up (plan C20cc, the last part): a `str` field read through a
+reference (`a.get_ref(0).s`, `(&h).s`, `r.s`) no longer borrows the
+referent's storage when neither the referent's type nor its root's type
+can hold a view of its own storage (`bc_may_view_own_storage`: true for
+raw pointers, a `free` hook other than the prelude `Array`'s, `dyn`,
+`fn` values and type parameters). The read holds what the referent holds,
+and the binding joins only those loans. Regressions: five unsafe and two
+safe programs in `check_borrow_audit.py`.
+
+Follow-up (plan C20da, pre-existing holes found by the review of C20cz):
+the moved-holder check also covers a holder moved out of a field
+(`grow(w.h)`) and a consuming receiver reached through a field
+(`w.h.grow_self()`), and `&h` of a holder that reaches `&T!` is checked
+like `&h!`, because a callee taking `&H` may still write through `h.r`.
+Regressions: four `holder_*` programs in `check_borrow_audit.py`.

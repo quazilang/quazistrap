@@ -482,7 +482,7 @@ impl MoveEnv {
             // capability, whose holder freeze is a loan of `q` itself
             // (`const a = w.r; const b = w.r;` with `r: &i32!`).
             StmtKind::Var { name, value: Some(value), .. } | StmtKind::Const { name, value, .. }
-                if field_path(value).is_some() =>
+                if field_path(value).is_some() || matches!(strip_groups(value).node, ExprKind::Field { .. }) =>
             {
                 self.lookup(name)
                     .filter(|var| var.field_copy && matches!(var.ty, Some(TypeKind::Str)))
@@ -2556,6 +2556,38 @@ impl Analyzer {
                 {
                     origins.retain(|origin| !matches!(origin, ViewOrigin::Owner(o) if o.binding == owner.binding));
                 }
+                // `a.get_ref(0).s`, `(&h).s`: a `str` field read through a
+                // reference to a value owning no storage points where the
+                // referent's views point, not into the referent: its
+                // storage roots (those no other origin holds) are replaced
+                // by what they hold (plan C20cc).
+                if self.bc_str_field_through_storage_free_reference(expr) {
+                    let held: BTreeSet<ViewOrigin> = origins
+                        .iter()
+                        .filter_map(|origin| origin.storage_root())
+                        .filter_map(|root| env.root(root))
+                        .flat_map(|var| var.view_origins.iter().cloned())
+                        .collect();
+                    let storage: Vec<ViewOrigin> = origins
+                        .iter()
+                        .filter(|origin| {
+                            // The root's whole value owns no storage either: a
+                            // storage-free part of an owner (`&b.inner` of a
+                            // `Buf` with a `free` hook) may view its buffer.
+                            origin.storage_root().and_then(|root| env.root(root)).and_then(|var| var.ty.as_ref()).is_some_and(|ty| {
+                                !self.bc_may_view_own_storage(ty, &mut HashSet::new())
+                            })
+                                && !held.iter().any(|kept| {
+                                    kept.storage_root().map(|root| root.binding) == origin.storage_root().map(|root| root.binding)
+                                })
+                        })
+                        .cloned()
+                        .collect();
+                    for origin in storage {
+                        origins.remove(&origin);
+                    }
+                    origins.extend(held);
+                }
                 // `xs[0].v`: a field of an element, not of the buffer.
                 let mut place = expr;
                 let mut element = false;
@@ -3787,7 +3819,7 @@ impl Analyzer {
         self.bc_note_field_origins(name, value, env);
         let field_copy = self.bc_field_path(value).is_some_and(|(root, _)| {
             root != name && env.lookup(root).is_some_and(|var| var.exact_field_origins().is_some())
-        });
+        }) || self.bc_str_field_through_storage_free_reference(value);
         if let Some(depth) = env.binding_depth(name) {
             env.scopes[depth].get_mut(name).expect("binding exists").field_copy = field_copy;
         }
@@ -3837,6 +3869,73 @@ impl Analyzer {
             place = object;
         }
         field_path(expr)
+    }
+
+    /// Whether a value of `ty` may hold a `str` viewing its own storage. In
+    /// safe code a view of a value's own buffer is never stored in it (self
+    /// stores are rejected, and so is moving an owner while it is viewed),
+    /// so only a type reaching raw memory may: a raw pointer, or a type with
+    /// a `free` hook other than a prelude contiguous container, whose
+    /// elements are checked instead. Unknown shapes may.
+    fn bc_may_view_own_storage(&self, ty: &TypeKind, visiting: &mut HashSet<String>) -> bool {
+        if visiting.len() >= 64 {
+            return true;
+        }
+        match self.resolve_type_aliases(ty) {
+            TypeKind::RawPtr { .. } => true,
+            TypeKind::Array { elem_ty, .. } => self.bc_may_view_own_storage(&elem_ty.node, visiting),
+            TypeKind::Named { name, type_args } => {
+                let key = format!("{name}{type_args:?}");
+                if !visiting.insert(key) {
+                    return false;
+                }
+                if name == "Array" && self.contiguous_element_contracts.contains_key(&name) {
+                    return type_args.iter().any(|argument| self.bc_may_view_own_storage(&argument.node, visiting));
+                }
+                if self.consuming_receiver_methods.contains(&format!("{name}.free")) {
+                    return true;
+                }
+                if self.current_generic_params.iter().any(|scope| scope.contains(&name)) {
+                    return true;
+                }
+                let parameters = self.struct_generic_params.get(&name).cloned().unwrap_or_default();
+                let substitutions: HashMap<String, TypeKind> = parameters
+                    .into_iter()
+                    .zip(type_args.iter().map(|argument| argument.node.clone()))
+                    .collect();
+                let fields: Vec<TypeKind> = if let Some(fields) = self.struct_defs.get(&name) {
+                    fields.iter().map(|(_, ty)| ty.clone()).collect()
+                } else if let Some(info) = self.enums.get(&name) {
+                    info.variant_fields.values().flatten().cloned().collect()
+                } else {
+                    // `String` and other built-ins hold no views.
+                    return !matches!(name.as_str(), "String");
+                };
+                fields.iter().any(|field| {
+                    let field = super::typecheck::substitute_type_kind(field, &substitutions);
+                    self.bc_may_view_own_storage(&field, visiting)
+                })
+            }
+            TypeKind::Dyn { .. } | TypeKind::Fn { .. } => true,
+            _ => false,
+        }
+    }
+
+    /// `r.s` with `s: str` and `r` a reference to a value owning no storage
+    /// (no `free` hook, no owned fields): the view points where the
+    /// referent's views point (plan C20cc).
+    fn bc_str_field_through_storage_free_reference(&self, expr: &Expr) -> bool {
+        let ExprKind::Field { object, .. } = &strip_groups(expr).node else {
+            return false;
+        };
+        self.bc_annotated_type(expr)
+            .is_some_and(|ty| matches!(self.resolve_type_aliases(&ty), TypeKind::Str))
+            && self.bc_annotated_type(object).is_some_and(|ty| match self.resolve_type_aliases(&ty) {
+                TypeKind::Ref { inner } | TypeKind::MutRef { inner } => {
+                    !self.bc_may_view_own_storage(&inner.node, &mut HashSet::new())
+                }
+                _ => false,
+            })
     }
 
     /// What each part of a value holds, keyed by relative field path (`""`:
@@ -6001,7 +6100,16 @@ impl Analyzer {
                                 format!("cannot exclusively borrow `{name}` while it is already borrowed (borrowed at {})", self.loan_label(borrowed_at)),
                             );
                         }
-                        UnaryOpKind::Ref => env.mark_reference_borrowed(name, expr.span, false, field),
+                        UnaryOpKind::Ref => {
+                            // `&h` of a holder of `&T!` still lets the
+                            // callee write through `h.r` (plan C20da).
+                            if self.bc_annotated_type(inner).is_some_and(|ty| {
+                                self.bc_reaches_exclusive_reference(&ty, &mut HashSet::new())
+                            }) {
+                                self.bc_reject_writes_into_held_referents(inner, env, expr.span);
+                            }
+                            env.mark_reference_borrowed(name, expr.span, false, field)
+                        }
                         UnaryOpKind::RefMut => {
                             self.bc_reject_writes_into_held_referents(inner, env, expr.span);
                             env.mark_reference_borrowed(name, expr.span, true, field)
@@ -9146,7 +9254,10 @@ impl Analyzer {
             }
             _ => {}
         }
-        if let ExprKind::Ident(_) = &strip_groups(argument).node
+        // `grow(w.h)`, `w.h.grow()`: a holder moved out of a field (plan
+        // C20da).
+        if matches!(&strip_groups(argument).node, ExprKind::Ident(_) | ExprKind::Field { .. })
+            && projection_root_ident(argument).is_some()
             && self.bc_annotated_type(argument).is_some_and(|ty| {
                 !matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
                     && self.bc_reaches_exclusive_reference(&ty, &mut HashSet::new())
