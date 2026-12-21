@@ -1394,25 +1394,40 @@ impl Parser {
     /// The synthetic nodes get distinct spans because analysis annotations
     /// are keyed by span: the callee is the `qo` keyword, the closure starts
     /// one byte later, and the whole call covers `qo` through the operand.
+    /// `qo || body` (decision row 12) spawns the closure itself: it runs
+    /// once, so it is a once-closure moving its owned captures.
     fn parse_qo(&mut self) -> Result<Expr, String> {
         let keyword = to_ast_span(self.advance().span);
         let operand = self.parse_unary()?;
-        if !matches!(operand.node, ExprKind::Call { .. }) {
-            return Err(self.err_here_with_code(
-                "E01",
-                "`qo` must be followed by a function call, e.g. `qo work(n)`".to_string(),
-            ));
-        }
         let end = operand.span;
-        let closure_span = Span::new(keyword.line, keyword.col + 1, keyword.start + 1, end.end);
-        let closure = Spanned::new(
-            ExprKind::Closure {
-                params: Vec::new(),
-                body: Box::new(operand),
-                once: true,
-            },
-            closure_span,
-        );
+        let closure = match operand.node {
+            ExprKind::Call { .. } => {
+                let closure_span = Span::new(keyword.line, keyword.col + 1, keyword.start + 1, end.end);
+                Spanned::new(
+                    ExprKind::Closure {
+                        params: Vec::new(),
+                        body: Box::new(operand),
+                        once: true,
+                    },
+                    closure_span,
+                )
+            }
+            ExprKind::Closure { params, body, .. } if params.is_empty() => {
+                Spanned::new(ExprKind::Closure { params, body, once: true }, end)
+            }
+            ExprKind::Closure { .. } => {
+                return Err(self.err_here_with_code(
+                    "E01",
+                    "a `qo` closure takes no parameters: `qo || work(n)`".to_string(),
+                ));
+            }
+            _ => {
+                return Err(self.err_here_with_code(
+                    "E01",
+                    "`qo` must be followed by a function call or a closure, e.g. `qo work(n)` or `qo || work(n)`".to_string(),
+                ));
+            }
+        };
         Ok(Spanned::new(
             ExprKind::Call {
                 callee: Box::new(Spanned::new(
@@ -2822,6 +2837,20 @@ mod tests {
         }
         assert!(parse_program_err("fn main() void { const h = qo 5; }")
             .contains("`qo` must be followed by a function call"));
+        assert!(parse_program_err("fn main() void { const h = qo |x| work(x); }")
+            .contains("a `qo` closure takes no parameters"));
+        // Decision row 12: `qo || body` spawns that closure, run once.
+        let program = parse_program("fn main() void { const h = qo || work(n); }");
+        let StmtKind::Const { value, .. } = &body(&program, 0).stmts[0].node else {
+            panic!("expected const");
+        };
+        let ExprKind::Call { callee, args, .. } = &value.node else {
+            panic!("qo must lower to a call, got {:?}", value.node);
+        };
+        assert!(matches!(&callee.node, ExprKind::Ident(name) if name == "__qo_spawn"));
+        assert!(matches!(args.as_slice(), [closure] if matches!(&closure.node,
+            ExprKind::Closure { params, once: true, .. } if params.is_empty())
+            && (closure.span.start, closure.span.end) != (value.span.start, value.span.end)));
     }
 
     #[test]

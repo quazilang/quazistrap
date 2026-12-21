@@ -378,8 +378,12 @@ fn main() i32 {
 ```
 
 Qoroutines are scheduled M:N on a pool of OS worker threads that starts on the
-first `qo` ([D-019](../decisions/qoroutines.md)). The operand must be a call.
-When `main` returns, the program ends and running qoroutines stop.
+first `qo` ([D-019](../decisions/qoroutines.md)). The operand must be a call
+or a closure without parameters: `qo || text.len() + job.id` runs the closure
+once in the new qoroutine, moving its owned captures there (using them
+afterwards is a use-after-move error; a captured reference cannot cross the
+thread boundary). When `main` returns, the program ends and running
+qoroutines stop.
 
 A qoroutine that calls `join` gives its worker to other qoroutines while it
 waits, so joins may nest arbitrarily deep; `join` outside a qoroutine yields

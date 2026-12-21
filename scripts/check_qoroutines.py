@@ -322,6 +322,28 @@ def check(qz, root):
         "    const a = qo measure(text);\n    const n = text.len();\n    a.join().unwrap();\n    0\n}\n")
     result = invoke([str(qz), "check"], owned, ok=False)
     assert result.returncode != 0 and "use of moved value 'text'" in result.stdout, result.stdout
+    # Decision row 12: `qo || body` spawns a once-closure that moves its
+    # owned captures; a reference capture cannot cross the thread boundary.
+    (owned / "src/main.qz").write_text(
+        "import std.io;\npub struct Job { id: i64, label: String, }\n"
+        "fn main() i32 {\n    var total: i64 = 0;\n    for i : 0..200 {\n"
+        "        const text: String = \"qoroutine\".to_string();\n"
+        "        const job = Job { id: i as i64, label: \"abc\".to_string() };\n"
+        "        const q = qo || text.len() as i64 + job.id * 100 + job.label.len() as i64;\n"
+        "        total = total + q.join().unwrap();\n    }\n"
+        "    io.println(\"closures {}\", total);\n    0\n}\n")
+    invoke([str(qz), "build", *common, "-o", str(binary)], owned)
+    assert "closures 1992400" in invoke([str(binary)], owned).stdout
+    (owned / "src/main.qz").write_text(
+        "fn main() i32 {\n    const text: String = \"x\".to_string();\n"
+        "    const a = qo || text.len();\n    const n = text.len();\n    a.join().unwrap();\n    0\n}\n")
+    result = invoke([str(qz), "check"], owned, ok=False)
+    assert result.returncode != 0 and "use of moved value 'text'" in result.stdout, result.stdout
+    (owned / "src/main.qz").write_text(
+        "fn main() i32 {\n    const text: String = \"x\".to_string();\n    const r = &text;\n"
+        "    const a = qo || r.len();\n    a.join().unwrap();\n    0\n}\n")
+    result = invoke([str(qz), "check"], owned, ok=False)
+    assert result.returncode != 0 and "cannot cross a thread boundary" in result.stdout, result.stdout
 
     channel = root / "channel"
     (channel / "src").mkdir(parents=True)
@@ -405,7 +427,7 @@ def check(qz, root):
     (bad / "src/main.qz").write_text("fn main() i32 {\n    const x = qo 5;\n    0\n}\n")
     result = invoke([str(qz), "check"], bad, ok=False)
     assert result.returncode != 0 and "`qo` must be followed by a function call" in result.stdout, result.stdout
-    print("PASS qoroutines: qo on 4 workers (5 runs), 40-deep nested joins, owned String/struct args and results moved, Channel send/receive/close, panics reported by join, timer preemption of 8 spinners, full sleeps, libc mode, --jit, source-removed QZI, COFF/NetBSD emit, unused scheduler dropped, non-call rejected")
+    print("PASS qoroutines: qo on 4 workers (5 runs), 40-deep nested joins, owned String/struct args and results moved, `qo ||` closures, Channel send/receive/close, panics reported by join, timer preemption of 8 spinners, full sleeps, libc mode, --jit, source-removed QZI, COFF/NetBSD emit, unused scheduler dropped, non-call rejected")
 
 
 def main():

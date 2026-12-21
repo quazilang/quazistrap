@@ -22,7 +22,7 @@ points are marked **decided**, design proposals are marked **proposed**.
 | 11 | Names | **decided**: built-in types `Qoroutine[T]` and `Channel[T]` (spelling `Qoroutine`, round 2 В1). |
 | 8 | Panics | **decided** (round 2 В2): a panic inside a qoroutine is reported to the joiner as an error (`join()` returns a `Result`), not a whole-program abort. |
 | 5 | Preemption | **decided** (round 2 В3): full timer-based preemption, not only compiler safe points. |
-| 12 | Closures | **decided** (round 2 В4): `qo || ...` is allowed once closures can move owned captures. |
+| 12 | Closures | **decided** (round 2 В4): `qo || ...` is allowed once closures can move owned captures. Implemented 2026-12-21: a parameterless closure operand is spawned as a once-closure. |
 | 13 | Channel type | **decided** (round 2 В6): OS threads and qoroutines share the one built-in `Channel[T]`. |
 | 14 | JIT | **decided** (round 2 В5): a real minimal JIT, experimental behind `qz run --jit`; a later API may import/load code dynamically (example idea: `target = "xtensa32-esp32"`, "dynamic import"). |
 
