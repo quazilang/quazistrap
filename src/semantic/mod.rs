@@ -160,6 +160,9 @@ pub struct Analyzer {
     /// Release points of the statements being borrow-checked, innermost
     /// last (`borrow::ReleasePoints`).
     bc_release_points: Vec<borrow::ReleasePoints>,
+    /// `(top_expr_span, live_after)` for the currently checked statement in
+    /// enclosing blocks (plans C20di, C20dm, C20dn).
+    bc_stmt_liveness: Vec<(Option<Span>, BTreeSet<String>)>,
     alias_resolution_errors: std::cell::RefCell<std::collections::BTreeMap<String, Span>>,
     pub(super) symbolic_specialization_names: HashSet<String>,
     concrete_specialization_ids: BTreeSet<OwnershipCallableId>,
@@ -2832,6 +2835,7 @@ impl Analyzer {
             errors: Vec::new(),
             bc_loop_exits: Vec::new(),
             bc_release_points: Vec::new(),
+            bc_stmt_liveness: Vec::new(),
             alias_resolution_errors: std::cell::RefCell::new(std::collections::BTreeMap::new()),
             symbolic_specialization_names: HashSet::new(),
             concrete_specialization_ids: BTreeSet::new(),
@@ -8893,6 +8897,9 @@ fn main() void {
             "const x: i32 = 5; const y: i32 = 7; const b: &i32 = &y; var a: &i32 = &x; a = b; const v = *a;",
             "var x: i32 = 1; var a: &i32! = &x!; *a = 2; a = &x!; *a = 3;",
             "const c: i32 = 2; var b: i32 = 1; var r: &i32 = &b; var i: i32 = 0; for i < 3 { const t: i32 = i; r = &t; const v = *r; r = &c; i += 1; } const w = *r;",
+            // Plan C20dn: `*a` is the last use before the pure rebinding
+            // `a = &x`, so `x += 1` between them is valid.
+            "var x: i32 = 5; const z: i32 = 1; var a: &i32 = &z; var i: i32 = 0; for i < 2 { const v = *a; x += 1; a = &x; i += 1; }",
         ] {
             let report = analyze(&format!("fn main() void {{ {body} }}"));
             assert!(report.errors.is_empty(), "{body}: {:?}", report.errors);
@@ -8900,7 +8907,7 @@ fn main() void {
         for (body, message) in [
             ("var x: i32 = 5; const z: i32 = 1; var a: &i32 = &z; a = &x; x = 6; const v = *a;", "borrowed"),
             ("var x: i32 = 5; const z: i32 = 1; var a: &i32 = &z; if x > 0 { a = &x; } x = 6; const v = *a;", "borrowed"),
-            ("var x: i32 = 5; const z: i32 = 1; var a: &i32 = &z; var i: i32 = 0; for i < 2 { const v = *a; x += 1; a = &x; i += 1; }", "borrowed"),
+            ("var x: i32 = 5; const z: i32 = 1; var a: &i32 = &z; var i: i32 = 0; for i < 2 { x += 1; const v = *a; a = &x; i += 1; }", "borrowed"),
             ("const z: i32 = 1; var a: &i32 = &z; if true { const x: i32 = 5; a = &x; } const v = *a;", "unavailable owner"),
             ("var x: i32 = 5; var y: i32 = 1; var a: &i32! = &y!; a = &x!; x = 6; *a = 3;", "borrowed"),
             // Review of item 37: a rebinding on a `break` path holds after

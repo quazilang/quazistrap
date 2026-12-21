@@ -23,6 +23,140 @@ from pathlib import Path
 LONG = '"a long string that is definitely more than 32 bytes long"'
 
 REJECTED = {
+    # Plans C20di/C20dm/C20dn: soundness guards on liveness and branch/arm
+    # release.
+    "match_guard_fallthrough_mutates_scrutinee_owner": (f"""import std.io;
+fn first(a: &Array[String]) Option[&String] {{ if a.len() == 0 {{ ret None; }} ret Some(a.get_ref(0)); }}
+fn grow_false(a: &Array[String]!) bool {{ a.push(String.from({LONG})); ret false; }}
+fn main() i32 {{
+    var a: Array[String] = Array.new();
+    a.push(String.from({LONG}));
+    const n = match first(&a) {{
+        Some(_) if grow_false(&a!): 0,
+        Some(r): r.len(),
+        None: 0,
+    }};
+    io.println("{{n}}");
+    ret 0;
+}}
+""", "cannot exclusively borrow `a`"),
+    "match_subexpr_sibling_operand_keeps_holder_live": (f"""import std.io;
+fn first(a: &Array[String]) Option[&String] {{ if a.len() == 0 {{ ret None; }} ret Some(a.get_ref(0)); }}
+fn push_zero(a: &Array[String]!) i32 {{ a.push(String.from({LONG})); ret 0; }}
+fn two(x: Option[&String], n: i32) void {{ match x {{ Some(r): io.println("{{r}} {{n}}"), None: io.println("none") }}; }}
+fn main() i32 {{
+    var a: Array[String] = Array.new();
+    a.push(String.from({LONG}));
+    const f = first(&a);
+    two(f, match f {{ Some(_): push_zero(&a!), None: 0 }});
+    ret 0;
+}}
+""", "cannot exclusively borrow `a`"),
+    # Review of C20di/C20dm/C20dn: nested `break`/`continue` inside `if`
+    # skips a later overwrite `v = ""`, so `v` remains live; a match guard
+    # stashing a dead view into `keep` keeps its owner borrowed in the arm.
+    "nested_break_skips_overwrite_keeps_view_live": (f"""import std.io;
+fn main() i32 {{
+    var s = String.from({LONG});
+    var v: str = "";
+    for i: 0..2 {{
+        v = s.as_str();
+        s.push_str({LONG});
+        if i == 0 {{ break; }}
+        v = "";
+    }}
+    io.println("{{v}}");
+    ret 0;
+}}
+""", "cannot mutate `s`"),
+    "nested_continue_skips_overwrite_keeps_view_live": (f"""import std.io;
+fn main() i32 {{
+    var s = String.from({LONG});
+    var v: str = "";
+    for i: 0..2 {{
+        if i == 1 {{ io.println("{{v}}"); }}
+        v = s.as_str();
+        s.push_str({LONG});
+        if i == 0 {{ continue; }}
+        v = "";
+    }}
+    ret 0;
+}}
+""", "cannot mutate `s`"),
+    "match_guard_stashes_view_into_keep_rejects_arm_mutation": (f"""import std.io;
+fn save_true(dst: &str!, src: str) bool {{ *dst = src; ret true; }}
+fn main() i32 {{
+    var s = String.from({LONG});
+    const v = s.as_str();
+    const f: Option[i64] = None;
+    var keep: str = "";
+    match f {{
+        None if save_true(&keep!, v): s.push_str({LONG}),
+        None: io.println("none"),
+        Some(_): io.println("some"),
+    }};
+    io.println("{{keep}}");
+    ret 0;
+}}
+""", "cannot mutate `s`"),
+    "match_none_keeps_preexisting_outer_loan": (f"""import std.io;
+fn first(a: &Array[String]) Option[&String] {{ if a.len() == 0 {{ ret None; }} ret Some(a.get_ref(0)); }}
+fn main() i32 {{
+    var a: Array[String] = Array.new();
+    a.push(String.from({LONG}));
+    const keep = a.get_ref(0);
+    match first(&a) {{ Some(r): io.println("{{r}}"), None: a.push(String.from({LONG})) }};
+    io.println("{{keep}}");
+    ret 0;
+}}
+""", "cannot mutate `a`"),
+    "if_cond_store_keeps_owner_borrowed_in_branch": (f"""import std.io;
+fn save(keep: &Array[str]!, v: str) bool {{ keep.push(v); ret true; }}
+fn main() i32 {{
+    var s = String.from({LONG});
+    var keep: Array[str] = Array.new();
+    const v = s.as_str();
+    if save(&keep!, v) {{ s.push_str({LONG}); }}
+    io.println("{{keep[0]}}");
+    ret 0;
+}}
+""", "cannot mutate `s`"),
+    "shadowed_inner_assign_keeps_outer_view_live": (f"""import std.io;
+fn main() i32 {{
+    var s = String.from({LONG});
+    const v = s.as_str();
+    if (true) {{
+        s.push_str({LONG});
+        var v: str = "a";
+        v = "b";
+        io.println("{{v}}");
+    }}
+    io.println("{{v}}");
+    ret 0;
+}}
+""", "cannot mutate `s`"),
+    "loop_outer_view_used_in_if_cond_rejects_mutation": (f"""import std.io;
+fn main() i32 {{
+    var s = String.from({LONG});
+    const v = s.as_str();
+    for i : 0..2 {{
+        if v.len() < 1000 {{ s.push_str({LONG}); }}
+    }}
+    ret 0;
+}}
+""", "cannot mutate `s`"),
+    "loop_overwritten_view_read_after_loop_rejects_mutation": (f"""import std.io;
+fn main() i32 {{
+    var s = String.from({LONG});
+    var v: str = "";
+    for i : 0..2 {{
+        v = s.as_str();
+        s.push_str({LONG});
+    }}
+    io.println("{{v}}");
+    ret 0;
+}}
+""", "cannot mutate `s`"),
     # Plan C20aa: a view pushed from `&dyn Src!` into `&Array[str]!` still
     # ties `out` to `d` when `d` dies in an inner scope.
     "dyn_copy_into_array_outlives_owner": (f"""import std.io;
@@ -329,6 +463,61 @@ fn main() i32 {{
 }
 
 VALID = {
+    # Plans C20di/C20dm/C20dn: dead condition views/refs released before
+    # branches, match arms binding nothing release scrutinee loans, and pure
+    # view overwrites in loops release the prior loan.
+    "condition_match_and_loop_liveness_release": ("""import std.io;
+struct Reg { items: Array[String] }
+impl Reg {
+    fn find(self: &Reg, k: str) Option[&String] {
+        for i: 0..self.items.len() {
+            const r = self.items.get_ref(i);
+            if r.as_str() == k { ret Some(r); }
+        }
+        ret None;
+    }
+    fn add(self: &Reg!, k: str) void {
+        const f = self.find(k);
+        if f.is_none() { self.items.push(String.from(k)); }
+    }
+}
+fn first(a: &Array[String]) Option[&String] { if a.len() == 0 { ret None; } ret Some(a.get_ref(0)); }
+fn main() i32 {
+    var s = String.from("ab");
+    const v = s.as_str();
+    if v.len() < 5 { s.push_str("c"); }
+    const v2 = s.as_str();
+    if s.len() > 10 { io.println("{v2}"); } else { s.push_str("d"); }
+    var a: Array[String] = Array.new();
+    const f = first(&a);
+    if f.is_some() { io.println("{f.unwrap()}"); } else { a.push(String.from("x")); }
+    for i: 0..2 {
+        const last = a.get_ref(a.len() - 1);
+        if last.len() < 3 { a.push(String.from("xx")); }
+    }
+    match first(&a) {
+        Some(r): io.println("{r}"),
+        None: a.push(String.from("z")),
+    };
+    const f2 = first(&a);
+    match f2 {
+        Some(r): io.println("{r}"),
+        None: a.push(String.from("w")),
+    };
+    var reg = Reg { items: Array.new() };
+    reg.add("a");
+    reg.add("a");
+    reg.add("b");
+    var w: str = "";
+    for i: 0..2 {
+        w = s.as_str();
+        io.println("{w}");
+        s.push_str("!");
+    }
+    io.println("{s} {a.len()} {reg.items.len()}");
+    ret 0;
+}
+""", "x\nx\nabcd\nabcd!\nabcd!! 3 2\n"),
     # Plan C20aa: closed `dyn` targets keep callers eligible so pushing a view
     # from `&dyn Src!` into `&Array[str]!` does not blame `out` on itself.
     "dyn_copy_into_array_valid": ("""import std.io;

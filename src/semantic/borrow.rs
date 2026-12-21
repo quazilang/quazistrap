@@ -391,7 +391,8 @@ impl MoveEnv {
     fn track_loan_holders(
         &mut self,
         stmt: &Stmt,
-        later: &HashMap<String, usize>,
+        local_later: &BTreeSet<String>,
+        total_later: &BTreeSet<String>,
         before: &BTreeMap<(BindingId, bool), (String, Span, Option<u64>)>,
         depth: usize,
         receiver_may_store: &dyn Fn(&Expr) -> bool,
@@ -563,12 +564,32 @@ impl MoveEnv {
         }
         let declared_here: BTreeSet<BindingId> =
             self.scopes[depth].values().map(|var| var.binding).collect();
+        let min_depth = self.capture_boundary.unwrap_or(1);
+        let releasable: BTreeSet<BindingId> = self
+            .scopes
+            .iter()
+            .skip(min_depth)
+            .flat_map(|scope| scope.values().map(|var| var.binding))
+            .collect();
         let mut ended = Vec::new();
+        let mut dead_holders = Vec::new();
         for (key, holders) in self.loan_holders.iter_mut() {
             if !now.contains_key(key) {
                 continue;
             }
-            holders.retain(|(binding, name)| !declared_here.contains(binding) || later.contains_key(name));
+            holders.retain(|(binding, name)| {
+                let keep = if declared_here.contains(binding) {
+                    local_later.contains(name)
+                } else if releasable.contains(binding) {
+                    total_later.contains(name)
+                } else {
+                    true
+                };
+                if !keep {
+                    dead_holders.push((*binding, name.clone()));
+                }
+                keep
+            });
             if holders.is_empty() {
                 ended.push(*key);
             }
@@ -576,6 +597,68 @@ impl MoveEnv {
         for key in ended {
             self.end_loan(key);
         }
+        for (binding, name) in dead_holders {
+            for scope in &mut self.scopes {
+                if let Some(var) = scope.get_mut(&name)
+                    && var.binding == binding
+                {
+                    var.view_origins.clear();
+                }
+            }
+        }
+    }
+
+    /// Release loans and view origins held only by local bindings (at or above
+    /// `capture_boundary`, never function parameters) that are dead on the
+    /// path about to be checked (`!live.contains(name)`). Used between an `if`
+    /// condition and its branches (plan C20di) and in `match` arms that bind
+    /// nothing (plan C20dm).
+    fn release_dead_holders(&mut self, live: &BTreeSet<String>) {
+        let min_depth = self.capture_boundary.unwrap_or(1);
+        let dead: Vec<(BindingId, usize, String)> = self
+            .scopes
+            .iter()
+            .enumerate()
+            .skip(min_depth)
+            .flat_map(|(depth, scope)| {
+                scope
+                    .iter()
+                    .filter(|(name, _)| !live.contains(*name))
+                    .map(move |(name, var)| (var.binding, depth, name.clone()))
+            })
+            .collect();
+        for (binding, depth, name) in dead {
+            self.forget_holder(binding);
+            if let Some(var) = self.scopes[depth].get_mut(&name) {
+                var.view_origins.clear();
+            }
+        }
+    }
+
+    /// Clear `pending_storage` observation loans created at `min_scope_depth`
+    /// or deeper (plan C20dm: `match` arms binding nothing).
+    fn clear_pending_storage_from(&mut self, min_scope_depth: usize) {
+        for scope in &mut self.scopes {
+            for var in scope.values_mut() {
+                if var
+                    .pending_storage
+                    .is_some_and(|loan| loan.scope_depth >= min_scope_depth)
+                {
+                    var.pending_storage = None;
+                }
+            }
+        }
+    }
+
+    /// Whether any live variable's `view_origins` still references `binding`.
+    fn any_view_origin_names(&self, binding: BindingId) -> bool {
+        self.scopes.iter().any(|scope| {
+            scope.values().any(|var| {
+                var.view_origins
+                    .iter()
+                    .any(|origin| origin.storage_root().is_some_and(|root| root.binding == binding))
+            })
+        })
     }
 
     /// `holder` is overwritten: it no longer holds any loan, and loans
@@ -1777,7 +1860,7 @@ impl Analyzer {
     fn bc_release_points(
         &self,
         stmt: &Stmt,
-        later: &HashMap<String, usize>,
+        later: &BTreeSet<String>,
         env: &MoveEnv,
         depth: usize,
     ) -> Option<ReleasePoints> {
@@ -1799,7 +1882,7 @@ impl Analyzer {
             .values()
             .flatten()
             .map(|(_, name)| name)
-            .filter(|name| later.contains_key(*name))
+            .filter(|name| later.contains(*name))
             .cloned()
             .collect();
         Some(ReleasePoints { depth, later, points })
@@ -1916,71 +1999,180 @@ impl Analyzer {
         env.prune_loan_holders();
     }
 
+    /// Whether `stmt` can execute a `break` or `continue` targeting an
+    /// enclosing loop (stopping at nested `for` loops, which bind their own).
+    fn stmt_may_exit_loop(stmt: &Stmt) -> bool {
+        match &stmt.node {
+            StmtKind::Break | StmtKind::Continue => true,
+            StmtKind::If {
+                then_block,
+                else_if,
+                else_block,
+                ..
+            } => {
+                then_block.stmts.iter().any(Self::stmt_may_exit_loop)
+                    || else_if
+                        .iter()
+                        .any(|(_, block)| block.stmts.iter().any(Self::stmt_may_exit_loop))
+                    || else_block
+                        .as_ref()
+                        .is_some_and(|block| block.stmts.iter().any(Self::stmt_may_exit_loop))
+            }
+            StmtKind::UnsafeBlock { body } | StmtKind::CfgBlock { body, .. } => {
+                body.stmts.iter().any(Self::stmt_may_exit_loop)
+            }
+            StmtKind::For { .. } => false,
+            _ => false,
+        }
+    }
+
+    /// Backward liveness over `stmts` starting from `live_out`: a plain
+    /// unconditional overwrite `v = expr` kills `v` before reading `expr`
+    /// (plan C20dn), while any statement that can `break` or `continue` out
+    /// of an enclosing loop (even nested inside `if`) conservatively restores
+    /// `live_out`.
+    fn bc_block_live_after(stmts: &[Stmt], live_out: &BTreeSet<String>) -> (BTreeSet<String>, Vec<BTreeSet<String>>) {
+        // If `stmts` declares a shadowing local `var v` while an outer `v` is
+        // live after the block, assigning to the inner `v` must not kill the
+        // outer `v` in `live_out`.
+        let declared_in_block: HashSet<&str> = stmts
+            .iter()
+            .filter_map(|stmt| match &stmt.node {
+                StmtKind::Var { name, .. } | StmtKind::Const { name, .. } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        let mut live = live_out.clone();
+        let mut after = vec![BTreeSet::new(); stmts.len()];
+        for (index, stmt) in stmts.iter().enumerate().rev() {
+            after[index] = live.clone();
+            match &stmt.node {
+                StmtKind::ExprStmt(expr)
+                    if matches!(
+                        &strip_groups(expr).node,
+                        ExprKind::Assign { target, .. } if matches!(strip_groups(target).node, ExprKind::Ident(_))
+                    ) =>
+                {
+                    if let ExprKind::Assign { target, value } = &strip_groups(expr).node
+                        && let ExprKind::Ident(name) = &strip_groups(target).node
+                    {
+                        if !(declared_in_block.contains(name.as_str()) && live_out.contains(name)) {
+                            live.remove(name);
+                        }
+                        let mut used = Vec::new();
+                        super::typecheck::collect_expr_identifiers(value, &mut used);
+                        live.extend(used);
+                    }
+                }
+                StmtKind::Var { name, value, .. } => {
+                    if !live_out.contains(name) {
+                        live.remove(name);
+                    }
+                    if let Some(value) = value {
+                        let mut used = Vec::new();
+                        super::typecheck::collect_expr_identifiers(value, &mut used);
+                        live.extend(used);
+                    }
+                }
+                StmtKind::Const { name, value, .. } => {
+                    if !live_out.contains(name) {
+                        live.remove(name);
+                    }
+                    let mut used = Vec::new();
+                    super::typecheck::collect_expr_identifiers(value, &mut used);
+                    live.extend(used);
+                }
+                _ => {
+                    if Self::stmt_may_exit_loop(stmt) {
+                        live.extend(live_out.iter().cloned());
+                    }
+                    let mut used = Vec::new();
+                    collect_stmt_identifiers(stmt, &mut used);
+                    live.extend(used);
+                }
+            }
+        }
+        (live, after)
+    }
+
+    fn bc_track_loan_holders(
+        &self,
+        stmt: &Stmt,
+        local_later: &BTreeSet<String>,
+        total_later: &BTreeSet<String>,
+        before: &BTreeMap<(BindingId, bool), (String, Span, Option<u64>)>,
+        depth: usize,
+        env: &mut MoveEnv,
+    ) {
+        // A shared receiver cannot store arguments through itself.
+        let receiver_may_store = |call: &Expr| !self.bc_has_explicit_shared_receiver(call);
+        let closed_function_value = |ty: &TypeKind| {
+            self.closed_function_value_targets(ty)
+                .is_some_and(|targets| targets.closures.is_empty() && !targets.callees.is_empty())
+        };
+        let may_hold_borrows = |ty: &TypeKind| self.bc_may_hold_borrowed_views(ty);
+        // A declared struct or enum, or a fixed array (after aliases).
+        let is_aggregate = |ty: &TypeKind| match self.resolve_type_aliases(ty) {
+            TypeKind::Named { name, .. } => self.struct_defs.contains_key(&name) || self.enums.contains_key(&name),
+            TypeKind::Array { .. } => true,
+            _ => false,
+        };
+        env.track_loan_holders(
+            stmt,
+            local_later,
+            total_later,
+            before,
+            depth,
+            &receiver_may_store,
+            &closed_function_value,
+            &may_hold_borrows,
+            &is_aggregate,
+        );
+    }
+
     /// The statements of `block` in the innermost scope of `env`, with
     /// flow-sensitive loan holders tracked after each one (a `for x:` body
     /// shares its scope with the loop variables).
     fn bc_block_statements(&mut self, block: &Block, env: &mut MoveEnv) {
         let depth = env.scopes.len() - 1;
-        // How often each name occurs in the statements not yet checked:
-        // collecting the rest of the block for every statement was
-        // quadratic in the block's length.
-        let mentions: Vec<Vec<String>> = block
-            .stmts
-            .iter()
-            .map(|statement| {
-                let mut names = Vec::new();
-                collect_stmt_identifiers(statement, &mut names);
-                names
-            })
+        // Only variables declared in outer scopes can be live after `block`
+        // exits; a local with the same name in a later sibling block is a
+        // distinct binding.
+        let live_out: BTreeSet<String> = self
+            .bc_stmt_liveness
+            .last()
+            .map(|(_, live)| live.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|name| env.scopes[..depth].iter().any(|scope| scope.contains_key(name)))
             .collect();
-        let mut later: HashMap<String, usize> = HashMap::new();
-        for name in mentions.iter().flatten() {
-            *later.entry(name.clone()).or_default() += 1;
-        }
+        let (_, local_after) = Self::bc_block_live_after(&block.stmts, &BTreeSet::new());
+        let (_, total_after) = Self::bc_block_live_after(&block.stmts, &live_out);
         for (index, stmt) in block.stmts.iter().enumerate() {
-            for name in &mentions[index] {
-                if let Some(count) = later.get_mut(name) {
-                    *count -= 1;
-                    if *count == 0 {
-                        later.remove(name);
-                    }
-                }
-            }
+            let local_later = &local_after[index];
+            let total_later = &total_after[index];
+            let top_expr_span = match &stmt.node {
+                StmtKind::ExprStmt(expr)
+                | StmtKind::Var { value: Some(expr), .. }
+                | StmtKind::Const { value: expr, .. }
+                | StmtKind::Return(Some(expr)) => Some(strip_groups(expr).span),
+                _ => None,
+            };
             let before = env.loan_snapshot();
             let releases = if env.loan_holders.is_empty() {
                 None
             } else {
-                self.bc_release_points(stmt, &later, env, depth)
+                self.bc_release_points(stmt, local_later, env, depth)
             };
             let pushed = releases.is_some();
             self.bc_release_points.extend(releases);
+            self.bc_stmt_liveness.push((top_expr_span, total_later.clone()));
             self.bc_stmt(stmt, env);
+            self.bc_stmt_liveness.pop();
             if pushed {
                 self.bc_release_points.pop();
             }
-            // A shared receiver cannot store arguments through itself.
-            let receiver_may_store = |call: &Expr| !self.bc_has_explicit_shared_receiver(call);
-            let closed_function_value = |ty: &TypeKind| {
-                self.closed_function_value_targets(ty)
-                    .is_some_and(|targets| targets.closures.is_empty() && !targets.callees.is_empty())
-            };
-            let may_hold_borrows = |ty: &TypeKind| self.bc_may_hold_borrowed_views(ty);
-            // A declared struct or enum, or a fixed array (after aliases).
-            let is_aggregate = |ty: &TypeKind| match self.resolve_type_aliases(ty) {
-                TypeKind::Named { name, .. } => self.struct_defs.contains_key(&name) || self.enums.contains_key(&name),
-                TypeKind::Array { .. } => true,
-                _ => false,
-            };
-            env.track_loan_holders(
-                stmt,
-                &later,
-                &before,
-                depth,
-                &receiver_may_store,
-                &closed_function_value,
-                &may_hold_borrows,
-                &is_aggregate,
-            );
+            self.bc_track_loan_holders(stmt, local_later, total_later, &before, depth, env);
         }
     }
 
@@ -4949,8 +5141,49 @@ impl Analyzer {
                 else_if,
                 else_block,
             } => {
+                let live_after_if = self
+                    .bc_stmt_liveness
+                    .last()
+                    .map(|(_, live)| live.clone())
+                    .unwrap_or_default();
+                let before_cond = env.loan_snapshot();
                 self.bc_expr(condition, env, false);
+                // Record any holders that acquired loans during `condition`
+                // (e.g. `if save(&keep!, v)`) before releasing holders that
+                // are dead in a branch (plan C20di).
+                let mut all_after_cond = live_after_if.clone();
+                for s in &then_block.stmts {
+                    let mut names = Vec::new();
+                    collect_stmt_identifiers(s, &mut names);
+                    all_after_cond.extend(names);
+                }
+                for (c, b) in else_if {
+                    let mut names = Vec::new();
+                    super::typecheck::collect_expr_identifiers(c, &mut names);
+                    all_after_cond.extend(names);
+                    for s in &b.stmts {
+                        let mut bnames = Vec::new();
+                        collect_stmt_identifiers(s, &mut bnames);
+                        all_after_cond.extend(bnames);
+                    }
+                }
+                if let Some(eb) = else_block {
+                    for s in &eb.stmts {
+                        let mut names = Vec::new();
+                        collect_stmt_identifiers(s, &mut names);
+                        all_after_cond.extend(names);
+                    }
+                }
+                let cond_stmt = Spanned {
+                    node: StmtKind::ExprStmt(condition.clone()),
+                    span: condition.span,
+                };
+                let depth = env.scopes.len() - 1;
+                self.bc_track_loan_holders(&cond_stmt, &all_after_cond, &all_after_cond, &before_cond, depth, env);
+
+                let (then_live, _) = Self::bc_block_live_after(&then_block.stmts, &live_after_if);
                 let mut then_env = env.clone();
+                then_env.release_dead_holders(&then_live);
                 self.bc_block(then_block, &mut then_env);
                 let in_loop = env.loop_depth > 0;
                 let mut all_envs =
@@ -4961,14 +5194,24 @@ impl Analyzer {
                 // conditional code themselves.
                 let mut condition_env = env.clone();
                 for (else_if_cond, else_if_block) in else_if {
+                    let before_ei = condition_env.loan_snapshot();
                     self.bc_expr(else_if_cond, &mut condition_env, false);
+                    let ei_cond_stmt = Spanned {
+                        node: StmtKind::ExprStmt(else_if_cond.clone()),
+                        span: else_if_cond.span,
+                    };
+                    self.bc_track_loan_holders(&ei_cond_stmt, &all_after_cond, &all_after_cond, &before_ei, depth, &mut condition_env);
+                    let (ei_live, _) = Self::bc_block_live_after(&else_if_block.stmts, &live_after_if);
                     let mut ei_env = condition_env.clone();
+                    ei_env.release_dead_holders(&ei_live);
                     self.bc_block(else_if_block, &mut ei_env);
                     all_envs.push((ei_env, self.bc_block_leaves_branch(else_if_block, in_loop)));
                 }
                 env.apply_branch_moves(&condition_env);
                 if let Some(eb) = else_block {
+                    let (else_live, _) = Self::bc_block_live_after(&eb.stmts, &live_after_if);
                     let mut else_env = condition_env.clone();
+                    else_env.release_dead_holders(&else_live);
                     self.bc_block(eb, &mut else_env);
                     all_envs.push((else_env, self.bc_block_leaves_branch(eb, in_loop)));
                 }
@@ -5129,6 +5372,48 @@ impl Analyzer {
                 let entry_moved: BTreeSet<(BindingId, String)> =
                     loop_env.moved_loop_outer_owners().into_iter().map(|(binding, name, _)| (binding, name)).collect();
                 self.bc_loop_exits.push(LoopExits { entry_moved: entry_moved.clone(), ..Default::default() });
+                let outer_after_for = self
+                    .bc_stmt_liveness
+                    .last()
+                    .map(|(_, live)| live.clone())
+                    .unwrap_or_default();
+                let (mut loop_live_out, _) = Self::bc_block_live_after(&body.stmts, &outer_after_for);
+                loop_live_out.extend(outer_after_for.iter().cloned());
+                match kind {
+                    ForLoop::CStyle { condition, update, .. } => {
+                        if let Some(c) = condition {
+                            let mut names = Vec::new();
+                            super::typecheck::collect_expr_identifiers(c, &mut names);
+                            loop_live_out.extend(names);
+                        }
+                        if let Some(u) = update {
+                            let mut names = Vec::new();
+                            super::typecheck::collect_expr_identifiers(u, &mut names);
+                            loop_live_out.extend(names);
+                        }
+                    }
+                    ForLoop::Each { iter, .. } => match iter {
+                        ForIter::Range { start, end, .. } => {
+                            let mut names = Vec::new();
+                            super::typecheck::collect_expr_identifiers(start, &mut names);
+                            super::typecheck::collect_expr_identifiers(end, &mut names);
+                            loop_live_out.extend(names);
+                        }
+                        ForIter::Iter(iterable) => {
+                            let mut names = Vec::new();
+                            super::typecheck::collect_expr_identifiers(iterable, &mut names);
+                            loop_live_out.extend(names);
+                        }
+                    },
+                    ForLoop::Cond { condition } => {
+                        if let Some(c) = condition {
+                            let mut names = Vec::new();
+                            super::typecheck::collect_expr_identifiers(c, &mut names);
+                            loop_live_out.extend(names);
+                        }
+                    }
+                }
+                self.bc_stmt_liveness.push((None, loop_live_out));
                 let reachable = self.bc_loop_iteration(stmt, kind, body, &outer, &mut loop_env);
                 let mut exits = self.bc_loop_exits.pop().unwrap_or_default();
                 // Advancing a mutating iterator (`has_next`/`next` with `&Self!`)
@@ -5213,6 +5498,7 @@ impl Analyzer {
                 for state in &exits.break_states {
                     env.join_exit_borrows(state);
                 }
+                self.bc_stmt_liveness.pop();
             }
             StmtKind::Break => {
                 self.bc_record_loop_exit(env);
@@ -6673,8 +6959,10 @@ impl Analyzer {
 
             ExprKind::Match { scrutinee, arms } => {
                 // Scrutinee is consumed (matched/destructured).
+                let before_scrutinee = env.loan_snapshot();
                 self.bc_expr(scrutinee, env, true);
                 env.enter_observation_scope();
+                let obs_depth = env.scopes.len() - 1;
                 self.bc_loan_observation(scrutinee, env);
                 // Each arm body is checked in an independent clone; then merge.
                 let base_env = env.clone();
@@ -6687,6 +6975,12 @@ impl Analyzer {
                 } else {
                     self.bc_exclusive_roots(&[scrutinee.as_ref()], &base_env)
                 };
+                let (top_expr_span, live_after_match) = self
+                    .bc_stmt_liveness
+                    .last()
+                    .cloned()
+                    .unwrap_or_default();
+                let is_top_level_match = top_expr_span == Some(expr.span);
                 for arm in arms {
                     let mut arm_env = self.bc_match_arm_env(scrutinee, arm, &base_env);
                     let depth = arm_env.scopes.len() - 1;
@@ -6699,12 +6993,84 @@ impl Analyzer {
                     // it would have moved, the pattern's bindings included.
                     if let Some(guard) = &arm.guard {
                         let before = arm_env.moved_places();
+                        let before_guard_loans = arm_env.loan_snapshot();
                         self.bc_expr(guard, &mut arm_env, false);
+                        // Track any holders that acquired loans in `guard`
+                        // (e.g. `None if save_true(&keep!, v):`) before
+                        // releasing the scrutinee's loan (review of C20dm).
+                        let mut guard_live = live_after_match.clone();
+                        let mut arm_used = Vec::new();
+                        super::typecheck::collect_expr_identifiers(&arm.expr, &mut arm_used);
+                        guard_live.extend(arm_used);
+                        let guard_stmt = Spanned {
+                            node: StmtKind::ExprStmt(guard.clone()),
+                            span: guard.span,
+                        };
+                        self.bc_track_loan_holders(
+                            &guard_stmt,
+                            &guard_live,
+                            &guard_live,
+                            &before_guard_loans,
+                            depth,
+                            &mut arm_env,
+                        );
                         for ((binding, place), at) in arm_env.moved_places() {
                             if !before.contains_key(&(binding, place.clone())) {
                                 self.push_error(at, "S10", format!(
                                     "cannot move `{place}` in a match guard: when the guard fails, later arms and the code after the match still use it; borrow it in the guard and move it in the arm's result"
                                 ));
+                            }
+                        }
+                    }
+                    // Plan C20dm: once an arm has matched (after any guard) and
+                    // binds no view or reference from the scrutinee, release
+                    // the scrutinee's observation loan and any dead scrutinee
+                    // temporary/local loan so the arm can mutate the owner
+                    // (`match first(&a) { Some(r): .., None: a.push(..) }`).
+                    let binds_view = pattern_all_bindings(&arm.pattern).iter().any(|name| {
+                        arm_env.lookup(name).is_some_and(|var| {
+                            var.ty.as_ref().is_none_or(|ty| {
+                                let ty = self.resolve_type_aliases(ty);
+                                self.bc_is_view_value(&ty)
+                                    || matches!(ty, TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+                                    || self.bc_may_hold_borrowed_views(&ty)
+                            })
+                        })
+                    });
+                    if !binds_view {
+                        arm_env.clear_pending_storage_from(obs_depth);
+                        if !is_place_expr(scrutinee) {
+                            let fresh_shared: Vec<(BindingId, bool)> = arm_env
+                                .loan_snapshot()
+                                .into_keys()
+                                .filter(|key| {
+                                    !key.1
+                                        && !before_scrutinee.contains_key(key)
+                                        && !arm_env.any_view_origin_names(key.0)
+                                })
+                                .collect();
+                            for key in fresh_shared {
+                                arm_env.end_loan(key);
+                            }
+                        } else if is_top_level_match
+                            && let ExprKind::Ident(scrut_name) = &strip_groups(scrutinee).node
+                        {
+                            let mut arm_live = live_after_match.clone();
+                            let mut used = Vec::new();
+                            super::typecheck::collect_expr_identifiers(&arm.expr, &mut used);
+                            arm_live.extend(used);
+                            let min_depth = arm_env.capture_boundary.unwrap_or(1);
+                            if !arm_live.contains(scrut_name)
+                                && let Some(scrut_depth) = arm_env.binding_depth(scrut_name)
+                                && scrut_depth >= min_depth
+                                && let Some(binding) = arm_env.scopes[scrut_depth]
+                                    .get(scrut_name)
+                                    .map(|var| var.binding)
+                            {
+                                arm_env.forget_holder(binding);
+                                if let Some(var) = arm_env.scopes[scrut_depth].get_mut(scrut_name) {
+                                    var.view_origins.clear();
+                                }
                             }
                         }
                     }
@@ -6811,7 +7177,9 @@ impl Analyzer {
                 }
                 // A `void` closure discards its body's value (`|v| p.s = v`
                 // is an assignment statement, not a move out of `p.s`).
+                self.bc_stmt_liveness.push((None, BTreeSet::new()));
                 self.bc_expr(body, &mut closure_env, !void_result);
+                self.bc_stmt_liveness.pop();
                 closure_env.exit_scope();
                 {
                     // A closure moves its owned captures out of the creating
