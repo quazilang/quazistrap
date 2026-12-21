@@ -6093,8 +6093,11 @@ impl Analyzer {
                                     }
                                 });
                                 let concrete = match &receiver {
+                                    // An enum too (`o.take()` of an `Option`
+                                    // reached code generation as a missing
+                                    // specialization).
                                     Some(TypeKind::Named { name, .. }) => {
-                                        self.struct_defs.contains_key(name)
+                                        (self.struct_defs.contains_key(name) || self.enums.contains_key(name))
                                             && !self
                                                 .current_generic_params
                                                 .iter()

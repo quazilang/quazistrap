@@ -11707,6 +11707,34 @@ fn main() void {
     }
 
     #[test]
+    fn unknown_methods_on_enums_are_reported() {
+        // `o.take()` of an `Option` reached code generation as a missing
+        // `Option.take<Res>` specialization.
+        let report = analyze(
+            r#"
+enum Shape { Dot, Line(i32), }
+impl Shape { fn size(self: &Shape) i32 { ret 1; } }
+
+fn main() void {
+    const s = Shape.Line(2);
+    s.size();
+    s.missing();
+    var o: Option[i32] = Option.Some(3);
+    const t: Option[i32] = o.take();
+    const u = Option.Some(4);
+}
+"#,
+        );
+        let messages: Vec<&str> = report.errors.iter().map(|error| &*error.message).collect();
+        assert_eq!(
+            messages,
+            ["no method `missing` on type `Shape`", "no method `take` on type `Option[i32]`"],
+            "{:?}",
+            report.errors
+        );
+    }
+
+    #[test]
     fn associated_calls_check_arity_and_argument_types() {
         // `Type.function(...)` skipped both checks; an owned value passed for
         // a `str` parameter then reached the callee as a raw handle.
