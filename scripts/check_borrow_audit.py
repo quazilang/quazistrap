@@ -23,6 +23,16 @@ from pathlib import Path
 LONG = '"a long string that is definitely more than 32 bytes long"'
 
 REJECTED = {
+    # Round-2 review of plan C20dj: widening a live field loan to another
+    # field kept only the new holders, ending the first view's loan.
+    "widened_field_loan_keeps_element_view": (f"""import std.io;
+fn main() i32 {{ var arr = [String.from({LONG}), String.from("d")]; const v = arr[0].as_str(); arr[1].len(); arr[0] = String.from("BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"); const z = String.from("BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"); io.println(v); ret 0; }}
+""", "S10"),
+    "widened_field_loan_keeps_reference_root_view": (f"""import std.io;
+struct B {{ a: Array[String], c: Array[String] }}
+fn bad(b: &B!) void {{ const r = b.a.get_ref(0); b.c.push(String.from("x")); b.a = Array.new(); const z = String.from("BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"); io.println(r.as_str()); }}
+fn main() i32 {{ var b = B {{ a: Array.new(), c: Array.new() }}; b.a.push(String.from({LONG})); bad(&b!); ret 0; }}
+""", "S10"),
     # Review of plan C20dj: a referent with a view-holding field may store a
     # view of its own storage there, so its fields are not disjoint loans.
     "reference_root_self_store_reborrowed_field": (f"""import std.io;

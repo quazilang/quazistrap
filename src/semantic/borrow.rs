@@ -552,7 +552,14 @@ impl MoveEnv {
                 })
                 .cloned()
                 .collect();
-            if fresh {
+            // A loan that already lived before this statement and only
+            // widened (`const v = arr[0].as_str(); arr[1].len();`) keeps its
+            // earlier holders: they still hold the first field (review of
+            // plan C20dj: replacing them ended `v`'s loan).
+            let widened = before.contains_key(key) && self.loan_holders.contains_key(key);
+            if fresh && widened {
+                self.loan_holders.get_mut(key).expect("tracked loan").extend(holders);
+            } else if fresh {
                 self.loan_holders.insert(*key, holders);
             } else if let Some(existing) = self.loan_holders.get_mut(key)
                 && read.iter().any(|binding| {
