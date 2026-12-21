@@ -1584,6 +1584,15 @@ fn main() void { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); var a: [
     "array_copy_keeps_element_view": ("""import std.io;
 fn main() void { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); var a: [str; 2] = ["x", "y"]; a[0] = t.as_str(); const b = a; a[0] = "s"; t.push_str("0123456789012345678901234567890123456789012345678901234567890123456789"); io.println("{b[0]}"); }
 """, "cannot mutate `t` while it is shared-borrowed"),
+    # Plan C20cv: a `str` field read does not borrow its holder.
+    "loop_field_copy_of_rotated_view": ("""import std.io;
+struct H { f: str, g: str }
+fn main() void { var s = String.from("abcdefghijklmnopqrstuvwxyz0123"); var h = H { f: "", g: "" }; for i : 0..3 { const o = h.g; s.push_str("0123456789012345678901234567890123456789012345678901234567890123456789"); io.println("{o}"); h.g = h.f; h.f = s.as_str(); } }
+""", "cannot mutate `s` while it is shared-borrowed"),
+    "self_view_store_still_rejected": ("""import std.io;
+struct H { o: String, f: str }
+fn main() void { var h = H { o: String.from("abcdefghijklmnopqrstuvwxyz0123"), f: "" }; h.f = h.o.as_str(); }
+""", "inside `h` itself"),
     "generic_untyped_index_local": (f"""import std.io;
 struct Own {{ s: String, }}
 impl Index[usize, str] for Own {{ fn index(self: &Own, i: usize) str {{ ret self.s.as_str(); }} }}
@@ -1812,6 +1821,10 @@ fn main() void {
     io.println("{o} {t}");
 }
 """, "abcdefghijklmnopqrstuvwxyz0123\nstatic text abcdefghijklmnopqrstuvwxyz0123x\n"),
+    "str_field_copied_between_fields": ("""import std.io;
+struct H { f: str, g: str }
+fn main() void { var h = H { f: "aaa", g: "" }; h.g = h.f; var s = String.from("abcdefghijklmnopqrstuvwxyz0123"); h.f = s.as_str(); h.g = h.f; io.println("{h.g}"); }
+""", "abcdefghijklmnopqrstuvwxyz0123\n"),
     "generic_bound_call_concrete_summary": (f"""import std.io;
 trait Pick[T] {{ fn pick(self: &Self, a: T, b: T) T; fn bump(self: &Self!) void; }}
 struct Chooser {{ count: i32, }}

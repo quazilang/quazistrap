@@ -2537,7 +2537,25 @@ impl Analyzer {
             | ExprKind::Try { expr: inner } => self.bc_view_origins(inner, env),
             // `p.name` narrows the origin to that field of `p`.
             ExprKind::Field { .. } => {
-                let origins = self.bc_owner_origins(expr, env);
+                let mut origins = self.bc_owner_origins(expr, env);
+                // A `str` field of a local that owns no storage (no `free`
+                // hook, no owned fields) views storage outside the local: a
+                // view of the local itself cannot be stored in it, so reading
+                // the field does not borrow the local (plan C20cv: `h.g =
+                // h.f`). A type owning storage may hold a view of it (`make()`
+                // returning a struct whose `text` views its own buffer).
+                if self
+                    .bc_annotated_type(expr)
+                    .is_some_and(|ty| matches!(self.resolve_type_aliases(&ty), TypeKind::Str))
+                    && let ExprKind::Ident(root) = &projection_base(expr).node
+                    && let Some(owner) = env.owner_root(root)
+                    && self.bc_field_path(expr).is_some()
+                    && env.lookup(root).and_then(|var| var.ty.as_ref()).is_some_and(|ty| {
+                        !self.bc_contains_owned_storage(&self.resolve_type_aliases(ty), &mut HashSet::new(), &mut 4096)
+                    })
+                {
+                    origins.retain(|origin| !matches!(origin, ViewOrigin::Owner(o) if o.binding == owner.binding));
+                }
                 // `xs[0].v`: a field of an element, not of the buffer.
                 let mut place = expr;
                 let mut element = false;

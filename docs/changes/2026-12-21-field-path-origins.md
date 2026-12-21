@@ -53,3 +53,11 @@ closes another older one (plan C20cw): `if c { h.g = h.f; } h.f =
 "static";` kept the other branch's attribution. Regressions:
 `if_moves_view_between_fields_then_overwrite` and
 `match_moves_view_between_fields_then_overwrite`.
+
+Follow-up (plan C20cv): reading a `str` field of a local whose type owns
+no storage (no `free` hook, no owned fields) no longer borrows the local
+itself. A view of the local is never stored in it, so `h.g = h.f` is no
+longer "a view of `h` inside `h` itself". A type owning storage keeps the
+old rule, because a value built by a call may view its own buffer.
+Regressions: `str_field_copied_between_fields`,
+`loop_field_copy_of_rotated_view` and `self_view_store_still_rejected`.
