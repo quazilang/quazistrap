@@ -15,6 +15,7 @@ use crate::parser::Parser;
 use crate::parser::ast::{Item, ItemKind, Span};
 
 /// One documented declaration.
+#[derive(PartialEq)]
 struct Entry {
     heading: String,
     signature: String,
@@ -197,7 +198,7 @@ fn collect(
             if name.starts_with("__") => {}
         ItemKind::Fn {
             name, pub_fn: true, ..
-        } => functions.push(entry(name.clone(), false)),
+        } => push_unique(functions, entry(name.clone(), false)),
         ItemKind::Const {
             name, public: true, ..
         } => constants.push(entry(name.clone(), true)),
@@ -253,10 +254,23 @@ fn collect(
                 }
             }
             if !public.is_empty() {
-                section(types, &owner_name, "methods").methods.extend(public);
+                let methods = &mut section(types, &owner_name, "methods").methods;
+                for method in public {
+                    push_unique(methods, method);
+                }
             }
         }
         _ => {}
+    }
+}
+
+/// Add an entry unless an identical one is already listed: `@cfg` variants
+/// of one function for different targets (`Instant.now` on Linux, NetBSD and
+/// Windows) share their signature and comment and are documented once.
+/// Variants whose signatures or comments differ stay separate.
+fn push_unique(entries: &mut Vec<Entry>, entry: Entry) {
+    if !entries.contains(&entry) {
+        entries.push(entry);
     }
 }
 
@@ -350,6 +364,15 @@ mod tests {
         assert!(page.starts_with("# `std.fs`\n\nDirectory listing.\nSecond line.\n\n"), "{page}");
         assert!(page.contains("pub struct Data { value: i32, }"), "{page}");
         assert!(page.contains("_Undocumented._"), "{page}");
+    }
+
+    #[test]
+    fn identical_cfg_variants_are_documented_once() {
+        let source = "pub struct Clock { t: i64 }\nimpl Clock {\n    // The current time.\n    @cfg(target_os = \"linux\")\n    pub fn now() i64 { ret 1; }\n    // The current time.\n    @cfg(target_os = \"windows\")\n    pub fn now() i64 { ret 2; }\n    // Linux only.\n    @cfg(target_os = \"linux\")\n    pub fn tick() i64 { ret 1; }\n    // Windows only.\n    @cfg(target_os = \"windows\")\n    pub fn tick() i64 { ret 2; }\n}\n// Sleeps.\n@cfg(target_os = \"linux\")\npub fn nap() void {}\n// Sleeps.\n@cfg(target_os = \"windows\")\npub fn nap() void {}\n";
+        let page = render_module("m", source).unwrap();
+        assert_eq!(page.matches("### `Clock.now`").count(), 1, "{page}");
+        assert_eq!(page.matches("### `nap`").count(), 1, "{page}");
+        assert_eq!(page.matches("### `Clock.tick`").count(), 2, "{page}");
     }
 
     #[test]

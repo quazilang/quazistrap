@@ -371,9 +371,11 @@ environment. Assigning, passing, or returning one transfers ownership.
 Calling only borrows the environment. Use-after-move is rejected.
 
 Closures capture plain scalars by copy and owned values by move
-([closures](expressions.md)); function values cannot be stored inside
-arrays, structs, enums or `Option`/`Array` (a generic function may still take
-one as its type argument).
+([closures](expressions.md)). Function values may be struct fields, enum
+payloads, generic type arguments (`Option[fn() i32]`, `G[fn() i32]`),
+`Array` and fixed-array elements and variadic slices; the holder owns the
+closure and destroys its captures once
+([closures](expressions.md#closures)).
 
 `@repr(C) type Callback = fn(T, U) V` — a non-owning raw C function pointer.
 Only `@export` functions coerce to callback values; invocation is unsafe.

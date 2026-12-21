@@ -4,18 +4,23 @@ Audience: language users and implementers.
 
 ## Supported targets
 
-Quazi currently supports two production target triples:
+Quazi currently supports three production target triples:
 
 | Target | Architecture | OS | ABI |
 | --- | --- | --- | --- |
 | `x86_64-linux` | x86-64 | Linux | SysV |
 | `x86_64-windows` | x86-64 | Windows | Win64 |
+| `x86_64-netbsd` | x86-64 | NetBSD 11 | SysV |
+
+`x86_64-none` builds freestanding code without an operating system
+([bare metal](../BARE_METAL.md)).
 
 Select a target with `--target`:
 
 ```bash
 qz build src/main.qz --target x86_64-linux
 qz build src/main.qz --target x86_64-windows
+qz build src/main.qz --target x86_64-netbsd
 ```
 
 The default target matches the host system.
@@ -47,7 +52,7 @@ incompatible targets.
 
 | Key | Supported values |
 | --- | --- |
-| `target_os` | `"linux"`, `"windows"` |
+| `target_os` | `"linux"`, `"windows"`, `"netbsd"`, `"none"` |
 | `target_arch` | `"x86_64"` |
 | `target_abi` | `"sysv"`, `"win64"` |
 | `target_family` | `"unix"` (Linux, NetBSD), `"windows"` |
@@ -72,7 +77,7 @@ IEEE-754 behavior on all targets. Division by zero produces signed infinity;
 
 ### Console I/O
 
-On Linux, console I/O uses UTF-8 through file descriptors.
+On Linux and NetBSD, console I/O uses UTF-8 through file descriptors.
 
 On Windows, `std.io` distinguishes a console from a redirected handle:
 
@@ -84,22 +89,28 @@ terminals.
 
 ### File system
 
-`std.fs` operations use Linux syscalls on Linux and Win32 APIs on Windows.
+`std.fs` operations use Linux syscalls on Linux, NetBSD libc on NetBSD and
+Win32 APIs on Windows.
 Path separators, file metadata, and directory iteration adapt to each
 platform.
 
 ### Networking
 
-`std.net` uses raw syscalls on Linux and Winsock (`ws2_32`) on Windows.
-TLS/SSL is not yet available; HTTPS requests return `TlsUnavailable`.
+`std.net` uses raw syscalls on Linux, NetBSD libc on NetBSD and Winsock
+(`ws2_32`) on Windows. TLS client streams and HTTPS are in
+[`std.tls`](../api/tls.md): the system OpenSSL 3 on Linux and NetBSD and
+Schannel on Windows. `std.net.send_url` itself does not do TLS: an `https`
+URL returns `TlsUnavailable` (use `std.tls.send_url`). IPv6 is not yet
+available.
 
 ### Sleep and time
 
-`std.os.sleep` uses the `nanosleep` syscall on Linux and `Sleep` on Windows.
+`std.os.sleep` uses the `nanosleep` syscall on Linux, libc `nanosleep` on
+NetBSD and `Sleep` on Windows.
 Windows sleep durations above `0xFFFFFFFE` milliseconds are split into finite
 chunks; `0xFFFFFFFF` is reserved for the infinite sentinel.
 
-Monotonic time uses `clock_gettime(CLOCK_MONOTONIC)` on Linux and
+Monotonic time uses `clock_gettime(CLOCK_MONOTONIC)` on Linux and NetBSD and
 `GetTickCount64` on Windows.
 
 ### Process and OS information
@@ -111,7 +122,9 @@ sentinel values (typically `-1`).
 ## Linker behavior
 
 Plain Linux and Windows binaries use in-process ELF/PE linkers with no
-implicit native libraries. The built-in linker is selected by default or
+implicit native libraries. NetBSD binaries use an in-process ELF linker too;
+they always link the system `libc.so.12`, through which std reaches the
+kernel. The built-in linker is selected by default or
 explicitly with `--linker builtin`.
 
 Archives, shared libraries, `-l` flags, an explicit linker path, or

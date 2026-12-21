@@ -147,7 +147,8 @@ helpers. Start with the documented request and response types in
 [`std.net`](../api/net.md), and set response-size limits before reading
 untrusted peers. Socket read/write timeouts are available, and
 [`std.tls`](../api/tls.md) provides verified TLS client streams and HTTPS on
-Linux (system OpenSSL 3); IPv6 and TLS on Windows are not yet available.
+Linux and NetBSD (system OpenSSL 3) and Windows (Schannel); IPv6 is not yet
+available.
 
 `std.thread` is experimental: `thread.spawn(|| work())` returns a
 `JoinHandle` whose `join` gives the result or `ThreadError.Panicked`, a
