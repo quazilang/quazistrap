@@ -23,6 +23,53 @@ from pathlib import Path
 LONG = '"a long string that is definitely more than 32 bytes long"'
 
 REJECTED = {
+    # Review of plan C20dj: a referent with a view-holding field may store a
+    # view of its own storage there, so its fields are not disjoint loans.
+    "reference_root_self_store_reborrowed_field": (f"""import std.io;
+struct Pair {{ s: String, names: Array[str] }}
+fn bad(p: &Pair!) void {{
+    const v = p.s.as_str();
+    const n = &p.names!;
+    n.push(v);
+}}
+fn main() i32 {{ var p = Pair {{ s: String.from({LONG}), names: Array.new() }}; bad(&p!);
+    p.s = String.from("BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB");
+    const z = String.from("ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ");
+    io.println(p.names.get(0)); io.println(z.as_str()); ret 0; }}
+""", "S10"),
+    "reference_root_self_store_method": (f"""import std.io;
+struct Pair {{ s: String, names: Array[str] }}
+impl Pair {{ fn bad(self: &Pair!) void {{ self.names.push(self.s.as_str()); }} }}
+fn main() i32 {{ var p = Pair {{ s: String.from({LONG}), names: Array.new() }}; p.bad();
+    p.s = String.from("BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB");
+    const z = String.from("ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ");
+    io.println(p.names.get(0)); io.println(z.as_str()); ret 0; }}
+""", "S10"),
+    # Plan C20dj: a field holding views keeps the reference root whole; a
+    # write through a reference field writes what such views may name.
+    "reference_root_view_field_then_write_through_reference_field": (f"""import std.io;
+struct Pair {{ s: &String!, names: Array[str], n: i32 }}
+fn bad(p: &Pair!) void {{
+    const r = &p.names;
+    p.s.push_str({LONG});
+    io.println(r.get(0));
+}}
+fn main() i32 {{
+    var s = String.from("abc");
+    var p = Pair {{ s: &s!, names: Array.new(), n: 0 }};
+    bad(&p!);
+    ret 0;
+}}
+""", "cannot mutate through `p`"),
+    "reference_root_owned_field_view_then_same_field_write": (f"""import std.io;
+struct Buf {{ data: String, n: usize }}
+fn bad(b: &Buf!) void {{
+    const v = b.data.as_str();
+    b.data.push_str({LONG});
+    io.println(v);
+}}
+fn main() void {{ var b = Buf {{ data: String.from("abc"), n: 0 }}; bad(&b!); }}
+""", "shared-borrowed"),
     # Plan C20dp: an `index` implementation may return its index argument.
     "bound_index_returns_index_argument": (f"""import std.io;
 struct Echo {{ n: i32, }}
@@ -523,6 +570,26 @@ fn main() i32 {{
 }
 
 VALID = {
+    # Plan C20dj: through `&b!`, a view of one owning field leaves the other
+    # fields writable; an auto-referenced receiver field lends only itself.
+    "reference_root_field_view_other_field_write": (f"""import std.io;
+struct Buf {{ data: String, n: usize, names: Array[String], lens: Array[usize] }}
+fn add(b: &Buf!) void {{
+    const v = b.data.as_str();
+    b.n = v.len();
+    const r = b.names.get_ref(0);
+    b.lens.push(r.len());
+    io.println("{{v}} {{r}}");
+}}
+fn main() void {{
+    var b = Buf {{ data: String.from({LONG}), n: 0, names: Array.new(), lens: Array.new() }};
+    b.names.push(String.from("abc"));
+    add(&b!);
+    const r = b.names.get_ref(0);
+    b.lens.push(r.len());
+    io.println("{{b.n}} {{b.lens.get(0)}} {{b.lens.get(1)}}");
+}}
+""", "a long string that is definitely more than 32 bytes long abc\n56 3 3\n"),
     # Plan C20dp: a concrete `index` returning a view of the receiver does
     # not keep the index argument borrowed.
     "concrete_index_keeps_only_receiver": (f"""import std.io;

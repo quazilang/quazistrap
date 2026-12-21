@@ -3825,6 +3825,7 @@ impl Analyzer {
                     ExprKind::Ident(name) => env.owner_root(name).map(|owner| owner.binding),
                     _ => None,
                 };
+                let reference_field = self.bc_reference_place_field(expr, env);
                 // With an exact attribution, `q.a` holds only what that
                 // field holds, not what `q.b` borrows (plan C20cd).
                 let narrowed = self.bc_field_path(expr).and_then(|(name, path)| {
@@ -3844,6 +3845,15 @@ impl Analyzer {
                     .map(|origin| match origin {
                         ViewOrigin::Owner(owner) if Some(owner.binding) == root && owner.field.is_none() => {
                             ViewOrigin::Owner(OwnerRoot { field, ..owner })
+                        }
+                        // Through a reference root (`b.data` with `b: &B!`)
+                        // too: the referent's field (plan C20dj).
+                        ViewOrigin::Parameter { slot, reference_root: Some(owner), closure }
+                            if owner.field.is_none()
+                                && reference_field.is_some_and(|(binding, _)| binding == owner.binding) =>
+                        {
+                            let field = reference_field.map(|(_, field)| field);
+                            ViewOrigin::Parameter { slot, reference_root: Some(OwnerRoot { field, ..owner }), closure }
                         }
                         other => other,
                     })
@@ -4028,7 +4038,7 @@ impl Analyzer {
                             }))
                 })
                 .flat_map(|argument| self.bc_borrowed_argument_origins(argument, env))
-                .filter(|origin| roots.contains(origin))
+                .filter(|origin| roots.iter().any(|root| same_origin_any_field(root, origin)))
                 .collect(),
             _ => BTreeSet::new(),
         };
@@ -4663,15 +4673,20 @@ impl Analyzer {
         {
             origins.extend(self.bc_referent_view_origins(value, env));
         }
+        let place_field = self.bc_reference_place_field(value, env);
         for origin in origins {
             if let Some(root) = origin.storage_root()
                 && let Some(var) = env.root_mut(root)
             {
+                let field = match place_field {
+                    Some((binding, field)) if binding == root.binding && root.field.is_none() => Some(field),
+                    _ => root.field,
+                };
                 if let Some(loan) = &mut var.shared_borrow {
                     loan.scope_depth = loan.scope_depth.min(depth);
-                    loan.join_field(root.field);
+                    loan.join_field(field);
                 } else {
-                    var.shared_borrow = Some(Loan { field: root.field, ..Loan::whole(value.span, depth) });
+                    var.shared_borrow = Some(Loan { field, ..Loan::whole(value.span, depth) });
                 }
             }
         }
@@ -4741,10 +4756,15 @@ impl Analyzer {
             .bc_annotated_type(value)
             .is_some_and(|ty| self.is_checked_owned_string(&self.resolve_type_aliases(&ty)));
         let depth = env.scopes.len().saturating_sub(1);
+        let place_field = self.bc_reference_place_field(value, env);
         for origin in origins {
             if let Some(root) = origin.storage_root()
                 && let Some(var) = env.root_mut(root)
             {
+                let field = match place_field {
+                    Some((binding, field)) if binding == root.binding && root.field.is_none() => Some(field),
+                    _ => root.field,
+                };
                 let pending = if observes_string {
                     &mut var.shared_borrow
                 } else {
@@ -4753,11 +4773,9 @@ impl Analyzer {
                 match pending {
                     Some(loan) => {
                         loan.scope_depth = loan.scope_depth.min(depth);
-                        loan.join_field(root.field);
+                        loan.join_field(field);
                     }
-                    loan @ None => {
-                        *loan = Some(Loan { field: root.field, ..Loan::whole(value.span, depth) })
-                    }
+                    loan @ None => *loan = Some(Loan { field, ..Loan::whole(value.span, depth) }),
                 }
             }
         }
@@ -4817,6 +4835,51 @@ impl Analyzer {
             },
             _ => None,
         }
+    }
+
+    /// For a place `b.f..` rooted at a reference variable `b` (`&T!`,
+    /// `&T`, `self`) whose referent is a struct none of whose fields can
+    /// hold borrowed views: `b`'s binding and the (substituted) type of the
+    /// first field `f` (plan C20dj). Such a referent cannot store a view of
+    /// its own storage (`p.names.push(p.s.as_str())` needs a view-holding
+    /// field), so its fields are disjoint storage for loans.
+    fn bc_reference_owning_field(&self, place: &Expr, env: &MoveEnv) -> Option<(BindingId, TypeKind)> {
+        let var = env.lookup(projection_root_ident(place)?)?;
+        let pointee = match self.resolve_type_aliases(var.ty.as_ref()?) {
+            TypeKind::Ref { inner } | TypeKind::MutRef { inner } => self.resolve_type_aliases(&inner.node),
+            _ => return None,
+        };
+        let TypeKind::Named { name: type_name, type_args } = pointee else {
+            return None;
+        };
+        let field = first_field_name(place)?;
+        let substitution: HashMap<String, TypeKind> = self
+            .struct_generic_params
+            .get(&type_name)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .zip(type_args.into_iter().map(|argument| argument.node))
+            .collect();
+        let mut found = None;
+        for (declared, ty) in self.struct_defs.get(&type_name)? {
+            let ty = self.bc_specialized(super::typecheck::substitute_type_kind(ty, &substitution));
+            if self.bc_may_hold_borrowed_views(&ty) {
+                return None;
+            }
+            if declared == field {
+                found = Some(ty);
+            }
+        }
+        Some((var.binding, found?))
+    }
+
+    /// The binding of the reference root of `b.f..` and the loan bit of `f`
+    /// when a view read out of `f` borrows only that field through `b`
+    /// (`bc_reference_owning_field`).
+    fn bc_reference_place_field(&self, place: &Expr, env: &MoveEnv) -> Option<(BindingId, u64)> {
+        let (binding, _) = self.bc_reference_owning_field(place, env)?;
+        Some((binding, self.bc_root_field(place, env)?))
     }
 
     /// The loan bit of `root[index]` when `root` is a local fixed array (not
@@ -5740,6 +5803,9 @@ impl Analyzer {
             {
                 let field = match &strip_groups(argument).node {
                     ExprKind::Unary { op: UnaryOpKind::Ref | UnaryOpKind::RefMut, expr: inner } => self.bc_root_field(inner, env),
+                    // An auto-referenced receiver place (`b.names.get_ref(0)`)
+                    // lends only its field, like `&b.names` (plan C20dj).
+                    ExprKind::Field { .. } | ExprKind::Index { .. } => self.bc_root_field(argument, env),
                     _ => None,
                 };
                 env.mark_reference_borrowed(name, expr.span, exclusive, field);
@@ -6240,7 +6306,10 @@ impl Analyzer {
                     // borrows rather than its own storage.
                     if let Some(name) = projection_root_ident(target)
                         && let Some(own) = env.lookup(name).map(|variable| variable.view_origins.clone())
-                        && origins.iter().any(|origin| matches!(origin, ViewOrigin::Parameter { .. }) && own.contains(origin))
+                        && origins.iter().any(|origin| {
+                            matches!(origin, ViewOrigin::Parameter { .. })
+                                && own.iter().any(|owned| same_origin_any_field(owned, origin))
+                        })
                     {
                         let stored_borrow = matches!(strip_groups(value).node, ExprKind::Field { .. } | ExprKind::Index { .. })
                             && self.bc_annotated_type(value).is_some_and(|ty| {
@@ -9914,7 +9983,8 @@ impl Analyzer {
             })
         });
         if !holds_views_by_value && through {
-            self.bc_reject_write_into_borrowed_referents(name, target.span, env);
+            let written = self.bc_owned_field_written(target, name, env);
+            self.bc_reject_write_into_borrowed_referents(name, target.span, written, env);
         }
         // A write through a reference stored in a field (`*c.buf = ..` with
         // `buf: &String!`) writes into that reference's referents; assigning
@@ -9994,7 +10064,8 @@ impl Analyzer {
         }
         if let ExprKind::Ident(name) = &projection_base(argument).node {
             let name = name.clone();
-            self.bc_reject_write_into_borrowed_referents(&name, argument.span, env);
+            let written = self.bc_owned_field_written(argument, &name, env);
+            self.bc_reject_write_into_borrowed_referents(&name, argument.span, written, env);
         }
     }
 
@@ -10122,10 +10193,26 @@ impl Analyzer {
         }
     }
 
-    fn bc_reject_write_into_borrowed_referents(&mut self, name: &str, at: Span, env: &MoveEnv) {
+    /// The field of the reference `name`'s referent a write of `target`
+    /// touches, when that field owns what it reaches (plan C20dj): a write
+    /// through a reference field (`p.s.push_str(..)` with `s: &String!`)
+    /// lands in storage other fields' views may name, so it is `None`.
+    fn bc_owned_field_written(&self, target: &Expr, name: &str, env: &MoveEnv) -> Option<u64> {
+        if projection_root_ident(target) != Some(name) {
+            return None;
+        }
+        let (_, field_ty) = self.bc_reference_owning_field(target, env)?;
+        if self.bc_reaches_exclusive_reference(&field_ty, &mut HashSet::new()) {
+            return None;
+        }
+        self.bc_root_field(target, env)
+    }
+
+    fn bc_reject_write_into_borrowed_referents(&mut self, name: &str, at: Span, written: Option<u64>, env: &MoveEnv) {
         let Some(variable) = env.lookup(name) else {
             return;
         };
+        let reference_binding = variable.binding;
         for origin in &variable.view_origins {
             // What `name`'s referent holds through another shared reference
             // parameter (`self.values.push(value)` with `value: &V`) is no
@@ -10142,11 +10229,17 @@ impl Analyzer {
             // An exclusive reference into one field (`&p.a!`) writes only
             // that field: a shared loan of another field (`&p.b`) is
             // unaffected (field-level loans).
+            // A write of one field through the reference `name` itself
+            // (`b.lens.push(..)` with `b: &B!`) leaves a loan of another
+            // field of `b` alone (plan C20dj).
+            let written = if root_is(origin, reference_binding) { written } else { None };
             if let Some(root) = origin.storage_root()
                 && env.root(root).is_some_and(|var| {
                     var.shared_borrow.is_some_and(|shared| {
-                        var.exclusive_borrow
-                            .is_none_or(|exclusive| exclusive.field.is_none() || shared.overlaps(exclusive.field))
+                        shared.overlaps(written)
+                            && var
+                                .exclusive_borrow
+                                .is_none_or(|exclusive| exclusive.field.is_none() || shared.overlaps(exclusive.field))
                     })
                 })
             {
@@ -10674,6 +10767,39 @@ fn field_place(expr: &Expr) -> Option<(String, String)> {
         }
         _ => None,
     }
+}
+
+/// The first-level field name of a place `root.f...` (through any index
+/// or further field projections).
+fn first_field_name(place: &Expr) -> Option<&str> {
+    match &strip_groups(place).node {
+        ExprKind::Field { object, name } => match &strip_groups(object).node {
+            ExprKind::Ident(_) => Some(name.as_str()),
+            _ => first_field_name(object),
+        },
+        ExprKind::Index { object, .. } => first_field_name(object),
+        _ => None,
+    }
+}
+
+/// `a` and `b` name the same origin, whichever field of a root they reach.
+fn same_origin_any_field(a: &ViewOrigin, b: &ViewOrigin) -> bool {
+    let whole = |origin: &ViewOrigin| match origin.clone() {
+        ViewOrigin::Owner(root) => ViewOrigin::Owner(OwnerRoot { field: None, ..root }),
+        ViewOrigin::Parameter { slot, reference_root, closure } => ViewOrigin::Parameter {
+            slot,
+            reference_root: reference_root.map(|root| OwnerRoot { field: None, ..root }),
+            closure,
+        },
+        other => other,
+    };
+    whole(a) == whole(b)
+}
+
+/// Whether `origin` is the storage of the reference variable `binding`
+/// itself (its referent, reached through it).
+fn root_is(origin: &ViewOrigin, binding: BindingId) -> bool {
+    origin.storage_root().is_some_and(|root| root.binding == binding)
 }
 
 /// `root[k]` with an integer literal index: the root and the moved-path
