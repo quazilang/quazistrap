@@ -23,6 +23,22 @@ from pathlib import Path
 LONG = '"a long string that is definitely more than 32 bytes long"'
 
 REJECTED = {
+    # Regression of f9c2c83: a dead holder still borrowed by a live
+    # reference keeps naming what it holds.
+    "borrowed_dead_holder_keeps_view_origins": (f"""import std.io;
+@derive(Copy) struct W {{ s: str }}
+fn main() i32 {{
+    var t = String.from("abc");
+    const u = String.from("de");
+    var w = W {{ s: t.as_str() }};
+    const r = &w;
+    const c = *r;
+    t.push_str({LONG});
+    w = W {{ s: u.as_str() }};
+    io.println(c.s);
+    ret 0;
+}}
+""", "cannot mutate `t` while it is shared-borrowed"),
     # Plan C20cg: a concrete specialization whose bound call returns a view
     # of the receiver keeps the exclusive argument borrowed.
     "specialization_result_borrows_receiver": (f"""import std.io;

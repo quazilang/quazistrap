@@ -597,7 +597,15 @@ impl MoveEnv {
         for key in ended {
             self.end_loan(key);
         }
+        // A dead holder that is itself borrowed (`const r = &w;` with `w`
+        // holding a view of `t`, then `w` only overwritten) is still read
+        // through that borrow (`const c = *r`): it keeps naming what it holds
+        // (its loans moved to the borrowing reference, which holds them too).
+        let borrowed = self.borrowed_bindings();
         for (binding, name) in dead_holders {
+            if borrowed.contains(&binding) {
+                continue;
+            }
             for scope in &mut self.scopes {
                 if let Some(var) = scope.get_mut(&name)
                     && var.binding == binding
@@ -629,7 +637,11 @@ impl MoveEnv {
             .collect();
         for (binding, depth, name) in dead {
             self.forget_holder(binding);
-            if let Some(var) = self.scopes[depth].get_mut(&name) {
+            // A borrowed holder is still read through its borrow.
+            if let Some(var) = self.scopes[depth].get_mut(&name)
+                && var.shared_borrow.is_none()
+                && var.exclusive_borrow.is_none()
+            {
                 var.view_origins.clear();
             }
         }
@@ -648,6 +660,16 @@ impl MoveEnv {
                 }
             }
         }
+    }
+
+    /// The bindings a live shared or exclusive loan currently borrows.
+    fn borrowed_bindings(&self) -> BTreeSet<BindingId> {
+        self.scopes
+            .iter()
+            .flat_map(|scope| scope.values())
+            .filter(|var| var.shared_borrow.is_some() || var.exclusive_borrow.is_some())
+            .map(|var| var.binding)
+            .collect()
     }
 
     /// Whether any live variable's `view_origins` still references `binding`.
