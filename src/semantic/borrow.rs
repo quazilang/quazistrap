@@ -1623,19 +1623,7 @@ impl Analyzer {
             }
             bodies.insert(self.bc_body_callable(item, impl_type.as_deref()), (item, impl_type.is_some()));
         }
-        // The target of each impl method (`impl P[A, i32]`): its type
-        // arguments may pin some of the struct's parameters.
-        let mut impl_targets: HashMap<String, TypeKind> = HashMap::new();
-        for item in &program.items {
-            if let ItemKind::Impl { for_ty, methods, .. } = &item.node {
-                let type_name = crate::semantic::declare::type_kind_base_name(&for_ty.node);
-                for method in methods {
-                    if let ItemKind::Fn { name, .. } = &method.node {
-                        impl_targets.insert(format!("{type_name}.{name}"), for_ty.node.clone());
-                    }
-                }
-            }
-        }
+        let impl_targets = impl_method_targets(program);
         let mut seen = BTreeSet::new();
         let mut reported: HashSet<(usize, usize)> = self.errors.iter().map(|error| (error.span.start, error.span.end)).collect();
         let mut diagnostics = Vec::new();
@@ -1701,7 +1689,7 @@ impl Analyzer {
     /// order) followed by the method's own; an impl may pin some of the
     /// struct's (`impl P[A, i32]`, plan C20df), so they are matched against
     /// its target type.
-    fn bc_specialization_substitution(
+    pub(super) fn bc_specialization_substitution(
         &self,
         mono: &MonomorphizationInfo,
         impl_target: Option<&TypeKind>,
@@ -2781,8 +2769,7 @@ impl Analyzer {
         if let Some((slots, retained)) = self
             .retention_call_slots(expr)
             .and_then(|slots| {
-                let name = self.retention_call_name(expr)?;
-                Some((slots, self.result_retention.get(name)?.clone()))
+                Some((slots, self.retention_call_summary(expr)?.clone()))
             })
             .or_else(certified)
         {
@@ -5791,7 +5778,7 @@ impl Analyzer {
         let (slots, retained) = if let Some((callees, slots)) = self.bc_indirect_targets(call) {
             (slots, self.bc_indirect_result_retention(&callees)?)
         } else if let Some(slots) = self.retention_call_slots(call)
-            && let Some(retained) = self.retention_call_name(call).and_then(|name| self.result_retention.get(name))
+            && let Some(retained) = self.retention_call_summary(call)
         {
             (slots, retained.clone())
         } else {
@@ -7297,7 +7284,7 @@ impl Analyzer {
     /// template (annotations, declared parameter and binding types) pass
     /// through here, once: a concrete argument named like another template
     /// parameter (`apply[B, i32]` of `apply[A, B]`) is not substituted again.
-    fn bc_specialized(&self, ty: TypeKind) -> TypeKind {
+    pub(super) fn bc_specialized(&self, ty: TypeKind) -> TypeKind {
         if self.borrow_specialization.is_empty() {
             ty
         } else {
@@ -10980,6 +10967,23 @@ fn collect_slot_borrows(body: &Expr, out: &mut Vec<(String, Span)>) {
     }
     let mut copy = body.clone();
     crate::parser::visit::MutVisitor::visit_expr(&mut Finder(out), &mut copy);
+}
+
+/// The target type of each impl method (`impl P[A, i32]`), by canonical
+/// name: its type arguments may pin some of the struct's parameters.
+pub(super) fn impl_method_targets(program: &Program) -> HashMap<String, TypeKind> {
+    let mut targets = HashMap::new();
+    for item in &program.items {
+        if let ItemKind::Impl { for_ty, methods, .. } = &item.node {
+            let type_name = crate::semantic::declare::type_kind_base_name(&for_ty.node);
+            for method in methods {
+                if let ItemKind::Fn { name, .. } = &method.node {
+                    targets.insert(format!("{type_name}.{name}"), for_ty.node.clone());
+                }
+            }
+        }
+    }
+    targets
 }
 
 /// Every function and impl method body the borrow pass checks, with the

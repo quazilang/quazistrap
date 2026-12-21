@@ -192,6 +192,11 @@ pub struct Analyzer {
     pub(super) call_dependencies: HashMap<String, BTreeSet<String>>,
     /// Conservative source result dependencies in declared parameter slot order.
     pub(super) result_retention: std::collections::BTreeMap<String, BTreeSet<usize>>,
+    /// Narrower result dependencies of concrete generic specializations, whose
+    /// trait-bound calls resolve to concrete implementations (plan C20cg).
+    /// Each is a subset of its template's `result_retention` entry.
+    pub(super) specialized_result_retention:
+        std::collections::BTreeMap<types::OwnershipCallableId, BTreeSet<usize>>,
     pub(super) fresh_result_intrinsics: HashSet<String>,
     retention_intrinsics: HashMap<String, retention::RetentionIntrinsic>,
     /// Declared intrinsics whose call only reads its arguments and returns a
@@ -2858,6 +2863,7 @@ impl Analyzer {
             dependency_edges: BTreeSet::new(),
             call_dependencies: HashMap::new(),
             result_retention: std::collections::BTreeMap::new(),
+            specialized_result_retention: std::collections::BTreeMap::new(),
             fresh_result_intrinsics: HashSet::new(),
             retention_intrinsics: HashMap::new(),
             pure_value_intrinsics: HashSet::new(),
@@ -3996,6 +4002,7 @@ impl Analyzer {
         self.dependency_edges.clear();
         self.call_dependencies.clear();
         self.result_retention.clear();
+        self.specialized_result_retention.clear();
         self.fresh_result_intrinsics.clear();
         self.retention_intrinsics.clear();
         self.pure_value_intrinsics.clear();

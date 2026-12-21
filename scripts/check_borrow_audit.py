@@ -23,6 +23,23 @@ from pathlib import Path
 LONG = '"a long string that is definitely more than 32 bytes long"'
 
 REJECTED = {
+    # Plan C20cg: a concrete specialization whose bound call returns a view
+    # of the receiver keeps the exclusive argument borrowed.
+    "specialization_result_borrows_receiver": (f"""import std.io;
+trait Pick[T] {{ fn pick(self: &Self, a: T, b: T) T; fn bump(self: &Self!) void; }}
+struct Keeper {{ text: String, }}
+impl Pick[str] for Keeper {{
+    fn pick(self: &Keeper, a: str, b: str) str {{ ret self.text.as_str(); }}
+    fn bump(self: &Keeper!) void {{ self.text.push_str({LONG}); }}
+}}
+fn choose[T, P: Pick[T]](p: &P!, a: T, b: T) T {{ const x: T = p.pick(a, b); ret x; }}
+fn main() void {{
+    var c = Keeper {{ text: String.from("abc") }};
+    const r = choose[str, Keeper](&c!, "x", "y");
+    c.bump();
+    io.println(r);
+}}
+""", "cannot use `c` while it is exclusively borrowed"),
     # Plans C20di/C20dm/C20dn: soundness guards on liveness and branch/arm
     # release.
     "match_guard_fallthrough_mutates_scrutinee_owner": (f"""import std.io;
@@ -463,6 +480,25 @@ fn main() i32 {{
 }
 
 VALID = {
+    # Plan C20cg: a concrete specialization's bound call resolves to an
+    # implementation that returns an argument, not the receiver, so the
+    # exclusive receiver argument is free once the call returns.
+    "specialization_result_frees_exclusive_argument": (f"""import std.io;
+trait Pick[T] {{ fn pick(self: &Self, a: T, b: T) T; fn bump(self: &Self!) void; }}
+struct Chooser {{ count: i32, }}
+impl Pick[str] for Chooser {{
+    fn pick(self: &Chooser, a: str, b: str) str {{ if a.len() >= b.len() {{ ret a; }} ret b; }}
+    fn bump(self: &Chooser!) void {{ self.count = self.count + 1; }}
+}}
+fn choose_and_bump[T, P: Pick[T]](p: &P!, a: T, b: T) T {{ const x: T = p.pick(a, b); p.bump(); ret x; }}
+fn main() void {{
+    const s1 = String.from({LONG});
+    var c = Chooser {{ count: 0 }};
+    const r = choose_and_bump[str, Chooser](&c!, s1.as_str(), "short");
+    c.bump();
+    io.println("{{r}} {{c.count}}");
+}}
+""", "a long string that is definitely more than 32 bytes long 2\n"),
     # Plans C20di/C20dm/C20dn: dead condition views/refs released before
     # branches, match arms binding nothing release scrutinee loans, and pure
     # view overwrites in loops release the prior loan.

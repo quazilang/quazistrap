@@ -35,6 +35,18 @@ fresh allocation; its input views are not dependencies of that allocation.
 This rule uses the intrinsic's declared identity and runtime semantics, rather
 than a standard-library function or type name.
 
+A generic template's summary holds for every instantiation, so a trait-bound
+call (`p.pick(a, b)` with `p: &P!`) retains every supplied argument. Each
+concrete specialization reachable from a source call (and, transitively, from
+the calls its template makes under that substitution; at most 4096) is
+re-evaluated with its type arguments substituted: bound calls resolve to the
+receiver's implementation and annotation types become concrete. These form a
+second greatest fixed point that starts from, and never exceeds, the
+template's summary; only narrower results are kept
+(`specialized_result_retention`). Callers whose call target has concrete type
+arguments (substituted in a specialization recheck) use them. Prelude
+templates and target-variant functions keep their template summaries.
+
 Expression and type traversal have conservative resource bounds. Derivation
 polls typed cooperative cancellation during declaration, iteration, statement,
 and expression work. Analysis reuse clears all facts.

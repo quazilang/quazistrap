@@ -11,6 +11,7 @@ use crate::cancel::Cancelled;
 use crate::parser::ast::*;
 
 use super::Analyzer;
+use super::types::OwnershipCallableId;
 
 type Dependencies = BTreeSet<usize>;
 
@@ -270,6 +271,9 @@ struct Declaration<'a> {
     return_ty: &'a Type,
     body: &'a Block,
     mutable_parameters: Vec<bool>,
+    /// Declared in the prelude, whose generic templates are trusted and not
+    /// re-evaluated per specialization.
+    prelude: bool,
 }
 
 impl Analyzer {
@@ -281,6 +285,14 @@ impl Analyzer {
             .retention_annotation_index
             .get(&(expression.span.start, expression.span.end))?;
         self.annotated_exprs.get(*index)
+    }
+
+    /// The type an expression was annotated with, in a specialization's
+    /// concrete types when one is being evaluated (plan C20cg).
+    fn retention_expr_type(&self, expression: &Expr) -> Option<TypeKind> {
+        self.retention_annotation(expression)
+            .and_then(|annotation| annotation.ty.clone())
+            .map(|ty| self.bc_specialized(ty))
     }
 
     pub(super) fn retention_call_name(&self, expression: &Expr) -> Option<&str> {
@@ -450,6 +462,7 @@ impl Analyzer {
                             return_ty,
                             body,
                             mutable_parameters,
+                            prelude: self.is_prelude_span(item.span),
                         },
                     );
                 }
@@ -480,6 +493,7 @@ impl Analyzer {
                                     return_ty,
                                     body,
                                     mutable_parameters,
+                                    prelude: self.is_prelude_span(method.span),
                                 },
                             );
                         }
@@ -506,49 +520,14 @@ impl Analyzer {
             let mut next = summaries.clone();
             for (name, declaration) in &declarations {
                 checkpoint()?;
-                self.current_function.push(name.clone());
-                self.current_generic_params
-                    .push(self.generic_params_for_function(name));
-                let result = (|| {
-                    let mut evaluation = Evaluation {
-                        analyzer: self,
-                        declarations: &declarations,
-                        summaries: &summaries,
-                        checkpoint,
-                        all_parameters: (0..declaration.params.len()).collect(),
-                        returned: Dependencies::new(),
-                        nodes: 0,
-                        saturated: false,
-                    };
-                    let mut environment = Environment::default();
-                    environment.enter();
-                    for (slot, parameter) in declaration.params.iter().enumerate() {
-                        environment.declare(
-                            &parameter.name,
-                            Value {
-                                parameters: BTreeSet::from([slot]),
-                                unknown_pointee: evaluation
-                                    .analyzer
-                                    .retention_type_may_contain_storage(
-                                        &evaluation.analyzer.source_type(&parameter.ty),
-                                    ),
-                                ..Value::default()
-                            },
-                        );
-                    }
-                    evaluation.block(declaration.body, &mut environment)?;
-                    if evaluation.saturated {
-                        Ok(evaluation.all_parameters)
-                    } else if evaluation.analyzer.retention_value_has_dependencies(
-                        &evaluation.analyzer.source_type(declaration.return_ty),
-                    ) {
-                        Ok(evaluation.returned)
-                    } else {
-                        Ok(Dependencies::new())
-                    }
-                })();
-                self.current_generic_params.pop();
-                self.current_function.pop();
+                let result = self.evaluate_retention(
+                    name,
+                    declaration,
+                    &declarations,
+                    &summaries,
+                    &BTreeMap::new(),
+                    checkpoint,
+                );
                 let result: Dependencies = result?;
                 let previous = &summaries[name];
                 let refined = previous
@@ -573,7 +552,219 @@ impl Analyzer {
             }
         }
         self.result_retention = summaries;
+        self.derive_specialized_result_retention(program, &declarations, &variant_pairs, checkpoint)
+    }
+
+    /// The result dependencies of one declaration's body, given the callees'
+    /// `summaries` (and, under a specialization, `specialized` ones).
+    fn evaluate_retention<F>(
+        &mut self,
+        name: &str,
+        declaration: &Declaration<'_>,
+        declarations: &BTreeMap<String, Declaration<'_>>,
+        summaries: &BTreeMap<String, Dependencies>,
+        specialized: &BTreeMap<OwnershipCallableId, Dependencies>,
+        checkpoint: &mut F,
+    ) -> Result<Dependencies, Cancelled>
+    where
+        F: FnMut() -> Result<(), Cancelled>,
+    {
+        self.current_function.push(name.to_string());
+        self.current_generic_params
+            .push(self.generic_params_for_function(name));
+        let result = (|| {
+            let mut evaluation = Evaluation {
+                analyzer: self,
+                declarations,
+                summaries,
+                specialized,
+                checkpoint,
+                all_parameters: (0..declaration.params.len()).collect(),
+                returned: Dependencies::new(),
+                nodes: 0,
+                saturated: false,
+            };
+            let mut environment = Environment::default();
+            environment.enter();
+            for (slot, parameter) in declaration.params.iter().enumerate() {
+                environment.declare(
+                    &parameter.name,
+                    Value {
+                        parameters: BTreeSet::from([slot]),
+                        unknown_pointee: evaluation
+                            .analyzer
+                            .retention_type_may_contain_storage(
+                                &evaluation.analyzer.bc_specialized(
+                                    evaluation.analyzer.source_type(&parameter.ty),
+                                ),
+                            ),
+                        ..Value::default()
+                    },
+                );
+            }
+            evaluation.block(declaration.body, &mut environment)?;
+            if evaluation.saturated {
+                Ok(evaluation.all_parameters)
+            } else if evaluation.analyzer.retention_value_has_dependencies(
+                &evaluation
+                    .analyzer
+                    .bc_specialized(evaluation.analyzer.source_type(declaration.return_ty)),
+            ) {
+                Ok(evaluation.returned)
+            } else {
+                Ok(Dependencies::new())
+            }
+        })();
+        self.current_generic_params.pop();
+        self.current_function.pop();
+        result
+    }
+
+    /// Plan C20cg: a template's summary must hold for every instantiation,
+    /// so a trait-bound call (`p.pick(a, b)` with `p: &P!`) may return any
+    /// of its arguments, the receiver included. A concrete specialization
+    /// resolves that call to its implementation (`Chooser.pick` returns `a`
+    /// or `b`), so its own summary may be narrower: re-evaluate the
+    /// template's body once per concrete specialization reachable from a
+    /// source call, with its type arguments substituted, as a greatest fixed
+    /// point that starts from (and never exceeds) the template's summary.
+    fn derive_specialized_result_retention<F>(
+        &mut self,
+        program: &Program,
+        declarations: &BTreeMap<String, Declaration<'_>>,
+        variant_pairs: &[(String, String)],
+        checkpoint: &mut F,
+    ) -> Result<(), Cancelled>
+    where
+        F: FnMut() -> Result<(), Cancelled>,
+    {
+        /// Bounds polymorphic recursion (`f[T]` calling `f[W[T]]`).
+        const MAX_SPECIALIZATIONS: usize = 4096;
+        self.specialized_result_retention.clear();
+        let impl_targets = super::borrow::impl_method_targets(program);
+        // A target-specific function's summary covers every copy; only the
+        // primary body would be re-evaluated, so keep the template's.
+        let has_variants: BTreeSet<&str> =
+            variant_pairs.iter().map(|(primary, _)| primary.as_str()).collect();
+        let eligible = |analyzer: &Analyzer, name: &str| {
+            declarations.get(name).is_some_and(|declaration| !declaration.prelude)
+                && !has_variants.contains(name)
+                && analyzer.result_retention.get(name).is_some_and(|slots| !slots.is_empty())
+        };
+        // Concrete source call targets, closed over the calls their template
+        // bodies make under each substitution.
+        let mut pending: Vec<(String, Vec<TypeKind>)> = Vec::new();
+        for sites in self.ownership_call_sites.values() {
+            for site in sites.values() {
+                if let Some((name, arguments)) = &site.target
+                    && !arguments.is_empty()
+                    && arguments.iter().all(|ty| self.ownership_type_is_concrete(ty))
+                {
+                    pending.push((name.clone(), arguments.clone()));
+                }
+            }
+        }
+        let mut specializations: BTreeMap<OwnershipCallableId, (String, std::collections::HashMap<String, TypeKind>)> =
+            BTreeMap::new();
+        while let Some((name, arguments)) = pending.pop() {
+            checkpoint()?;
+            if specializations.len() >= MAX_SPECIALIZATIONS || !eligible(self, &name) {
+                continue;
+            }
+            let id = self.ownership_callable_id(&name, &arguments);
+            if specializations.contains_key(&id) {
+                continue;
+            }
+            let mono = super::types::MonomorphizationInfo {
+                fn_name: name.clone(),
+                type_args: arguments,
+                mangled_name: String::new(),
+            };
+            let Some(substitution) = self.bc_specialization_substitution(&mono, impl_targets.get(&name)) else {
+                continue;
+            };
+            for site in self.ownership_call_sites.get(&name).into_iter().flat_map(|sites| sites.values()) {
+                if let Some((callee, arguments)) = &site.target
+                    && !arguments.is_empty()
+                {
+                    let arguments: Vec<TypeKind> = arguments
+                        .iter()
+                        .map(|ty| super::typecheck::substitute_type_kind(ty, &substitution))
+                        .collect();
+                    if arguments.iter().all(|ty| self.ownership_type_is_concrete(ty)) {
+                        pending.push((callee.clone(), arguments));
+                    }
+                }
+            }
+            specializations.insert(id, (name, substitution));
+        }
+        let mut summaries: BTreeMap<OwnershipCallableId, Dependencies> = specializations
+            .iter()
+            .map(|(id, (name, _))| (id.clone(), self.result_retention[name].clone()))
+            .collect();
+        let templates = self.result_retention.clone();
+        let result = (|| {
+            loop {
+                checkpoint()?;
+                let mut next = summaries.clone();
+                for (id, (name, substitution)) in &specializations {
+                    checkpoint()?;
+                    self.borrow_specialization = substitution.clone();
+                    let result = self.evaluate_retention(
+                        name,
+                        &declarations[name],
+                        declarations,
+                        &templates,
+                        &summaries,
+                        checkpoint,
+                    );
+                    self.borrow_specialization.clear();
+                    let refined = summaries[id].intersection(&result?).copied().collect();
+                    next.insert(id.clone(), refined);
+                }
+                if next == summaries {
+                    return Ok(());
+                }
+                summaries = next;
+            }
+        })();
+        result?;
+        summaries.retain(|id, slots| self.result_retention.get(&id.callable) != Some(slots));
+        self.specialized_result_retention = summaries;
         Ok(())
+    }
+
+    /// The concrete specialization a source call reaches: its target's type
+    /// arguments (substituted in a specialization recheck) are all concrete.
+    pub(super) fn retention_call_specialization(&self, expression: &Expr) -> Option<OwnershipCallableId> {
+        let (name, arguments) = self
+            .current_function
+            .last()
+            .and_then(|caller| self.ownership_call_sites.get(caller))
+            .and_then(|sites| sites.get(&(expression.span.start, expression.span.end)))?
+            .target
+            .as_ref()?;
+        if arguments.is_empty() {
+            return None;
+        }
+        let arguments: Vec<TypeKind> = arguments.iter().map(|ty| self.bc_specialized(ty.clone())).collect();
+        arguments
+            .iter()
+            .all(|ty| self.ownership_type_is_concrete(ty))
+            .then(|| self.ownership_callable_id(name, &arguments))
+    }
+
+    /// The result dependencies of a source call: its concrete
+    /// specialization's when narrower, else its template's.
+    pub(super) fn retention_call_summary(&self, expression: &Expr) -> Option<&Dependencies> {
+        if !self.specialized_result_retention.is_empty()
+            && let Some(slots) = self
+                .retention_call_specialization(expression)
+                .and_then(|id| self.specialized_result_retention.get(&id))
+        {
+            return Some(slots);
+        }
+        self.result_retention.get(self.retention_call_name(expression)?)
     }
 
     pub(super) fn retention_source_name(
@@ -656,6 +847,9 @@ struct Evaluation<'a, 'p, F> {
     analyzer: &'a Analyzer,
     declarations: &'a BTreeMap<String, Declaration<'p>>,
     summaries: &'a BTreeMap<String, Dependencies>,
+    /// Summaries of concrete specializations (plan C20cg); empty while the
+    /// templates themselves are derived.
+    specialized: &'a BTreeMap<OwnershipCallableId, Dependencies>,
     checkpoint: &'a mut F,
     all_parameters: Dependencies,
     returned: Dependencies,
@@ -927,10 +1121,8 @@ impl<F: FnMut() -> Result<(), Cancelled>> Evaluation<'_, '_, F> {
                 self.call(expr, Some(receiver), Value::default(), env, depth + 1)?
             }
         };
-        let ty = self
-            .analyzer
-            .retention_annotation(expr)
-            .and_then(|annotation| annotation.ty.as_ref());
+        let ty = self.analyzer.retention_expr_type(expr);
+        let ty = ty.as_ref();
         let value = if value.pointees.is_empty()
             && !value.unknown_pointee
             && !value.byte_pointer
@@ -1009,11 +1201,10 @@ impl<F: FnMut() -> Result<(), Cancelled>> Evaluation<'_, '_, F> {
 
     fn indirect_projection(&self, object: &Expr) -> bool {
         self.analyzer
-            .retention_annotation(object)
-            .and_then(|annotation| annotation.ty.as_ref())
+            .retention_expr_type(object)
             .is_some_and(|ty| {
                 matches!(
-                    self.analyzer.resolve_type_aliases(ty),
+                    self.analyzer.resolve_type_aliases(&ty),
                     TypeKind::Ref { .. } | TypeKind::MutRef { .. } | TypeKind::Slice { .. }
                 )
             })
@@ -1234,10 +1425,15 @@ impl<F: FnMut() -> Result<(), Cancelled>> Evaluation<'_, '_, F> {
                 }
             }
             result = Value::default();
-            if let Some(summary) = declaration_name
-                .as_ref()
-                .and_then(|name| self.summaries.get(name))
-            {
+            let specialized = self
+                .analyzer
+                .retention_call_specialization(expr)
+                .and_then(|id| self.specialized.get(&id));
+            if let Some(summary) = specialized.or_else(|| {
+                declaration_name
+                    .as_ref()
+                    .and_then(|name| self.summaries.get(name))
+            }) {
                 for slot in summary {
                     if let Some(value) = supplied.get(*slot) {
                         result.extend(value.clone());
@@ -1250,7 +1446,10 @@ impl<F: FnMut() -> Result<(), Cancelled>> Evaluation<'_, '_, F> {
         // An instantiated call annotation is in the caller's binder context.
         // A raw callee return declaration is not: resolving it here could
         // mistake the callee's T for an unrelated caller/global alias.
-        let result_type = annotation.and_then(|annotation| annotation.ty.as_ref());
+        let result_type = annotation
+            .and_then(|annotation| annotation.ty.clone())
+            .map(|ty| self.analyzer.bc_specialized(ty));
+        let result_type = result_type.as_ref();
         if fresh_allocation {
             return Ok(Value::default());
         }
@@ -1677,5 +1876,48 @@ fn listing(path: str) Result[Holder, i32] {
 "#,
         );
         assert!(slots(&analyzer, "listing").is_empty());
+    }
+
+    #[test]
+    fn retention_specializations_resolve_bound_calls_to_implementations() {
+        let analyzer = analyze(
+            r#"
+trait Pick[T] { fn pick(self: &Self, a: T, b: T) T; }
+struct Chooser { count: i32, }
+impl Pick[str] for Chooser {
+    fn pick(self: &Chooser, a: str, b: str) str { if a.len() >= b.len() { ret a; } ret b; }
+}
+struct Keeper { text: String, }
+impl Pick[str] for Keeper {
+    fn pick(self: &Keeper, a: str, b: str) str { ret self.text.as_str(); }
+}
+fn choose[T, P: Pick[T]](p: &P!, a: T, b: T) T { ret p.pick(a, b); }
+fn main() void {
+    var c = Chooser { count: 0 };
+    var k = Keeper { text: String.from("k") };
+    const x = choose[str, Chooser](&c!, "a", "b");
+    const y = choose[str, Keeper](&k!, "a", "b");
+}
+"#,
+        );
+        // The template may return any argument; each specialization only
+        // what its implementation returns.
+        assert_eq!(slots(&analyzer, "choose"), [0, 1, 2]);
+        let specialized = |receiver: &str| {
+            let id = analyzer.ownership_callable_id(
+                "choose",
+                &[
+                    TypeKind::Str,
+                    TypeKind::Named {
+                        name: receiver.to_string(),
+                        type_args: Vec::new(),
+                    },
+                ],
+            );
+            analyzer.specialized_result_retention.get(&id).cloned()
+        };
+        assert_eq!(specialized("Chooser"), Some(BTreeSet::from([1, 2])));
+        // A view of the receiver keeps only the receiver.
+        assert_eq!(specialized("Keeper"), Some(BTreeSet::from([0])));
     }
 }
