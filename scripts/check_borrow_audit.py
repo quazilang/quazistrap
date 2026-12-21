@@ -1411,6 +1411,166 @@ struct B { o: Option[String] }
 fn pick(b: &B, d: &String) &String { ret match &b.o { Some(ref v): v, None: d }; }
 fn main() void { var b = B { o: Some(String.from("abcdefghijklmnopqrstuvwxyz0123")) }; const d = String.from("d"); const r = pick(&b, &d); b.o = None; io.println("{r}"); }
 """, "cannot mutate `b` while it is shared-borrowed"),
+    # Plan C20cc/C20cd: path-keyed field attribution; these stay unsafe.
+    "nested_field_copy_keeps_view": ("""import std.io;
+struct I { s: str }
+struct O { i: I, n: i32 }
+fn main() void { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); var o = O { i: I { s: "" }, n: 1 }; o.i.s = t.as_str(); const x = o.i; t.push_str("0123456789012345678901234567890123456789012345678901234567890123456789"); io.println("{x.s}"); }
+""", "cannot mutate `t` while it is shared-borrowed"),
+    "whole_field_overwrite_partial_release": ("""import std.io;
+struct I { s: str, u: str }
+struct O { i: I, n: i32 }
+fn mki(s: str) I { ret I { s: s, u: s }; }
+fn main() void { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); var o = O { i: I { s: "", u: "" }, n: 1 }; o.i = mki(t.as_str()); o.i.s = "static"; t.push_str("0123456789012345678901234567890123456789012345678901234567890123456789"); io.println("{o.i.u}"); }
+""", "cannot mutate `t` while it is shared-borrowed"),
+    "branch_join_drops_field_attribution": ("""import std.io;
+struct O { a: str, b: str }
+fn main() void { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); var o = O { a: t.as_str(), b: "" }; const c = t.len() > 3; if c { o.b = t.as_str(); } o.a = "static"; t.push_str("0123456789012345678901234567890123456789012345678901234567890123456789"); io.println("{o.b}"); }
+""", "cannot mutate `t` while it is shared-borrowed"),
+    "method_store_drops_field_attribution": ("""import std.io;
+struct O { a: str, b: str }
+impl O { fn set_b(self: &O!, v: str) void { self.b = v; } }
+fn main() void { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); var o = O { a: t.as_str(), b: "" }; o.set_b(t.as_str()); o.a = "static"; t.push_str("0123456789012345678901234567890123456789012345678901234567890123456789"); io.println("{o.b}"); }
+""", "cannot mutate `t` while it is shared-borrowed"),
+    "break_join_drops_field_attribution": ("""import std.io;
+struct O { a: str, b: str }
+fn main() void { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); var o = O { a: t.as_str(), b: "" }; for i : 0..2 { if i == 1 { o.b = t.as_str(); break; } } o.a = "static"; t.push_str("0123456789012345678901234567890123456789012345678901234567890123456789"); io.println("{o.b}"); }
+""", "cannot mutate `t` while it is shared-borrowed"),
+    "nested_field_value_copy_keeps_view": ("""import std.io;
+struct I { s: str }
+struct O { i: I, n: i32 }
+fn main() void { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); var o = O { i: I { s: "" }, n: 1 }; o.i = I { s: t.as_str() }; const x = o.i.s; o.i.s = "static"; t.push_str("0123456789012345678901234567890123456789012345678901234567890123456789"); io.println("{x}"); }
+""", "cannot mutate `t` while it is shared-borrowed"),
+    # Review of C20cc/cd: `&h!` may move views between fields.
+    "method_rearranges_nested_fields": ("""import std.io;
+struct I { a: str, b: str }
+impl I { fn mv(self: &I!) void { self.b = self.a; self.a = ""; } }
+struct H { i: I, g: str }
+fn main() void {
+    var s = String.from("abcdefghijklmnopqrstuvwxyz0123456789");
+    var h = H { i: I { a: s.as_str(), b: "" }, g: "" };
+    h.i.mv();
+    h.i.a = "static";
+    s.push_str("..............................................................................................");
+    io.println("{}", h.i.b);
+}
+""", "cannot mutate `s` while it is shared-borrowed"),
+    "call_rotates_fields_then_field_copy": ("""import std.io;
+struct H { f: str, g: str }
+fn rot(h: &H!) void { h.f = h.g; }
+fn main() void {
+    var s = String.from("abcdefghijklmnopqrstuvwxyz0123456789");
+    var t = String.from("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789");
+    var h = H { f: s.as_str(), g: t.as_str() };
+    rot(&h!);
+    const o = h.f;
+    t.push_str("..............................................................................................");
+    io.println("{}", o);
+}
+""", "cannot mutate `t` while it is shared-borrowed"),
+    "call_moves_view_then_field_overwrite": ("""import std.io;
+struct H { f: str, g: str }
+fn mv(h: &H!) void { h.g = h.f; h.f = ""; }
+fn main() void {
+    var s = String.from("abcdefghijklmnopqrstuvwxyz0123456789");
+    var h = H { f: s.as_str(), g: "" };
+    mv(&h!);
+    h.f = "static";
+    s.push_str("..............................................................................................");
+    io.println("{}", h.g);
+}
+""", "cannot mutate `s` while it is shared-borrowed"),
+    "method_moves_view_then_field_overwrite": ("""import std.io;
+struct H { f: str, g: str }
+impl H { fn mv(self: &H!) void { self.g = self.f; self.f = ""; } }
+fn main() void {
+    var s = String.from("abcdefghijklmnopqrstuvwxyz0123456789");
+    var h = H { f: s.as_str(), g: "" };
+    h.mv();
+    h.f = "static";
+    s.push_str("..............................................................................................");
+    io.println("{}", h.g);
+}
+""", "cannot mutate `s` while it is shared-borrowed"),
+    # Second review of C20cc/cd: loops move views between fields.
+    "loop_rotates_fields_then_field_copy": ("""import std.io;
+struct H { e: str, f: str, g: str }
+fn main() void {
+    var s = String.from("abcdefghijklmnopqrstuvwxyz0123456789");
+    var h = H { e: s.as_str(), f: "", g: "" };
+    for i : 0..2 {
+        h.g = h.f;
+        h.f = h.e;
+        h.e = "static";
+    }
+    const o = h.g;
+    s.push_str("..............................................................................................");
+    io.println("{}", o);
+}
+""", "cannot mutate `s` while it is shared-borrowed"),
+    "loop_rotates_fields_then_field_overwrite": ("""import std.io;
+struct H { e: str, f: str, g: str }
+fn main() void {
+    var s = String.from("abcdefghijklmnopqrstuvwxyz0123456789");
+    var h = H { e: s.as_str(), f: "", g: "" };
+    for i : 0..2 {
+        h.g = h.f;
+        h.f = h.e;
+        h.e = "static";
+    }
+    h.e = "x";
+    h.f = "y";
+    s.push_str("..............................................................................................");
+    io.println("{}", h.g);
+}
+""", "cannot mutate `s` while it is shared-borrowed"),
+    "for_each_rotates_fields_then_field_copy": ("""import std.io;
+struct H { e: str, f: str, g: str }
+fn main() void {
+    var s = String.from("abcdefghijklmnopqrstuvwxyz0123456789");
+    var h = H { e: s.as_str(), f: "", g: "" };
+    const xs = [1, 2];
+    for x : xs {
+        h.g = h.f;
+        h.f = h.e;
+        h.e = "static";
+    }
+    const o = h.g;
+    s.push_str("..............................................................................................");
+    io.println("{}", o);
+}
+""", "cannot mutate `s` while it is shared-borrowed"),
+    # Third review of C20cc/cd: branch joins kept a stale attribution (pre-existing, C20cw).
+    "if_moves_view_between_fields_then_overwrite": ("""import std.io;
+struct H { f: str, g: str }
+fn id(x: str) str { ret x; }
+
+fn main() void {
+    var s = String.from("abcdefghijklmnopqrstuvwxyz0123456789");
+    var h = H { f: s.as_str(), g: "" };
+    const c = s.len() > 3;
+    if c { h.g = h.f; }
+    h.f = "static";
+    s.push_str("..............................................................................................");
+    io.println("{}", h.g);
+}
+""", "cannot mutate `s` while it is shared-borrowed"),
+    "match_moves_view_between_fields_then_overwrite": ("""import std.io;
+struct H { f: str, g: str }
+fn mvg(h: &H!) void { h.g = h.f; }
+fn main() void {
+    var s = String.from("abcdefghijklmnopqrstuvwxyz0123456789");
+    var h = H { f: s.as_str(), g: "" };
+    const c = s.len();
+    match c {
+        1: h.f = "x",
+        _: h.g = h.f,
+    };
+    h.f = "static";
+    s.push_str("..............................................................................................");
+    io.println("{}", h.g);
+}
+""", "cannot mutate `s` while it is shared-borrowed"),
     "generic_untyped_index_local": (f"""import std.io;
 struct Own {{ s: String, }}
 impl Index[usize, str] for Own {{ fn index(self: &Own, i: usize) str {{ ret self.s.as_str(); }} }}
@@ -1613,6 +1773,32 @@ struct B { o: Option[String] }
 fn pick(b: &B, d: &String) &String { ret match &b.o { Some(ref v): v, None: d }; }
 fn main() void { const b = B { o: Some(String.from("abcdefghijklmnopqrstuvwxyz0123")) }; const e = B { o: None }; const d = String.from("dflt"); io.println("{pick(&b, &d)} {pick(&e, &d)}"); }
 """, "abcdefghijklmnopqrstuvwxyz0123 dflt\n"),
+    "nested_field_overwrite_releases_view": ("""import std.io;
+struct I { s: str }
+struct O { i: I, s: str }
+fn mk() O { ret O { i: I { s: "" }, s: "" }; }
+fn main() void {
+    var t = String.from("abcdefghijklmnopqrstuvwxyz0123");
+    var o = O { i: I { s: "" }, s: "" };
+    o.i.s = t.as_str(); io.println("{o.i.s}"); o.i.s = "static";
+    t.push_str("x");
+    var p = mk();
+    p.s = t.as_str(); io.println("{p.s}"); p.s = "static";
+    t.push_str("y");
+    io.println("{o.i.s} {p.s} {t}");
+}
+""", "abcdefghijklmnopqrstuvwxyz0123\nabcdefghijklmnopqrstuvwxyz0123x\nstatic static abcdefghijklmnopqrstuvwxyz0123xy\n"),
+    "field_copy_holds_only_its_field": ("""import std.io;
+struct Q { a: str, b: str }
+fn main() void {
+    var t = String.from("abcdefghijklmnopqrstuvwxyz0123");
+    const q = Q { a: "static text", b: t.as_str() };
+    const o = q.a;
+    io.println("{q.b}");
+    t.push_str("x");
+    io.println("{o} {t}");
+}
+""", "abcdefghijklmnopqrstuvwxyz0123\nstatic text abcdefghijklmnopqrstuvwxyz0123x\n"),
     "generic_bound_call_concrete_summary": (f"""import std.io;
 trait Pick[T] {{ fn pick(self: &Self, a: T, b: T) T; fn bump(self: &Self!) void; }}
 struct Chooser {{ count: i32, }}

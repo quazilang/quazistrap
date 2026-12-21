@@ -35,6 +35,41 @@ struct OwnedVar {
     /// direct field stores). Overwriting a field then drops what only that
     /// field held (D-038 item 6). `None`: attribution unknown.
     field_origins: Option<BTreeMap<String, BTreeSet<ViewOrigin>>>,
+    /// A `str` bound from a field path of a local with an exact attribution
+    /// (`const o = q.a`): it holds only what that path holds (plan C20cd).
+    field_copy: bool,
+}
+
+impl OwnedVar {
+    /// Join `other`'s view origins (the same binding on another path) into
+    /// `self`, keeping the field attribution only when both paths attribute
+    /// exactly over the same field paths: an origin another path stored in
+    /// a different field must not stay attributed to this one.
+    fn join_view_origins(&mut self, other: &OwnedVar) {
+        let joined = match (self.exact_field_origins(), other.exact_field_origins()) {
+            (Some(mut mine), Some(theirs)) if mine.keys().eq(theirs.keys()) => {
+                for (key, origins) in theirs {
+                    mine.entry(key).or_default().extend(origins);
+                }
+                Some(mine)
+            }
+            _ => None,
+        };
+        self.view_origins.extend(other.view_origins.iter().cloned());
+        self.field_origins = joined;
+    }
+
+    /// `field_origins` when it still describes exactly what the local holds
+    /// (a branch merge or an opaque store may have added origins); a local
+    /// holding nothing borrowed is trivially attributed.
+    fn exact_field_origins(&self) -> Option<BTreeMap<String, BTreeSet<ViewOrigin>>> {
+        let map = match &self.field_origins {
+            Some(map) => map.clone(),
+            None if self.view_origins.is_empty() => BTreeMap::new(),
+            None => return None,
+        };
+        (map.values().flatten().cloned().collect::<BTreeSet<_>>() == self.view_origins).then_some(map)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -440,6 +475,21 @@ impl MoveEnv {
                     .into_iter()
                     .collect()
             }
+            // A `str` copied from a field of a local whose fields' origins
+            // are known exactly (`const o = q.a`) holds what that field
+            // holds, not every loan `q` holds (plan C20cd). Only a `str`: a
+            // reference or aggregate copied out may carry an exclusive
+            // capability, whose holder freeze is a loan of `q` itself
+            // (`const a = w.r; const b = w.r;` with `r: &i32!`).
+            StmtKind::Var { name, value: Some(value), .. } | StmtKind::Const { name, value, .. }
+                if field_path(value).is_some() =>
+            {
+                self.lookup(name)
+                    .filter(|var| var.field_copy && matches!(var.ty, Some(TypeKind::Str)))
+                    .map(|var| (var.binding, var.view_origins.clone()))
+                    .into_iter()
+                    .collect()
+            }
             _ => BTreeMap::new(),
         };
         let now = self.loan_snapshot();
@@ -712,6 +762,7 @@ impl MoveEnv {
                     view_origins: BTreeSet::new(),
                     moved_fields: Vec::new(),
                     field_origins: None,
+                    field_copy: false,
                 },
             );
         }
@@ -804,6 +855,9 @@ impl MoveEnv {
     /// exclusive capability stored in the holder freezes the root entirely.
     fn extend_holder_loan(&mut self, root: &OwnerRoot, exclusive: bool, at: Span, depth: usize) {
         if let Some(variable) = self.root_mut(root) {
+            if exclusive {
+                variable.field_origins = None;
+            }
             let loan = if exclusive {
                 &mut variable.exclusive_borrow
             } else {
@@ -815,6 +869,18 @@ impl MoveEnv {
                     loan.join_field(root.field);
                 }
                 None => *loan = Some(Loan { field: root.field, ..Loan::whole(at, depth) }),
+            }
+        }
+    }
+
+    /// A loop body is checked in one pass (two when a borrow is carried):
+    /// views may move between fields over later iterations (`h.g = h.f;
+    /// h.f = h.e;`), so no field attribution survives into a loop (review
+    /// of plan C20cc).
+    fn forget_field_origins(&mut self) {
+        for scope in &mut self.scopes {
+            for var in scope.values_mut() {
+                var.field_origins = None;
             }
         }
     }
@@ -832,6 +898,10 @@ impl MoveEnv {
     fn mark_exclusive_borrowed_field(&mut self, name: &str, at: Span, field: Option<u64>) {
         let scope_depth = self.scopes.len().saturating_sub(1);
         if let Some(variable) = self.lookup_mut(name) {
+            // Through `&h!` (`mv(&h!)`, `h.i.mv()`) views may move between
+            // fields without a new origin: the attribution is no longer
+            // known (review of plan C20cc).
+            variable.field_origins = None;
             match &mut variable.exclusive_borrow {
                 Some(loan) => loan.join_field(field),
                 loan @ None => *loan = Some(Loan { field, ..Loan::whole(at, scope_depth) }),
@@ -1078,7 +1148,7 @@ impl MoveEnv {
                 let Some(current) = self.root_mut(&root) else {
                     continue;
                 };
-                current.view_origins.extend(var.view_origins.iter().cloned());
+                current.join_view_origins(var);
                 for (current_loan, exit_loan) in
                     [(&mut current.shared_borrow, var.shared_borrow), (&mut current.exclusive_borrow, var.exclusive_borrow)]
                 {
@@ -1147,9 +1217,7 @@ impl MoveEnv {
                         }
                     }
                 }
-                current
-                    .view_origins
-                    .extend(var.view_origins.iter().cloned());
+                current.join_view_origins(var);
             }
         }
     }
@@ -1273,6 +1341,58 @@ fn projection_base(expr: &Expr) -> &Expr {
         ExprKind::Group(inner) => projection_base(inner),
         ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => projection_base(object),
         _ => expr,
+    }
+}
+
+/// `o.i.s` as the root `o` and the dotted field path `i.s`; `None` for a
+/// place reached through an index, dereference or call.
+fn field_path(expr: &Expr) -> Option<(&str, String)> {
+    match &expr.node {
+        ExprKind::Group(inner) => field_path(inner),
+        ExprKind::Field { object, name } => match &strip_groups(object).node {
+            ExprKind::Ident(root) => Some((root.as_str(), name.clone())),
+            _ => {
+                let (root, path) = field_path(object)?;
+                Some((root, format!("{path}.{name}")))
+            }
+        },
+        _ => None,
+    }
+}
+
+/// Whether field path `a` lies within `b` (`i.s` within `i`), or is `b`.
+fn field_path_within(a: &str, b: &str) -> bool {
+    a == b || a.strip_prefix(b).is_some_and(|rest| rest.starts_with('.'))
+}
+
+/// What the part of a struct local at `path` holds, from an exact
+/// attribution (`OwnedVar::field_origins`): the entries for `path`, for
+/// the fields nested in it and for an enclosing field attributed whole.
+fn field_origins_at(map: &BTreeMap<String, BTreeSet<ViewOrigin>>, path: &str) -> BTreeSet<ViewOrigin> {
+    map.iter()
+        .filter(|(key, _)| field_path_within(key, path) || field_path_within(path, key))
+        .flat_map(|(_, origins)| origins.iter().cloned())
+        .collect()
+}
+
+/// `o.<path> = value` with the parts of the new value attributed by
+/// `parts` (relative paths, `""` for the whole value): what the field held
+/// is replaced, unless an enclosing field is attributed whole, which then
+/// also holds the new value.
+fn field_origins_store(
+    map: &mut BTreeMap<String, BTreeSet<ViewOrigin>>,
+    path: &str,
+    parts: BTreeMap<String, BTreeSet<ViewOrigin>>,
+) {
+    if let Some(enclosing) = map.keys().find(|key| *key != path && field_path_within(path, key)).cloned() {
+        let entry = map.entry(enclosing).or_default();
+        entry.extend(parts.into_values().flatten());
+        return;
+    }
+    map.retain(|key, _| !field_path_within(key, path));
+    for (relative, origins) in parts {
+        let key = if relative.is_empty() { path.to_string() } else { format!("{path}.{relative}") };
+        map.insert(key, origins);
     }
 }
 
@@ -3328,9 +3448,22 @@ impl Analyzer {
                     ExprKind::Ident(name) => env.owner_root(name).map(|owner| owner.binding),
                     _ => None,
                 };
+                // With an exact attribution, `q.a` holds only what that
+                // field holds, not what `q.b` borrows (plan C20cd).
+                let narrowed = self.bc_field_path(expr).and_then(|(name, path)| {
+                    let var = env.lookup(name)?;
+                    let map = var.exact_field_origins()?;
+                    let held = field_origins_at(&map, &path);
+                    Some((var.view_origins.clone(), held))
+                });
                 return self
                     .bc_owner_origins(object, env)
                     .into_iter()
+                    .filter(|origin| {
+                        narrowed
+                            .as_ref()
+                            .is_none_or(|(all, held)| !all.contains(origin) || held.contains(origin))
+                    })
                     .map(|origin| match origin {
                         ViewOrigin::Owner(owner) if Some(owner.binding) == root && owner.field.is_none() => {
                             ViewOrigin::Owner(OwnerRoot { field, ..owner })
@@ -3619,18 +3752,21 @@ impl Analyzer {
         };
         env.set_view_origins(name, roots);
         self.bc_note_field_origins(name, value, env);
+        let field_copy = self.bc_field_path(value).is_some_and(|(root, _)| {
+            root != name && env.lookup(root).is_some_and(|var| var.exact_field_origins().is_some())
+        });
+        if let Some(depth) = env.binding_depth(name) {
+            env.scopes[depth].get_mut(name).expect("binding exists").field_copy = field_copy;
+        }
     }
 
     /// Attribute a struct local's view origins to its fields when it is bound
     /// from a struct literal (see `OwnedVar::field_origins`).
     fn bc_note_field_origins(&self, name: &str, value: &Expr, env: &mut MoveEnv) {
-        let ExprKind::StructInit { fields, .. } = &strip_groups(value).node else {
+        if !matches!(strip_groups(value).node, ExprKind::StructInit { .. }) {
             return;
-        };
-        let map: BTreeMap<String, BTreeSet<ViewOrigin>> = fields
-            .iter()
-            .map(|(field, field_value)| (field.clone(), self.bc_borrowed_argument_origins(field_value, env)))
-            .collect();
+        }
+        let map = self.bc_value_field_origins(value, env);
         let union: BTreeSet<ViewOrigin> = map.values().flatten().cloned().collect();
         if let Some(depth) = env.binding_depth(name) {
             let variable = env.scopes[depth].get_mut(name).expect("binding exists");
@@ -3639,6 +3775,42 @@ impl Analyzer {
                 variable.field_origins = Some(map);
             }
         }
+    }
+
+    /// `field_path` of a place that stays inside the local: not through a
+    /// reference or pointer field (`q.r.s` with `r: &I` lands in the
+    /// referent, not in `q`).
+    fn bc_field_path<'e>(&self, expr: &'e Expr) -> Option<(&'e str, String)> {
+        let mut place = strip_groups(expr);
+        while let ExprKind::Field { object, .. } = &place.node {
+            let object = strip_groups(object);
+            if matches!(object.node, ExprKind::Field { .. })
+                && self
+                    .bc_annotated_type(object)
+                    .is_none_or(|ty| !matches!(self.resolve_type_aliases(&ty), TypeKind::Named { .. }))
+            {
+                return None;
+            }
+            place = object;
+        }
+        field_path(expr)
+    }
+
+    /// What each part of a value holds, keyed by relative field path (`""`:
+    /// the whole value): a struct literal is split into its fields, nested
+    /// literals into theirs (plan C20cc: `o.i.s = "static"`).
+    fn bc_value_field_origins(&self, value: &Expr, env: &MoveEnv) -> BTreeMap<String, BTreeSet<ViewOrigin>> {
+        let ExprKind::StructInit { fields, .. } = &strip_groups(value).node else {
+            return BTreeMap::from([(String::new(), self.bc_borrowed_argument_origins(value, env))]);
+        };
+        let mut map = BTreeMap::new();
+        for (field, field_value) in fields {
+            for (relative, origins) in self.bc_value_field_origins(field_value, env) {
+                let key = if relative.is_empty() { field.clone() } else { format!("{field}.{relative}") };
+                map.insert(key, origins);
+            }
+        }
+        map
     }
 
     /// One pass over a loop's condition, body and update.
@@ -3650,6 +3822,7 @@ impl Analyzer {
         outer: &MoveEnv,
         loop_env: &mut MoveEnv,
     ) -> bool {
+        loop_env.forget_field_origins();
         match kind {
             ForLoop::Each { vars, var_spans, iter } => {
                 self.bc_record_loop_exit(loop_env);
@@ -4518,6 +4691,8 @@ impl Analyzer {
                     self.bc_stmt(init, &mut loop_env);
                 }
                 loop_env.loop_depth += 1;
+                env.forget_field_origins();
+                loop_env.forget_field_origins();
                 let outer = env.clone();
                 let at_entry = loop_env.loan_depth_snapshot();
                 let entry_moved: BTreeSet<(BindingId, String)> =
@@ -5272,22 +5447,19 @@ impl Analyzer {
                     }
                     // The attribution must still describe exactly what `h`
                     // holds (a branch merge may have added origins).
-                    let attributed = env.lookup(&root).and_then(|var| {
-                        var.field_origins.clone().filter(|map| {
-                            map.values().flatten().cloned().collect::<BTreeSet<_>>() == var.view_origins
-                        })
-                    });
-                    let stored = origins.clone();
+                    let attributed = env.lookup(&root).and_then(OwnedVar::exact_field_origins);
+                    let parts = self.bc_value_field_origins(value, env);
                     self.bc_record_stored_views(target, origins, &[value], env);
                     // `h.f = value` replaces what `h.f` held: what no other
-                    // field of `h` holds is released (D-038 item 6).
-                    if let ExprKind::Field { object, name: field } = &strip_groups(target).node
-                        && matches!(&strip_groups(object).node, ExprKind::Ident(object_name) if *object_name == root)
+                    // field of `h` holds is released (D-038 item 6), also
+                    // through nested fields (`h.i.s`, plan C20cc).
+                    if let Some((object_name, path)) = self.bc_field_path(target)
+                        && object_name == root
                         && let Some(mut map) = attributed
                         && let Some(holder) = env.lookup(&root).map(|var| var.binding)
                     {
                         let before: BTreeSet<ViewOrigin> = map.values().flatten().cloned().collect();
-                        map.insert(field.clone(), stored);
+                        field_origins_store(&mut map, &path, parts);
                         let after: BTreeSet<ViewOrigin> = map.values().flatten().cloned().collect();
                         let kept_roots: BTreeSet<BindingId> = after
                             .iter()

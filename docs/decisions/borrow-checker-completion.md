@@ -55,9 +55,15 @@ modules and for QZI libraries without sources)
 - Item 6 (2026-12-01): a struct local bound from a literal records which
   field holds which origins (`OwnedVar::field_origins`); `h.f = v` replaces
   that field's origins and releases a root no other field holds
-  (`MoveEnv::release_holder`). Unknown attribution (after branch merges,
-  method or call stores) keeps the conservative loan. Regressions:
-  `check_aggregate_views.py` (`*_holder_*`).
+  (`MoveEnv::release_holder`). Unknown attribution (method or call
+  stores, branches attributing different field paths) keeps the
+  conservative loan. Regressions: `check_aggregate_views.py`
+  (`*_holder_*`). Extended 2026-12-21 (plan C20cc, C20cd): the
+  attribution is keyed by field path (`h.i.s`, nested literals split), a
+  local holding nothing borrowed is attributed trivially, branch and
+  `break` joins merge equal attributions per path, a field read (`q.a`)
+  holds only what that path holds, and a binding copied from it joins
+  only those loans.
 - Item 7 (2026-12-01): `ret self.r`, `ret holder.r`, `ret match e { Has(r):
   r, .. }` from parameters; locals bound to `h.r` or to an `if`/`match`
   of references (arms' loans extended to the binding; an arm's own pattern
