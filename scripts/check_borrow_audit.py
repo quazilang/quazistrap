@@ -3231,6 +3231,67 @@ fn main() void {{
 """, "while it is exclusively borrowed"),
 })
 
+VALID.update({
+    # Plan C20dr (re-checked 2026-12-22): specialization-precise retention
+    # through a generic method of a generic impl, inside a closure body,
+    # and with two exclusive arguments of which only one is used.
+    "specialized_generic_impl_method_frees_argument": (f"""import std.io;
+trait Pick[T] {{ fn pick(self: &Self, a: T, b: T) T; fn bump(self: &Self!) void; }}
+struct Chooser {{ count: i32, }}
+impl Pick[str] for Chooser {{
+    fn pick(self: &Chooser, a: str, b: str) str {{ if a.len() >= b.len() {{ ret a; }} ret b; }}
+    fn bump(self: &Chooser!) void {{ self.count = self.count + 1; }}
+}}
+struct W[T] {{ tag: i32, }}
+impl W[T] {{
+    fn run[P: Pick[T]](self: &W[T], p: &P!, a: T, b: T) T {{ const x: T = p.pick(a, b); p.bump(); ret x; }}
+}}
+fn main() void {{
+    const s1 = String.from("a long string that is definitely more than 32 bytes long");
+    var c = Chooser {{ count: 0 }};
+    const w: W[str] = W {{ tag: 1 }};
+    const r = w.run[Chooser](&c!, s1.as_str(), "short");
+    c.bump();
+    io.println("{{r}} {{c.count}}");
+}}
+""", "a long string that is definitely more than 32 bytes long 2\n"),
+    "specialized_call_in_closure_frees_argument": (f"""import std.io;
+trait Pick[T] {{ fn pick(self: &Self, a: T, b: T) T; fn bump(self: &Self!) void; }}
+struct Chooser {{ count: i32, }}
+impl Pick[str] for Chooser {{
+    fn pick(self: &Chooser, a: str, b: str) str {{ if a.len() >= b.len() {{ ret a; }} ret b; }}
+    fn bump(self: &Chooser!) void {{ self.count = self.count + 1; }}
+}}
+fn choose_and_bump[T, P: Pick[T]](p: &P!, a: T, b: T) T {{ const x: T = p.pick(a, b); p.bump(); ret x; }}
+fn main() void {{
+    const s1 = String.from("a long string that is definitely more than 32 bytes long");
+    var c = Chooser {{ count: 0 }};
+    const f: fn(str) usize = |t| choose_and_bump[str, Chooser](&c!, t, "short").len();
+    const r = f(s1.as_str());
+    io.println("{{r}}");
+    io.println("{{c.count}}");
+}}
+""", "56\n1\n"),
+    "specialized_call_with_two_exclusive_arguments": (f"""import std.io;
+trait Pick[T] {{ fn pick(self: &Self, a: T, b: T) T; fn bump(self: &Self!) void; }}
+struct Chooser {{ count: i32, }}
+impl Pick[str] for Chooser {{
+    fn pick(self: &Chooser, a: str, b: str) str {{ if a.len() >= b.len() {{ ret a; }} ret b; }}
+    fn bump(self: &Chooser!) void {{ self.count = self.count + 1; }}
+}}
+fn cycle[T, P: Pick[T]](p: &P!, q: &P!, a: T, b: T) T {{ const x: T = p.pick(a, b); q.bump(); ret x; }}
+fn main() void {{
+    const s1 = String.from("a long string that is definitely more than 32 bytes long");
+    var k = Chooser {{ count: 0 }};
+    var k2 = Chooser {{ count: 0 }};
+    const r = cycle[str, Chooser](&k!, &k2!, s1.as_str(), "short");
+    k.bump();
+    k2.bump();
+    io.println("{{r}} {{k.count}} {{k2.count}}");
+}}
+""", "a long string that is definitely more than 32 bytes long 1 2\n"),
+})
+
 
 def build(qz, root, name, source):
     # Linking libc gives programs libc's allocator, which valgrind tracks.
