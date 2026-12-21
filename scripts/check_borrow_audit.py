@@ -2849,6 +2849,70 @@ fn main() i32 {{ const n = take(mko().i.a); io.println("{{n}}"); ret 0; }}
 """, "cannot move this field out"),
 })
 
+VALID.update({
+    # Plan C20bv: `match r` of a `&T!` reborrows `r` when the match yields no
+    # reference or view, so `r` stays usable after it.
+    "match_exclusive_reference_twice": (f"""import std.io;
+enum E {{ A(String), B(i32) }}
+fn touch(r: &E!) void {{ match r {{ A(ref s): s.push_str("t"), B(ref n): io.println("b"), }}; }}
+
+fn f(r: &E!) void {{
+    var e2 = E.B(3);
+    match r {{ A(ref s): s.push_str("q"), B(ref n): io.println("b"), }};
+    match r {{ A(ref s): io.println(s.as_str()), B(ref n): io.println("b"), }};
+    touch(r);
+    match r {{ A(ref s): io.println(s.as_str()), B(ref n): io.println("b"), }};
+}}
+fn main() void {{ var e = E.A(String.from("ab")); f(&e!); }}
+""", "abq\nabqt\n"),
+    # C20bv review: an arm binding may shadow the reborrowed scrutinee.
+    "match_reborrow_binding_shadows_scrutinee": (f"""import std.io;
+enum E {{ A(String), B(i32) }}
+fn f(r: &E!) void {{ match r {{ A(ref r): r.push_str("x"), B(ref n): io.println("b"), }}; }}
+fn g(r: &E!) void {{ match r {{ A(ref s): s.push_str("y"), B(ref n): io.println("b"), }}; }}
+fn main() void {{ var e = E.A(String.from("ab")); f(&e!); g(&e!); match e {{ A(s): io.println(s.as_str()), B(n): io.println("b"), }}; }}
+""", "abxy\n"),
+    "match_local_exclusive_reference_twice": (f"""import std.io;
+enum E {{ A(String), B(i32) }}
+fn touch(r: &E!) void {{ match r {{ A(ref s): s.push_str("t"), B(ref n): io.println("b"), }}; }}
+fn main() void {{
+    var e = E.A(String.from("ab"));
+    var o = String.from("o");
+    var keep: &String! = &o!;
+    const r = &e!;
+    match r {{ A(ref s): io.println(s.as_str()), B(ref n): io.println("b"), }};
+    touch(r);
+    match r {{ A(ref s): io.println(s.as_str()), B(ref n): io.println("b"), }};
+    keep.push_str("1");
+    io.println(o.as_str());
+}}
+""", "ab\nabt\no1\n"),
+})
+
+REJECTED.update({
+    # C20bv: an arm binding stored in an aggregate keeps `r` borrowed.
+    "match_reborrow_binding_escapes": (f"""import std.io;
+enum E {{ A(String), B(i32) }}
+struct H {{ r: &String! }}
+impl H {{ fn set(self: &H!, s: &String!) void {{ self.r = s; }} }}
+fn touch(r: &E!) void {{ match r {{ A(ref s): s.push_str("t"), B(ref n): io.println("b"), }}; }}
+fn f(r: &E!, h: &H!) void {{
+    match r {{ A(ref s): h.set(s), B(ref n): io.println("b"), }};
+    touch(r);
+    h.r.push_str("k");
+}}
+fn main() void {{ var e = E.A(String.from("ab")); var o = String.from("o"); var h = H {{ r: &o! }}; f(&e!, &h!); }}
+""", "while it is borrowed"),
+    "match_reborrow_binding_with_scrutinee": (f"""import std.io;
+enum E {{ A(String), B(i32) }}
+fn touch(r: &E!) void {{ match r {{ A(ref s): s.push_str("t"), B(ref n): io.println("b"), }}; }}
+
+fn both(r: &E!, s: &String!) void {{ touch(r); s.push_str("z"); }}
+fn f(r: &E!) void {{ match r {{ A(ref s): both(r, s), B(ref n): io.println("b"), }}; }}
+fn main() void {{ var e = E.A(String.from("ab")); f(&e!); }}
+""", "while it is borrowed"),
+})
+
 
 def build(qz, root, name, source):
     # Linking libc gives programs libc's allocator, which valgrind tracks.

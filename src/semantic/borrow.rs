@@ -3090,7 +3090,7 @@ impl Analyzer {
             ExprKind::Match { scrutinee, arms } => arms
                 .iter()
                 .flat_map(|arm| {
-                    let arm_env = self.bc_match_arm_env(scrutinee, arm, env);
+                    let arm_env = self.bc_match_arm_env(scrutinee, arms, arm, env);
                     self.bc_view_origins(&arm.expr, &arm_env)
                 })
                 .collect(),
@@ -3098,7 +3098,25 @@ impl Analyzer {
         }
     }
 
-    fn bc_match_arm_env(&self, scrutinee: &Expr, arm: &MatchArm, env: &MoveEnv) -> MoveEnv {
+    /// `match r` of a `&T!` variable whose arm yields no reference or view
+    /// and binds at most one name reborrows `r` rather than moving it (plan
+    /// C20bv); that binding then keeps `r` itself borrowed.
+    /// With several bindings a freeze held by one would forbid using the
+    /// others (`P { name: ref n, at: ref a }: n.push_str(..)`): such arms
+    /// keep moving `r`.
+    fn bc_reborrows_scrutinee(&self, scrutinee: &Expr, arm: &MatchArm) -> bool {
+        pattern_all_bindings(&arm.pattern).len() <= 1
+            && self.bc_is_exclusive_capability(scrutinee)
+            && matches!(strip_groups(scrutinee).node, ExprKind::Ident(_))
+            && self.bc_annotated_type(&arm.expr).is_some_and(|ty| {
+                let ty = self.resolve_type_aliases(&ty);
+                !self.bc_is_view_value(&ty)
+                    && !matches!(ty, TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+                    && !self.bc_may_hold_borrowed_views(&ty)
+            })
+    }
+
+    fn bc_match_arm_env(&self, scrutinee: &Expr, arms: &[MatchArm], arm: &MatchArm, env: &MoveEnv) -> MoveEnv {
         let mut arm_env = env.clone();
         arm_env.enter_scope();
         let origins = self.bc_owner_origins(scrutinee, env);
@@ -3152,11 +3170,12 @@ impl Analyzer {
             // a reference parameter `match s`.
             // The scrutinee's owners, without the reference variables it
             // went through (`s` of `&Sh` is no storage of the referent).
+            let reborrowed = arms.iter().all(|arm| self.bc_reborrows_scrutinee(scrutinee, arm));
             let binding_origins = if ref_bindings.contains(&name) {
                 let mut referent: BTreeSet<ViewOrigin> = origins
                     .iter()
                     .filter(|origin| {
-                        !origin.storage_root().is_some_and(|root| {
+                        !reborrowed && !origin.storage_root().is_some_and(|root| {
                             env.root(root).and_then(|var| var.ty.as_ref()).is_some_and(|ty| {
                                 matches!(self.resolve_type_aliases(ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
                             })
@@ -3173,6 +3192,16 @@ impl Analyzer {
             } else {
                 origins.clone()
             };
+            // A reborrowed `r` stays borrowed through every binding that may
+            // hold a reference or view into it (plan C20bv).
+            let mut binding_origins = binding_origins;
+            if reborrowed
+                && (self.bc_is_view_value(&ty)
+                    || matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. } | TypeKind::Error)
+                    || self.bc_may_hold_borrowed_views(&ty))
+            {
+                binding_origins.extend(origins.iter().cloned());
+            }
             arm_env.declare(name.clone(), Some(ty), arm.pattern.span, ordinal);
             arm_env.set_view_origins(&name, binding_origins);
             if scrutinee_by_value
@@ -3534,7 +3563,7 @@ impl Analyzer {
             return arms
                 .iter()
                 .flat_map(|arm| {
-                    let arm_env = self.bc_match_arm_env(scrutinee, arm, env);
+                    let arm_env = self.bc_match_arm_env(scrutinee, arms, arm, env);
                     self.bc_borrowed_argument_origins(&arm.expr, &arm_env)
                 })
                 .collect();
@@ -3934,7 +3963,7 @@ impl Analyzer {
                 return arms
                     .iter()
                     .flat_map(|arm| {
-                        let arm_env = self.bc_match_arm_env(scrutinee, arm, env);
+                        let arm_env = self.bc_match_arm_env(scrutinee, arms, arm, env);
                         self.bc_owner_origins(&arm.expr, &arm_env)
                     })
                     .collect();
@@ -7095,9 +7124,14 @@ impl Analyzer {
             }
 
             ExprKind::Match { scrutinee, arms } => {
-                // Scrutinee is consumed (matched/destructured).
+                // Scrutinee is consumed (matched/destructured). A `&T!`
+                // capability (`match r` with `r: &E!`) is reborrowed instead
+                // when the match yields no reference or view: each arm
+                // binding holding one freezes it like `const x: &T! = r`
+                // (plan C20bv: a second `match r` was a use of moved value).
+                let reborrowed_scrutinee = arms.iter().all(|arm| self.bc_reborrows_scrutinee(scrutinee, arm));
                 let before_scrutinee = env.loan_snapshot();
-                self.bc_expr(scrutinee, env, true);
+                self.bc_expr(scrutinee, env, !reborrowed_scrutinee);
                 env.enter_observation_scope();
                 let obs_depth = env.scopes.len() - 1;
                 self.bc_loan_observation(scrutinee, env);
@@ -7119,10 +7153,35 @@ impl Analyzer {
                     .unwrap_or_default();
                 let is_top_level_match = top_expr_span == Some(expr.span);
                 for arm in arms {
-                    let mut arm_env = self.bc_match_arm_env(scrutinee, arm, &base_env);
+                    let mut arm_env = self.bc_match_arm_env(scrutinee, arms, arm, &base_env);
                     let depth = arm_env.scopes.len() - 1;
                     for root in &carried {
                         arm_env.extend_holder_loan(root, true, scrutinee.span, depth);
+                    }
+                    if reborrowed_scrutinee {
+                        for name in pattern_all_bindings(&arm.pattern) {
+                            let holds = arm_env.lookup(&name).is_some_and(|var| {
+                                var.ty.as_ref().is_none_or(|ty| {
+                                    let ty = self.resolve_type_aliases(ty);
+                                    self.bc_is_view_value(&ty)
+                                        || matches!(ty, TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+                                        || self.bc_may_hold_borrowed_views(&ty)
+                                })
+                            });
+                            // Roots resolved before the arm's bindings: one may
+                            // shadow the scrutinee (`A(ref r)` of `match r`).
+                            if holds && let Some(depth) = arm_env.binding_depth(&name) {
+                                let exclusive = arm_env.lookup(&name).and_then(|var| var.ty.as_ref()).is_some_and(|ty| {
+                                    matches!(self.resolve_type_aliases(ty), TypeKind::MutRef { .. })
+                                });
+                                for root in self.bc_exclusive_roots(&[scrutinee.as_ref()], &base_env) {
+                                    if exclusive {
+                                        arm_env.reborrow_freezes.insert(root.binding);
+                                    }
+                                    arm_env.extend_holder_loan(&root, exclusive, scrutinee.span, depth);
+                                }
+                            }
+                        }
                     }
                     // Guard expression is checked in the arm's scope (bindings available).
                     // A guard runs before the arm is chosen: when it fails,
@@ -8722,7 +8781,7 @@ impl Analyzer {
         // unborrowed and a closure could return `&n` of its parameter).
         if let ExprKind::Match { scrutinee, arms } = &strip_groups(argument).node {
             for arm in arms {
-                let arm_env = self.bc_match_arm_env(scrutinee, arm, env);
+                let arm_env = self.bc_match_arm_env(scrutinee, arms, arm, env);
                 origins.extend(self.bc_referent_view_origins(&arm.expr, &arm_env));
             }
             return origins;
