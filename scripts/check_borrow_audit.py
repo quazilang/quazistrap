@@ -1700,6 +1700,35 @@ fn main() void {
     io.println("{v}");
 }
 """, "may write through"),
+    # Plan C20dd: a holder moved out of a fixed-array element.
+    "holder_array_element_moved_into_call": ("""import std.io;
+struct H { r: &String! }
+struct W { h: H }
+struct WA { a: [H; 1] }
+fn grow(h: H) void { h.r.push_str("..............................................................................................."); }
+fn growr(r: &String!) void { r.push_str("..............................................................................................."); }
+fn growa(a: [H; 1]) void { a[0].r.push_str("..............................................................................................."); }
+fn growwa(w: WA) void { w.a[0].r.push_str("..............................................................................................."); }
+fn mk(r: &String!) H { ret H { r: r }; }
+
+fn main() void {
+    var t = String.from("abcdefghijklmnopqrstuvwxyz0123456789"); var t2 = String.from("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789");
+    var w = [mk(&t!)]; const v = w[0].r.as_str(); grow(w[0]); io.println("{v}");
+}
+""", "may write through"),
+    "holder_array_literal_element_moved_into_call": ("""import std.io;
+struct H { r: &String! }
+struct W { h: H }
+fn grow(h: H) void { h.r.push_str("..............................................................................................."); }
+fn growr(r: &String!) void { r.push_str("..............................................................................................."); }
+fn growh(h: &H!) void { h.r.push_str("..............................................................................................."); }
+fn mk(r: &String!) H { ret H { r: r }; }
+
+fn main() void {
+    var t = String.from("abcdefghijklmnopqrstuvwxyz0123456789");
+    var h = H { r: &t! }; const v = h.r.as_str(); const w = [h]; grow(w[0]); io.println("{v}");
+}
+""", "may write through"),
     "generic_untyped_index_local": (f"""import std.io;
 struct Own {{ s: String, }}
 impl Index[usize, str] for Own {{ fn index(self: &Own, i: usize) str {{ ret self.s.as_str(); }} }}

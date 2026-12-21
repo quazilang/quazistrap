@@ -9276,9 +9276,9 @@ impl Analyzer {
             }
             _ => {}
         }
-        // `grow(w.h)`, `w.h.grow()`: a holder moved out of a field (plan
-        // C20da).
-        if matches!(&strip_groups(argument).node, ExprKind::Ident(_) | ExprKind::Field { .. })
+        // `grow(w.h)`, `w.h.grow()`, `grow(w[0])`: a holder moved out of a
+        // field or a fixed-array element (plans C20da, C20dd).
+        if matches!(&strip_groups(argument).node, ExprKind::Ident(_) | ExprKind::Field { .. } | ExprKind::Index { .. })
             && projection_root_ident(argument).is_some()
             && self.bc_annotated_type(argument).is_some_and(|ty| {
                 !matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })

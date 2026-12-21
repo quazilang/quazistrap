@@ -92,3 +92,7 @@ for as long as `w` lived and `grow(w.h)` was rejected after every view
 had ended. Such a binding now keeps its roots exclusively borrowed only
 (`TypeQuery::SharedViews` ignores `&T!` itself but not what its referent
 holds). Regressions: two valid programs in `check_borrow_audit.py`.
+
+Follow-up (plan C20dd, pre-existing, review of C20db): a holder moved out
+of a fixed-array element (`grow(w[0])`) is checked like one moved out of a
+field. Regressions: two `holder_*array*` programs.
