@@ -1394,6 +1394,23 @@ fn main() void {
     io.println("{r} {q}");
 }
 """, "cannot mutate `h` while it is shared-borrowed"),
+    # Plan C20bv: a `ref` binding of `match &param.field` may be returned;
+    # another arm returning a local's reference is still rejected.
+    "match_ref_binding_return_local_arm": ("""import std.io;
+struct B { o: Option[String] }
+fn pick(b: &B) &String { const local = String.from("local text that lives on the heap!!"); ret match &b.o { Some(ref v): v, None: &local }; }
+fn main() void { const b = B { o: None }; io.println("{pick(&b)}"); }
+""", "a returned reference must be a reference parameter"),
+    "match_ref_binding_of_by_value_parameter": ("""import std.io;
+struct B { o: Option[String] }
+fn pick(b: B, d: &String) &String { ret match &b.o { Some(ref v): v, None: d }; }
+fn main() void { const d = String.from("d"); const r = pick(B { o: Some(String.from("abcdefghijklmnopqrstuvwxyz0123")) }, &d); io.println("{r}"); }
+""", "it does not outlive this function"),
+    "match_ref_binding_return_keeps_argument_borrowed": ("""import std.io;
+struct B { o: Option[String] }
+fn pick(b: &B, d: &String) &String { ret match &b.o { Some(ref v): v, None: d }; }
+fn main() void { var b = B { o: Some(String.from("abcdefghijklmnopqrstuvwxyz0123")) }; const d = String.from("d"); const r = pick(&b, &d); b.o = None; io.println("{r}"); }
+""", "cannot mutate `b` while it is shared-borrowed"),
     "generic_untyped_index_local": (f"""import std.io;
 struct Own {{ s: String, }}
 impl Index[usize, str] for Own {{ fn index(self: &Own, i: usize) str {{ ret self.s.as_str(); }} }}
@@ -1591,6 +1608,11 @@ fn main() void {
     io.println("{a[0]} {b.len()}");
 }
 """, "abcdefghijklmnopqrstuvwxyz0123 2\n"),
+    "match_ref_binding_of_parameter_field_returned": ("""import std.io;
+struct B { o: Option[String] }
+fn pick(b: &B, d: &String) &String { ret match &b.o { Some(ref v): v, None: d }; }
+fn main() void { const b = B { o: Some(String.from("abcdefghijklmnopqrstuvwxyz0123")) }; const e = B { o: None }; const d = String.from("dflt"); io.println("{pick(&b, &d)} {pick(&e, &d)}"); }
+""", "abcdefghijklmnopqrstuvwxyz0123 dflt\n"),
     "generic_bound_call_concrete_summary": (f"""import std.io;
 trait Pick[T] {{ fn pick(self: &Self, a: T, b: T) T; fn bump(self: &Self!) void; }}
 struct Chooser {{ count: i32, }}

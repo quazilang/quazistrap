@@ -12699,8 +12699,14 @@ impl Analyzer {
                 self.is_parameter_reference(inner) || addressable_place_root(inner).is_some_and(parameter)
             }
             // A payload bound from a parameter (`match e { Has(r) => r }`).
+            // Also through `&param.field` (`match &b.o { Some(ref v): v, .. }`,
+            // plan C20bv): a `ref` binding points into the parameter.
             ExprKind::Match { scrutinee, arms } => {
-                addressable_place_root(scrutinee).is_some_and(parameter)
+                let place = match &strip_expr_groups(scrutinee).node {
+                    ExprKind::Unary { op: UnaryOpKind::Ref | UnaryOpKind::RefMut, expr: inner } => inner.as_ref(),
+                    _ => scrutinee.as_ref(),
+                };
+                addressable_place_root(place).is_some_and(parameter)
                     && arms.iter().all(|arm| match &strip_expr_groups(&arm.expr).node {
                         ExprKind::Ident(name)
                             if crate::parser::ast::pattern_all_bindings(&arm.pattern).contains(name) =>
