@@ -7592,6 +7592,27 @@ impl Analyzer {
     /// `&place!`, and `&T!` variables or fields moved into it (`W { r: p }`,
     /// `W { r: t.r }`). A holder keeping such a value keeps these roots
     /// exclusively borrowed, not merely shared.
+    /// A non-reference value that may carry an exclusive capability (a
+    /// holder of `&T!`, a closure, an `Option[fn]`).
+    fn bc_may_carry_held_capability(&self, ty: &TypeKind) -> bool {
+        !matches!(self.resolve_type_aliases(ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+            && self.bc_reaches_exclusive_reference(ty, &mut HashSet::new())
+    }
+
+    /// The exclusively borrowed roots the local `name` holds.
+    fn bc_held_exclusive_roots(&self, name: &str, env: &MoveEnv) -> Vec<OwnerRoot> {
+        env.lookup(name)
+            .map(|var| {
+                var.view_origins
+                    .iter()
+                    .filter_map(|origin| origin.storage_root())
+                    .filter(|root| env.root(root).is_some_and(|owner| owner.exclusive_borrow.is_some()))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     fn bc_exclusive_roots(&self, sources: &[&Expr], env: &MoveEnv) -> BTreeSet<OwnerRoot> {
         let mut roots = BTreeSet::new();
         let mut pending: Vec<&Expr> = sources.to_vec();
@@ -7615,6 +7636,16 @@ impl Analyzer {
                         roots.insert(owner);
                     }
                 }
+                // A value that may carry a capability read out of a holder
+                // (`f = g` of a closure, `h.f`, `a[0]`, `o` of `Option[fn]`)
+                // carries the exclusive loans the holder holds (plan C20de).
+                ExprKind::Ident(_) | ExprKind::Field { .. } | ExprKind::Index { .. }
+                    if self.bc_annotated_type(expr).is_some_and(|ty| self.bc_may_carry_held_capability(&ty)) =>
+                {
+                    if let ExprKind::Ident(name) = &projection_base(expr).node {
+                        roots.extend(self.bc_held_exclusive_roots(name, env));
+                    }
+                }
                 ExprKind::Group(inner) | ExprKind::Cast { expr: inner, .. } => pending.push(inner),
                 ExprKind::StructInit { fields, .. } => pending.extend(fields.iter().map(|(_, value)| value)),
                 ExprKind::ArrayLit(elements) => pending.extend(elements.iter()),
@@ -7628,11 +7659,27 @@ impl Analyzer {
                         if params.contains(&name) {
                             continue;
                         }
+                        // A captured holder (`w` with `w.r: &T!`, `[&t!]`, a
+                        // closure `g`) carries what it holds (plan C20de).
+                        if env
+                            .lookup(&name)
+                            .and_then(|var| var.ty.as_ref())
+                            .is_some_and(|ty| self.bc_may_carry_held_capability(ty))
+                        {
+                            roots.extend(self.bc_held_exclusive_roots(&name, env));
+                        }
                         if env.lookup(&name).and_then(|var| var.ty.as_ref()).is_some_and(|ty| {
                             matches!(self.resolve_type_aliases(ty), TypeKind::MutRef { .. })
                         }) && let Some(owner) = env.owner_root(&name)
                         {
                             roots.insert(owner);
+                            // And what `p` reborrows: a closure stored in an
+                            // outer `fn` variable outlives `p`'s block (plan
+                            // C20de: `f = || m.push_str(..)` with `m = &t!`
+                            // left `t` free after the block).
+                            if let Some(var) = env.lookup(&name) {
+                                roots.extend(var.view_origins.iter().filter_map(|origin| origin.storage_root().cloned()));
+                            }
                         }
                     }
                 }

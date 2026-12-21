@@ -1757,6 +1757,47 @@ fn main() i32 { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); const u =
 struct Q { r: &String, w: str }
 fn main() i32 { const z = String.from("x"); var o: &String = &z; var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); const u = String.from("abcdefghijklmnopqrstuvwxyz0123"); var q = Q { r: &u, w: "z" }; for i : 0..2 { if i == 1 { o = q.r; } q.r = &t; } t.push_str("0123456789012345678901234567890123456789012345678901234567890123456789"); io.println("{o.len()}"); ret 0; }
 """, "cannot mutate `t` while it is shared-borrowed"),
+    # Plan C20de: a closure capturing a block-local `&t!` stored outside.
+    "closure_capture_outlives_reference_block": ("""import std.io;
+fn nop() void { }
+fn main() i32 { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); var f: fn() void = nop; if true { const m = &t!; f = || m.push_str("0123456789012345678901234567890123456789012345678901234567890123456789"); } const v = t.as_str(); f(); io.println("{v}"); ret 0; }
+""", "while it is exclusively borrowed"),
+    "closure_value_assigned_outlives_reference_block": ("""import std.io;
+fn nop() void { }
+fn main() i32 { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); var f: fn() void = nop; if true { const m = &t!; const g = || m.push_str("0123456789012345678901234567890123456789012345678901234567890123456789"); f = g; } const v = t.as_str(); f(); io.println("{v}"); ret 0; }
+""", "while it is exclusively borrowed"),
+    # Review of C20de: capabilities reached through captured holders and
+    # `fn` values read out of holders.
+    "closure_capability_nest": ("""import std.io;
+fn nop() void { }
+fn main() i32 { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); var f: fn() void = nop; if true { const m = &t!; const g = || m.push_str("0123456789012345678901234567890123456789012345678901234567890123456789"); f = || g(); } const v = t.as_str(); f(); io.println("{v}"); ret 0; }
+
+""", "while it is exclusively borrowed"),
+    "closure_capability_wfield": ("""import std.io;
+fn nop() void { }
+fn main() i32 { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); var f: fn() void = nop; if true { const w = W { r: &t! }; f = || w.r.push_str("0123456789012345678901234567890123456789012345678901234567890123456789"); } const v = t.as_str(); f(); io.println("{v}"); ret 0; }
+struct W { r: &String!, }
+""", "while it is exclusively borrowed"),
+    "closure_capability_arrcap": ("""import std.io;
+fn nop() void { }
+fn main() i32 { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); var f: fn() void = nop; if true { const a = [&t!]; f = || a[0].push_str("0123456789012345678901234567890123456789012345678901234567890123456789"); } const v = t.as_str(); f(); io.println("{v}"); ret 0; }
+
+""", "while it is exclusively borrowed"),
+    "closure_capability_hdassign": ("""import std.io;
+fn nop() void { }
+fn main() i32 { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); var f: fn() void = nop; if true { const m = &t!; const h = Hd { f: || m.push_str("0123456789012345678901234567890123456789012345678901234567890123456789") }; f = h.f; } const v = t.as_str(); f(); io.println("{v}"); ret 0; }
+struct Hd { f: fn() void, }
+""", "while it is exclusively borrowed"),
+    "closure_capability_arridx": ("""import std.io;
+fn nop() void { }
+fn main() i32 { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); var f: fn() void = nop; if true { const m = &t!; const a = [|| m.push_str("0123456789012345678901234567890123456789012345678901234567890123456789")]; f = a[0]; } const v = t.as_str(); f(); io.println("{v}"); ret 0; }
+
+""", "while it is exclusively borrowed"),
+    "closure_capability_optunwrap": ("""import std.io;
+fn nop() void { }
+fn main() i32 { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); var f: fn() void = nop; if true { const m = &t!; const o = Some(|| m.push_str("0123456789012345678901234567890123456789012345678901234567890123456789")); f = o.unwrap(); } const v = t.as_str(); f(); io.println("{v}"); ret 0; }
+
+""", "while it is exclusively borrowed"),
     "generic_untyped_index_local": (f"""import std.io;
 struct Own {{ s: String, }}
 impl Index[usize, str] for Own {{ fn index(self: &Own, i: usize) str {{ ret self.s.as_str(); }} }}
@@ -2048,6 +2089,14 @@ struct Q { s: String, v: str }
 fn take(s: String) usize { ret s.len(); }
 fn main() i32 { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); var q = Q { s: String.from("abcdefghijklmnopqrstuvwxyz0123"), v: t.as_str() }; const n = take(q.s); t.push_str("0123456789012345678901234567890123456789012345678901234567890123456789"); io.println("{n}"); ret 0; }
 """, '30\n'),
+    "closure_capture_called_then_replaced": ("""import std.io;
+fn nop() void { }
+fn main() i32 { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); var f: fn() void = nop; if true { const m = &t!; f = || m.push_str("0123456789012345678901234567890123456789012345678901234567890123456789"); } f(); f = nop; const v = t.as_str(); io.println("{v}"); ret 0; }
+""", 'abcdefghijklmnopqrstuvwxyz01230123456789012345678901234567890123456789012345678901234567890123456789\n'),
+    "closure_value_called_inside_block": ("""import std.io;
+fn nop() void { }
+fn main() i32 { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); if true { var f: fn() void = nop; const m = &t!; const g = || m.push_str("0123456789012345678901234567890123456789012345678901234567890123456789"); f = g; f(); } const v = t.as_str(); io.println("{v}"); ret 0; }
+""", 'abcdefghijklmnopqrstuvwxyz01230123456789012345678901234567890123456789012345678901234567890123456789\n'),
     "generic_bound_call_concrete_summary": (f"""import std.io;
 trait Pick[T] {{ fn pick(self: &Self, a: T, b: T) T; fn bump(self: &Self!) void; }}
 struct Chooser {{ count: i32, }}
