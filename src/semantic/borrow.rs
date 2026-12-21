@@ -2336,6 +2336,15 @@ impl Analyzer {
                     visit(analyzer, &elem_ty.node, active, fuel, query)
                 }
                 TypeKind::Named { name, type_args } => {
+                    // A generic parameter of the callable being analyzed may
+                    // be named like a declared type (`struct T` and
+                    // `fn first[T](a: T) T`): its instantiations are unknown
+                    // (plan C20dq).
+                    if type_args.is_empty()
+                        && analyzer.current_generic_params.iter().flatten().any(|param| param == name)
+                    {
+                        return true;
+                    }
                     if type_args
                         .iter()
                         .any(|arg| visit(analyzer, &arg.node, active, fuel, query))

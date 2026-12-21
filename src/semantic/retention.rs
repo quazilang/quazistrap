@@ -1036,9 +1036,40 @@ impl<F: FnMut() -> Result<(), Cancelled>> Evaluation<'_, '_, F> {
             }
             ExprKind::Field { object, .. } => self.projection_value(object, env, depth + 1)?,
             ExprKind::Index { object, indices } => {
-                let value = self.projection_value(object, env, depth + 1)?;
+                let mut value = self.projection_value(object, env, depth + 1)?;
+                // An `index` implementation (a user type or a bound `Index`)
+                // may return what its index argument views (plan C20dp:
+                // `impl Index[str, str]` returning `i`); built-in arrays,
+                // slices and strings return a part of the object.
+                // A concrete implementation's summary says whether it does
+                // (its slot 1 is the index).
+                let receiver = self.analyzer.retention_expr_type(object).map(|ty| {
+                    match self.analyzer.resolve_type_aliases(&ty) {
+                        TypeKind::Ref { inner } | TypeKind::MutRef { inner } => {
+                            self.analyzer.resolve_type_aliases(&inner.node)
+                        }
+                        other => other,
+                    }
+                });
+                let overloaded = match &receiver {
+                    Some(
+                        TypeKind::Array { .. }
+                        | TypeKind::FlexibleArray { .. }
+                        | TypeKind::Slice { .. }
+                        | TypeKind::Str
+                        | TypeKind::RawPtr { .. },
+                    ) => false,
+                    Some(TypeKind::Named { name, .. }) => self
+                        .summaries
+                        .get(&format!("{name}.index"))
+                        .is_none_or(|slots| slots.contains(&1)),
+                    _ => true,
+                };
                 for index in indices {
-                    self.expression(index, env, depth + 1)?;
+                    let index = self.expression(index, env, depth + 1)?;
+                    if overloaded {
+                        value.extend(index);
+                    }
                 }
                 env.expand(value)
             }

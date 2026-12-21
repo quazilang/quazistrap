@@ -23,6 +23,33 @@ from pathlib import Path
 LONG = '"a long string that is definitely more than 32 bytes long"'
 
 REJECTED = {
+    # Plan C20dp: an `index` implementation may return its index argument.
+    "bound_index_returns_index_argument": (f"""import std.io;
+struct Echo {{ n: i32, }}
+impl Index[str, str] for Echo {{ fn index(self: &Echo, i: str) str {{ ret i; }} }}
+fn at[C: Index[str, str]](c: &C, i: str) str {{ ret c[i]; }}
+fn at_echo(c: &Echo, i: str) str {{ ret c[i]; }}
+fn main() void {{
+    const e = Echo {{ n: 0 }};
+    var s = String.from({LONG});
+    const y = at[Echo](&e, s.as_str());
+    const z = at_echo(&e, s.as_str());
+    s = String.from("z");
+    io.println(y);
+    io.println(z);
+}}
+""", "cannot mutate `s` while it is shared-borrowed"),
+    # Plan C20dq: a generic parameter named like a struct is not that struct.
+    "generic_parameter_shadows_struct_name": (f"""import std.io;
+struct T {{ n: i32, }}
+fn first[T](a: T, b: T) T {{ ret a; }}
+fn main() void {{
+    var s = String.from({LONG});
+    const y = first[str](s.as_str(), "b");
+    s = String.from("z");
+    io.println(y);
+}}
+""", "cannot mutate `s` while it is shared-borrowed"),
     # Regression of f9c2c83: a dead holder still borrowed by a live
     # reference keeps naming what it holds.
     "borrowed_dead_holder_keeps_view_origins": (f"""import std.io;
@@ -496,6 +523,20 @@ fn main() i32 {{
 }
 
 VALID = {
+    # Plan C20dp: a concrete `index` returning a view of the receiver does
+    # not keep the index argument borrowed.
+    "concrete_index_keeps_only_receiver": (f"""import std.io;
+struct M {{ v: String, }}
+impl Index[str, str] for M {{ fn index(self: &M, k: str) str {{ ret self.v.as_str(); }} }}
+fn look(m: &M, k: str) str {{ ret m[k]; }}
+fn main() void {{
+    const m = M {{ v: String.from("val") }};
+    var s = String.from({LONG});
+    const y = look(&m, s.as_str());
+    s = String.from("q");
+    io.println(y);
+}}
+""", "val\n"),
     # Plan C20cg: a concrete specialization's bound call resolves to an
     # implementation that returns an argument, not the receiver, so the
     # exclusive receiver argument is free once the call returns.
