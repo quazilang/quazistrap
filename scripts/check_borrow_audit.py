@@ -1336,6 +1336,64 @@ impl W {
 }
 fn main() void { var s = String.from("initial-heap-text-over-32-bytes!!"); var w = W { inner: Inner { r: &s! }, at: 0 }; var keep: str = ""; var first = true; for x : &w! { if first { keep = x; first = false; } } io.println("{keep}"); }
 """, "item of the iteration"),
+    # Plan C20co: through a trusted `get_ref` the stores and the result's
+    # borrow stay visible.
+    "get_ref_store_through_second_parameter": (f"""import std.io;
+fn f(a: &Array[str]!, b: &Array[str]!, s: str) void {{ b.push(s); const v = b.get_ref(0); a.push(*v); }}
+fn main() void {{
+    var a: Array[str] = Array.new();
+    var b: Array[str] = Array.new();
+    if true {{ const s = String.from({LONG}); f(&a!, &b!, s.as_str()); }}
+    io.println("{{a[0]}}");
+}}
+""", "refers to an unavailable owner `s`"),
+    "get_ref_result_through_callee_keeps_array_borrowed": (f"""import std.io;
+fn pick(a: &Array[String]) &String {{ ret a.get_ref(0); }}
+fn main() void {{
+    var a: Array[String] = Array.new(); a.push(String.from({LONG}));
+    const r = pick(&a);
+    a.set(0, String.from("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"));
+    io.println("{{r}}");
+}}
+""", "cannot mutate `a` while it is shared-borrowed"),
+    # Review of C20co: an element moved out by `remove` into another
+    # parameter keeps what the array viewed.
+    "remove_result_stored_into_other_parameter": (f"""import std.io;
+fn mv(a: &Array[str]!, b: &Array[str]!) void {{ a.push(b.remove(0)); }}
+fn main() void {{
+    var a: Array[str] = Array.new();
+    if true {{ const s = String.from({LONG}); var b: Array[str] = Array.new(); b.push(s.as_str()); mv(&a!, &b!); }}
+    io.println("{{a[0]}}");
+}}
+""", "refers to an unavailable owner"),
+    "remove_result_set_into_other_parameter": (f"""import std.io;
+fn mv(a: &Array[str]!, b: &Array[str]!) void {{ a.set(0, b.remove(0)); }}
+fn main() void {{
+    var a: Array[str] = Array.new(); a.push("x");
+    if true {{ const s = String.from({LONG}); var b: Array[str] = Array.new(); b.push(s.as_str()); mv(&a!, &b!); }}
+    io.println("{{a[0]}}");
+}}
+""", "refers to an unavailable owner"),
+    # Plan C20ct (pre-existing): a consumed receiver's references reach
+    # the result (`f(&h).unwrap()`).
+    "unwrap_of_call_result_keeps_reference_borrow": ("""import std.io;
+struct H { s: String }
+fn f(h: &H) Option[&String] { ret Some(&h.s); }
+fn main() void { var h = H { s: String.from("abcdefghijklmnopqrstuvwxyz0123456789") }; const r = f(&h).unwrap(); h.s = String.from("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"); io.println("{r}"); }
+""", "cannot mutate `h` while it is shared-borrowed"),
+    "nested_unwrap_chain_keeps_reference_borrow": ("""import std.io;
+fn f(h: &String) Option[&String] { ret Option.Some(h); }
+struct X { n: i32 }
+impl X { fn m(self: &X, h: &String) Option[&String] { ret Option.Some(h); } }
+fn main() void {
+    var h = String.from("abcdefghijklmnopqrstuvwxyz0123");
+    const r = Option.Some(f(&h)).unwrap().unwrap();
+    const x = X { n: 1 };
+    const q = x.m(&h).unwrap();
+    h.push_str("0123456789012345678901234567890123456789012345678901234567890123456789");
+    io.println("{r} {q}");
+}
+""", "cannot mutate `h` while it is shared-borrowed"),
     "generic_untyped_index_local": (f"""import std.io;
 struct Own {{ s: String, }}
 impl Index[usize, str] for Own {{ fn index(self: &Own, i: usize) str {{ ret self.s.as_str(); }} }}
@@ -1521,6 +1579,18 @@ fn main() void {
     io.println("{keep} {kept_words.len()} {n}");
 }
 """, "an item with a long heap text\nan item with a long heap text\nan item with a long heap text\nabcdefghijklmnopqrstuvwxyz012345 2 66\n"),
+    # Plan C20co: a callee reading through `get_ref` keeps complete effects.
+    "get_ref_callee_keeps_effects_complete": ("""import std.io;
+fn f(a: &Array[str]!, b: &Array[str]!, s: str) void { b.push(s); const v = b.get_ref(0); a.push(*v); }
+fn main() void {
+    const s = String.from("abcdefghijklmnopqrstuvwxyz0123");
+    var a: Array[str] = Array.new();
+    var b: Array[str] = Array.new();
+    f(&a!, &b!, s.as_str());
+    b.push("z");
+    io.println("{a[0]} {b.len()}");
+}
+""", "abcdefghijklmnopqrstuvwxyz0123 2\n"),
     "generic_bound_call_concrete_summary": (f"""import std.io;
 trait Pick[T] {{ fn pick(self: &Self, a: T, b: T) T; fn bump(self: &Self!) void; }}
 struct Chooser {{ count: i32, }}

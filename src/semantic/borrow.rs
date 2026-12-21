@@ -4801,6 +4801,15 @@ impl Analyzer {
             retained.as_ref().is_none_or(|kept| kept.iter().any(|kept| std::ptr::eq(*kept, argument)))
         };
         borrowed.retain(|(receiver, _)| held(receiver));
+        // A consumed receiver hands over the references it carries
+        // (`f(&h).unwrap()` of an `Option[&String]`, plan C20ct: the
+        // unwrapped reference left `h` unborrowed).
+        if let ExprKind::MethodCall { object, .. } = &expr.node
+            && self.bc_has_consuming_receiver(expr)
+            && held(object)
+        {
+            self.bc_collect_argument_references(object, &mut borrowed);
+        }
         for argument in arguments {
             if held(argument) {
                 self.bc_collect_argument_references(argument, &mut borrowed);
@@ -4862,6 +4871,19 @@ impl Analyzer {
             // An enum constructor or a call whose result may carry its
             // arguments' references.
             ExprKind::Call { args, named_args, .. } => {
+                for nested in args.iter().chain(named_args.iter().map(|(_, arg)| arg)) {
+                    self.bc_collect_argument_references(nested, borrowed);
+                }
+            }
+            // A method call likewise; its receiver is lent (or, consumed,
+            // hands over what it carries): `Some(f(&h)).unwrap().unwrap()`
+            // and `x.m(&h).unwrap()` (plan C20ct review).
+            ExprKind::MethodCall { object, args, named_args, .. } => {
+                if self.bc_has_consuming_receiver(argument) {
+                    self.bc_collect_argument_references(object, borrowed);
+                } else {
+                    borrowed.push((object.as_ref(), self.bc_has_explicit_exclusive_receiver(argument)));
+                }
                 for nested in args.iter().chain(named_args.iter().map(|(_, arg)| arg)) {
                     self.bc_collect_argument_references(nested, borrowed);
                 }

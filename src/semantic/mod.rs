@@ -4664,10 +4664,19 @@ impl Analyzer {
             && self.is_prelude_span(symbol.span)
             && !symbol.unsafe_fn
             && !symbol.variadic
-            && symbol.ty.as_ref().is_none_or(|ty| {
+            && (symbol.ty.as_ref().is_none_or(|ty| {
                 let ty = self.resolve_type_aliases(ty);
                 control_flow::is_plain_scalar(&ty) || matches!(ty, TypeKind::Void)
-            })
+            }) || symbol.attributes.iter().any(|attribute| {
+                // Codegen replaces these bodies; their result retention
+                // ignores the placeholder body and keeps every reference
+                // argument (`retention::overrides_body`), so `get_ref`'s
+                // result still borrows the array (plan C20co). Not `remove`:
+                // its owned result carries the array's views, which a
+                // caller's derived store summary missed (`a.push(b.remove(0))`,
+                // review of C20co).
+                matches!(attribute.as_str(), "contiguous_element_borrow" | "contiguous_element_replace")
+            }))
     }
 
     /// A compiler intrinsic that can neither store nor hand back a view:

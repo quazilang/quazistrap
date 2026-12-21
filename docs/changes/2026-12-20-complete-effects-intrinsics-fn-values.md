@@ -60,3 +60,29 @@ result through `&r` of a reference variable (`r = &s; o = g(&r)`) was not
 tied to `s`, because the C20bk rule saw `r` as owning no text. Reference
 variables are excluded there too. Regression:
 `str_result_through_reference_variable`.
+
+## Element contracts (plan C20co)
+
+`get_ref` and `set` of `Array` (`@contiguous_element_borrow`,
+`@contiguous_element_replace`) are lowered by the compiler; their
+placeholder bodies called `panic`, so every user function reading through
+`get_ref` was opaque. They now keep complete effects: their result
+retention ignores the placeholder body and keeps every reference argument
+(`get_ref`'s result borrows the array), and as generic templates their
+stores stay conservative. `remove` stays opaque: its owned result carries
+what the array viewed, which a derived store summary of the caller missed
+(`a.push(b.remove(0))`, found by the review). Regressions:
+`get_ref_callee_keeps_effects_complete`,
+`get_ref_store_through_second_parameter`,
+`get_ref_result_through_callee_keeps_array_borrowed`,
+`remove_result_stored_into_other_parameter`,
+`remove_result_set_into_other_parameter`.
+
+Fixed a hole (pre-existing, plan C20ct) found by the full run: a method
+consuming its receiver (`f(&h).unwrap()` with `f` returning
+`Option[&String]`) dropped the receiver's references, so the unwrapped
+reference left `h` unborrowed. A consumed receiver's references are now
+collected like an argument's, also through nested method calls
+(`Some(f(&h)).unwrap().unwrap()`, `x.m(&h).unwrap()`, found by the
+review). Regressions: `unwrap_of_call_result_keeps_reference_borrow`,
+`nested_unwrap_chain_keeps_reference_borrow`.
