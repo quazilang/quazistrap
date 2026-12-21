@@ -1593,6 +1593,36 @@ fn main() void { var s = String.from("abcdefghijklmnopqrstuvwxyz0123"); var h = 
 struct H { o: String, f: str }
 fn main() void { var h = H { o: String.from("abcdefghijklmnopqrstuvwxyz0123"), f: "" }; h.f = h.o.as_str(); }
 """, "inside `h` itself"),
+    # Plan C20cz (pre-existing): a holder of `&T!` moved into a callee.
+    "holder_moved_into_call_writes_under_view": ("""import std.io;
+struct H { r: &String! }
+fn grow(h: H) void { h.r.push_str("..............................................................................................."); }
+fn main() void { var t = String.from("abcdefghijklmnopqrstuvwxyz0123456789"); var h = H { r: &t! }; const v = h.r.as_str(); grow(h); io.println("{v}"); }
+""", "which `h` may write through"),
+    "holder_consumed_receiver_writes_under_view": ("""import std.io;
+struct H { r: &String! }
+impl H { fn grow(self: H) void { self.r.push_str("..............................................................................................."); } }
+fn main() void { var t = String.from("abcdefghijklmnopqrstuvwxyz0123456789"); var h = H { r: &t! }; const v = h.r.as_str(); h.grow(); io.println("{v}"); }
+""", "which `h` may write through"),
+    "holder_moved_with_own_view_field": ("""import std.io;
+struct H { r: &String!, f: str }
+fn grow(h: H) void { h.r.push_str("..............................................................................................."); }
+fn main() void {
+    var t = String.from("abcdefghijklmnopqrstuvwxyz0123456789");
+    var h = H { r: &t!, f: "" };
+    h.f = h.r.as_str();
+    grow(h);
+    ret 0;
+}
+""", "which `h` may write through"),
+    "holder_moved_inside_struct_literal_argument": ("""import std.io;
+struct H { r: &String! }
+struct W { h: H }
+fn id(h: H) H { ret h; }
+fn grow(w: W) void { w.h.r.push_str("..............................................................................................."); }
+fn growh(h: H) void { h.r.push_str("..............................................................................................."); }
+fn main() void { var t = String.from("abcdefghijklmnopqrstuvwxyz0123456789"); var h = H { r: &t! }; const v = h.r.as_str(); grow(W { h: h }); io.println("{v}"); }
+""", "which `h` may write through"),
     "generic_untyped_index_local": (f"""import std.io;
 struct Own {{ s: String, }}
 impl Index[usize, str] for Own {{ fn index(self: &Own, i: usize) str {{ ret self.s.as_str(); }} }}
@@ -1825,6 +1855,11 @@ fn main() void {
 struct H { f: str, g: str }
 fn main() void { var h = H { f: "aaa", g: "" }; h.g = h.f; var s = String.from("abcdefghijklmnopqrstuvwxyz0123"); h.f = s.as_str(); h.g = h.f; io.println("{h.g}"); }
 """, "abcdefghijklmnopqrstuvwxyz0123\n"),
+    "holder_moved_into_call_without_views": ("""import std.io;
+struct H { r: &String! }
+fn grow(h: H) void { h.r.push_str("xy"); }
+fn main() void { var t = String.from("abcdefghijklmnopqrstuvwxyz0123456789"); if true { var h = H { r: &t! }; h.r.push_str("1"); grow(h); } io.println("{t}"); }
+""", "abcdefghijklmnopqrstuvwxyz01234567891xy\n"),
     "generic_bound_call_concrete_summary": (f"""import std.io;
 trait Pick[T] {{ fn pick(self: &Self, a: T, b: T) T; fn bump(self: &Self!) void; }}
 struct Chooser {{ count: i32, }}

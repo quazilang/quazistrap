@@ -5786,6 +5786,9 @@ impl Analyzer {
                     && matches!(&strip_groups(object).node, ExprKind::Ident(name)
                         if env.destructor_receiver.as_deref() == Some(name.as_str()));
                 let saved_receiver = if hook_receiver { env.destructor_receiver.take() } else { None };
+                if consuming_receiver {
+                    self.bc_reject_moved_holder_capability(object, env);
+                }
                 self.bc_expr(object, env, consuming_receiver);
                 if saved_receiver.is_some() {
                     env.destructor_receiver = saved_receiver;
@@ -6664,7 +6667,10 @@ impl Analyzer {
             }
         }
         match effect {
-            CallArgumentEffect::Consume => self.bc_expr(argument, env, true),
+            CallArgumentEffect::Consume => {
+                self.bc_reject_moved_holder_capability(argument, env);
+                self.bc_expr(argument, env, true)
+            }
             // Explicit `&value` / `&value!` expressions already create the
             // call-scoped loan while they are evaluated. Existing reference
             // capabilities are reborrowed for this call, never moved or made
@@ -9112,7 +9118,46 @@ impl Analyzer {
     /// parameter: the callee may write through it, so a view taken through
     /// it (`const v = r.as_str(); grow(r)`) conflicts. Such a view borrows
     /// the referent, not `r` (plan C20t).
+    /// A holder of an exclusive reference moved into a callee (`grow(h)`
+    /// with `H { r: &String! }`) hands over that capability too: a live view
+    /// taken through it (`h.r.as_str()`) conflicts, as for `&h!` (plan
+    /// C20cz: the callee grew `t` under the view).
+    fn bc_reject_moved_holder_capability(&mut self, argument: &Expr, env: &MoveEnv) {
+        // Through an aggregate built in place (`grow(W { h: h })`,
+        // `grow([h])`) or a branch value, the holder moves as well.
+        match &strip_groups(argument).node {
+            ExprKind::StructInit { fields, .. } => {
+                for (_, field) in fields {
+                    self.bc_reject_moved_holder_capability(field, env);
+                }
+                return;
+            }
+            ExprKind::ArrayLit(elements) => {
+                for element in elements {
+                    self.bc_reject_moved_holder_capability(element, env);
+                }
+                return;
+            }
+            ExprKind::Match { arms, .. } => {
+                for arm in arms {
+                    self.bc_reject_moved_holder_capability(&arm.expr, env);
+                }
+                return;
+            }
+            _ => {}
+        }
+        if let ExprKind::Ident(_) = &strip_groups(argument).node
+            && self.bc_annotated_type(argument).is_some_and(|ty| {
+                !matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+                    && self.bc_reaches_exclusive_reference(&ty, &mut HashSet::new())
+            })
+        {
+            self.bc_reject_writes_into_held_referents(argument, env, argument.span);
+        }
+    }
+
     fn bc_reject_exclusive_capability_write(&mut self, argument: &Expr, env: &MoveEnv) {
+        self.bc_reject_moved_holder_capability(argument, env);
         if !self.bc_is_exclusive_capability(argument)
             || !self
                 .bc_annotated_type(argument)

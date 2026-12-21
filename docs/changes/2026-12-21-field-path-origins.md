@@ -61,3 +61,10 @@ longer "a view of `h` inside `h` itself". A type owning storage keeps the
 old rule, because a value built by a call may view its own buffer.
 Regressions: `str_field_copied_between_fields`,
 `loop_field_copy_of_rotated_view` and `self_view_store_still_rejected`.
+
+Also fixed (pre-existing hole, plan C20cz, found by the C20cv review):
+a holder of an exclusive reference (`H { r: &String! }`) moved into a
+by-value argument (`grow(h)`) or a consuming receiver (`h.grow()`) let the
+callee write through it while a view taken through it was alive. It is now
+checked like `&h!` (`bc_reject_moved_holder_capability`). Regressions:
+four `holder_*` programs (also a holder moved inside a struct literal argument) in `check_borrow_audit.py`.
