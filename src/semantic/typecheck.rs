@@ -4456,7 +4456,9 @@ impl Analyzer {
                         // template. Their concrete artifact effects remain outside
                         // D-014; this retains the pre-existing source-only
                         // reference-capability rule without trusting QZI.
-                        let inert = args.iter().chain(named_args.iter().map(|(_, value)| value)).all(Self::is_inert_argument);
+                        let literals: Vec<bool> = args.iter().map(Self::is_literal_argument).collect();
+                        let inert = args.iter().chain(named_args.iter().map(|(_, value)| value)).all(Self::is_inert_argument)
+                            || self.is_inert_format_call(resolved, &literals, !named_args.is_empty());
                         self.record_source_call_effect(if inert {
                             OwnershipCallEffect::Inert
                         } else {
@@ -4730,6 +4732,11 @@ impl Analyzer {
                 self.record_method_call_effect(expr.span);
                 if args.iter().chain(named_args.iter().map(|(_, value)| value)).all(Self::is_inert_argument) {
                     self.inert_method_calls.insert((expr.span.start, expr.span.end), Self::is_inert_argument(object));
+                } else {
+                    self.format_method_calls.insert(
+                        (expr.span.start, expr.span.end),
+                        (args.iter().map(Self::is_literal_argument).collect(), !named_args.is_empty()),
+                    );
                 }
                 for type_arg in type_args {
                     // References are tracked through inferred and explicit

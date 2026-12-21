@@ -218,6 +218,10 @@ pub struct Analyzer {
     /// Method or module-path calls whose arguments are all inert literals,
     /// with whether the receiver is one too (plan C20f).
     pub(super) inert_method_calls: HashMap<(usize, usize), bool>,
+    /// Method-path calls with some non-inert argument: which positional
+    /// arguments are literals, and whether named arguments are present
+    /// (`io.println("{b.len()}")`, `is_inert_format_call`).
+    pub(super) format_method_calls: HashMap<(usize, usize), (Vec<bool>, bool)>,
     ownership_call_sites:
         HashMap<String, std::collections::BTreeMap<(usize, usize), ownership::SourceOwnershipCall>>,
     /// Places written by assignments, compound assignments and increments,
@@ -2876,6 +2880,7 @@ impl Analyzer {
             dynamic_call_sites: Vec::new(),
             method_call_effects: Vec::new(),
             inert_method_calls: HashMap::new(),
+            format_method_calls: HashMap::new(),
             ownership_call_sites: HashMap::new(),
             ownership_target_places: HashMap::new(),
             ownership_read_places: HashMap::new(),
@@ -4022,6 +4027,7 @@ impl Analyzer {
         self.dynamic_call_sites.clear();
         self.method_call_effects.clear();
         self.inert_method_calls.clear();
+        self.format_method_calls.clear();
         self.uncertified_loans.clear();
         self.param_view_stores.clear();
         self.param_exclusive_captures.clear();
@@ -4842,6 +4848,41 @@ impl Analyzer {
         }
     }
 
+    /// A call of the Display-variadic function `callee` (D-024) that cannot
+    /// reach the caller (plan C20f): each variadic value arrives as its
+    /// display text, every fixed argument is a literal, and the result is a
+    /// plain scalar or `void`, so the callee can keep no text and has no
+    /// exclusive argument to store one into. `literal_prefix[i]` says
+    /// whether positional argument `i` is a literal. Variadic bodies are
+    /// never verified, so this rests on the signature and on safe code having
+    /// no other escape for a text (no safe mutable statics; threads and `qo`
+    /// are checked separately, D-036): a safe static or interior-mutable
+    /// holder of `str` would require revisiting it.
+    pub(super) fn is_inert_format_call(&self, callee: &str, literal_prefix: &[bool], has_named: bool) -> bool {
+        let Some(symbol) = self.resolve_symbol(callee) else {
+            return false;
+        };
+        let format_variadic = symbol.variadic
+            && symbol.attributes.iter().any(|attribute| attribute == "str_variadic");
+        let fixed = symbol.params.len().saturating_sub(1);
+        format_variadic
+            && !has_named
+            && symbol.ty.as_ref().is_some_and(|ty| {
+                let ty = self.resolve_type_aliases(ty);
+                matches!(ty, TypeKind::Void | TypeKind::Bool) || Self::is_integer(&ty) || Self::is_float(&ty)
+            })
+            && literal_prefix.len() >= fixed
+            && literal_prefix[..fixed].iter().all(|literal| *literal)
+    }
+
+    pub(super) fn is_literal_argument(expr: &Expr) -> bool {
+        match &expr.node {
+            ExprKind::Group(inner) => Self::is_literal_argument(inner),
+            ExprKind::Literal(_) => true,
+            _ => false,
+        }
+    }
+
     pub(super) fn record_method_call_effect(&mut self, span: Span) {
         let Some(caller) = self.current_function.last().cloned() else {
             return;
@@ -4878,19 +4919,28 @@ impl Analyzer {
         }
         for (caller, index, span) in std::mem::take(&mut self.method_call_effects) {
             if let Some(Some(target)) = targets.get(&(span.start, span.end)) {
+                // An inert module function, or a method on a literal
+                // receiver with inert arguments, cannot reach the caller.
+                let receiver = self.explicit_shared_receiver_methods.contains(target)
+                    || self.explicit_exclusive_receiver_methods.contains(target)
+                    || self.consuming_receiver_methods.contains(target);
+                let inert = match self.inert_method_calls.get(&(span.start, span.end)) {
+                    Some(literal_receiver) => *literal_receiver || !receiver,
+                    None => !receiver
+                        && self
+                            .format_method_calls
+                            .get(&(span.start, span.end))
+                            .is_some_and(|(literals, named)| self.is_inert_format_call(target, literals, *named)),
+                };
                 if let Some(effect) = self
                     .source_call_effects
                     .get_mut(&caller)
                     .and_then(|effects| effects.get_mut(index))
                 {
-                    // An inert module function, or a method on a literal
-                    // receiver with inert arguments, cannot reach the caller.
-                    let receiver = self.explicit_shared_receiver_methods.contains(target)
-                        || self.explicit_exclusive_receiver_methods.contains(target)
-                        || self.consuming_receiver_methods.contains(target);
-                    *effect = match self.inert_method_calls.get(&(span.start, span.end)) {
-                        Some(literal_receiver) if *literal_receiver || !receiver => OwnershipCallEffect::Inert,
-                        _ => OwnershipCallEffect::Direct(target.clone()),
+                    *effect = if inert {
+                        OwnershipCallEffect::Inert
+                    } else {
+                        OwnershipCallEffect::Direct(target.clone())
                     };
                 }
             } else if let Some((trait_name, method)) = self

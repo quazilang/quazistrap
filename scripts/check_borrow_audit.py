@@ -3359,6 +3359,60 @@ fn main() void {{
 """, "does not outlive this function"),
 })
 
+VALID.update({
+    # Plan C20f: a Display-variadic call with literal fixed arguments and a
+    # scalar or `void` result cannot keep its display texts, so it does not
+    # make the caller's result summary opaque.
+    "inert_format_call_keeps_summary_exact": (f"""import std.io;
+fn tail(a: &String, b: &String) str {{ io.println("{{b.len()}} {{b}}"); ret a.as_str(); }}
+fn main() void {{
+    var x = String.from("x");
+    var y = String.from("y");
+    const t = tail(&x, &y);
+    y.push_str("!");
+    io.println(t);
+    io.println(y.as_str());
+}}
+""", "1 y\nx\ny!\n"),
+    "inert_scalar_format_call_keeps_summary_exact": (f"""import std.io;
+fn note(t: str, ...xs: Display) i32 {{ io.println(t); ret 1; }}
+fn tail(a: &String, b: &String) str {{ const n = note("{{}}", b.as_str()); ret a.as_str(); }}
+fn main() void {{
+    var x = String.from("x");
+    var y = String.from("y");
+    const t = tail(&x, &y);
+    y.push_str("!");
+    io.println(t);
+    io.println(y.as_str());
+}}
+""", "{}\nx\ny!\n"),
+})
+
+REJECTED.update({
+    "format_call_returning_a_text_keeps_argument": (f"""import std.io;
+fn pick(t: str, ...xs: Display) str {{ ret xs[0]; }}
+fn tail(a: &String, b: &String) str {{ ret pick("{{}}", b.as_str()); }}
+fn main() void {{
+    var x = String.from("x");
+    var y = String.from("a long string that is definitely more than 32 bytes long");
+    const t = tail(&x, &y);
+    y.push_str("grow the buffer well beyond its current capacity now");
+    io.println(t);
+}}
+""", "while it is shared-borrowed"),
+    "format_call_storing_a_text_keeps_argument": (f"""import std.io;
+fn put(out: &Array[str]!, ...xs: Display) void {{ out.push(xs[0]); }}
+fn fill(o: &Array[str]!, b: &String) void {{ put(o, b.as_str()); }}
+fn main() void {{
+    var o: Array[str] = Array.new();
+    var y = String.from("a long string that is definitely more than 32 bytes long");
+    fill(&o!, &y);
+    y.push_str("grow the buffer well beyond its current capacity now");
+    io.println(o.get(0));
+}}
+""", "while it is shared-borrowed"),
+})
+
 
 def build(qz, root, name, source):
     # Linking libc gives programs libc's allocator, which valgrind tracks.
