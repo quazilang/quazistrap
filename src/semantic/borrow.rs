@@ -399,6 +399,7 @@ impl MoveEnv {
         closed_function_value: &dyn Fn(&TypeKind) -> bool,
         may_hold_borrows: &dyn Fn(&TypeKind) -> bool,
         is_aggregate: &dyn Fn(&TypeKind) -> bool,
+        deref_of_reference_to_reference: &dyn Fn(&Expr) -> bool,
     ) {
         // Only locals a statement can store a reference or view into become
         // holders: those it declares or assigns, method receivers that may
@@ -498,6 +499,34 @@ impl MoveEnv {
             }
             _ => BTreeMap::new(),
         };
+        // A reference copied out of a reference to a reference (`const q =
+        // *pp` with `pp = &r`, `r = &x`) is `r`'s pointer: it holds every
+        // loan `r` holds except loans of shared reference variables such as
+        // `r` itself, whose rebinding never touches what they referred to
+        // (plan C20ao). A loan of an exclusive reference `r` was reborrowed
+        // from (`r = p.get_ref(0)`, `p = &h!`) stays (review of C20ao).
+        let reference_copies: BTreeSet<BindingId> = match &stmt.node {
+            StmtKind::Var { name, value: Some(value), .. } | StmtKind::Const { name, value, .. }
+                if deref_of_reference_to_reference(value) =>
+            {
+                self.lookup(name)
+                    // One level only (checked with aliases resolved by
+                    // `deref_of_reference_to_reference`): a copied `&&T`
+                    // (`*ppp`) still points at a reference variable.
+                    .filter(|var| var.ty.as_ref().is_some_and(|ty| matches!(ty, TypeKind::Ref { .. })))
+                    .map(|var| var.binding)
+                    .into_iter()
+                    .collect()
+            }
+            _ => BTreeSet::new(),
+        };
+        let shared_reference_roots: BTreeSet<BindingId> = self
+            .scopes
+            .iter()
+            .flat_map(|scope| scope.values())
+            .filter(|var| var.ty.as_ref().is_some_and(|ty| matches!(ty, TypeKind::Ref { .. })))
+            .map(|var| var.binding)
+            .collect();
         let now = self.loan_snapshot();
         // Storing through a reference (`r.push(view)` with `r = &arr!`) stores
         // into its referent: the roots a reference sink borrows become sinks
@@ -550,6 +579,7 @@ impl MoveEnv {
                         origins.iter().any(|origin| origin.storage_root().is_some_and(|root| root.binding == key.0))
                     })
                 })
+                .filter(|(binding, _)| !reference_copies.contains(binding) || !shared_reference_roots.contains(&key.0))
                 .cloned()
                 .collect();
             // A loan that already lived before this statement and only
@@ -2134,6 +2164,20 @@ impl Analyzer {
             TypeKind::Array { .. } => true,
             _ => false,
         };
+        // `*e` where `e: &&T` (shared all the way) and `T`, aliases
+        // resolved, is no reference: the copied reference points at `T`.
+        let deref_of_reference_to_reference = |value: &Expr| match &strip_groups(value).node {
+            ExprKind::Unary { op: UnaryOpKind::Deref, expr: inner } => self.bc_annotated_type(inner).is_some_and(|ty| {
+                let TypeKind::Ref { inner: copied } = self.resolve_type_aliases(&ty) else {
+                    return false;
+                };
+                let TypeKind::Ref { inner: target } = self.resolve_type_aliases(&copied.node) else {
+                    return false;
+                };
+                !matches!(self.resolve_type_aliases(&target.node), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+            }),
+            _ => false,
+        };
         env.track_loan_holders(
             stmt,
             local_later,
@@ -2144,6 +2188,7 @@ impl Analyzer {
             &closed_function_value,
             &may_hold_borrows,
             &is_aggregate,
+            &deref_of_reference_to_reference,
         );
     }
 

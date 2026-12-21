@@ -3036,6 +3036,136 @@ fn main() void {{
 """, "while it is shared-borrowed"),
 })
 
+VALID.update({
+    # Plan C20ao: a reference copied out of a reference to a reference
+    # (`const q = *pp`, `pp = &r`) holds what `r` refers to, not `r`.
+    "deref_copied_reference_releases_its_holder": (f"""import std.io.println;
+fn main() i32 {{
+    const x = String.from("x");
+    const y = String.from("y");
+    var r = &x;
+    const pp = &r;
+    const q = *pp;
+    r = &y;
+    println(q.as_str());
+    println(r.as_str());
+    ret 0;
+}}
+""", "x\ny\n"),
+})
+
+REJECTED.update({
+    # Review of C20ao: `r` reborrowed from `p = &h!` (`r = p.get_ref(0)`);
+    # `q = *pp` keeps the loan of `p` (valgrind UAF otherwise).
+    "deref_copied_reference_keeps_exclusive_lender": (f"""import std.io.println;
+fn main() i32 {{
+    var h: Array[String] = Array.new();
+    h.push(String.from("a fairly long string that lives on the heap"));
+    const o = String.from("o");
+    const p = &h!;
+    var r: &String = p.get_ref(0);
+    const pp = &r;
+    const q = *pp;
+    var i = 0;
+    for (i < 20) {{ p.push(String.from("and grows past its capacity to move the buffer elsewhere")); i++; }}
+    println(q.as_str());
+    ret 0;
+}}
+""", "cannot mutate `p` while it is shared-borrowed"),
+    "deref_copied_reference_keeps_lender_after_rebinding": (f"""import std.io.println;
+fn main() i32 {{
+    var h: Array[String] = Array.new();
+    h.push(String.from("a fairly long string that lives on the heap"));
+    const o = String.from("o");
+    const p = &h!;
+    var r: &String = p.get_ref(0);
+    const pp = &r;
+    const q = *pp;
+    r = &o;
+    var i = 0;
+    for (i < 20) {{ p.push(String.from("and grows past its capacity to move the buffer elsewhere")); i++; }}
+    println(q.as_str());
+    ret 0;
+}}
+""", "cannot mutate `p` while it is shared-borrowed"),
+    "deref_copied_reference_keeps_exclusive_alias": (f"""import std.io.println;
+fn main() i32 {{
+    var h = String.from("a fairly long string that lives on the heap");
+    const o = String.from("o");
+    const p = &h!;
+    var r: &String = p;
+    const pp = &r;
+    const q = *pp;
+    r = &o;
+    p.push_str("and grows past its capacity to move the buffer elsewhere");
+    println(q.as_str());
+    ret 0;
+}}
+""", "cannot mutate `p` while it is shared-borrowed"),
+    "deref_copied_reference_keeps_referent": (f"""import std.io.println;
+fn main() i32 {{
+    var x = String.from("a fairly long string that lives on the heap");
+    var r = &x;
+    const pp = &r;
+    const q = *pp;
+    x.push_str("and grows past its capacity to move the buffer elsewhere");
+    println(q.as_str());
+    ret 0;
+}}
+""", "while it is shared-borrowed"),
+    "deref_copied_reference_escapes_scope": (f"""import std.io.println;
+fn main() i32 {{
+    const y = String.from("y");
+    var q = &y;
+    if (true) {{
+        const x = String.from("a fairly long string that lives on the heap");
+        const r = &x;
+        const pp = &r;
+        q = *pp;
+    }}
+    println(q.as_str());
+    ret 0;
+}}
+""", "refers to an unavailable owner `x`"),
+    "deref_copied_reference_after_rebinding": (f"""import std.io.println;
+fn main() i32 {{
+    var x = String.from("a fairly long string that lives on the heap");
+    const y = String.from("y");
+    var r = &x;
+    const pp = &r;
+    const q = *pp;
+    r = &y;
+    x.push_str("and grows past its capacity to move the buffer elsewhere");
+    println(q.as_str());
+    ret 0;
+}}
+""", "while it is shared-borrowed"),
+    "double_deref_copied_reference_keeps_referent": (f"""import std.io.println;
+fn main() i32 {{
+    var x = String.from("a fairly long string that lives on the heap");
+    var r = &x;
+    const pp = &r;
+    const ppp = &pp;
+    const q = **ppp;
+    x.push_str("and grows past its capacity to move the buffer elsewhere");
+    println(q.as_str());
+    ret 0;
+}}
+""", "while it is shared-borrowed"),
+    "deref_copied_reference_to_reference_keeps_holder": (f"""import std.io.println;
+fn main() i32 {{
+    var x = String.from("a fairly long string that lives on the heap");
+    var r = &x;
+    const pp = &r;
+    const ppp = &pp;
+    const q = *ppp;
+    r = &x;
+    const z: &String = *q; println(z.as_str());
+    ret 0;
+}}
+""", "cannot mutate `r` while it is shared-borrowed"),
+})
+
 
 def build(qz, root, name, source):
     # Linking libc gives programs libc's allocator, which valgrind tracks.
