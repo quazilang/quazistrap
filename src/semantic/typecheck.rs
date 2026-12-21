@@ -2644,6 +2644,25 @@ impl Analyzer {
                                         self.add_dependency_edge(DependencyKind::Call, &from, &target);
                                     }
                                 }
+                                // A trait object iterated through a shared
+                                // reference cannot run `&Self!` methods.
+                                if iterator_item.is_some()
+                                    && let Some(TypeKind::Dyn { trait_name }) = &iter_ty
+                                    && (matches!(resolved_iter_eval_ty, Some(TypeKind::Ref { .. }))
+                                        || self.expr_dereferences_shared_reference(expr))
+                                    && let Some(method) = ["has_next", "next"].into_iter().find(|method| {
+                                        self.trait_method_signatures
+                                            .get(trait_name.as_str())
+                                            .and_then(|methods| methods.get(*method))
+                                            .is_some_and(|signature| matches!(signature.params.first(), Some(TypeKind::MutRef { .. })))
+                                    })
+                                {
+                                    self.push_error(
+                                        expr.span,
+                                        "S07",
+                                        format!("method `{method}` takes an exclusive receiver (`&Self!`); call it through `&value!`, not a shared reference"),
+                                    );
+                                }
                                 let prelude_array = iter_ty
                                     .as_ref()
                                     .map(|ty| self.resolve_type_aliases(ty))
@@ -7880,8 +7899,28 @@ impl Analyzer {
     /// The item type `T` of an iterator: a named type whose methods
     /// `has_next(self) bool` and `next(self) Option[T]` drive `for x : it`.
     pub(super) fn iterator_item_type(&self, ty: &TypeKind) -> Option<TypeKind> {
-        let TypeKind::Named { name, type_args } = self.resolve_type_aliases(ty) else {
-            return None;
+        let (name, type_args) = match self.resolve_type_aliases(ty) {
+            TypeKind::Named { name, type_args } => (name, type_args),
+            // A trait object iterates through its trait's methods, which take
+            // the object by reference.
+            TypeKind::Dyn { trait_name } => {
+                let methods = self.trait_method_signatures.get(trait_name.as_str())?;
+                let by_reference = |method: &str| {
+                    methods.get(method).filter(|signature| {
+                        signature.has_explicit_receiver
+                            && signature.generic_params.is_empty()
+                            && matches!(signature.params.first(), Some(TypeKind::Ref { .. } | TypeKind::MutRef { .. }))
+                    })
+                };
+                if !matches!(by_reference("has_next")?.return_ty, TypeKind::Bool) {
+                    return None;
+                }
+                let TypeKind::Named { name, type_args: item } = &by_reference("next")?.return_ty else {
+                    return None;
+                };
+                return (name == "Option" && item.len() == 1).then(|| item[0].node.clone());
+            }
+            _ => return None,
         };
         let has_next = self.resolve_symbol(&format!("{name}.has_next"))?;
         if !matches!(has_next.ty, Some(TypeKind::Bool)) {

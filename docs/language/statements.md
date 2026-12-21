@@ -178,7 +178,8 @@ array itself.
 
 Besides these, `for` accepts any value whose type has
 `has_next(self: &I!) bool` and `next(self: &I!) Option[T]` methods (`I` is
-the iterator type); the loop variable
+the iterator type), including a trait object (`dyn Trait`, or `&dyn Trait!`)
+whose trait declares them with reference receivers; the loop variable
 has type `T` and the loop ends when `has_next` is false or `next` returns
 `None`. Each item moves out of the `Option` that `next` returned (whose
 storage is released) into the loop variable, which owns it for one

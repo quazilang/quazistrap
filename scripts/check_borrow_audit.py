@@ -2913,6 +2913,67 @@ fn main() void {{ var e = E.A(String.from("ab")); f(&e!); }}
 """, "while it is borrowed"),
 })
 
+VALID.update({
+    # `for x : it` over a trait object (owned or `&dyn Trait!`) calls the
+    # trait's `has_next`/`next`; unconsumed owned items are destroyed.
+    "dyn_iterator_loops": (f"""import std.io;
+trait Words {{ fn next(self: &Self!) Option[String]; fn has_next(self: &Self!) bool; }}
+struct Gen {{ n: i32, tag: String }}
+impl Words for Gen {{
+    fn next(self: &Gen!) Option[String] {{ if self.n >= 4 {{ ret None; }} self.n += 1; const w: String = "{{self.tag.as_str()}}-word-number-{{self.n}}-padding-padding"; ret Some(w); }}
+    fn has_next(self: &Gen!) bool {{ ret self.n < 4; }}
+}}
+fn count(it: dyn Words) usize {{ var t: usize = 0; for w : it {{ t += w.len(); }} ret t; }}
+fn first(it: dyn Words) String {{ for w : it {{ ret w; }} ret String.from("none"); }}
+fn borrowed(it: &dyn Words!) usize {{ var t: usize = 0; for w : it {{ t += 1; if t == 2 {{ break; }} }} ret t; }}
+fn main() i32 {{
+    const c = count(Gen {{ n: 0, tag: String.from("a") }});
+    io.println("{{c}}");
+    const f = first(Gen {{ n: 0, tag: String.from("b") }});
+    io.println(f.as_str());
+    var d: dyn Words = Gen {{ n: 0, tag: String.from("c") }};
+    const b1 = borrowed(&d!);
+    const b2 = borrowed(&d!);
+    io.println("{{b1}} {{b2}}");
+    ret 0;
+}}
+""", "124\nb-word-number-1-padding-padding\n2 2\n"),
+    "dyn_iterator_rebound": (f"""import std.io;
+trait Ints {{ fn next(self: &Self!) Option[i32]; fn has_next(self: &Self!) bool; }}
+struct Count {{ n: i32 }}
+impl Ints for Count {{
+    fn next(self: &Count!) Option[i32] {{ if self.n >= 3 {{ ret None; }} self.n += 1; ret Some(self.n); }}
+    fn has_next(self: &Count!) bool {{ ret self.n < 3; }}
+}}
+fn main() void {{ var d: dyn Ints = Count {{ n: 0 }}; var t = 0; for x : &d! {{ t += x; }} for x : &d! {{ t += x; }} d = Count {{ n: 1 }}; for x : d {{ t += x; }} io.println("{{t}}"); }}
+""", "11\n"),
+})
+
+REJECTED.update({
+    # A shared `&dyn Trait` cannot run the `&Self!` iterator methods.
+    "dyn_iterator_through_shared_reference": (f"""import std.io;
+trait Ints {{ fn next(self: &Self!) Option[i32]; fn has_next(self: &Self!) bool; }}
+struct Count {{ n: i32 }}
+impl Ints for Count {{
+    fn next(self: &Count!) Option[i32] {{ if self.n >= 3 {{ ret None; }} self.n += 1; ret Some(self.n); }}
+    fn has_next(self: &Count!) bool {{ ret self.n < 3; }}
+}}
+
+fn shared(it: &dyn Ints) i32 {{ var t = 0; for x : it {{ t += x; }} ret t; }}
+fn main() void {{ var d: dyn Ints = Count {{ n: 0 }}; io.println("{{shared(&d)}}"); }}
+""", "takes an exclusive receiver", "S07"),
+    "dyn_iterator_borrowed_in_body": (f"""import std.io;
+trait Ints {{ fn next(self: &Self!) Option[i32]; fn has_next(self: &Self!) bool; }}
+struct Count {{ n: i32 }}
+impl Ints for Count {{
+    fn next(self: &Count!) Option[i32] {{ if self.n >= 3 {{ ret None; }} self.n += 1; ret Some(self.n); }}
+    fn has_next(self: &Count!) bool {{ ret self.n < 3; }}
+}}
+fn peek(it: &dyn Ints!) bool {{ ret it.has_next(); }}
+fn main() void {{ var d: dyn Ints = Count {{ n: 0 }}; var t = 0; const r = &d!; for x : r {{ t += x; if peek(&d!) {{ t += 1; }} }} io.println("{{t}}"); }}
+""", "while it is exclusively borrowed"),
+})
+
 
 def build(qz, root, name, source):
     # Linking libc gives programs libc's allocator, which valgrind tracks.

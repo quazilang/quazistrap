@@ -7011,7 +7011,15 @@ impl<'a> FnCompiler<'a> {
     fn iterator_item_type(&self, iterator: &TypeKind) -> Option<TypeKind> {
         let (owner, type_args) = match self.resolve_type(iterator) {
             TypeKind::Named { name, type_args } => (name, type_args),
-            TypeKind::Dyn { trait_name } => (trait_name, Vec::new()),
+            // A trait object's item comes from its trait's `next` (the
+            // items were not destroyed: plan item `for x : it` of `dyn`).
+            TypeKind::Dyn { trait_name } => {
+                let next = self.trait_method_signatures.get(trait_name.as_str())?.get("next")?;
+                let TypeKind::Named { name, type_args: item } = &next.return_ty else {
+                    return None;
+                };
+                return (name == "Option" && item.len() == 1).then(|| self.resolve_type(&item[0].node));
+            }
             _ => return None,
         };
         let method = format!("{owner}.next");
@@ -10456,6 +10464,18 @@ impl<'a> FnCompiler<'a> {
                                     );
                                 }
                                 let iter_key = (expr.span.start, expr.span.end);
+                                // A `&dyn Trait` iterator is read through its
+                                // reference once: the loop borrows it, so its
+                                // trait-object block cannot change.
+                                let raw_iter_ty = self.type_of_span(iter_key);
+                                let iter_reg = match raw_iter_ty.as_ref().map(|ty| self.resolve_type(ty)) {
+                                    Some(TypeKind::Ref { inner } | TypeKind::MutRef { inner })
+                                        if matches!(self.resolve_type(&inner.node), TypeKind::Dyn { .. }) =>
+                                    {
+                                        self.load_reference_value(iter_reg, raw_iter_ty.clone())
+                                    }
+                                    _ => iter_reg,
+                                };
                                 let iter_ty = self.type_of_span(iter_key).map(|ty| {
                                     match self.resolve_type(&ty) {
                                         TypeKind::Ref { inner } | TypeKind::MutRef { inner } => {
