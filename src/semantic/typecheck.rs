@@ -4456,9 +4456,12 @@ impl Analyzer {
                         // template. Their concrete artifact effects remain outside
                         // D-014; this retains the pre-existing source-only
                         // reference-capability rule without trusting QZI.
-                        self.record_source_call_effect(OwnershipCallEffect::Direct(
-                            resolved.clone(),
-                        ));
+                        let inert = args.iter().chain(named_args.iter().map(|(_, value)| value)).all(Self::is_inert_argument);
+                        self.record_source_call_effect(if inert {
+                            OwnershipCallEffect::Inert
+                        } else {
+                            OwnershipCallEffect::Direct(resolved.clone())
+                        });
 
                         // Library functions require explicit import-by-name to be called unqualified.
                         // Exception: library code calling other library code is always allowed.
@@ -4725,6 +4728,9 @@ impl Analyzer {
                 // Resolved to a direct effect after checking when the target
                 // is statically dispatched (D-031); dynamic dispatch stays opaque.
                 self.record_method_call_effect(expr.span);
+                if args.iter().chain(named_args.iter().map(|(_, value)| value)).all(Self::is_inert_argument) {
+                    self.inert_method_calls.insert((expr.span.start, expr.span.end), Self::is_inert_argument(object));
+                }
                 for type_arg in type_args {
                     // References are tracked through inferred and explicit
                     // type arguments alike (`id[&i32](&x)`, D-038 item 8).

@@ -215,6 +215,9 @@ pub struct Analyzer {
     /// (caller, index in its effects, call span). D-031 resolves statically
     /// dispatched ones to direct effects once bodies are checked.
     pub(super) method_call_effects: Vec<(String, usize, Span)>,
+    /// Method or module-path calls whose arguments are all inert literals,
+    /// with whether the receiver is one too (plan C20f).
+    pub(super) inert_method_calls: HashMap<(usize, usize), bool>,
     ownership_call_sites:
         HashMap<String, std::collections::BTreeMap<(usize, usize), ownership::SourceOwnershipCall>>,
     /// Places written by assignments, compound assignments and increments,
@@ -2872,6 +2875,7 @@ impl Analyzer {
             indirect_call_types: Vec::new(),
             dynamic_call_sites: Vec::new(),
             method_call_effects: Vec::new(),
+            inert_method_calls: HashMap::new(),
             ownership_call_sites: HashMap::new(),
             ownership_target_places: HashMap::new(),
             ownership_read_places: HashMap::new(),
@@ -4011,6 +4015,7 @@ impl Analyzer {
         self.indirect_call_types.clear();
         self.dynamic_call_sites.clear();
         self.method_call_effects.clear();
+        self.inert_method_calls.clear();
         self.uncertified_loans.clear();
         self.param_view_stores.clear();
         self.param_exclusive_captures.clear();
@@ -4787,6 +4792,7 @@ impl Analyzer {
                         .flatten()
                         .all(|effect| match effect {
                             OwnershipCallEffect::Direct(callee) => verified.contains(callee),
+                            OwnershipCallEffect::Inert => true,
                             OwnershipCallEffect::Indirect(index) => indirect_targets
                                 .get(*index)
                                 .and_then(Option::as_ref)
@@ -4819,6 +4825,17 @@ impl Analyzer {
 
     /// A method call: opaque until `resolve_method_call_effects` finds its
     /// statically resolved target.
+    /// A literal without placeholders: no argument of this kind can carry
+    /// anything of the caller's (plan C20f).
+    pub(super) fn is_inert_argument(expr: &Expr) -> bool {
+        match &expr.node {
+            ExprKind::Group(inner) => Self::is_inert_argument(inner),
+            ExprKind::Literal(Literal::String(text)) => !text.contains('{') && !text.contains('}'),
+            ExprKind::Literal(_) => true,
+            _ => false,
+        }
+    }
+
     pub(super) fn record_method_call_effect(&mut self, span: Span) {
         let Some(caller) = self.current_function.last().cloned() else {
             return;
@@ -4860,7 +4877,15 @@ impl Analyzer {
                     .get_mut(&caller)
                     .and_then(|effects| effects.get_mut(index))
                 {
-                    *effect = OwnershipCallEffect::Direct(target.clone());
+                    // An inert module function, or a method on a literal
+                    // receiver with inert arguments, cannot reach the caller.
+                    let receiver = self.explicit_shared_receiver_methods.contains(target)
+                        || self.explicit_exclusive_receiver_methods.contains(target)
+                        || self.consuming_receiver_methods.contains(target);
+                    *effect = match self.inert_method_calls.get(&(span.start, span.end)) {
+                        Some(literal_receiver) if *literal_receiver || !receiver => OwnershipCallEffect::Inert,
+                        _ => OwnershipCallEffect::Direct(target.clone()),
+                    };
                 }
             } else if let Some((trait_name, method)) = self
                 .ownership_call_sites

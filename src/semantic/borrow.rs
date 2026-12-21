@@ -3168,20 +3168,32 @@ impl Analyzer {
             // A `ref` binding (D-047) points where the borrowed scrutinee
             // points: into `o` for `match &o`, into the caller's value for
             // a reference parameter `match s`.
-            // The scrutinee's owners, without the reference variables it
-            // went through (`s` of `&Sh` is no storage of the referent).
+            // The scrutinee's owners, without the local reference variables
+            // it went through (`s` of `&Sh` is no storage of the referent).
+            // A parameter origin is the caller's storage the parameter
+            // reaches, so it stays (as that slot) even when its root is a
+            // reference parameter (plan C20dx: `match o { Some(ref v):
+            // a.push(v) }` with `o: &Option[String]` stores a view of the
+            // caller's `o`).
             let reborrowed = arms.iter().all(|arm| self.bc_reborrows_scrutinee(scrutinee, arm));
             let binding_origins = if ref_bindings.contains(&name) {
                 let mut referent: BTreeSet<ViewOrigin> = origins
                     .iter()
                     .filter(|origin| {
-                        !reborrowed && !origin.storage_root().is_some_and(|root| {
+                        !reborrowed && (matches!(origin, ViewOrigin::Parameter { closure: false, .. }) || !origin.storage_root().is_some_and(|root| {
                             env.root(root).and_then(|var| var.ty.as_ref()).is_some_and(|ty| {
                                 matches!(self.resolve_type_aliases(ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
                             })
-                        })
+                        }))
                     })
-                    .cloned()
+                    .map(|origin| match origin {
+                        // The caller's storage, not the local reference
+                        // variable the match consumed (`match s` of `&Sh!`).
+                        ViewOrigin::Parameter { slot, closure, .. } => {
+                            ViewOrigin::Parameter { slot: *slot, reference_root: None, closure: *closure }
+                        }
+                        other => other.clone(),
+                    })
                     .collect();
                 referent.extend(self.bc_view_origins(scrutinee, env));
                 referent

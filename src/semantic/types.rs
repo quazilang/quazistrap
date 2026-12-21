@@ -415,6 +415,11 @@ pub enum VariadicOwnership {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum OwnershipCallEffect {
     Direct(String),
+    /// A call whose arguments (and receiver) are all literals without
+    /// placeholders (`io.println("tail")`, `panic("x")`): whatever the callee
+    /// does, it cannot reach the caller's parameters, so it leaves the
+    /// caller's effects complete (plan C20f).
+    Inert,
     /// Function values, dispatch, foreign/QZI calls, and recovery paths do not
     /// have a closed safe target set yet.
     Opaque,

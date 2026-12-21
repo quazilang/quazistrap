@@ -2974,6 +2974,52 @@ fn main() void {{ var d: dyn Ints = Count {{ n: 0 }}; var t = 0; const r = &d!; 
 """, "while it is exclusively borrowed"),
 })
 
+VALID.update({
+    # Plan C20f: a call with only literal arguments (`io.println("tail")`)
+    # cannot reach the caller's parameters, so `tail` keeps its exact
+    # result retention: the result borrows only `a`.
+    "inert_opaque_call_keeps_summary": (f"""import std.io;
+fn tail(a: &String, b: &String) str {{ io.println("tail"); ret a.as_str(); }}
+fn main() void {{
+    var x = String.from("x");
+    var y = String.from("y");
+    const t = tail(&x, &y);
+    y.push_str("!");
+    io.println(t);
+    io.println(y.as_str());
+}}
+""", "tail\nx\ny!\n"),
+})
+
+REJECTED.update({
+    # Plan C20dx (pre-existing; hidden while `keep` was opaque): a `ref`
+    # binding of a reference parameter's payload stored into another
+    # parameter is a view of the caller's `o`.
+    "ref_binding_of_reference_parameter_stored": (f"""import std.io.println;
+fn noop() void {{ }}
+fn keep(o: &Option[String], a: &Array[&String]!) void {{ match o {{ Some(ref v): a.push(v), None: noop() }}; }}
+fn main() i32 {{
+    var arr: Array[&String] = Array.new();
+    if (true) {{
+        const o: Option[String] = Option.Some(String.from("a fairly long string that lives on the heap"));
+        keep(&o, &arr!);
+    }}
+    println(arr.get(0).as_str());
+    ret 0;
+}}
+""", "refers to an unavailable owner `o`"),
+    "inert_opaque_call_result_still_borrows": (f"""import std.io;
+fn tail(a: &String, b: &String) str {{ io.println("tail"); ret a.as_str(); }}
+fn main() void {{
+    var x = String.from("x");
+    var y = String.from("y");
+    const t = tail(&x, &y);
+    x.push_str("!");
+    io.println(t);
+}}
+""", "while it is shared-borrowed"),
+})
+
 
 def build(qz, root, name, source):
     # Linking libc gives programs libc's allocator, which valgrind tracks.
