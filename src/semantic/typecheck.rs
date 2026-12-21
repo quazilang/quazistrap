@@ -11674,6 +11674,21 @@ impl Analyzer {
                 if matches!(&object_value_ty, Some(TypeKind::Bytes)) {
                     self.push_error(target.span, "S07", "byte strings are immutable".to_string());
                 }
+                // An overloaded `index` only reads (plan C20du): there is no
+                // assignable element behind `e[k]` of a user type without a
+                // `set` method.
+                if let Some(TypeKind::Named { name, .. } | TypeKind::Dyn { trait_name: name, .. }) = &object_value_ty
+                    && name != "Array"
+                    && self.resolve_symbol(&format!("{name}.set")).is_none()
+                {
+                    self.push_error(
+                        target.span,
+                        "S07",
+                        format!(
+                            "cannot assign to an element of `{name}`: its `Index` implementation only reads; indexed assignment supports fixed arrays, slices and `Array`"
+                        ),
+                    );
+                }
                 if let Some(TypeKind::Named { name, type_args }) = &object_value_ty
                     && name == "Array"
                 {

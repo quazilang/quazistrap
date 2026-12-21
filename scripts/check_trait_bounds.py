@@ -115,6 +115,13 @@ fn main() i32 {
 """
 
 INVALID = [
+    # Plan C20du: an overloaded `index` only reads.
+    ("struct Echo { n: i32 }\nimpl Index[i32, i32] for Echo { fn index(self: &Echo, i: i32) i32 { ret i; } }\n"
+     "fn main() i32 { var e = Echo { n: 0 }; e[1] = 2; ret e.n; }\n",
+     "cannot assign to an element of `Echo`: its `Index` implementation only reads"),
+    ("struct Echo { n: i32 }\nimpl Index[i32, i32] for Echo { fn index(self: &Echo, i: i32) i32 { ret i; } }\n"
+     "fn put[C: Index[i32, i32]](c: &C!) void { c[1] = 2; }\nfn main() i32 { ret 0; }\n",
+     "cannot assign to an element of `C`"),
     ("fn code[T: Hashed](x: &T) u64 { ret x.missing(); }\nfn main() i32 { ret 0; }\n",
      "no method `missing` on `T`: its bounds (Hashed) do not declare it"),
     ("fn code[T](x: &T) u64 { ret x.hash_code(); }\nfn main() i32 { ret 0; }\n",

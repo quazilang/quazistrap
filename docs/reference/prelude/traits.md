@@ -225,6 +225,8 @@ pub trait Index[I, O] {
 ```
 
 ── Index ────────────────────────────────────────────────────────────────────
+`c[i]` of a user type calls its `index`. It only reads: `c[i] = v` is
+rejected (indexed assignment supports fixed arrays, slices and `Array`).
 
 ## `Write`
 
