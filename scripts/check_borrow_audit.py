@@ -600,8 +600,8 @@ fn main() void {{
     io.println("{{b.n}} {{b.lens.get(0)}} {{b.lens.get(1)}}");
 }}
 """, "a long string that is definitely more than 32 bytes long abc\n56 3 3\n"),
-    # Plan C20dp: a concrete `index` returning a view of the receiver does
-    # not keep the index argument borrowed.
+    # Plans C20dp/C20dt: a concrete `index` returning a view of the receiver
+    # does not keep the index argument borrowed (through a call or direct).
     "concrete_index_keeps_only_receiver": (f"""import std.io;
 struct M {{ v: String, }}
 impl Index[str, str] for M {{ fn index(self: &M, k: str) str {{ ret self.v.as_str(); }} }}
@@ -610,10 +610,12 @@ fn main() void {{
     const m = M {{ v: String.from("val") }};
     var s = String.from({LONG});
     const y = look(&m, s.as_str());
+    const z = m[s.as_str()];
     s = String.from("q");
     io.println(y);
+    io.println(z);
 }}
-""", "val\n"),
+""", "val\nval\n"),
     # Plan C20cg: a concrete specialization's bound call resolves to an
     # implementation that returns an argument, not the receiver, so the
     # exclusive receiver argument is free once the call returns.

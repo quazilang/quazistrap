@@ -2969,8 +2969,12 @@ impl Analyzer {
             // returning the key; plan C20ag).
             ExprKind::Index { object, indices } if self.bc_is_user_index(expr) => {
                 let mut roots = self.bc_narrow_to_element(self.bc_element_origins(object, env), expr, env);
-                for index in indices {
-                    roots.extend(self.bc_borrowed_argument_origins(index, env));
+                // Unless the implementation's result retention excludes its
+                // index slot (plan C20dt: `index` returning `self.v`).
+                if self.bc_user_index_retains_index(object) {
+                    for index in indices {
+                        roots.extend(self.bc_borrowed_argument_origins(index, env));
+                    }
                 }
                 roots
             }
@@ -5738,6 +5742,21 @@ impl Analyzer {
     /// `b[i]` lowered to a user `impl Index` (`fn index(self: &Self, ..)`):
     /// like the method call, its result may point into `b` (review of plan
     /// C20l: a reference result left `b` unborrowed).
+    /// Whether the concrete `Type.index` behind `object[i]` may return what
+    /// its index argument (slot 1) borrows; unknown implementations may.
+    fn bc_user_index_retains_index(&self, object: &Expr) -> bool {
+        let name = self.bc_annotated_type(object).and_then(|ty| match self.resolve_type_aliases(&ty) {
+            TypeKind::Named { name, .. } => Some(name),
+            TypeKind::Ref { inner } | TypeKind::MutRef { inner } => match self.resolve_type_aliases(&inner.node) {
+                TypeKind::Named { name, .. } => Some(name),
+                _ => None,
+            },
+            _ => None,
+        });
+        name.and_then(|name| self.result_retention.get(&format!("{name}.index")))
+            .is_none_or(|slots| slots.contains(&1))
+    }
+
     fn bc_is_user_index(&self, expr: &Expr) -> bool {
         let ExprKind::Index { object, .. } = &expr.node else {
             return false;
