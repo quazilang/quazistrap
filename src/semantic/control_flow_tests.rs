@@ -2578,19 +2578,19 @@ fn main() void {}
 fn pure_value_intrinsic_calls_are_modeled() {
     let source = r#"
 @intrinsic("quazi.int.wrapping_add")
-fn wadd(left: u64, right: u64) u64;
+unsafe fn wadd(left: u64, right: u64) u64;
 @intrinsic("quazi.str.byte_at")
-fn byte_at(text: str, index: usize) u8;
+unsafe fn byte_at(text: str, index: usize) u8;
 @intrinsic("quazi.int_to_str")
-fn int_text(value: usize) str;
+unsafe fn int_text(value: usize) str;
 @intrinsic("quazi.f64.from_bits")
-fn launder(value: &Buffer) &Buffer;
+unsafe fn launder(value: &Buffer) &Buffer;
 struct Buffer { size: i32 }
-fn sum(left: u64, right: u64) u64 { ret wadd(left, right); }
-fn first(text: str) u8 { ret byte_at(text, 0); }
+fn sum(left: u64, right: u64) u64 { unsafe { ret wadd(left, right); } }
+fn first(text: str) u8 { unsafe { ret byte_at(text, 0); } }
 fn calls_sum(value: u64) u64 { ret sum(value, 1); }
-fn render(value: usize) str { ret int_text(value); }
-fn leak(buffer: &Buffer) &Buffer { ret launder(buffer); }
+fn render(value: usize) str { unsafe { ret int_text(value); } }
+fn leak(buffer: &Buffer) &Buffer { unsafe { ret launder(buffer); } }
 fn main() void {}
 "#;
     let report = Analyzer::new().analyze_program(&parse(source));

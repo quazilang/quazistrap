@@ -3285,6 +3285,13 @@ impl Analyzer {
     /// dependency package): their storage-only `free` hooks (`String`,
     /// `Array`) never read borrowed data.
     pub(super) fn is_standard_library_span(&self, span: Span) -> bool {
+        self.is_library_span(span) && self.is_standard_library_file_span(span)
+    }
+
+    /// Whether `span` lies in a file of the standard library or prelude
+    /// checkout, also when std itself is the project being built
+    /// (`qz test` in `std/`).
+    pub(super) fn is_standard_library_file_span(&self, span: Span) -> bool {
         static ROOTS: std::sync::OnceLock<Vec<std::path::PathBuf>> = std::sync::OnceLock::new();
         let roots = ROOTS.get_or_init(|| {
             [crate::loader::find_builtin_std_root(), crate::loader::find_builtin_prelude_root()]
@@ -3293,12 +3300,11 @@ impl Analyzer {
                 .filter_map(|root| root.canonicalize().ok())
                 .collect()
         });
-        self.is_library_span(span)
-            && self.source_files.iter().find(|file| file.contains(span)).is_some_and(|file| {
-                std::path::Path::new(&file.path)
-                    .canonicalize()
-                    .is_ok_and(|path| roots.iter().any(|root| path.starts_with(root)))
-            })
+        self.source_files.iter().find(|file| file.contains(span)).is_some_and(|file| {
+            std::path::Path::new(&file.path)
+                .canonicalize()
+                .is_ok_and(|path| roots.iter().any(|root| path.starts_with(root)))
+        })
     }
 
     pub(super) fn is_library_span(&self, span: Span) -> bool {
@@ -5826,7 +5832,7 @@ mod tests {
     #[test]
     fn shared_index_receiver_infers_concrete_element_and_keeps_owner_live() {
         let report = analyze(
-            "trait Index[I, O] { fn index(self: &Self, i: I) O; } struct Buffer[T] { value: T, ptr: *u8, } @intrinsic(\"quazi.array.load\") fn load[T](base: *u8, index: usize) T; impl Index[usize, T] for Buffer[T] { fn index(self: &Buffer[T], i: usize) T { ret load(self.ptr, i); } } fn main() i32 { const items: Buffer[i32] = Buffer { value: 7, ptr: 0 }; const first: i32 = items[0]; const second: i32 = items[0]; ret first + second; }",
+            "trait Index[I, O] { fn index(self: &Self, i: I) O; } struct Buffer[T] { value: T, ptr: *u8, } @intrinsic(\"quazi.array.load\") unsafe fn load[T](base: *u8, index: usize) T; impl Index[usize, T] for Buffer[T] { fn index(self: &Buffer[T], i: usize) T { unsafe { ret load(self.ptr, i); } } } fn main() i32 { const items: Buffer[i32] = Buffer { value: 7, ptr: 0 }; const first: i32 = items[0]; const second: i32 = items[0]; ret first + second; }",
         );
         assert!(report.errors.is_empty(), "{:?}", report.errors);
         assert!(
@@ -9561,12 +9567,12 @@ fn main() void {
         let owned = analyze(
             r#"
 struct Token { value: i32 }
-@intrinsic("quazi.array.load") fn load[T](base: *u8, index: usize) T;
+@intrinsic("quazi.array.load") unsafe fn load[T](base: *u8, index: usize) T;
 @contiguous_elements(element=T, pointer=storage, length=count)
 struct Buffer[Marker, T] { storage: *u8, count: usize }
 impl Buffer[Marker, T] {
     fn free(self: Buffer[Marker, T]) void {}
-    fn element(self: &Buffer[Marker, T], index: usize) T { ret load(self.storage, index); }
+    fn element(self: &Buffer[Marker, T], index: usize) T { unsafe { ret load(self.storage, index); } }
 }
 fn inspect(items: Buffer[i32, Token]) void { const token: Token = items.element(0); }
 fn main() void {}
@@ -9585,12 +9591,12 @@ fn main() void {}
 
         let plain = analyze(
             r#"
-@intrinsic("quazi.array.load") fn load[T](base: *u8, index: usize) T;
+@intrinsic("quazi.array.load") unsafe fn load[T](base: *u8, index: usize) T;
 @contiguous_elements(element=T, pointer=storage, length=count)
 struct Buffer[Marker, T] { storage: *u8, count: usize }
 impl Buffer[Marker, T] {
     fn free(self: Buffer[Marker, T]) void {}
-    fn element(self: &Buffer[Marker, T], index: usize) T { ret load(self.storage, index); }
+    fn element(self: &Buffer[Marker, T], index: usize) T { unsafe { ret load(self.storage, index); } }
 }
 fn inspect(items: Buffer[i32, i32]) void { const value: i32 = items.element(0); }
 fn main() void {}
@@ -9608,16 +9614,16 @@ fn main() void {}
         let source = r#"
 struct Token { value: i32 }
 trait Index[I, T] { fn index(self: &Self, index: I) T; }
-@intrinsic("quazi.array.load") fn load[T](base: *u8, index: usize) T;
+@intrinsic("quazi.array.load") unsafe fn load[T](base: *u8, index: usize) T;
 @contiguous_elements(element=T, pointer=storage, length=count)
 struct Buffer[Marker, T] { storage: *u8, count: usize }
 impl Buffer[Marker, T] {
     fn free(self: Buffer[Marker, T]) void {}
     @contiguous_element_replace fn set(self: &Buffer[Marker, T]!, index: usize, value: T) void {}
-    @contiguous_element_remove fn remove(self: &Buffer[Marker, T]!, index: usize) T { ret load(self.storage, index); }
+    @contiguous_element_remove fn remove(self: &Buffer[Marker, T]!, index: usize) T { unsafe { ret load(self.storage, index); } }
 }
 impl Index[usize, T] for Buffer[Marker, T] {
-    fn index(self: &Buffer[Marker, T], index: usize) T { ret load(self.storage, index); }
+    fn index(self: &Buffer[Marker, T], index: usize) T { unsafe { ret load(self.storage, index); } }
 }
 struct Holder { items: Buffer[i32, Token] }
 fn inspect(items: Buffer[i32, Token]) void { const token: Token = items[0]; }
@@ -9678,12 +9684,12 @@ fn main() void {}
             r#"
 struct Token { value: i32 }
 trait Index[I, T] { fn index(self: &Self, index: I) T; }
-@intrinsic("quazi.array.load") fn load[T](base: *u8, index: usize) T;
+@intrinsic("quazi.array.load") unsafe fn load[T](base: *u8, index: usize) T;
 @contiguous_elements(element=T, pointer=ptr, length=len)
 struct Array[T] { ptr: *u8, len: usize }
 impl Array[T] {
     fn free(self: Array[T]) void {}
-    fn get(self: &Array[T], index: usize) T { ret load(self.ptr, index); }
+    fn get(self: &Array[T], index: usize) T { unsafe { ret load(self.ptr, index); } }
     @contiguous_element_replace fn set(self: &Array[T]!, index: usize, value: T) void {}
 }
 impl Index[usize, T] for Array[T] {
@@ -9704,12 +9710,12 @@ fn replace(items: Array[Token], value: Token) void { items[0] = value; }
         let definitions = r#"
 struct Token { value: i32 }
 trait Index[I, T] { fn index(self: &Self, index: I) T; }
-@intrinsic("quazi.array.load") fn load[T](base: *u8, index: usize) T;
+@intrinsic("quazi.array.load") unsafe fn load[T](base: *u8, index: usize) T;
 @contiguous_elements(element=T, pointer=storage, length=count)
 struct Buffer[Marker, T] { storage: *u8, count: usize }
 impl Buffer[Marker, T] {
     fn free(self: Buffer[Marker, T]) void {}
-    fn element(self: &Buffer[Marker, T], index: usize) T { ret load(self.storage, index); }
+    fn element(self: &Buffer[Marker, T], index: usize) T { unsafe { ret load(self.storage, index); } }
 }
 impl Index[usize, T] for Buffer[Marker, T] {
     fn index(self: &Buffer[Marker, T], index: usize) T { ret self.element(index); }
@@ -10588,7 +10594,7 @@ fn main() void {
 
     #[test]
     fn moves_in_branches_that_leave_the_function_do_not_reach_later_code() {
-        let prefix = "struct Point { x: i32, }\nfn consume(p: Point) i32 { ret p.x; }\n@intrinsic(\"quazi.exit\") fn halt(code: i32) !;\n";
+        let prefix = "struct Point { x: i32, }\nfn consume(p: Point) i32 { ret p.x; }\n@intrinsic(\"quazi.exit\") unsafe fn halt(code: i32) !;\n";
         for body in [
             "if (flag) { consume(p); ret 1; } ret consume(p);",
             "if (flag) { consume(p); halt(1); } ret consume(p);",
@@ -11729,6 +11735,48 @@ fn main() void {
             "{:?}",
             report.errors
         );
+    }
+
+    #[test]
+    fn intrinsics_outside_std_must_be_unsafe() {
+        // Plan C20cm: a safe `@intrinsic("quazi.free")` freed a live
+        // `String` from safe code.
+        let report = analyze(
+            r#"
+@intrinsic("quazi.free") fn ff(s: str) void;
+struct H { }
+impl H { @intrinsic("quazi.free") fn gg(s: str) void; }
+@intrinsic("quazi.free") unsafe fn hh(s: str) void;
+fn main() void { const s = String.from("x"); unsafe { hh(s.as_str()); } }
+"#,
+        );
+        let rejected: Vec<_> = report.errors.iter().filter(|error| error.code == "S14").collect();
+        assert_eq!(rejected.len(), 2, "{:?}", report.errors);
+        assert!(rejected.iter().all(|error| error.message.contains("must be an `unsafe fn`")), "{rejected:?}");
+    }
+
+    #[test]
+    fn unsafe_functions_are_not_function_values() {
+        // Review of C20cm: a `fn` type carries no `unsafe` marker, so
+        // `const f = hh; f(..)` called an `unsafe fn` from safe code.
+        let report = analyze(
+            r#"
+unsafe fn hh(s: str) void { }
+@syscall(39) fn getpid() i64;
+fn apply(g: fn(str) void, s: str) void { g(s); }
+fn main() void {
+    const f = hh;
+    const g: fn() i64 = getpid;
+    apply(hh, "x");
+}
+"#,
+        );
+        let rejected: Vec<_> = report
+            .errors
+            .iter()
+            .filter(|error| error.message.contains("cannot be used as a function value"))
+            .collect();
+        assert_eq!(rejected.len(), 3, "{:?}", report.errors);
     }
 
     #[test]
@@ -14342,10 +14390,10 @@ fn main() void {
             r#"
 trait Index[I, O] { fn index(i: I) O; }
 struct Array[T] { value: T, ptr: *u8, }
-@intrinsic("quazi.array.load") fn load[T](base: *u8, index: usize) T;
+@intrinsic("quazi.array.load") unsafe fn load[T](base: *u8, index: usize) T;
 
 impl Array[T] {
-    fn get(self: &Array[T], i: usize) T { ret load(self.ptr, i); }
+    fn get(self: &Array[T], i: usize) T { unsafe { ret load(self.ptr, i); } }
     fn len(self: &Array[T]) usize { ret 1; }
     fn is_empty(self: &Array[T]) bool { ret false; }
     unsafe fn as_ptr(self: &Array[T]) *T { ret self.ptr as *T; }

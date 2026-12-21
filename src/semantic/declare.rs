@@ -91,6 +91,7 @@ impl Analyzer {
                     attr_names.push("ignore".to_string());
                 }
                 self.reject_format_attribute(attributes);
+                self.reject_safe_user_intrinsic(attributes, *unsafe_fn);
                 let has_str_variadic_param = crate::parser::format::is_format_variadic(params, attributes);
                 if has_str_variadic_param {
                     attr_names.push("str_variadic".to_string());
@@ -761,6 +762,7 @@ impl Analyzer {
                             attr_names.push("ignore".to_string());
                         }
                         self.reject_format_attribute(attributes);
+                        self.reject_safe_user_intrinsic(attributes, *unsafe_fn);
                         let has_str_variadic_param2 = crate::parser::format::is_format_variadic(params, attributes);
                         if has_str_variadic_param2 {
                             attr_names.push("str_variadic".to_string());
@@ -817,6 +819,27 @@ impl Analyzer {
                     }
                 }
             }
+        }
+    }
+
+    /// An `@intrinsic` declaration outside the standard library and the
+    /// prelude must be an `unsafe fn` (plan C20cm, maintainer decision
+    /// 2026-12-21): the compiler does not check its signature against the
+    /// operation, so `@intrinsic("quazi.free") fn ff(s: str) void;` would
+    /// free a live `String` from safe code. std's own wrappers stay safe.
+    fn reject_safe_user_intrinsic(&mut self, attributes: &[crate::parser::ast::Attribute], unsafe_fn: bool) {
+        if unsafe_fn {
+            return;
+        }
+        if let Some(attribute) = attributes.iter().find(|attribute| attribute.name == "intrinsic")
+            && !self.is_standard_library_file_span(attribute.span)
+        {
+            self.push_error(
+                attribute.span,
+                "S14",
+                "an `@intrinsic` declaration outside the standard library must be an `unsafe fn`: its signature is not checked against the operation; write `unsafe fn` and call it inside `unsafe`"
+                    .to_string(),
+            );
         }
     }
 

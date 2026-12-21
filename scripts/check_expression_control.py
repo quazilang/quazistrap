@@ -193,7 +193,7 @@ fn check_places() i32 {
 }
 enum Twin { Both(i32, i32), Neither }
 @intrinsic("quazi.int.wrapping_add")
-fn wrapping(left: u64, right: u64) u64;
+unsafe fn wrapping(left: u64, right: u64) u64;
 fn main() i32 {
     var result0 = check_booleans();
     if result0 != 0 { ret result0; }

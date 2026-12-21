@@ -10891,9 +10891,9 @@ fn borrowed(owner: &Owner) str { ret owner.view(); }
     fn destructor_field_arguments_do_not_freeze_the_receiver_after_the_call() {
         let report = analyze(
             r#"
-@intrinsic("quazi.free") fn release_data(data: str) void;
+@intrinsic("quazi.free") unsafe fn release_data(data: str) void;
 struct Buffer { data: str }
-impl Buffer { fn free(self: Buffer) void { release_data(self.data); self.data = ""; } }
+impl Buffer { fn free(self: Buffer) void { unsafe { release_data(self.data); } self.data = ""; } }
 fn main() void {}
 "#,
         );
@@ -10904,8 +10904,8 @@ fn main() void {}
     fn raw_allocated_views_can_still_construct_a_new_owned_result() {
         let report = analyze(
             r#"
-@intrinsic("quazi.str_concat") fn allocate(first: str, second: str) str;
-fn copy(text: str) Owner { const data = allocate(text, ""); ret Owner { text: data }; }
+@intrinsic("quazi.str_concat") unsafe fn allocate(first: str, second: str) str;
+fn copy(text: str) Owner { unsafe { const data = allocate(text, ""); ret Owner { text: data }; } }
 fn main() void { var copied = copy("literal"); copied.free(); }
 "#,
         );

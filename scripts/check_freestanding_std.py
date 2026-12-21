@@ -162,7 +162,7 @@ PANICS = """fn main() i32 {
 # an exclusive receiver (a kernel PMM shape), and byte reads of `str` through
 # the allocation-free intrinsic.
 BARE_ENUMS = """@intrinsic("quazi.str.byte_at")
-fn byte_at(text: str, index: usize) u8;
+unsafe fn byte_at(text: str, index: usize) u8;
 
 enum Page {
     Found(u64),
@@ -227,7 +227,7 @@ fn main() i32 {
     const text: str = "serial";
     var i: usize = 0;
     for i < text.len() {
-        total = total + byte_at(text, i) as u64;
+        unsafe { total = total + byte_at(text, i) as u64; }
         i = i + 1;
     }
     (total % 241) as i32

@@ -64,8 +64,8 @@ fn Pick() i32 { ret 7; }
 fn align_of() i32 { ret 7; }
 fn size_of[T](value: T) T { ret value; }
 fn relay[T](value: T) T { ret size_of[T](value); }
-@intrinsic("quazi.align_of") fn slot_alignment[T]() usize;
-@intrinsic("quazi.size_of") fn slot_width_with_argument[T](value: i32) usize;
+@intrinsic("quazi.align_of") unsafe fn slot_alignment[T]() usize;
+@intrinsic("quazi.size_of") unsafe fn slot_width_with_argument[T](value: i32) usize;
 fn set_marker(marker: &i32!) i32 { *marker = 7; ret 0; }
 fn panic(first: i32, second: i32) i32 { ret first * 10 + second; }
 fn pick[T](first: T, second: T) T { ret first; }
@@ -112,13 +112,15 @@ fn main() i32 {
     if Pick() != 8 { ret 26; }
     if align_of() != 7 { ret 27; }
     if relay[i32](21) != 21 { ret 28; }
-    if helpers.slot_width[i32]() != 8 { ret 29; }
-    if actual_slot_width[i32]() != 8 { ret 30; }
-    if slot_alignment[i32]() != 8 { ret 31; }
+    unsafe {
+        if helpers.slot_width[i32]() != 8 { ret 29; }
+        if actual_slot_width[i32]() != 8 { ret 30; }
+        if slot_alignment[i32]() != 8 { ret 31; }
+    }
     const slot_alignment: fn() usize = || 19 as usize;
     if slot_alignment() != 19 { ret 32; }
     var marker: i32 = 0;
-    if slot_width_with_argument[i32](set_marker(&marker!)) != 8 { ret 33; }
+    unsafe { if slot_width_with_argument[i32](set_marker(&marker!)) != 8 { ret 33; } }
     if marker != 7 { ret 34; }
     if panic(1, 2) != 12 { ret 35; }
     if panic(second = 2, first = 1) != 12 { ret 36; }
@@ -134,7 +136,7 @@ fn main() i32 {
 
 HELPERS = """pub fn digits(first: i32, second: i32) i32 { ret first * 10 + second; }
 pub fn generic[T](first: i32, second: i32) i32 { ret first * 10 + second; }
-@intrinsic("quazi.size_of") pub fn slot_width[T]() usize;
+@intrinsic("quazi.size_of") pub unsafe fn slot_width[T]() usize;
 """
 
 

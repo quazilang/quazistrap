@@ -10544,6 +10544,30 @@ impl Analyzer {
                         .latest_annotation(expr.span)
                         .and_then(|annotation| annotation.resolved_fn.clone())
                 {
+                    // A `fn` type carries no `unsafe` marker, so a value of
+                    // an `unsafe fn` (also `@api`/`@syscall`, and a user
+                    // `@intrinsic`, C20cm) would be callable from safe code
+                    // (review of C20cm: `const f = hh; f(s.as_str())` freed
+                    // a live `String`). Wrap the call in a closure instead.
+                    // The runtime's own uses in std/prelude are reviewed
+                    // (`__qo_preempt` as a signal handler).
+                    // A `@repr(C)` callback value is itself unsafe to call.
+                    let c_callback = self
+                        .contextual_expected_types
+                        .last()
+                        .is_some_and(|expected| matches!(self.resolve_type_aliases(expected), TypeKind::CFn { .. }));
+                    if self.resolve_symbol(&name).is_some_and(|symbol| symbol.unsafe_fn)
+                        && !c_callback
+                        && !self.is_standard_library_file_span(expr.span)
+                    {
+                        self.push_error(
+                            expr.span,
+                            "S11",
+                            format!(
+                                "unsafe function `{name}` cannot be used as a function value: a `fn` value is called without `unsafe`; wrap the call in a closure with an `unsafe` block"
+                            ),
+                        );
+                    }
                     self.function_value_uses.push((expr.span, name.clone()));
                     self.address_taken_functions.insert(name);
                 }

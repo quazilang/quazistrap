@@ -66,8 +66,8 @@ startup code. You can then use your own linker invocation separately.
 - `std = false` omits the prelude: no `String`, `Array`, formatting or panic
   runtime, and `str` keeps only `len()` (indexing, slicing and the other
   `str` methods are S04 errors; read bytes through an
-  `@intrinsic("quazi.str.byte_at") fn byte_at(text: str, index: usize) u8;`
-  declaration). Supply your own allocator, panic behavior and hardware I/O in
+  `@intrinsic("quazi.str.byte_at") unsafe fn byte_at(text: str, index: usize) u8;`
+  declaration, called inside `unsafe`). Supply your own allocator, panic behavior and hardware I/O in
   Quazi or assembly.
 - `std = true` keeps the prelude (`String`, `Array`, `Option`, `Result`,
   formatting, `panic` with its message and location). Quazi emits no system

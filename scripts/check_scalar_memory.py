@@ -6,8 +6,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-PRELUDE = '''@intrinsic("quazi.malloc") fn allocate(size: usize) *u8!;
-@intrinsic("quazi.free") fn release(pointer: *u8) void;
+PRELUDE = '''@intrinsic("quazi.malloc") unsafe fn allocate(size: usize) *u8!;
+@intrinsic("quazi.free") unsafe fn release(pointer: *u8) void;
 @repr(C) struct Cell { value: f32, guard: u32 }
 @repr(C) struct Narrow { first:i8, second:u8, tail:u16 }
 type Scalar = f32;

@@ -119,13 +119,17 @@ instruction sequence. Implicitly unsafe:
 
 ### `@intrinsic("quazi.X")`
 
-Declares a safe standard-library wrapper around a compiler-internal
-operation. Dispatched by encoder case number. Unsafety is handled internally;
-callers do not need `unsafe`:
+Declares a wrapper around a compiler-internal operation, dispatched by
+encoder case number. The compiler does not check the declared signature
+against the operation, so outside the standard library and the prelude the
+declaration must be an `unsafe fn`, called inside `unsafe` (S14 otherwise):
 
 ```quazi
-@intrinsic("quazi.alloc") fn alloc(size: usize) *u8;
+@intrinsic("quazi.malloc") unsafe fn alloc(size: usize) *u8;
 ```
+
+The standard library's own wrappers (`std.core`) are reviewed and stay
+safe to call.
 
 ### `@inline`
 

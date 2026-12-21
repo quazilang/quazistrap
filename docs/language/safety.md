@@ -37,6 +37,12 @@ unsafe {
 An `unsafe` block does not make surrounding code unsafe. It grants permission
 for specific unsafe operations within its braces.
 
+An `unsafe fn` (including `@api` and `@syscall` functions) cannot be used as
+a Quazi `fn` value (S11): a `fn` type carries no `unsafe` marker, so the
+value could be called from safe code. Call it inside a closure with an
+`unsafe` block instead. An `@export unsafe fn` may still coerce to a
+`@repr(C)` callback type, whose invocation is itself unsafe.
+
 Reading a value through a raw pointer by value copies a `Copy` value of a
 concrete type (`*p` with `p: *P` for a `@derive(Copy) struct P`). In a
 generic body, `*(p as *T)` of a type parameter `T` instead takes the value
@@ -47,8 +53,11 @@ The runtime's task results and channel slots are read this way exactly once.
 
 ### `@intrinsic` functions
 
-`@intrinsic` functions are safe wrappers around compiler-internal operations.
-Their unsafety is handled internally; callers do not need `unsafe`.
+The standard library's `@intrinsic` functions are safe wrappers around
+compiler-internal operations: their signatures are reviewed, and callers do
+not need `unsafe`. Any other `@intrinsic` declaration must be an `unsafe fn`
+(S14): its signature is not checked against the operation, so a safe
+`@intrinsic("quazi.free") fn ff(s: str) void;` could free a live `String`.
 
 ## Ownership model
 

@@ -3008,6 +3008,22 @@ fn main() i32 {{
     ret 0;
 }}
 """, "refers to an unavailable owner `o`"),
+    # Plan C20cm: an `@intrinsic` outside std must be `unsafe fn`.
+    "user_intrinsic_free_must_be_unsafe": (f"""import std.io.println;
+@intrinsic("quazi.free")
+fn ff(s: str) void;
+fn main() i32 {{
+    const s = String.from("a fairly long string that lives on the heap");
+    ff(s.as_str());
+    println(s.as_str());
+    ret 0;
+}}
+""", "must be an `unsafe fn`", "S14"),
+    # Review of C20cm: an `unsafe fn` taken as a safe `fn` value.
+    "unsafe_function_value_called_safely": (f"""import std.io;
+@intrinsic("quazi.free") unsafe fn hh(s: str) void;
+fn main() void {{ const s = String.from("hello world, long enough string"); const f = hh; f(s.as_str()); const t = String.from("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"); io.println(s.as_str()); io.println(t.as_str()); }}
+""", "cannot be used as a function value", "S11"),
     "inert_opaque_call_result_still_borrows": (f"""import std.io;
 fn tail(a: &String, b: &String) str {{ io.println("tail"); ret a.as_str(); }}
 fn main() void {{

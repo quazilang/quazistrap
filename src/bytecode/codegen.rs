@@ -16400,7 +16400,7 @@ type T = *u8;
 struct Token { value: i32 }
 impl Token { fn free(self: Token) void {} }
 @intrinsic("quazi.array.store")
-fn store[T](base: *u8, index: usize, value: T) void;
+unsafe fn store[T](base: *u8, index: usize, value: T) void;
 unsafe fn insert[A](base: *u8, value: A) void { store(base, 0, value); }
 unsafe fn invoke(base: *u8) void { insert[Token](base, Token { value: 7 }); }
 "#,
@@ -17134,15 +17134,17 @@ fn main() void { outer[Word](7); }
         let chunks = compile(
             r#"
 @intrinsic("quazi.size_of")
-fn size_of[T]() usize;
+unsafe fn size_of[T]() usize;
 
 @intrinsic("quazi.align_of")
-fn align_of[T]() usize;
+unsafe fn align_of[T]() usize;
 
 fn main() i32 {
-    const byte_count: usize = size_of[[i32; 3]]();
-    const alignment: usize = align_of[i32]();
-    ret (byte_count + alignment) as i32;
+    unsafe {
+        const byte_count: usize = size_of[[i32; 3]]();
+        const alignment: usize = align_of[i32]();
+        ret (byte_count + alignment) as i32;
+    }
 }
 "#,
         );
@@ -17179,10 +17181,10 @@ fn main() i32 {
         let chunks = compile(
             r#"
 @intrinsic("quazi.malloc")
-fn malloc(size: usize) *u8;
+unsafe fn malloc(size: usize) *u8;
 
 @intrinsic("quazi.size_of")
-fn size_of[T]() usize;
+unsafe fn size_of[T]() usize;
 
 struct Buffer[T] {
     ptr: *u8,
@@ -17227,10 +17229,10 @@ pub fn word_buffer() Buffer[i64] { ret Buffer.new(); }
         let chunks = compile(
             r#"
 @intrinsic("quazi.malloc")
-fn malloc(size: usize) *u8;
+unsafe fn malloc(size: usize) *u8;
 
 @intrinsic("quazi.size_of")
-fn size_of[T]() usize;
+unsafe fn size_of[T]() usize;
 
 struct Buffer[T] {
     ptr: *u8,
@@ -17760,13 +17762,13 @@ struct Token { value: i32 }
 impl Token { fn free(self: Token) void {} }
 
 @intrinsic("quazi.array.load")
-fn raw_load[T](base: *u8, index: usize) T;
+unsafe fn raw_load[T](base: *u8, index: usize) T;
 
 @contiguous_elements(element=T, pointer=storage, length=count)
 struct Buffer[T] { storage: *u8, count: usize }
 impl Buffer[T] {
     fn free(self: Buffer[T]) void {}
-    @contiguous_element_remove fn remove(self: &Buffer[T]!, index: usize) T { ret raw_load(self.storage, index); }
+    @contiguous_element_remove fn remove(self: &Buffer[T]!, index: usize) T { unsafe { ret raw_load(self.storage, index); } }
 }
 fn update(buffer: &Buffer[Token]!) Token { ret buffer.remove(0); }
 "#,
@@ -17832,13 +17834,13 @@ fn update(buffer: &Buffer[Token]!) Token { ret buffer.remove(0); }
         let chunks = compile(
             r#"
 @intrinsic("quazi.array.load")
-fn raw_load[T](base: *u8, index: usize) T;
+unsafe fn raw_load[T](base: *u8, index: usize) T;
 
 @contiguous_elements(element=T, pointer=storage, length=count)
 struct Buffer[T] { storage: *u8, count: usize }
 impl Buffer[T] {
     fn free(self: Buffer[T]) void {}
-    @contiguous_element_remove fn remove(self: &Buffer[T]!, index: usize) T { ret raw_load(self.storage, index); }
+    @contiguous_element_remove fn remove(self: &Buffer[T]!, index: usize) T { unsafe { ret raw_load(self.storage, index); } }
 }
 fn update(buffer: &Buffer[[i32; 3]]!) [i32; 3] { ret buffer.remove(0); }
 "#,
