@@ -8797,6 +8797,36 @@ impl Analyzer {
             let Some(slots) = self.ownership_call_argument_slots(call, callee) else {
                 return Vec::new();
             };
+            // A callee keeps an exclusive capability only in its result or
+            // by storing it into another argument. For a concrete
+            // specialization with its own result retention (plan C20cg),
+            // a slot its result does not retain and no store takes is free
+            // after the call (plan C20do: a generic wrapper forwarding `&P!`
+            // captured `p` through the template's result retention).
+            // Stores are still covered at the call site: a call of a generic
+            // function never applies a store summary, so every `&x!`
+            // argument is assumed to receive the others (review of C20do).
+            // If generic templates ever get exact store summaries, this
+            // filter must take them from the specialization.
+            let captured = match self
+                .retention_call_specialization(call)
+                .and_then(|id| self.specialized_result_retention.get(&id))
+            {
+                Some(retained) => {
+                    let stored: BTreeSet<usize> = self
+                        .param_view_stores
+                        .get(callee)
+                        .into_iter()
+                        .flatten()
+                        .map(|(_, source)| *source)
+                        .collect();
+                    captured
+                        .into_iter()
+                        .filter(|slot| retained.contains(slot) || stored.contains(slot))
+                        .collect()
+                }
+                None => captured,
+            };
             (captured, slots)
         };
         captured

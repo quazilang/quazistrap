@@ -3166,6 +3166,71 @@ fn main() i32 {{
 """, "cannot mutate `r` while it is shared-borrowed"),
 })
 
+VALID.update({
+    # Plan C20do: a generic wrapper forwarding `&P!` to a specialization
+    # whose result does not retain it leaves the caller's `c` free.
+    "specialization_wrapper_frees_exclusive_argument": (f"""import std.io;
+trait Pick[T] {{ fn pick(self: &Self, a: T, b: T) T; fn bump(self: &Self!) void; }}
+struct Chooser {{ count: i32, }}
+impl Pick[str] for Chooser {{
+    fn pick(self: &Chooser, a: str, b: str) str {{ if a.len() >= b.len() {{ ret a; }} ret b; }}
+    fn bump(self: &Chooser!) void {{ self.count = self.count + 1; }}
+}}
+fn choose_and_bump[T, P: Pick[T]](p: &P!, a: T, b: T) T {{ const x: T = p.pick(a, b); p.bump(); ret x; }}
+fn wrap[T, P: Pick[T]](p: &P!, a: T, b: T) T {{ ret choose_and_bump[T, P](p, a, b); }}
+fn main() void {{
+    const s1 = String.from("a long string that is definitely more than 32 bytes long");
+    var c = Chooser {{ count: 0 }};
+    const r = wrap[str, Chooser](&c!, s1.as_str(), "short");
+    c.bump();
+    io.println("{{r}} {{c.count}}");
+}}
+""", "a long string that is definitely more than 32 bytes long 2\n"),
+})
+
+REJECTED.update({
+    "specialization_wrapper_result_views_receiver": (f"""import std.io;
+trait Pick[T] {{ fn pick(self: &Self, a: T, b: T) T; fn bump(self: &Self!) void; }}
+struct Chooser {{ name: String, }}
+impl Pick[str] for Chooser {{
+    fn pick(self: &Chooser, a: str, b: str) str {{ ret self.name.as_str(); }}
+    fn bump(self: &Chooser!) void {{ self.name.push_str("grow the buffer well beyond its current capacity now"); }}
+}}
+fn choose_and_bump[T, P: Pick[T]](p: &P!, a: T, b: T) T {{ const x: T = p.pick(a, b); ret x; }}
+fn wrap[T, P: Pick[T]](p: &P!, a: T, b: T) T {{ ret choose_and_bump[T, P](p, a, b); }}
+fn main() void {{
+    var c = Chooser {{ name: String.from("a long string that is definitely more than 32 bytes long") }};
+    const r = wrap[str, Chooser](&c!, "x", "short");
+    c.bump();
+    io.println("{{r}}");
+}}
+""", "while it is exclusively borrowed"),
+    "specialization_wrapper_stores_exclusive_argument": (f"""import std.io;
+struct Counter {{ n: String, }}
+fn keep[P](p: &P!, out: &Array[&P!]!) i32 {{ out.push(p); ret 1; }}
+fn wrap[P](p: &P!, out: &Array[&P!]!) i32 {{ ret keep[P](p, out); }}
+fn main() void {{
+    var c = Counter {{ n: String.from("a long string that is definitely more than 32 bytes long") }};
+    var out: Array[&Counter!] = Array.new();
+    const k = wrap[Counter](&c!, &out!);
+    c.n.push_str("grow");
+    io.println("{{k}} {{out.len()}}");
+}}
+""", "while it is exclusively borrowed"),
+    "specialization_wrapper_returns_exclusive_argument": (f"""import std.io;
+fn first[T, P](p: &P!, a: T) &P! {{ ret p; }}
+fn wrap[T, P](p: &P!, a: T) &P! {{ ret first[T, P](p, a); }}
+struct S {{ v: String, }}
+fn main() void {{
+    var s = S {{ v: String.from("a long string that is definitely more than 32 bytes long") }};
+    const r = wrap[str, S](&s!, "x");
+    s.v.push_str("grow");
+    r.v.push_str("again");
+    io.println("{{s.v.len()}}");
+}}
+""", "while it is exclusively borrowed"),
+})
+
 
 def build(qz, root, name, source):
     # Linking libc gives programs libc's allocator, which valgrind tracks.
