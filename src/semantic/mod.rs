@@ -201,6 +201,8 @@ pub struct Analyzer {
     pub(super) source_call_effects: HashMap<String, Vec<OwnershipCallEffect>>,
     /// The `fn` types of `OwnershipCallEffect::Indirect` calls.
     pub(super) indirect_call_types: Vec<TypeKind>,
+    /// The `(trait_name, method)` pairs of `OwnershipCallEffect::Dynamic` calls.
+    pub(super) dynamic_call_sites: Vec<(String, String)>,
     /// Method calls recorded as opaque while their target is unresolved:
     /// (caller, index in its effects, call span). D-031 resolves statically
     /// dispatched ones to direct effects once bodies are checked.
@@ -2858,6 +2860,7 @@ impl Analyzer {
             retention_annotation_index: HashMap::new(),
             source_call_effects: HashMap::new(),
             indirect_call_types: Vec::new(),
+            dynamic_call_sites: Vec::new(),
             method_call_effects: Vec::new(),
             ownership_call_sites: HashMap::new(),
             ownership_target_places: HashMap::new(),
@@ -3995,6 +3998,7 @@ impl Analyzer {
         self.retention_annotation_index.clear();
         self.source_call_effects.clear();
         self.indirect_call_types.clear();
+        self.dynamic_call_sites.clear();
         self.method_call_effects.clear();
         self.uncertified_loans.clear();
         self.param_view_stores.clear();
@@ -4738,6 +4742,15 @@ impl Analyzer {
                 })
             })
             .collect();
+        let dynamic_targets: Vec<Option<Vec<String>>> = self
+            .dynamic_call_sites
+            .clone()
+            .iter()
+            .map(|(trait_name, method)| {
+                self.closed_dynamic_targets(trait_name, method)
+                    .filter(|targets| !targets.is_empty())
+            })
+            .collect();
         self.closed_targets_cache.borrow_mut().clear();
 
         // A prelude `@contiguous_elements` container's methods that hand
@@ -4764,6 +4777,10 @@ impl Analyzer {
                         .all(|effect| match effect {
                             OwnershipCallEffect::Direct(callee) => verified.contains(callee),
                             OwnershipCallEffect::Indirect(index) => indirect_targets
+                                .get(*index)
+                                .and_then(Option::as_ref)
+                                .is_some_and(|targets| targets.iter().all(|target| verified.contains(target))),
+                            OwnershipCallEffect::Dynamic(index) => dynamic_targets
                                 .get(*index)
                                 .and_then(Option::as_ref)
                                 .is_some_and(|targets| targets.iter().all(|target| verified.contains(target))),
@@ -4826,13 +4843,33 @@ impl Analyzer {
                 .or_insert(Some(base));
         }
         for (caller, index, span) in std::mem::take(&mut self.method_call_effects) {
-            if let Some(Some(target)) = targets.get(&(span.start, span.end))
-                && let Some(effect) = self
+            if let Some(Some(target)) = targets.get(&(span.start, span.end)) {
+                if let Some(effect) = self
                     .source_call_effects
                     .get_mut(&caller)
                     .and_then(|effects| effects.get_mut(index))
+                {
+                    *effect = OwnershipCallEffect::Direct(target.clone());
+                }
+            } else if let Some((trait_name, method)) = self
+                .ownership_call_sites
+                .get(&caller)
+                .and_then(|sites| sites.get(&(span.start, span.end)))
+                .and_then(|site| site.dynamic.as_ref())
+                .cloned()
             {
-                *effect = OwnershipCallEffect::Direct(target.clone());
+                // Plan C20aa: a `dyn Trait` method call in a closed program
+                // resolves to its closed implementations in
+                // `refresh_source_ownership_effects`.
+                self.dynamic_call_sites.push((trait_name, method));
+                let dyn_index = self.dynamic_call_sites.len() - 1;
+                if let Some(effect) = self
+                    .source_call_effects
+                    .get_mut(&caller)
+                    .and_then(|effects| effects.get_mut(index))
+                {
+                    *effect = OwnershipCallEffect::Dynamic(dyn_index);
+                }
             }
         }
     }
@@ -6290,6 +6327,52 @@ fn main() void { var t = Token { value: 1 }; const n = outer(&t!) + t.value; }
             .find(|summary| summary.callable == "outer")
             .unwrap();
         assert!(outer.source_effects_verified && outer.direct_call_eligible, "{outer:?}");
+    }
+
+    #[test]
+    fn closed_dynamic_calls_keep_source_effects_verified_and_reject_generic_impls() {
+        // Plan C20aa: closed `dyn` targets keep callers eligible; generic
+        // implementing structs fail closed.
+        let closed = analyze(
+            r#"
+trait Src { fn next_view(self: &Self!) str; }
+struct Holder { s: str }
+struct Out { v: str }
+impl Src for Holder { fn next_view(self: &Holder!) str { ret self.s; } }
+fn copy_from_dyn(d: &dyn Src!, out: &Out!) void { out.v = d.next_view(); }
+fn main() void {
+    const h = Holder { s: "hi" };
+    var d: dyn Src = h;
+    var out = Out { v: "" };
+    copy_from_dyn(&d!, &out!);
+}
+"#,
+        );
+        assert!(closed.errors.is_empty(), "{:?}", closed.errors);
+        let copy = closed
+            .callable_ownership_summaries
+            .iter()
+            .find(|summary| summary.callable == "copy_from_dyn")
+            .unwrap();
+        assert!(copy.source_effects_verified && copy.direct_call_eligible, "{copy:?}");
+
+        let generic = analyze(
+            r#"
+trait Src { fn next_view(self: &Self!) str; }
+struct Boxed[T] { val: T }
+struct Out { v: str }
+impl Src for Boxed[T] { fn next_view(self: &Boxed[T]!) str { ret "static"; } }
+fn copy_from_dyn(d: &dyn Src!, out: &Out!) void { out.v = d.next_view(); }
+fn main() void {}
+"#,
+        );
+        assert!(generic.errors.is_empty(), "{:?}", generic.errors);
+        let copy_generic = generic
+            .callable_ownership_summaries
+            .iter()
+            .find(|summary| summary.callable == "copy_from_dyn")
+            .unwrap();
+        assert!(!copy_generic.source_effects_verified && !copy_generic.direct_call_eligible, "{copy_generic:?}");
     }
 
     #[test]

@@ -503,12 +503,19 @@ impl Analyzer {
             .collect();
         types.sort();
         for type_name in types {
-            if self.resolve_symbol(type_name).is_some_and(|symbol| !symbol.generic_params.is_empty()) {
+            if self
+                .struct_generic_params
+                .get(type_name)
+                .is_some_and(|params| !params.is_empty())
+                || self
+                    .resolve_symbol(type_name)
+                    .is_some_and(|symbol| !symbol.generic_params.is_empty())
+            {
                 return None;
             }
             let target = format!("{type_name}.{method}");
             let signature = self.ownership_signature_index.get(&target)?;
-            if !signature.has_body {
+            if !signature.has_body || signature.generic_template {
                 return None;
             }
             targets.push(target);

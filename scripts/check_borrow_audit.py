@@ -23,6 +23,24 @@ from pathlib import Path
 LONG = '"a long string that is definitely more than 32 bytes long"'
 
 REJECTED = {
+    # Plan C20aa: a view pushed from `&dyn Src!` into `&Array[str]!` still
+    # ties `out` to `d` when `d` dies in an inner scope.
+    "dyn_copy_into_array_outlives_owner": (f"""import std.io;
+trait Src {{ fn next_view(self: &Self!) str; }}
+struct Holder {{ s: String }}
+impl Src for Holder {{ fn next_view(self: &Holder!) str {{ ret self.s.as_str(); }} }}
+fn copy_from_dyn(d: &dyn Src!, out: &Array[str]!) void {{ out.push(d.next_view()); }}
+fn main() i32 {{
+    var out: Array[str] = Array.new();
+    if (true) {{
+        const h = Holder {{ s: String.from({LONG}) }};
+        var d: dyn Src = h;
+        copy_from_dyn(&d!, &out!);
+    }}
+    io.println("{{out[0]}}");
+    ret 0;
+}}
+""", "refers to an unavailable owner `d`"),
     # Plan C20dk: an `Array[str]` element copied by `get` still views its
     # owner.
     "array_get_copy_outlives_owner": (f"""import std.io;
@@ -311,6 +329,22 @@ fn main() i32 {{
 }
 
 VALID = {
+    # Plan C20aa: closed `dyn` targets keep callers eligible so pushing a view
+    # from `&dyn Src!` into `&Array[str]!` does not blame `out` on itself.
+    "dyn_copy_into_array_valid": ("""import std.io;
+trait Src { fn next_view(self: &Self!) str; }
+struct Holder { s: String }
+impl Src for Holder { fn next_view(self: &Holder!) str { ret self.s.as_str(); } }
+fn copy_from_dyn(d: &dyn Src!, out: &Array[str]!) void { out.push(d.next_view()); }
+fn main() i32 {
+    const h = Holder { s: String.from("hello") };
+    var d: dyn Src = h;
+    var out: Array[str] = Array.new();
+    copy_from_dyn(&d!, &out!);
+    io.println("{out[0]}");
+    ret 0;
+}
+""", "hello\n"),
     # Plan C20dk/C20dl: `a.get(0)`, `h.names.get(0)`, `h.names[0]`,
     # `r.inner.text`, and `self.toks.get_ref(self.pos).text` copy the `str`
     # view out without keeping the storage-free container or holder borrowed.

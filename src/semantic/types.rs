@@ -422,6 +422,10 @@ pub enum OwnershipCallEffect {
     /// `indirect_call_types`. In a closed program its targets are known
     /// (`closed_function_value_targets`); otherwise it is `Opaque`.
     Indirect(usize),
+    /// A dynamic dispatch call through a `dyn Trait` receiver: entry `n` of
+    /// the analyzer's `dynamic_call_sites`. In a closed program its targets
+    /// are known (`closed_dynamic_targets`); otherwise it is `Opaque`.
+    Dynamic(usize),
     /// A declaration has no source body from which effects can be derived.
     Unavailable,
 }
