@@ -306,3 +306,4 @@ tests or examples establishing behavior.
 - [2026-12-21: Fixed-array view elements](2026-12-21-fixed-array-view-elements.md)
 - [2026-12-21: `[]` on a type without `Index`](2026-12-21-index-without-impl.md)
 - [2026-12-21: Closures carry what a captured `&T!` reborrows](2026-12-21-closure-reborrow-capture.md)
+- [2026-12-21: C18 re-audit round 3 fixes](2026-12-21-reaudit-round3.md)

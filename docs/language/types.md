@@ -223,7 +223,14 @@ it is retained (returned, stored through a reference parameter or kept in a
 result): source callees, QZI callees through their verified ownership
 certificate, and calls through `fn` values or `dyn` with a known set of
 targets are all summarized. A read-only method may explicitly declare `self: &T`; it can be
-called through a shared reference and may not write through that receiver. An
+called through a shared reference and may not write through that receiver.
+An exclusive reference reached through a shared one is shared: with
+`struct M { r: &String! }`, `m.r` is a `&String` when `m: &M` (or `self:
+&M`), and so are `*p` for `p: &&String!`, `a[0]` for `a: &[&String!; 1]` (or a
+slice) and the element of `for x : a` over such an array (a `&U!` whose `U` is
+`str` or a reference keeps its type: replacing the slot's view or reference
+invalidates no copy of it); writing through it (`m.r.push_str(..)`)
+is S07 and passing it for a `&String!` parameter is S08. An
 exclusive method may declare `self: &T!`; it borrows the owner exclusively for
 the call and may write through that receiver. A direct inherent call to a bare
 move-only `self: T` receiver consumes a local or temporary owner. A field of

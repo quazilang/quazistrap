@@ -1699,7 +1699,7 @@ fn main() void {
     growsr(&h);
     io.println("{v}");
 }
-""", "may write through"),
+""", "not a shared reference", "S07"),
     # Plan C20dd: a holder moved out of a fixed-array element.
     "holder_array_element_moved_into_call": ("""import std.io;
 struct H { r: &String! }
@@ -1798,6 +1798,118 @@ fn nop() void { }
 fn main() i32 { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); var f: fn() void = nop; if true { const m = &t!; const o = Some(|| m.push_str("0123456789012345678901234567890123456789012345678901234567890123456789")); f = o.unwrap(); } const v = t.as_str(); f(); io.println("{v}"); ret 0; }
 
 """, "while it is exclusively borrowed"),
+    # C18 re-audit round 3 (plans C20df, C20dg, C20dh).
+    "impl_pinned_argument_specialization": ("""import std.io.println;
+fn view(p: &String) str { ret p.as_str(); }
+struct P[A, B] { a: A, b: B }
+impl P[A, i32] { fn mk(self: &P[A, i32], f: fn(&String) A) A { const s = String.from("a long string that is definitely more than 32 bytes long"); ret f(&s); } }
+fn main() i32 { const p: P[str, i32] = P { a: "a", b: 1 }; const r = p.mk(view); println(r); ret 0; }
+""", 'specialization `P.mk<str,i32>`'),
+    "concrete_impl_generic_method_specialization": ("""import std.io.println;
+fn view(p: &String) str { ret p.as_str(); }
+struct W[T] { v: T }
+impl W[i32] { fn mk[U](self: &W[i32], f: fn(&String) U) U { const s = String.from("a long string that is definitely more than 32 bytes long"); ret f(&s); } }
+fn main() i32 { const w: W[i32] = W { v: 1 }; const r = w.mk(view); println(r); ret 0; }
+""", 'specialization `W.mk<i32,str>`'),
+    "shared_self_writes_through_exclusive_field": ("""import std.io.println;
+trait T2 { fn view(self: &Self) str; fn grow(self: &Self) void; }
+struct M { r: &String! }
+impl T2 for M { fn view(self: &M) str { ret self.r.as_str(); } fn grow(self: &M) void { self.r.push_str("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"); } }
+fn f[T: T2](x: T) void { const v = x.view(); x.grow(); println(v); }
+fn main() i32 { var s = String.from("a long string that is definitely more than 32 bytes long"); f(M { r: &s! }); ret 0; }
+""", 'not a shared reference', 'S07'),
+    "shared_method_on_holder_local": ("""import std.io.println;
+trait T2 { fn view(self: &Self) str; fn grow(self: &Self) void; }
+struct M { r: &String! }
+impl T2 for M { fn view(self: &M) str { ret self.r.as_str(); } fn grow(self: &M) void { self.r.push_str("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"); } }
+fn main() i32 { var s = String.from("a long string that is definitely more than 32 bytes long"); const x = M { r: &s! }; const v = x.view(); x.grow(); println(v); ret 0; }
+""", 'not a shared reference', 'S07'),
+    "deref_shared_reference_to_exclusive": ("""import std.io.println;
+fn grow(m: &String!) void { m.push_str("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"); }
+fn view(m: &String!) str { ret m.as_str(); }
+fn f[T](x: T, g: fn(&T) str, h: fn(&T) void) void { const v = g(&x); h(&x); println(v); }
+fn gv(m: &&String!) str { ret view(*m); }
+fn gg(m: &&String!) void { grow(*m); }
+fn main() i32 { var s = String.from("a long string that is definitely more than 32 bytes long"); f(&s!, gv, gg); ret 0; }
+""", 'expected &String!, got &String', 'S08'),
+    "element_moved_before_break_array_moved": ("""import std.io;
+struct Tk { id: i32 }
+impl Tk { fn free(self: Tk) void { io.println("free {self.id}"); } }
+fn take(t: Tk) void { io.println("took {t.id}"); }
+fn main() i32 {
+    var a: [Tk; 2] = [Tk { id: 1 }, Tk { id: 2 }];
+    for i : 0..3 { if i == 1 { take(a[0]); break; } }
+    const b = a;
+    io.println("end");
+    ret 0;
+}
+""", "partially moved value 'a'"),
+    "element_moved_before_break_read": ("""import std.io;
+fn take(s: String) void { io.println("took {s.len()}"); }
+fn main() i32 {
+    var a: [String; 2] = [String.from("a long string that is definitely more than 32 bytes long"), String.from("a long string that is definitely more than 32 bytes long")];
+    var i = 0;
+    for (i < 2) { i++; if i == 2 { take(a[0]); break; } }
+    io.println(a[0].as_str());
+    ret 0;
+}
+""", 'use of moved element `a[0]`'),
+    # Review of C20dg: `&T!` elements behind shared references and slices.
+    "shared_exclusive_element_c1": ("""import std.io.println;
+fn grow(m: &String!) void { m.push_str("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"); }
+fn g(a: &[&String!; 1]) void { a[0].push_str("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"); }
+fn main() i32 { var s = String.from("a long string that is definitely more than 32 bytes long"); const a: [&String!; 1] = [&s!]; const v = a[0].as_str(); g(&a); println(v); ret 0; }
+""", 'not a shared reference', 'S07'),
+    "shared_exclusive_element_c2": ("""import std.io.println;
+fn grow(m: &String!) void { m.push_str("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"); }
+fn g(a: &[&String!; 1]) void { grow(a[0]); }
+fn main() i32 { var s = String.from("a long string that is definitely more than 32 bytes long"); const a: [&String!; 1] = [&s!]; const v = a[0].as_str(); g(&a); println(v); ret 0; }
+""", 'expected &String!, got &String', 'S08'),
+    "shared_exclusive_element_d1": ("""import std.io.println;
+fn grow(m: &String!) void { m.push_str("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"); }
+struct H { a: [&String!; 1] }
+fn g(hp: &H) void { grow(hp.a[0]); }
+fn main() i32 { var s = String.from("a long string that is definitely more than 32 bytes long"); const h = H { a: [&s!] }; const v = h.a[0].as_str(); g(&h); println(v); ret 0; }
+""", 'expected &String!, got &String', 'S08'),
+    "shared_exclusive_element_g4": ("""import std.io.println;
+struct H { r: &String! }
+impl H { fn grow2(self: &H!) void { self.r.push_str("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"); } }
+fn g(a: &[&H!; 1]) void { a[0].grow2(); }
+fn main() i32 { var s = String.from("a long string that is definitely more than 32 bytes long"); var h = H { r: &s! }; const a: [&H!; 1] = [&h!]; const v = a[0].r.as_str(); g(&a); println(v); ret 0; }
+""", 'not a shared reference', 'S07'),
+    "shared_exclusive_element_g5": ("""import std.io.println;
+fn grow(m: &String!) void { m.push_str("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"); }
+fn g(a: &[[&String!; 1]; 1]) void { grow(a[0][0]); }
+fn main() i32 { var s = String.from("a long string that is definitely more than 32 bytes long"); const a: [[&String!; 1]; 1] = [[&s!]]; const v = a[0][0].as_str(); g(&a); println(v); ret 0; }
+""", 'expected &String!, got &String', 'S08'),
+    "shared_exclusive_element_c3": ("""import std.io.println;
+fn grow(m: &String!) void { m.push_str("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"); }
+fn g(a: &[&String!; 1]) void { for x : a { grow(x); } }
+fn main() i32 { var s = String.from("a long string that is definitely more than 32 bytes long"); const a: [&String!; 1] = [&s!]; const v = a[0].as_str(); g(&a); println(v); ret 0; }
+""", 'expected &String!, got &String', 'S08'),
+    "shared_exclusive_element_e8": ("""import std.io.println;
+fn grow(m: &String!) void { m.push_str("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"); }
+struct H { a: [&String!; 1] }
+fn g(hp: &H) void { for x : &hp.a { grow(x); } }
+fn main() i32 { var s = String.from("a long string that is definitely more than 32 bytes long"); const h = H { a: [&s!] }; const v = h.a[0].as_str(); g(&h); println(v); ret 0; }
+""", 'expected &String!, got &String', 'S08'),
+    "shared_exclusive_element_d6": ("""import std.io.println;
+fn grow(m: &String!) void { m.push_str("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"); }
+fn g(a: &[&String!; 1]) void { const i: usize = 0; grow(a[i]); }
+fn main() i32 { var s = String.from("a long string that is definitely more than 32 bytes long"); var a: [&String!; 1] = [&s!]; const ar = &a; const v = ar[0].as_str(); g(ar); println(v); ret 0; }
+""", 'expected &String!, got &String', 'S08'),
+    "shared_exclusive_element_e10": ("""import std.io.println;
+struct H { r: &String! }
+trait Gr { fn grow(self: &Self) void; }
+impl Gr for [&String!; 1] { fn grow(self: &[&String!; 1]) void { self[0].push_str("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"); } }
+fn main() i32 { var s = String.from("a long string that is definitely more than 32 bytes long"); const a: [&String!; 1] = [&s!]; const v = a[0].as_str(); a.grow(); println(v); ret 0; }
+""", 'not a shared reference', 'S07'),
+    "shared_exclusive_element_h1": ("""import std.io.println;
+trait Gr { fn grow(self: &Self) void; }
+struct H { a: [&String!; 1] }
+impl Gr for H { fn grow(self: &H) void { self.a[0].push_str("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"); } }
+fn main() i32 { var s = String.from("a long string that is definitely more than 32 bytes long"); const h = H { a: [&s!] }; const v = h.a[0].as_str(); const d: dyn Gr = h; d.grow(); println(v); ret 0; }
+""", 'not a shared reference', 'S07'),
     "generic_untyped_index_local": (f"""import std.io;
 struct Own {{ s: String, }}
 impl Index[usize, str] for Own {{ fn index(self: &Own, i: usize) str {{ ret self.s.as_str(); }} }}
@@ -2097,6 +2209,11 @@ fn main() i32 { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); var f: fn
 fn nop() void { }
 fn main() i32 { var t = String.from("abcdefghijklmnopqrstuvwxyz0123"); if true { var f: fn() void = nop; const m = &t!; const g = || m.push_str("0123456789012345678901234567890123456789012345678901234567890123456789"); f = g; f(); } const v = t.as_str(); io.println("{v}"); ret 0; }
 """, 'abcdefghijklmnopqrstuvwxyz01230123456789012345678901234567890123456789012345678901234567890123456789\n'),
+    "shared_reference_to_holder_reads": ("""import std.io;
+struct H { r: &String! }
+fn show(h: &H) void { io.println("{h.r.len()}"); }
+fn main() i32 { var t = String.from("abcdefghijklmnopqrstuvwxyz0123456789"); var h = H { r: &t! }; const v = h.r.as_str(); show(&h); io.println("{v}"); ret 0; }
+""", "36\nabcdefghijklmnopqrstuvwxyz0123456789\n"),
     "generic_bound_call_concrete_summary": (f"""import std.io;
 trait Pick[T] {{ fn pick(self: &Self, a: T, b: T) T; fn bump(self: &Self!) void; }}
 struct Chooser {{ count: i32, }}

@@ -923,7 +923,8 @@ impl MoveEnv {
                     places.insert((var.binding, name.clone()), at);
                 }
                 for (field, at) in &var.moved_fields {
-                    places.insert((var.binding, format!("{name}.{field}")), *at);
+                    let separator = if field.starts_with('[') { "" } else { "." };
+                    places.insert((var.binding, format!("{name}{separator}{field}")), *at);
                 }
             }
         }
@@ -1121,8 +1122,12 @@ impl MoveEnv {
     /// Mark `name` (or its field, `name.path`) moved at `at` on the path
     /// that leaves a loop.
     fn mark_moved_binding(&mut self, binding: BindingId, name: &str, at: Span) {
-        let (root, field) = match name.split_once('.') {
-            Some((root, field)) => (root, Some(field)),
+        // `p.a` names a field, `a[0]` (no separator) an element (plan
+        // C20dh: the element move before a `break` was dropped).
+        let split = name.find(['.', '[']);
+        let (root, field) = match split {
+            Some(at) if name.as_bytes()[at] == b'.' => (&name[..at], Some(&name[at + 1..])),
+            Some(at) => (&name[..at], Some(&name[at..])),
             None => (name, None),
         };
         for scope in &mut self.scopes {
@@ -1534,6 +1539,19 @@ impl Analyzer {
             }
             bodies.insert(self.bc_body_callable(item, impl_type.as_deref()), (item, impl_type.is_some()));
         }
+        // The target of each impl method (`impl P[A, i32]`): its type
+        // arguments may pin some of the struct's parameters.
+        let mut impl_targets: HashMap<String, TypeKind> = HashMap::new();
+        for item in &program.items {
+            if let ItemKind::Impl { for_ty, methods, .. } = &item.node {
+                let type_name = crate::semantic::declare::type_kind_base_name(&for_ty.node);
+                for method in methods {
+                    if let ItemKind::Fn { name, .. } = &method.node {
+                        impl_targets.insert(format!("{type_name}.{name}"), for_ty.node.clone());
+                    }
+                }
+            }
+        }
         let mut seen = BTreeSet::new();
         let mut reported: HashSet<(usize, usize)> = self.errors.iter().map(|error| (error.span.start, error.span.end)).collect();
         let mut diagnostics = Vec::new();
@@ -1547,16 +1565,22 @@ impl Analyzer {
                 if !concrete.contains(&identity) || !seen.insert(identity) {
                 continue;
             }
-            let parameters = self.generic_params_for_function(&mono.fn_name);
-            if parameters.len() != mono.type_args.len()
-                || !mono.type_args.iter().any(|ty| self.bc_may_hold_borrowed_views(&self.resolve_type_aliases(ty)))
-            {
+            if !mono.type_args.iter().any(|ty| self.bc_may_hold_borrowed_views(&self.resolve_type_aliases(ty))) {
                 continue;
             }
-            let substitution: HashMap<String, TypeKind> = parameters
-                .into_iter()
-                .zip(mono.type_args.iter().map(|ty| self.resolve_type_aliases(ty)))
-                .collect();
+            let Some(substitution) = self.bc_specialization_substitution(mono, impl_targets.get(&mono.fn_name)) else {
+                // Every specialization holding views must be checked: one
+                // whose parameters cannot be matched is a compiler defect.
+                diagnostics.push(SemanticError {
+                    span: item.span,
+                    code: "S10",
+                    message: format!(
+                        "internal: cannot borrow-check specialization `{}` (its type arguments do not match the declaration's parameters)",
+                        mono.mangled_name
+                    ),
+                });
+                continue;
+            };
             let errors = self.errors.len();
             let saved = (
                 self.param_view_stores.clone(),
@@ -1586,6 +1610,49 @@ impl Analyzer {
         }
         self.errors.extend(diagnostics);
         Ok(())
+    }
+
+    /// The template parameters of `mono`'s declaration bound to its concrete
+    /// type arguments. A method's arguments are the struct's (in declaration
+    /// order) followed by the method's own; an impl may pin some of the
+    /// struct's (`impl P[A, i32]`, plan C20df), so they are matched against
+    /// its target type.
+    fn bc_specialization_substitution(
+        &self,
+        mono: &MonomorphizationInfo,
+        impl_target: Option<&TypeKind>,
+    ) -> Option<HashMap<String, TypeKind>> {
+        let arguments: Vec<TypeKind> = mono.type_args.iter().map(|ty| self.resolve_type_aliases(ty)).collect();
+        let parameters = self.generic_params_for_function(&mono.fn_name);
+        if parameters.len() == arguments.len() && impl_target.is_none_or(|target| match target {
+            TypeKind::Named { type_args, .. } => type_args.iter().all(|argument| {
+                matches!(&argument.node, TypeKind::Named { name, type_args } if type_args.is_empty() && parameters.contains(name))
+            }),
+            _ => true,
+        }) {
+            return Some(parameters.into_iter().zip(arguments).collect());
+        }
+        let TypeKind::Named { name, type_args: target_args } = impl_target? else {
+            return None;
+        };
+        let struct_parameters = self.struct_generic_params.get(name.as_str())?.len();
+        if target_args.len() != struct_parameters || arguments.len() < struct_parameters {
+            return None;
+        }
+        let impl_parameters = self.impl_generic_params.get(&mono.fn_name).cloned().unwrap_or_default();
+        let own: Vec<String> = self.resolve_symbol(&mono.fn_name).map(|symbol| symbol.generic_params.clone()).unwrap_or_default();
+        if arguments.len() != struct_parameters + own.len() {
+            return None;
+        }
+        let mut substitution = HashMap::new();
+        for (pattern, concrete) in target_args.iter().zip(&arguments[..struct_parameters]) {
+            super::typecheck::infer_type_subst(&pattern.node, concrete, &impl_parameters, &mut substitution);
+        }
+        if impl_parameters.iter().any(|parameter| !substitution.contains_key(parameter)) {
+            return None;
+        }
+        substitution.extend(own.into_iter().zip(arguments[struct_parameters..].iter().cloned()));
+        Some(substitution)
     }
 
     /// An owner declared outside a loop and moved inside it reaches the next
@@ -6143,16 +6210,10 @@ impl Analyzer {
                                 format!("cannot exclusively borrow `{name}` while it is already borrowed (borrowed at {})", self.loan_label(borrowed_at)),
                             );
                         }
-                        UnaryOpKind::Ref => {
-                            // `&h` of a holder of `&T!` still lets the
-                            // callee write through `h.r` (plan C20da).
-                            if self.bc_annotated_type(inner).is_some_and(|ty| {
-                                self.bc_reaches_exclusive_reference(&ty, &mut HashSet::new())
-                            }) {
-                                self.bc_reject_writes_into_held_referents(inner, env, expr.span);
-                            }
-                            env.mark_reference_borrowed(name, expr.span, false, field)
-                        }
+                        // `&h` of a holder of `&T!` cannot write through
+                        // `h.r`: a `&T!` reached through `&H` is shared
+                        // (plan C20dg).
+                        UnaryOpKind::Ref => env.mark_reference_borrowed(name, expr.span, false, field),
                         UnaryOpKind::RefMut => {
                             self.bc_reject_writes_into_held_referents(inner, env, expr.span);
                             env.mark_reference_borrowed(name, expr.span, true, field)

@@ -2701,9 +2701,22 @@ impl Analyzer {
                                         ),
                                     );
                                 }
+                                // An element `&T!` of a shared array or a slice
+                                // is shared (plan C20dg: `for x : a` with `a:
+                                // &[&T!; 1]` wrote through `x`).
+                                let shared_elements = matches!(
+                                    resolved_iter_eval_ty,
+                                    Some(TypeKind::Ref { .. } | TypeKind::Slice { .. })
+                                ) || self.place_reached_through_shared_reference(expr);
+                                let shared_element = |ty: &TypeKind| match ty {
+                                    TypeKind::MutRef { inner } if shared_elements && !self.is_str_pointee(&inner.node) => {
+                                        TypeKind::Ref { inner: inner.clone() }
+                                    }
+                                    other => other.clone(),
+                                };
                                 match iter_ty {
-                                    Some(TypeKind::Array { elem_ty, .. }) => elem_ty.node.clone(),
-                                    Some(TypeKind::Slice { elem_ty }) => elem_ty.node.clone(),
+                                    Some(TypeKind::Array { elem_ty, .. }) => shared_element(&elem_ty.node),
+                                    Some(TypeKind::Slice { elem_ty }) => shared_element(&elem_ty.node),
                                     Some(_) if prelude_array.is_some() => {
                                         prelude_array.clone().expect("array element")
                                     }
@@ -3846,8 +3859,18 @@ impl Analyzer {
                                         ),
                                     );
                                 }
+                                // `*m` with `m: &&T!` (or a reference reached
+                                // through a shared one) is shared (plan C20dg).
+                                let shared_path = matches!(inner_eval.ty, Some(TypeKind::Ref { .. }))
+                                    || self.place_reached_through_shared_reference(inner);
+                                let ty = match self.resolve_type_aliases(&t.node) {
+                                    TypeKind::MutRef { inner } if shared_path && !self.is_str_pointee(&inner.node) => {
+                                        TypeKind::Ref { inner }
+                                    }
+                                    _ => t.node.clone(),
+                                };
                                 ExprEval {
-                                    ty: Some(t.node.clone()),
+                                    ty: Some(ty),
                                     const_value: None,
                                 }
                             }
@@ -6269,6 +6292,22 @@ impl Analyzer {
                 // is the enum (`const c = C.B;` must not be untyped, or match
                 // exhaustiveness and assignment checks are skipped).
                 let field_ty = field_ty.or_else(|| self.unit_variant_type(object, name));
+                // A `&T!` field reached through a shared reference (`m.r` with
+                // `m: &M`, `self.r` with `self: &Self`) is shared: writing
+                // through it would mutate what a shared borrow froze (plan
+                // C20dg: `x.grow()` with `self: &M` grew `s` under a live
+                // view).
+                let field_ty = match field_ty {
+                    Some(TypeKind::MutRef { inner })
+                        if !self.is_str_pointee(&inner.node) && matches!(
+                            obj_eval.ty.as_ref().map(|ty| self.resolve_type_aliases(ty)),
+                            Some(TypeKind::Ref { .. })
+                        ) || self.place_reached_through_shared_reference(object) =>
+                    {
+                        Some(TypeKind::Ref { inner })
+                    }
+                    other => other,
+                };
                 ExprEval {
                     ty: field_ty,
                     const_value: None,
@@ -7222,6 +7261,19 @@ impl Analyzer {
                         }
                         _ => None,
                     }
+                };
+                // An element `&T!` reached through a shared reference or a
+                // slice (`a[0]` with `a: &[&T!; 1]`) is shared (plan C20dg).
+                let elem_ty = match elem_ty {
+                    Some(TypeKind::MutRef { inner })
+                        if !self.is_str_pointee(&inner.node) && matches!(
+                            obj_eval.ty.as_ref().map(|ty| self.resolve_type_aliases(ty)),
+                            Some(TypeKind::Ref { .. } | TypeKind::Slice { .. })
+                        ) || self.place_reached_through_shared_reference(object) =>
+                    {
+                        Some(TypeKind::Ref { inner })
+                    }
+                    other => other,
                 };
                 ExprEval {
                     ty: elem_ty,
@@ -11750,6 +11802,39 @@ impl Analyzer {
                 self.assignment_operand_type(inner),
                 Some(TypeKind::Ref { .. })
             ),
+            _ => false,
+        }
+    }
+
+    /// `&str` is the view itself while `&str!` points at a `str` slot
+    /// (D-030), and a reference to a reference has its own layout: such a
+    /// `&U!` keeps its type behind a shared reference. Replacing the view or
+    /// reference in the slot invalidates no copy of it, and a deeper `&T!`
+    /// reached through it is still shared (`**p`).
+    fn is_str_pointee(&self, ty: &TypeKind) -> bool {
+        matches!(
+            self.resolve_type_aliases(ty),
+            TypeKind::Str | TypeKind::Ref { .. } | TypeKind::MutRef { .. }
+        )
+    }
+
+    /// Whether the place `expr` (`m.inner`, `a[0].w`, `(*r).x`) lies behind
+    /// a shared reference: some object on its path is a `&T`.
+    fn place_reached_through_shared_reference(&self, expr: &Expr) -> bool {
+        match &expr.node {
+            ExprKind::Group(inner) => self.place_reached_through_shared_reference(inner),
+            ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => {
+                matches!(
+                    self.assignment_operand_type(object).map(|ty| self.resolve_type_aliases(&ty)),
+                    Some(TypeKind::Ref { .. })
+                ) || self.place_reached_through_shared_reference(object)
+            }
+            ExprKind::Unary { op: UnaryOpKind::Deref, expr: inner } => {
+                matches!(
+                    self.assignment_operand_type(inner).map(|ty| self.resolve_type_aliases(&ty)),
+                    Some(TypeKind::Ref { .. })
+                ) || self.place_reached_through_shared_reference(inner)
+            }
             _ => false,
         }
     }
