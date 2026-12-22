@@ -391,8 +391,22 @@ its OS thread.
 
 Arguments that are variables move into the qoroutine: owned values such as
 `String` and structs are consumed by `qo` (using them afterwards is a
-use-after-move error), scalars are copied. Argument expressions other than
-variables are evaluated inside the qoroutine.
+use-after-move error), scalars are copied. Every other argument
+expression is evaluated in the spawning context, in the order the
+arguments are written (named ones included), before the qoroutine starts,
+and its value moves in the same way: `qo work(j.s, j.id + 1)` moves the
+field `j.s` like an ordinary call would, and `qo work(s, s.len())` is a use
+after move. A panic or a `?` in an argument therefore happens in the
+spawning code, not in the qoroutine. An argument cannot be a reference or a
+view; a reference to a number or a `bool` passed to a parameter of that
+type is read, as in an ordinary call, and the value is copied. A closure
+literal argument is created in its turn, and a generic callee infers its
+parameter types from the other arguments, as an ordinary call does
+(`qo apply(|x| x + 1, k())`). Literals, numeric literal expressions
+(`3 + 4`, `-1`) and a forwarded `...values` are left in place; a string
+literal with placeholders is formatted in the qoroutine (its placeholders
+read the variables it captures). `qo || f(args)` instead evaluates the
+arguments inside the qoroutine.
 
 Results move out through `join()` the same way: a qoroutine may return a
 `String` or a struct.

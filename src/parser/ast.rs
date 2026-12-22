@@ -234,6 +234,17 @@ pub enum PatternKind {
 pub type Pattern = Spanned<PatternKind>;
 
 /// Collect all `Bind` names from a pattern tree (recursive).
+/// The prefix of the hidden variables that bind `qo f(args)` arguments
+/// before the spawn (`parse_qo`, D-019). `#` cannot occur in a source
+/// identifier, so user code can neither name nor shadow them; the checks
+/// that treat them specially rely on that.
+pub const QO_ARGUMENT_PREFIX: &str = "qo#arg";
+
+/// Whether `name` is a hidden `qo` argument variable (`QO_ARGUMENT_PREFIX`).
+pub fn is_qo_argument_name(name: &str) -> bool {
+    name.starts_with(QO_ARGUMENT_PREFIX)
+}
+
 pub fn collect_pattern_bindings(sub_patterns: &[Pattern]) -> Vec<String> {
     let mut out = Vec::new();
     for p in sub_patterns {

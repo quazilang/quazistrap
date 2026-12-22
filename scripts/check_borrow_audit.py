@@ -1093,7 +1093,7 @@ REJECTED.update({
 import std.thread;
 fn work(n: usize) usize {{ thread.sleep(50 as u64); ret n; }}
 fn main() i32 {{
-    const g: fn(&String) Qoroutine[usize] = |x| qo work(x.len());
+    const g: fn(&String) Qoroutine[usize] = |x| qo || work(x.len());
     var q = qo work(0 as usize);
     if (true) {{
         const s = String.from({LONG});
@@ -1106,7 +1106,7 @@ fn main() i32 {{
     "closure_parameter_to_named_sender": (f"""import std.thread;
 struct P {{ name: String }}
 fn work(n: usize) usize {{ ret n; }}
-fn start(p: &P) Qoroutine[usize] {{ ret qo work(p.name.len()); }}
+fn start(p: &P) Qoroutine[usize] {{ ret qo || work(p.name.len()); }}
 fn main() i32 {{
     const g: fn(&P) Qoroutine[usize] = |p| start(p);
     const p = P {{ name: String.from({LONG}) }};
@@ -4590,6 +4590,32 @@ fn mk() Option[i64] {{ ret Some(5); }}
 fn h() fn() i64 {{ const f: fn() fn() i64 = match mk() {{ a: || || wi(a), }}; ret f(); }}
 fn main() void {{ const g = h(); io.println("{{g()}}"); }}
 """, "5\n"),
+    # A unit variant scrutinee of a `Copy` enum is freed after the match;
+    # its binding and captures copy it (review of C20h, round 3).
+    "copy_unit_variant_scrutinee_bound_and_captured": (f"""import std.io;
+@derive(Copy)
+enum E {{ A, B(i64) }}
+fn we(e: E, n: i64) i64 {{ ret n; }}
+fn main() void {{
+    const x: E = match E.A {{ a: a, }};
+    const f: fn() i64 = match E.A {{ a: || we(a, 4), }};
+    const y = match x {{ E.A: 1, _: 2, }};
+    io.println("{{y}} {{f()}}");
+}}
+""", "1 4\n"),
+    # A `qo` argument that never returns leaves the spawn unreachable, as
+    # in an ordinary call (review of C20h, round 4).
+    "qo_argument_that_panics_in_untaken_branch": (f"""import std.io;
+fn k() i64 {{ ret 6; }}
+fn apply(a: i64, b: i64) i64 {{ ret b; }}
+fn main() void {{
+    if (k() > 100) {{
+        const q = qo apply(panic("y"), k());
+        io.println("{{q.join().unwrap()}}");
+    }}
+    io.println("ok");
+}}
+""", "ok\n"),
     "closure_copy_binding_keeps_owner_usable": (f"""import std.io;
 @derive(Copy)
 struct P {{ v: i64, w: i64 }}
@@ -4598,6 +4624,151 @@ fn wi(n: Option[i64]) i64 {{ ret n.unwrap(); }}
 fn mk() Option[i64] {{ ret Some(5); }}
 fn main() void {{ const p = mkp(); const f: fn() i64 = match p {{ a: || a.v, }}; io.println("{{f()}} {{p.v}}"); }}
 """, "5 5\n"),
+})
+
+REJECTED.update({
+    # Plan C20h; the accepted cases are in check_qoroutines.py (qo
+    # programs leak worker state under valgrind, pre-existing).
+    "qo_moved_field_argument_used_after_spawn": (f"""import std.io;
+struct J {{ id: i64, s: String }}
+fn work(s: String, n: i64) i64 {{ io.println(s.as_str()); ret n; }}
+fn main() void {{
+    const j = J {{ id: 4, s: String.from("hello") }};
+    const q = qo work(j.s, j.id + 1);
+    io.println(j.s.as_str());
+}}
+""", "use of moved field `j.s`"),
+    "qo_arguments_evaluated_in_order": (f"""import std.io;
+fn work(s: String, n: usize) usize {{ ret s.len() + n; }}
+fn main() void {{
+    var s = String.from({LONG});
+    const q = qo work(s, s.len());
+    io.println("{{q.join().unwrap()}}");
+}}
+""", "use of moved value 's'"),
+    "qo_named_reference_argument": (f"""import std.io;
+fn work(n: &i64) i64 {{ ret *n; }}
+fn main() void {{
+    const x: i64 = 2;
+    const q = qo work(n=&x);
+    io.println("{{q.join().unwrap()}}");
+}}
+""", "a `qo` argument cannot be a reference"),
+    "qo_hoisted_untransferable_generic_argument": (f"""import std.io;
+fn h[T](x: T) i64 {{ ret 1; }}
+fn id[T](x: T) T {{ ret x; }}
+fn g[T](x: T) i64 {{ const q = qo h(id(x)); ret q.join().unwrap(); }}
+fn main() void {{ io.println("{{g(3)}}"); }}
+""", "a `qo` argument must be transferable"),
+    # Review of C20h: the hidden argument names cannot be written in
+    # source, so a user variable spelled like one gets no exemption.
+    "qo_user_variable_named_like_hidden_argument": (f"""import std.io;
+@thread_local
+struct Handle {{ id: i64 }}
+fn w(h: Handle) i64 {{ ret h.id; }}
+fn main() void {{
+    const __qo_arg0 = Handle {{ id: 2 }};
+    const q = qo w(__qo_arg0);
+    io.println("{{q.join().unwrap()}}");
+}}
+""", "must be transferable"),
+    "closure_capture_named_like_hidden_argument": (f"""import std.io;
+import std.thread;
+@thread_local
+struct Handle {{ id: i64 }}
+fn main() void {{
+    const __qo_arg0 = Handle {{ id: 2 }};
+    const t = thread.spawn(|| __qo_arg0.id).unwrap();
+    io.println("{{t.join().unwrap()}}");
+}}
+""", "its type is not `Transfer`"),
+    # A reference argument is read only where an ordinary call reads it: a
+    # number of the parameter's own shape.
+    "qo_reference_to_other_number_type": (f"""import std.io;
+struct P {{ v: i32 }}
+fn get(p: &P) &i32 {{ ret &p.v; }}
+fn w(n: i64) i64 {{ ret n; }}
+fn main() void {{
+    const p = P {{ v: 3 }};
+    const q = qo w(get(&p));
+    io.println("{{q.join().unwrap()}}");
+}}
+""", "a `qo` argument cannot be a reference"),
+    "qo_reference_to_copy_struct": (f"""import std.io;
+@derive(Copy)
+struct Q {{ v: i64 }}
+fn gq(q: &Q) &Q {{ ret q; }}
+fn wq(q: Q) i64 {{ ret q.v; }}
+fn main() void {{
+    const q0 = Q {{ v: 3 }};
+    const q = qo wq(gq(&q0));
+    io.println("{{q.join().unwrap()}}");
+}}
+""", "a `qo` argument cannot be a reference"),
+    "qo_generic_reference_argument": (f"""import std.io;
+fn h[T](x: T) i64 {{ ret 1; }}
+struct P {{ v: i64 }}
+fn get(p: &P) &i64 {{ ret &p.v; }}
+fn main() void {{
+    const p = P {{ v: 3 }};
+    const q = qo h(get(&p));
+    io.println("{{q.join().unwrap()}}");
+}}
+""", "a `qo` argument cannot be a reference"),
+    "qo_inferred_untransferable_argument": (f"""import std.io;
+@thread_local
+struct Handle {{ id: i64 }}
+fn mk() Handle {{ ret Handle {{ id: 1 }}; }}
+fn g1[T](o: Option[T], d: T) i64 {{ ret 1; }}
+fn main() void {{
+    const q = qo g1(None, mk());
+    io.println("{{q.join().unwrap()}}");
+}}
+""", "must be transferable"),
+    # Review of C20h, round 3: a hidden argument keeps its value's borrows,
+    # so a closure holding a reference cannot cross through it.
+    "qo_bound_closure_holding_reference": (f"""import std.io;
+fn k() i64 {{ ret 6; }}
+fn apply[T](f: fn() T, n: T) T {{ ret f(); }}
+fn sp() Qoroutine[i64] {{
+    const n: i64 = 5;
+    const r = &n;
+    const f = || *r;
+    ret qo apply(f, k());
+}}
+fn main() void {{ const q = sp(); io.println("{{q.join().unwrap()}}"); }}
+""", "cannot cross a thread boundary"),
+    "qo_bound_option_of_closure_holding_reference": (f"""import std.io;
+fn k() i64 {{ ret 6; }}
+fn apply(f: Option[fn() i64], n: i64) i64 {{ ret n; }}
+fn sp() Qoroutine[i64] {{
+    const n: i64 = 5;
+    const r = &n;
+    ret qo apply(Some(|| *r), k());
+}}
+fn main() void {{ const q = sp(); io.println("{{q.join().unwrap()}}"); }}
+""", "cannot cross a thread boundary"),
+    "qo_bound_struct_of_closure_holding_view": (f"""import std.io;
+fn k() i64 {{ ret 6; }}
+struct F {{ f: fn() usize }}
+fn w(x: F, n: i64) usize {{ ret (x.f)(); }}
+fn sp() Qoroutine[usize] {{
+    const s = String.from({LONG});
+    const v = s.as_str();
+    const f: fn() usize = || v.len();
+    ret qo w(F {{ f: f }}, k());
+}}
+fn main() void {{ const q = sp(); io.println("{{q.join().unwrap()}}"); }}
+""", "cannot cross a thread boundary"),
+    "qo_hoisted_reference_argument": (f"""import std.io;
+fn work(s: &String) usize {{ ret s.len(); }}
+fn main() void {{
+    const x = String.from("hello");
+    const q = qo work(&x);
+    const r: usize = q.join().unwrap();
+    io.println("{{r}}");
+}}
+""", "a `qo` argument cannot be a reference"),
 })
 
 

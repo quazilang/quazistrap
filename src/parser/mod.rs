@@ -1400,6 +1400,18 @@ impl Parser {
         let keyword = to_ast_span(self.advance().span);
         let operand = self.parse_unary()?;
         let end = operand.span;
+        let mut hoisted: Vec<(String, Expr)> = Vec::new();
+        let mut operand = operand;
+        if let ExprKind::Call { args, named_args, .. } = &mut operand.node
+            && args.iter().chain(named_args.iter().map(|(_, value)| value)).any(Self::qo_argument_is_computed)
+        {
+            // Once one argument is computed, every other one is bound too, so
+            // they are all evaluated in order (`qo f(s, s.len())` moves `s`
+            // first, as an ordinary call does).
+            for arg in args.iter_mut().chain(named_args.iter_mut().map(|(_, value)| value)) {
+                Self::hoist_qo_argument(arg, &mut hoisted);
+            }
+        }
         let closure = match operand.node {
             ExprKind::Call { .. } => {
                 let closure_span = Span::new(keyword.line, keyword.col + 1, keyword.start + 1, end.end);
@@ -1428,7 +1440,7 @@ impl Parser {
                 ));
             }
         };
-        Ok(Spanned::new(
+        let mut spawn = Spanned::new(
             ExprKind::Call {
                 callee: Box::new(Spanned::new(
                     ExprKind::Ident("__qo_spawn".to_string()),
@@ -1439,7 +1451,64 @@ impl Parser {
                 named_args: Vec::new(),
             },
             Span::merge(keyword, end),
-        ))
+        );
+        // D-019: the arguments are evaluated in the spawning context, left
+        // to right: `qo f(j.s, j.id + 1)` is `match j.s { a0: match j.id + 1
+        // { a1: qo f(a0, a1) } }`, so `j.s` is an ordinary field move (plan
+        // C20h). Each `match` gets its own span below the `qo` call's.
+        for (index, (name, value)) in hoisted.into_iter().enumerate().rev() {
+            let span = Span::new(keyword.line, keyword.col, keyword.start, end.end.saturating_sub(1 + index));
+            let pattern = Spanned::new(PatternKind::Bind(name), value.span);
+            spawn = Spanned::new(
+                ExprKind::Match {
+                    scrutinee: Box::new(value),
+                    arms: vec![MatchArm { pattern, guard: None, expr: spawn, span }],
+                },
+                span,
+            );
+        }
+        Ok(spawn)
+    }
+
+    fn ungrouped(expr: &Expr) -> &ExprKind {
+        let mut inner = &expr.node;
+        while let ExprKind::Group(group) = inner {
+            inner = &group.node;
+        }
+        inner
+    }
+
+    /// A `qo` call argument other than a variable, a closure literal (both
+    /// are taken when the qoroutine is spawned, with no effects of their own
+    /// to order), a constant or a forwarded variadic (`...values` stays a
+    /// variadic call's tail).
+    fn qo_argument_is_computed(arg: &Expr) -> bool {
+        !Self::qo_argument_is_constant(arg) && !matches!(Self::ungrouped(arg), ExprKind::Ident(_) | ExprKind::Closure { .. })
+    }
+
+    /// A literal, a numeric literal expression (`3 + 4`, `-1`: it takes its
+    /// parameter's type, like an ordinary call's argument, and has no
+    /// effects to order) or a forwarded variadic: left in place.
+    fn qo_argument_is_constant(arg: &Expr) -> bool {
+        matches!(Self::ungrouped(arg), ExprKind::Literal(_) | ExprKind::Spread(_))
+            || crate::evaluation::integer_literal_value(arg).is_some()
+            || crate::evaluation::is_float_literal_expression(arg)
+    }
+
+    /// Replace a `qo` call argument with a hidden variable bound before the
+    /// spawn (`parse_qo`); constants and forwarded variadics stay. The
+    /// reference keeps a zero-width span at the argument's end, distinct
+    /// from every source expression's; the type checker reports the
+    /// argument's own errors on the bound expression (`check_qo_argument`).
+    fn hoist_qo_argument(arg: &mut Expr, hoisted: &mut Vec<(String, Expr)>) {
+        if Self::qo_argument_is_constant(arg) {
+            return;
+        }
+        let name = format!("{}{}", crate::parser::ast::QO_ARGUMENT_PREFIX, hoisted.len());
+        let at = arg.span;
+        let reference = Spanned::new(ExprKind::Ident(name.clone()), Span::new(at.line, at.col, at.end, at.end));
+        let value = std::mem::replace(arg, reference);
+        hoisted.push((name, value));
     }
 
     fn parse_unary(&mut self) -> Result<Expr, String> {

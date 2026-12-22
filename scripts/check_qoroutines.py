@@ -265,6 +265,132 @@ fn main() i32 {
 """
 
 
+# Plan C20h: `qo` arguments are evaluated in the spawning context, so a
+# field argument is an ordinary field move and a computed copy of a view
+# is taken before the owner changes.
+SPAWN_CONTEXT = [
+    (r"""import std.io;
+struct J { id: i64, s: String }
+fn work(s: String, n: i64) i64 { io.println(s.as_str()); ret n; }
+fn main() void {
+    const j = J { id: 4, s: String.from("hello") };
+    const q = qo work(j.s, j.id + 1);
+    const r: i64 = q.join().unwrap();
+    io.println("{r}");
+}
+""", "hello\n5\n"),
+    (r"""import std.io;
+struct J { id: i64, s: String }
+fn work(s: String, n: i64) i64 { io.println(s.as_str()); ret n; }
+fn main() void {
+    var total: i64 = 0;
+    for i: 0..3 {
+        const j = J { id: i, s: String.from("a long string that is definitely more than 32 bytes long") };
+        const q = qo work(j.s, j.id + 1);
+        total = total + q.join().unwrap();
+    }
+    io.println("{total}");
+}
+""", "a long string that is definitely more than 32 bytes long\n" * 3 + "6\n"),
+    (r"""import std.io;
+fn work(s: String) usize { ret s.len(); }
+fn main() void {
+    var s = String.from("a long string that is definitely more than 32 bytes long");
+    const v = s.as_str();
+    const q = qo work(String.from(v));
+    s.push_str("more more more more more more more more more more more");
+    const r: usize = q.join().unwrap();
+    io.println("{r}");
+}
+""", "56\n"),
+    # Parameter types reach the bound arguments: constants keep their
+    # parameter's type, contextual constructors and a `Copy` value behind a
+    # reference work as in an ordinary call.
+    (r"""import std.io;
+fn w8(n: u8) u8 { ret n; }
+fn wn(n: i8) i8 { ret n; }
+fn wo(n: Option[u8]) u8 { ret n.unwrap(); }
+fn wr(n: Result[u8, String]) u8 { ret n.unwrap(); }
+fn k() i64 { ret 6; }
+fn wnone(a: Option[i64], b: i64) i64 { ret b; }
+struct P { v: i64 }
+fn get(p: &P) &i64 { ret &p.v; }
+fn work(n: i64) i64 { ret n; }
+fn main() void {
+    const p = P { v: 3 };
+    const a = qo w8(3 + 4);
+    const b = qo wn(-1);
+    const c = qo wo(Some(5));
+    const d = qo wr(Ok(1));
+    const e = qo wnone(None, k());
+    const f = qo work(get(&p));
+    io.println("{a.join().unwrap()} {b.join().unwrap()} {c.join().unwrap()} {d.join().unwrap()} {e.join().unwrap()} {f.join().unwrap()}");
+}
+""", "7 -1 5 1 6 3\n"),
+    # Nested spawns, a local `fn` value, `?` in an argument (evaluated before
+    # the spawn) and a `Copy` struct argument.
+    (r"""import std.io;
+@derive(Copy)
+struct Q { v: i64, w: i64 }
+fn mkq() Q { ret Q { v: 5, w: 1 }; }
+fn wq(q: Q) i64 { ret q.v + q.w; }
+fn h() i64 { ret 2; }
+fn g(n: i64) i64 { ret n + 1; }
+fn f(q: Qoroutine[i64]) i64 { ret q.join().unwrap() * 10; }
+fn k(n: i64) Option[i64] { if n > 0 { ret Some(n); } ret None; }
+fn work(n: i64) i64 { ret n; }
+fn run(n: i64) Option[i64] { const q = qo work(k(n)?); ret Some(q.join().unwrap()); }
+fn main() void {
+    const fv: fn(u8, i64) i64 = |a, b| b;
+    const a = qo f(qo g(h()));
+    const b = qo fv(3, h() + 4);
+    const c = qo wq(mkq());
+    io.println("{a.join().unwrap()} {b.join().unwrap()} {c.join().unwrap()} {run(4).is_some()} {run(0).is_some()}");
+}
+""", "30 6 6 true false\n"),
+    # Generic callees infer from the bound arguments as an ordinary call
+    # does; a closure literal argument is created in the qoroutine; a match
+    # binding may be named like the hidden ones (review of C20h).
+    (r"""import std.io;
+fn k() i64 { ret 2; }
+fn k8() u8 { ret 7; }
+fn apply[T](f: fn(T) T, x: T) T { ret f(x); }
+fn g1[T](o: Option[T], d: T) T { ret o.unwrap_or(d); }
+fn r1[T](r: Result[T, String]) T { ret r.unwrap(); }
+fn ap(f: fn(i64) usize, x: i64) usize { ret f(x); }
+fn main() void {
+    const s = String.from("abc");
+    const x: i64 = 4;
+    const y = match &x { __qo_arg0: __qo_arg0 + 1, };
+    const a = qo apply(|n| n + 1, k());
+    const b = qo g1(None, k());
+    const c = qo r1(Ok(k8()));
+    const d = qo ap(|n| s.len() + (n as usize), k());
+    io.println("{y} {a.join().unwrap()} {b.join().unwrap()} {c.join().unwrap()} {d.join().unwrap()}");
+}
+""", "5 3 2 7 5\n"),
+    # A closure literal argument is created in order, before a later
+    # argument runs; generic closures after the value they are inferred
+    # from; a hidden unit variant is freed once (review of C20h, round 3).
+    (r"""import std.io;
+fn k() i64 { ret 6; }
+fn apply(f: fn() i64, n: i64) i64 { ret f() * 10 + n; }
+fn bump(n: &i64!) i64 { *n = *n + 1; ret 0; }
+fn later[T](x: T, f: fn(T) T) T { ret f(x); }
+fn wn(a: Option[i64], b: i64) i64 { ret b; }
+fn h[T](a: Option[T], b: Option[T], d: T) T { ret a.unwrap_or(b.unwrap_or(d)); }
+fn main() void {
+    var n: i64 = 5;
+    const a = qo apply(|| n, bump(&n!));
+    const b = qo later(k(), |x| x * 2);
+    const c = qo wn(None, k());
+    const d = qo h(None, None, k());
+    io.println("{a.join().unwrap()} {n} {b.join().unwrap()} {c.join().unwrap()} {d.join().unwrap()}");
+}
+""", "50 6 12 6 6\n"),
+]
+
+
 def invoke(command, root, ok=True):
     result = subprocess.run(command, cwd=root, text=True, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, timeout=300)
@@ -297,6 +423,14 @@ def check(qz, root):
     portable = case / "portable"
     invoke([str(qz), "build", str(artifact), *common, "-o", str(portable)], root)
     assert EXPECTED in invoke([str(portable)], case).stdout
+
+    spawn_context = root / "spawn_context"
+    (spawn_context / "src").mkdir(parents=True)
+    (spawn_context / "quazi.toml").write_text('[package]\nname="spawn_context"\n[build]\nentry="src/main.qz"\n')
+    for source, expected in SPAWN_CONTEXT:
+        (spawn_context / "src/main.qz").write_text(source)
+        output = invoke([str(qz), "run", *common], spawn_context).stdout
+        assert output == expected, (source, output)
 
     nested = root / "nested"
     (nested / "src").mkdir(parents=True)

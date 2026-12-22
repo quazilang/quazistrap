@@ -3170,7 +3170,7 @@ impl Analyzer {
         self.bc_hooked_pattern_bindings(&arm.pattern, scrutinee_ty.as_ref(), None, &mut hooked);
         let ref_bindings = crate::parser::ast::pattern_ref_bindings(&arm.pattern);
         for (ordinal, name) in pattern_all_bindings(&arm.pattern).into_iter().enumerate() {
-            let ty = self
+            let bound = self
                 .annotated_exprs
                 .iter()
                 .rev()
@@ -3185,8 +3185,13 @@ impl Analyzer {
                         })
                         .and(annotation.ty.clone())
                 })
-                .map(|ty| self.bc_specialized(ty))
-                .unwrap_or(TypeKind::Error);
+                .map(|ty| self.bc_specialized(ty));
+            // A hidden `qo` argument the type checker refused is bound as an
+            // error value (`check_qo_argument`); its borrows were reported
+            // there, so they are not reported again where it crosses.
+            let refused_qo_argument =
+                crate::parser::ast::is_qo_argument_name(&name) && matches!(bound, Some(TypeKind::Error));
+            let ty = bound.unwrap_or(TypeKind::Error);
             // Matching transfers an owned payload into this binding. Its own
             // storage is now rooted here, while embedded external loans remain
             // those of the scrutinee. Borrowed payloads still retain the
@@ -3221,7 +3226,9 @@ impl Analyzer {
             // a.push(v) }` with `o: &Option[String]` stores a view of the
             // caller's `o`).
             let reborrowed = arms.iter().all(|arm| self.bc_reborrows_scrutinee(scrutinee, arm));
-            let binding_origins = if ref_bindings.contains(&name) {
+            let binding_origins = if refused_qo_argument {
+                BTreeSet::new()
+            } else if ref_bindings.contains(&name) {
                 let mut referent: BTreeSet<ViewOrigin> = origins
                     .iter()
                     .filter(|origin| {
@@ -3253,6 +3260,7 @@ impl Analyzer {
             // hold a reference or view into it (plan C20bv).
             let mut binding_origins = binding_origins;
             if reborrowed
+                && !refused_qo_argument
                 && (self.bc_is_view_value(&ty)
                     || matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. } | TypeKind::Error)
                     || self.bc_may_hold_borrowed_views(&ty))
@@ -7560,7 +7568,10 @@ impl Analyzer {
                                             borrowed(&argument.node) || self.is_transferable_type(&argument.node)
                                         }))
                         };
+                        // A `qo` argument bound before the spawn was checked
+                        // where it is bound, by the stricter `qo` rule.
                         let blocked = !params.contains(name)
+                            && !crate::parser::ast::is_qo_argument_name(name)
                             && env.lookup(name).and_then(|var| var.ty.as_ref()).is_some_and(|ty| {
                                 !self.is_transferable_apart_from_borrows(ty) && !borrow_only(ty)
                             });

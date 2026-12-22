@@ -417,6 +417,16 @@ pub struct Analyzer {
     /// by its span: each arm is checked against it (`if c { None } else
     /// { Some(n) }` for `Option[i32]`).
     pub(super) match_expected_types: HashMap<(usize, usize), TypeKind>,
+    /// The source span of each hidden `qo` argument bound before a spawn
+    /// (`parse_qo`), by name: errors about the hidden reference are shown
+    /// on the argument as written.
+    pub(super) qo_argument_spans: HashMap<String, Span>,
+    /// Hidden `qo` arguments of a generic call with a closure literal
+    /// argument, checked ahead of their `match` to infer the call's type
+    /// parameters (`prepare_qo_arguments`), by span: the evaluation of the
+    /// others, and the expected type of each closure.
+    pub(super) qo_prechecked_arguments: HashMap<(usize, usize), ExprEval>,
+    pub(super) qo_closure_arguments: HashMap<(usize, usize), Option<TypeKind>>,
     /// Type aliases: alias name → (generic_params, aliased TypeKind).
     pub(super) type_aliases: std::collections::HashMap<String, (Vec<String>, TypeKind)>,
     /// Ordered parameter names per function: fn name (or mangled) → param names (excl. self).
@@ -2983,6 +2993,9 @@ impl Analyzer {
             impl_generic_params: HashMap::new(),
             contextual_expected_types: Vec::new(),
             match_expected_types: HashMap::new(),
+            qo_argument_spans: HashMap::new(),
+            qo_prechecked_arguments: HashMap::new(),
+            qo_closure_arguments: HashMap::new(),
             type_aliases: std::collections::HashMap::new(),
             fn_param_names: HashMap::new(),
             source_function_symbols: std::collections::HashSet::new(),

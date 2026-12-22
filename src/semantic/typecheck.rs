@@ -3122,8 +3122,38 @@ impl Analyzer {
                 }
             }
         }
-        if let Some(position) = self.latest_annotation_position(argument.span) {
-            self.annotated_exprs[position].ty = Some(completed);
+        // A hidden `qo` argument completes the argument as written too
+        // (`qo pick(None, k())`): that is the value code generation binds.
+        let written = match &argument.node {
+            ExprKind::Ident(name) if crate::parser::ast::is_qo_argument_name(name) => {
+                self.qo_argument_spans.get(name).copied()
+            }
+            _ => None,
+        };
+        for span in std::iter::once(argument.span).chain(written) {
+            if let Some(position) = self.latest_annotation_position(span) {
+                self.annotated_exprs[position].ty = Some(completed.clone());
+            }
+        }
+        // The hidden binding takes the completed type too: what captures
+        // it (the spawned closure) owns, and destroys, an `Option[i64]`.
+        if written.is_some()
+            && let ExprKind::Ident(name) = &argument.node
+        {
+            for annotation in self.annotated_exprs.iter_mut().rev() {
+                if annotation.resolved_binding.as_ref().is_some_and(|binding| {
+                    &binding.name == name && matches!(binding.kind, SymbolKind::Variable { .. })
+                }) && annotation.ty.as_ref().is_some_and(type_contains_error)
+                {
+                    annotation.ty = Some(completed.clone());
+                }
+            }
+            for scope in self.scopes.iter_mut().rev() {
+                if let Some(symbol) = scope.get_mut(name) {
+                    symbol.ty = Some(completed);
+                    break;
+                }
+            }
         }
     }
 
@@ -3193,7 +3223,12 @@ impl Analyzer {
                     resolved,
                     TypeKind::Ref { .. } | TypeKind::MutRef { .. } | TypeKind::Str | TypeKind::Slice { .. }
                 );
-                if !closure_capture_is_plain_copy(&resolved) && !moved_owner && !borrowed_capture {
+                // A rejected `qo` argument binds an error value; one that
+                // never returns (`qo f(panic("x"), k())`) leaves the spawn
+                // unreachable.
+                let rejected_qo_argument = crate::parser::ast::is_qo_argument_name(&name)
+                    && matches!(resolved, TypeKind::Error | TypeKind::Never);
+                if !closure_capture_is_plain_copy(&resolved) && !moved_owner && !borrowed_capture && !rejected_qo_argument {
                     self.push_error(
                         expr.span,
                         "S10",
@@ -4532,6 +4567,14 @@ impl Analyzer {
                             &sym,
                             inferred_type_args.as_deref().unwrap_or(type_args),
                         );
+                        self.check_inferred_qo_arguments(
+                            resolved,
+                            &sym,
+                            args,
+                            named_args,
+                            &arg_evals,
+                            inferred_type_args.as_deref().unwrap_or(type_args),
+                        );
                         self.annotate_expr(expr, &eval, reachable, Some(resolved.clone()));
                         if let Some(inferred) = inferred_type_args
                             && let Some(annotation) = self.annotated_exprs.last_mut()
@@ -4602,7 +4645,7 @@ impl Analyzer {
                                 && !self.check_argument_compat(arg, &param.node, actual)
                             {
                                 self.push_error(
-                                    arg.span,
+                                    self.written_argument_span(arg),
                                     "S08",
                                     format!(
                                         "arg {}: expected {}, got {}",
@@ -4675,7 +4718,7 @@ impl Analyzer {
                                     && !self.check_argument_compat(arg, &param.node, actual)
                                 {
                                     self.push_error(
-                                        arg.span,
+                                        self.written_argument_span(arg),
                                         "S08",
                                         format!(
                                             "arg {}: expected {}, got {}",
@@ -5751,7 +5794,7 @@ impl Analyzer {
                                         self.complete_sum_argument(arg_expr, arg_ty, param_ty);
                                         if !self.check_argument_compat(arg_expr, param_ty, arg_ty) {
                                             self.push_error(
-                                                arg_expr.span,
+                                                self.written_argument_span(arg_expr),
                                                 "S08",
                                                 format!(
                                                     "arg {}: expected {}, got {}",
@@ -6001,7 +6044,7 @@ impl Analyzer {
                                             && !self.check_argument_compat(arg, expected, actual)
                                         {
                                             self.push_error(
-                                                arg.span,
+                                                self.written_argument_span(arg),
                                                 "S08",
                                                 format!(
                                                     "arg {}: expected {}, got {}",
@@ -6591,11 +6634,60 @@ impl Analyzer {
                 }
             }
             ExprKind::Match { scrutinee, arms } => {
-                let scrutinee_eval = self.type_check_expr(scrutinee, reachable);
-                let scrutinee_ty = scrutinee_eval
+                // A `qo` argument bound before the spawn (`parse_qo`, D-019)
+                // is checked against its parameter's type, like an ordinary
+                // call's argument, and by the `qo` argument rules on its own
+                // value, before the binding would dereference a reference.
+                let qo_argument = match arms.as_slice() {
+                    [arm] => match &arm.pattern.node {
+                        PatternKind::Bind(name) if crate::parser::ast::is_qo_argument_name(name) => {
+                            Some((name, self.qo_argument_parameter_type(&arm.expr, name)))
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let qo_parameter = qo_argument.as_ref().map(|(_, parameter)| parameter.clone());
+                let key = (scrutinee.span.start, scrutinee.span.end);
+                if qo_argument.is_some()
+                    && !self.qo_prechecked_arguments.contains_key(&key)
+                    && !self.qo_closure_arguments.contains_key(&key)
+                {
+                    self.prepare_qo_arguments(expr, reachable);
+                }
+                let scrutinee_eval = if let Some(eval) = self.qo_prechecked_arguments.remove(&key) {
+                    eval
+                } else if let Some(expected) = self.qo_closure_arguments.remove(&key) {
+                    self.type_check_expr_expected(scrutinee, reachable, expected.as_ref())
+                } else {
+                    match &qo_parameter {
+                        Some(Some(QoParameter::Declared(expected) | QoParameter::Generic(expected))) => {
+                            self.type_check_expr_expected(scrutinee, reachable, Some(expected))
+                        }
+                        Some(None) => self.type_check_expr_expected(scrutinee, reachable, None),
+                        None => self.type_check_expr(scrutinee, reachable),
+                    }
+                };
+                if let Some((name, _)) = &qo_argument {
+                    self.qo_argument_spans.insert((*name).clone(), scrutinee.span);
+                }
+                let mut scrutinee_ty = scrutinee_eval
                     .ty
                     .as_ref()
                     .map(|ty| self.resolve_type_aliases(ty));
+                // A hidden `qo` argument for a declared parameter is completed
+                // by it at once, as an ordinary call's argument is (`None`
+                // for an `Option[i64]`).
+                if let (Some(Some(QoParameter::Declared(parameter))), Some(ty)) = (&qo_parameter, &scrutinee_ty)
+                    && type_contains_error(ty)
+                {
+                    self.complete_sum_argument(scrutinee, ty, parameter);
+                    scrutinee_ty = self.latest_annotation(scrutinee.span).and_then(|annotation| annotation.ty.clone());
+                }
+                let qo_rejected = match (&qo_parameter, &scrutinee_ty) {
+                    (Some(parameter), Some(ty)) => !self.check_qo_argument(scrutinee.span, ty, parameter.as_ref()),
+                    _ => false,
+                };
                 // Enum discriminants are readable through either kind of safe
                 // reference. Payload projection remains unavailable: a payload
                 // binding would require materializing an aggregate or taking a
@@ -6607,6 +6699,9 @@ impl Analyzer {
                     }
                     ty => ty.clone(),
                 };
+                // A rejected `qo` argument binds an error value: the call that
+                // uses it reports nothing more.
+                let match_scrutinee_ty = if qo_rejected { Some(TypeKind::Error) } else { match_scrutinee_ty };
                 let borrowed_enum_scrutinee = matches!(
                     &scrutinee_ty,
                     Some(TypeKind::Ref { .. } | TypeKind::MutRef { .. })
@@ -7415,31 +7510,257 @@ impl Analyzer {
             if matches!(arg.node, ExprKind::Literal(Literal::String(_))) {
                 continue;
             }
+            // A bound argument was checked where it is bound (`parse_qo`).
+            if matches!(&arg.node, ExprKind::Ident(name) if crate::parser::ast::is_qo_argument_name(name)) {
+                continue;
+            }
             let Some(ty) = self.assignment_operand_type(arg) else {
                 continue;
             };
-            let borrowed = match self.resolve_type_aliases(&ty) {
-                TypeKind::Ref { .. } | TypeKind::MutRef { .. } | TypeKind::Str => true,
-                _ => false,
+            self.check_qo_argument_value(arg.span, &ty);
+        }
+    }
+
+    /// The `qo` argument rules for a value of type `ty` at `span`; false when
+    /// an error was reported.
+    fn check_qo_argument_value(&mut self, span: Span, ty: &TypeKind) -> bool {
+        let resolved = self.resolve_type_aliases(ty);
+        if matches!(resolved, TypeKind::Error) {
+            return true;
+        }
+        let borrowed = matches!(resolved, TypeKind::Ref { .. } | TypeKind::MutRef { .. } | TypeKind::Str);
+        if borrowed {
+            self.push_error(
+                span,
+                "S10",
+                "a `qo` argument cannot be a reference or a string view; pass an owned value".to_string(),
+            );
+            false
+        } else if !self.is_transferable_type(ty)
+            // A bare raw pointer may be handed over: using it on the other
+            // side takes `unsafe` code there.
+            && !matches!(resolved, TypeKind::RawPtr { .. })
+        {
+            // A qoroutine may run on another worker thread (D-036).
+            self.push_error(
+                span,
+                "S10",
+                format!("a `qo` argument must be transferable to another thread; `{ty}` is not (trait objects, raw pointers and `@thread_local` types stay on their thread)"),
+            );
+            false
+        } else {
+            true
+        }
+    }
+
+    /// A `qo` argument bound before the spawn (`parse_qo`), of type `ty`,
+    /// for `parameter`. Like an ordinary call, a reference to a number or a
+    /// `bool` of the parameter's own runtime shape is read for a value
+    /// parameter (`qo work(get(&p))`), and the binding copies it; any other
+    /// reference is refused. A value whose type still has holes for the
+    /// callee's type parameters (`None`, `Ok(n)`) is checked once the call
+    /// infers them (`check_inferred_qo_arguments`). False when an error was
+    /// reported.
+    fn check_qo_argument(&mut self, span: Span, ty: &TypeKind, parameter: Option<&QoParameter>) -> bool {
+        let resolved = self.resolve_type_aliases(ty);
+        match &resolved {
+            TypeKind::Ref { inner } | TypeKind::MutRef { inner } => {
+                if let Some(QoParameter::Declared(expected)) = parameter {
+                    let expected = self.resolve_type_aliases(expected);
+                    if (Self::is_integer(&expected) || Self::is_float(&expected) || matches!(expected, TypeKind::Bool))
+                        && self.types_have_same_runtime_shape(&expected, &inner.node)
+                    {
+                        return self.check_qo_argument_value(span, &inner.node);
+                    }
+                }
+                self.check_qo_argument_value(span, &resolved)
+            }
+            _ if matches!(parameter, Some(QoParameter::Generic(_))) && type_contains_error(&resolved) => true,
+            _ => self.check_qo_argument_value(span, &resolved),
+        }
+    }
+
+    /// The `qo` argument rules for hidden arguments whose bound type still
+    /// had holes (`check_qo_argument`), on the parameter type the call to
+    /// `name` inferred (`qo pick(None, k())` passes an `Option[i64]`).
+    fn check_inferred_qo_arguments(
+        &mut self,
+        name: &str,
+        sym: &Symbol,
+        args: &[Expr],
+        named_args: &[(String, Expr)],
+        arg_evals: &[ExprEval],
+        type_args: &[Type],
+    ) {
+        if sym.generic_params.is_empty() || sym.generic_params.len() != type_args.len() {
+            return;
+        }
+        let substitution: HashMap<String, TypeKind> = sym
+            .generic_params
+            .iter()
+            .cloned()
+            .zip(type_args.iter().map(|argument| argument.node.clone()))
+            .collect();
+        let names = self.fn_param_names.get(name).cloned().unwrap_or_default();
+        let receiver_offset = sym.params.len().saturating_sub(names.len());
+        let positional = args.iter().enumerate().map(|(index, arg)| (Some(index), arg));
+        let named = named_args.iter().map(|(parameter, value)| {
+            (names.iter().position(|candidate| candidate == parameter).map(|position| position + receiver_offset), value)
+        });
+        for (index, (slot, arg)) in positional.chain(named).enumerate() {
+            let ExprKind::Ident(hidden) = &arg.node else {
+                continue;
             };
-            if borrowed {
-                self.push_error(
-                    arg.span,
-                    "S10",
-                    "a `qo` argument cannot be a reference or a string view; pass an owned value"
-                        .to_string(),
-                );
-            } else if !self.is_transferable_type(&ty)
-                // A bare raw pointer may be handed over: using it on the other
-                // side takes `unsafe` code there.
-                && !matches!(self.resolve_type_aliases(&ty), TypeKind::RawPtr { .. })
+            let (Some(slot), Some(span)) = (slot, self.qo_argument_spans.get(hidden).copied()) else {
+                continue;
+            };
+            // A refused argument is bound as a bare error value: its error
+            // is reported already.
+            if !crate::parser::ast::is_qo_argument_name(hidden)
+                || !arg_evals
+                    .get(index)
+                    .and_then(|eval| eval.ty.as_ref())
+                    .is_some_and(|ty| type_contains_error(ty) && !matches!(self.resolve_type_aliases(ty), TypeKind::Error))
             {
-                // A qoroutine may run on another worker thread (D-036).
-                self.push_error(
-                    arg.span,
-                    "S10",
-                    format!("a `qo` argument must be transferable to another thread; `{ty}` is not (trait objects, raw pointers and `@thread_local` types stay on their thread)"),
-                );
+                continue;
+            }
+            let Some(parameter) = sym.params.get(slot) else {
+                continue;
+            };
+            let parameter = self.resolve_type_aliases(&substitute_type_kind(parameter, &substitution));
+            if !type_contains_error(&parameter) {
+                self.check_qo_argument_value(span, &parameter);
+            }
+        }
+    }
+
+    /// The parameter that the hidden `qo` argument `name` is passed to in
+    /// the spawn under `body` (`parse_qo`), when it is known: not a variadic
+    /// tail.
+    fn qo_argument_parameter_type(&self, body: &Expr, name: &str) -> Option<QoParameter> {
+        let (param, generic) = self.qo_argument_parameter(body, name)?;
+        if !self.mentions_type_parameter(&param, &generic) {
+            return Some(QoParameter::Declared(param));
+        }
+        // A hint for the argument: the callee's type parameters are left
+        // open (`Result[T, String]` types `Ok(k())`).
+        let open: HashMap<String, TypeKind> = generic.iter().map(|param| (param.clone(), TypeKind::Error)).collect();
+        Some(QoParameter::Generic(substitute_type_kind(&param, &open)))
+    }
+
+    /// The hidden `qo` arguments bound by the chain of `match`es at `outer`
+    /// (`parse_qo`), when one of them is a closure literal for a parameter
+    /// that mentions the callee's type parameters: as in an ordinary call
+    /// (`type_check_generic_closure_arguments`), the others are checked
+    /// first and infer them, then each closure against its parameter with
+    /// them substituted (`qo apply(|x| x + 1, k())`). The arguments are
+    /// still evaluated in order; only their checking is reordered.
+    fn prepare_qo_arguments(&mut self, outer: &Expr, reachable: bool) {
+        let mut chain: Vec<(&String, &Expr)> = Vec::new();
+        let mut cursor = outer;
+        while let ExprKind::Match { scrutinee, arms } = &cursor.node
+            && let [arm] = arms.as_slice()
+            && let PatternKind::Bind(name) = &arm.pattern.node
+            && crate::parser::ast::is_qo_argument_name(name)
+        {
+            chain.push((name, scrutinee.as_ref()));
+            cursor = &arm.expr;
+        }
+        let closure = |expr: &Expr| {
+            let mut inner = &expr.node;
+            while let ExprKind::Group(group) = inner {
+                inner = &group.node;
+            }
+            matches!(inner, ExprKind::Closure { .. })
+        };
+        let parameters: Vec<Option<(TypeKind, Vec<String>)>> =
+            chain.iter().map(|(name, _)| self.qo_argument_parameter(outer, name)).collect();
+        let generic_closure = chain.iter().zip(&parameters).any(|((_, scrutinee), parameter)| {
+            closure(scrutinee)
+                && parameter.as_ref().is_some_and(|(param, generic)| self.mentions_type_parameter(param, generic))
+        });
+        if !generic_closure {
+            return;
+        }
+        let mut substitution = HashMap::new();
+        for ((name, scrutinee), parameter) in chain.iter().zip(&parameters) {
+            if closure(scrutinee) {
+                continue;
+            }
+            let expected = match self.qo_argument_parameter_type(outer, name) {
+                Some(QoParameter::Declared(expected) | QoParameter::Generic(expected)) => Some(expected),
+                None => None,
+            };
+            let eval = self.type_check_expr_expected(scrutinee, reachable, expected.as_ref());
+            if let (Some((param, generic)), Some(actual)) = (parameter, eval.ty.as_ref()) {
+                infer_type_subst(param, actual, generic, &mut substitution);
+            }
+            self.qo_prechecked_arguments.insert((scrutinee.span.start, scrutinee.span.end), eval);
+        }
+        for ((_, scrutinee), parameter) in chain.iter().zip(&parameters) {
+            if closure(scrutinee) {
+                let expected = parameter
+                    .as_ref()
+                    .map(|(param, generic)| contextual_call_parameter(param, generic, &substitution));
+                self.qo_closure_arguments.insert((scrutinee.span.start, scrutinee.span.end), expected);
+            }
+        }
+    }
+
+    /// The declared type of the parameter the hidden `qo` argument `name` is
+    /// passed to in the spawn under `body`, with the callee's type
+    /// parameters (empty for a local `fn` value).
+    fn qo_argument_parameter(&self, body: &Expr, name: &str) -> Option<(TypeKind, Vec<String>)> {
+        let mut expr = body;
+        loop {
+            match &expr.node {
+                ExprKind::Match { arms, .. } if arms.len() == 1 => expr = &arms[0].expr,
+                ExprKind::Call { callee, args, .. }
+                    if matches!(&callee.node, ExprKind::Ident(spawn) if spawn == "__qo_spawn") =>
+                {
+                    let ExprKind::Closure { body, .. } = &args.first()?.node else {
+                        return None;
+                    };
+                    let ExprKind::Call { callee, args, named_args, .. } = &body.node else {
+                        return None;
+                    };
+                    let ExprKind::Ident(function) = &callee.node else {
+                        return None;
+                    };
+                    let hidden = |arg: &Expr| matches!(&arg.node, ExprKind::Ident(arg_name) if arg_name == name);
+                    let local = self
+                        .resolve_symbol(function)
+                        .filter(|symbol| matches!(symbol.kind, SymbolKind::Variable { .. } | SymbolKind::Parameter));
+                    let (params, names, generic, variadic) = match local {
+                        // A local `fn` value: its declared parameter types.
+                        Some(symbol) => match symbol.ty.as_ref().map(|ty| self.resolve_type_aliases(ty)) {
+                            Some(TypeKind::Fn { params, .. }) => {
+                                (params.into_iter().map(|param| param.node).collect::<Vec<_>>(), None, Vec::new(), false)
+                            }
+                            _ => return None,
+                        },
+                        None => {
+                            let resolved = self.resolve_bare_fn_name(function)?;
+                            let symbol = self.resolve_symbol(&resolved)?;
+                            (
+                                symbol.params.clone(),
+                                self.fn_param_names.get(&resolved).cloned(),
+                                symbol.generic_params.clone(),
+                                symbol.variadic,
+                            )
+                        }
+                    };
+                    let position = match args.iter().position(hidden) {
+                        Some(position) if variadic && position + 1 >= params.len() => return None,
+                        Some(position) => position,
+                        None => {
+                            let (param_name, _) = named_args.iter().find(|(_, value)| hidden(value))?;
+                            names?.iter().position(|candidate| candidate == param_name)?
+                        }
+                    };
+                    return Some((params.get(position)?.clone(), generic));
+                }
+                _ => return None,
             }
         }
     }
@@ -8015,7 +8336,7 @@ impl Analyzer {
                 && !self.check_argument_compat(arg, expected, actual)
             {
                 self.push_error(
-                    arg.span,
+                    self.written_argument_span(arg),
                     "S08",
                     format!("arg {}: expected {}, got {}", index + 1, expected, actual),
                 );
@@ -8450,7 +8771,7 @@ impl Analyzer {
                     && !self.check_argument_compat(arg_expr, param_ty, arg_ty)
                 {
                     self.push_error(
-                        arg_expr.span,
+                        self.written_argument_span(arg_expr),
                         "S08",
                         format!("arg {}: expected {}, got {}", i + 1, param_ty, arg_ty),
                     );
@@ -8516,7 +8837,7 @@ impl Analyzer {
                     && matches!(at, TypeKind::Array { .. })
                 {
                     self.push_error(
-                        arg_expr.span,
+                        self.written_argument_span(arg_expr),
                         "S08",
                         format!(
                             "arg {}: a slice parameter {} borrows its elements; pass `&` of the fixed-size array {} to lend it",
@@ -8537,7 +8858,7 @@ impl Analyzer {
                     // (review 2026-12-13: `&st.arr` read garbage).
                     if !self.is_local_fixed_array_place(arg_expr) {
                         self.push_error(
-                            arg_expr.span,
+                            self.written_argument_span(arg_expr),
                             "S08",
                             format!(
                                 "arg {}: only a local fixed-size array (`&a`, `&a[i]` of a nested array) can be lent as a slice {}; copy the elements into a local array or an `Array` first",
@@ -8555,7 +8876,7 @@ impl Analyzer {
                         }
                     } else {
                         self.push_error(
-                            arg_expr.span,
+                            self.written_argument_span(arg_expr),
                             "S08",
                             format!("arg {}: expected {}, got {}", i + 1, param_ty, at),
                         );
@@ -8566,7 +8887,7 @@ impl Analyzer {
                     && matches!(at, TypeKind::Slice { .. })
                 {
                     self.push_error(
-                        arg_expr.span,
+                        self.written_argument_span(arg_expr),
                         "S08",
                         format!(
                             "arg {}: passing slice {} to fixed-size array parameter {} is not yet supported",
@@ -8578,7 +8899,7 @@ impl Analyzer {
                 self.complete_sum_argument(arg_expr, at, param_ty);
                 if !self.check_argument_compat(arg_expr, param_ty, at) {
                     self.push_error(
-                        arg_expr.span,
+                        self.written_argument_span(arg_expr),
                         "S08",
                         format!("arg {}: expected {}, got {}", i + 1, param_ty, at),
                     );
@@ -8633,7 +8954,7 @@ impl Analyzer {
                         if let Some(arg_expr) = args.get(var_start + i) {
                             if !self.check_argument_compat(arg_expr, elem_ty, at) {
                                 self.push_error(
-                                    arg_expr.span,
+                                    self.written_argument_span(arg_expr),
                                     "S08",
                                     format!(
                                         "variadic arg {}: expected {}, got {}",
@@ -9434,7 +9755,7 @@ impl Analyzer {
                 && !self.check_argument_compat(argument, expected, actual)
             {
                 self.push_error(
-                    argument.span,
+                    self.written_argument_span(argument),
                     "S08",
                     format!("arg {}: expected {expected}, got {actual}", index + 1),
                 );
@@ -10609,11 +10930,41 @@ impl Analyzer {
         }
     }
 
+    /// Where to report an error about call argument `arg`: a hidden `qo`
+    /// argument's is shown on the argument as written (`parse_qo`).
+    fn written_argument_span(&self, arg: &Expr) -> Span {
+        match &arg.node {
+            ExprKind::Ident(name) if crate::parser::ast::is_qo_argument_name(name) => {
+                self.qo_argument_spans.get(name).copied().unwrap_or(arg.span)
+            }
+            _ => arg.span,
+        }
+    }
+
     /// `check_expr_compat` for a call argument (see `checking_call_argument`).
     fn check_argument_compat(&mut self, expr: &Expr, expected: &TypeKind, actual: &TypeKind) -> bool {
+        // A rejected `qo` argument binds an error value; its error is
+        // reported where it is bound (`check_qo_argument`).
+        let qo_argument = match &expr.node {
+            ExprKind::Ident(name) if crate::parser::ast::is_qo_argument_name(name) => {
+                if matches!(self.resolve_type_aliases(actual), TypeKind::Error) {
+                    return true;
+                }
+                self.qo_argument_spans.get(name).copied()
+            }
+            _ => None,
+        };
+        let reported = self.errors.len();
         let previous = std::mem::replace(&mut self.checking_call_argument, true);
         let compatible = self.check_expr_compat(expr, expected, actual);
         self.checking_call_argument = previous;
+        // A hidden `qo` argument's errors are shown on the argument as
+        // written, not on its zero-width reference.
+        if let Some(span) = qo_argument {
+            for error in &mut self.errors[reported..] {
+                error.span = span;
+            }
+        }
         compatible
     }
 
@@ -12434,6 +12785,15 @@ fn builtin_constructor_kind(name: &str, symbol: &Symbol) -> Option<&'static str>
         "Err" => Some("Err"),
         _ => None,
     }
+}
+
+/// The parameter a hidden `qo` argument is passed to (`parse_qo`): its
+/// declared type, or for one that mentions the callee's type parameters,
+/// that type with them left open (`TypeKind::Error`).
+#[derive(Clone)]
+pub(super) enum QoParameter {
+    Declared(TypeKind),
+    Generic(TypeKind),
 }
 
 pub(super) fn type_contains_error(ty: &TypeKind) -> bool {

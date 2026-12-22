@@ -144,6 +144,9 @@ fn main() i32 {
         ["free 1", "free 2", "free 3", "free 4", "free 5", "free 6", "free 7", "free 8", "free 9", "free 10",
          "free 13", "failed true true true true"],
     ),
+    # `qo f(args)` evaluates its arguments before the spawn (D-019, plan
+    # C20h); `qo || f(args)` evaluates them in the qoroutine, where a panic
+    # destroys the pending ones.
     "qo_pending_operands": (
         TOKEN + """@derive(Copy)
 struct P { x: i32, y: i32 }
@@ -152,11 +155,11 @@ fn work(t: Token, n: i32) i32 { ret t.id + n; }
 fn takes(p: P, n: i32) i32 { ret p.x + n; }
 fn through_closure() i32 { const f: fn() i32 = || work(make(4), boom(1)); ret f(); }
 fn main() i32 {
-    const a = (qo work(make(2), boom(1))).join();
+    const a = (qo || work(make(2), boom(1))).join();
     const t = make(3);
-    const b = (qo work(t, boom(1))).join();
+    const b = (qo || work(t, boom(1))).join();
     const p = P { x: 1, y: 2 };
-    const c = (qo takes(p, boom(1))).join();
+    const c = (qo || takes(p, boom(1))).join();
     const d = (qo boom(0)).join();
     const e = (qo through_closure()).join();
     io.println("joined {a.is_err()} {b.is_err()} {c.is_err()} {d.unwrap()} {e.is_err()} {p.y}");
@@ -166,7 +169,7 @@ fn main() i32 {
         ["free 2", "free 3", "free 4", "joined true true true 0 true 2"],
     ),
     # Plan C23: a `qo` body owns every capture, also one it only reads
-    # (`qo two(t.id, u.id)` never destroyed `t`/`u`, panic or not), and a
+    # (`qo || two(t.id, u.id)` never destroyed `t`/`u`, panic or not), and a
     # pending `fn` value or trait object argument is destroyed when a
     # later operand panics.
     "qo_read_captures_and_fn_operands": (
@@ -181,7 +184,7 @@ fn viadyn(k: i32) i32 { const d: dyn Sh = make(4); ret wd(d, boom(k)); }
 fn main() i32 {
     const t = make(1);
     const u = make(2);
-    const a = (qo two(t.id, u.id)).join().unwrap();
+    const a = (qo || two(t.id, u.id)).join().unwrap();
     const b = (qo viafn(1)).join().is_err();
     const c = (qo viadyn(1)).join().is_err();
     io.println("joined {a} {b} {c}");

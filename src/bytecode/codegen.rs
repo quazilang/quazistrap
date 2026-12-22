@@ -8725,6 +8725,19 @@ impl<'a> FnCompiler<'a> {
             }
             ExprKind::Match { scrutinee, arms } => {
                 self.expression_owner_sites(scrutinee, false, false, sites);
+                // A unit variant (`None`) is allocated where it is evaluated,
+                // like a call result. A `Copy` enum (`Option[i64]`) is not
+                // consumed: its bindings and captures copy it, so the value
+                // itself is left to a temporary's slot, as a call result is
+                // (`qo wn(None, k())` binds it before the spawn, plan C20h).
+                // An owning enum moves on through the binding instead.
+                if self.is_unit_variant_value(scrutinee)
+                    && let Some(ty) = self.type_of_expr(scrutinee)
+                    && self.is_copy_aggregate(&ty)
+                    && let Some(action) = self.drop_action_for_type(&ty)
+                {
+                    sites.push(((scrutinee.span.start, scrutinee.span.end), action, true, false, false));
+                }
                 for arm in arms {
                     if let Some(guard) = &arm.guard {
                         self.expression_owner_sites(guard, false, false, sites);
@@ -8844,6 +8857,31 @@ impl<'a> FnCompiler<'a> {
         {
             sites.push(((expr.span.start, expr.span.end), action, producer, false, false));
         }
+    }
+
+    /// Whether `expr` is a unit enum variant used as a value (`None`), which
+    /// allocates a fresh value (not a local of that name).
+    fn is_unit_variant_value(&self, expr: &Expr) -> bool {
+        let expr = strip_codegen_groups(expr);
+        let variant = match &expr.node {
+            ExprKind::Ident(name) => {
+                let resolved = self.resolved_fn_for_span(expr.span).unwrap_or_else(|| name.clone());
+                if self.regs.contains_key(resolved.as_str()) || self.regs.contains_key(name.as_str()) {
+                    return false;
+                }
+                resolved
+            }
+            // `E.A`, with `E` the enum rather than a local.
+            ExprKind::Field { object, name } => match &object.node {
+                ExprKind::Ident(owner) if !self.regs.contains_key(owner.as_str()) => name.clone(),
+                _ => return false,
+            },
+            _ => return false,
+        };
+        // A variant with a payload used as a value is a constructor `fn`,
+        // not of the enum's type.
+        matches!(self.type_of_expr(expr), Some(TypeKind::Named { name: target, .. })
+            if self.enum_defs.get(&target).is_some_and(|variants| variants.contains_key(&variant)))
     }
 
     fn begin_expression_temporaries(&mut self, expr: &Expr) {
