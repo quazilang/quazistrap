@@ -4464,6 +4464,10 @@ impl Analyzer {
                         } else {
                             OwnershipCallEffect::Direct(resolved.clone())
                         });
+                        if !inert {
+                            let spans = args.iter().chain(named_args.iter().map(|(_, value)| value)).map(|arg| arg.span).collect();
+                            self.record_typed_inert_candidate(expr.span, None, spans, None);
+                        }
 
                         // Library functions require explicit import-by-name to be called unqualified.
                         // Exception: library code calling other library code is always allowed.
@@ -4730,6 +4734,20 @@ impl Analyzer {
                 // Resolved to a direct effect after checking when the target
                 // is statically dispatched (D-031); dynamic dispatch stays opaque.
                 self.record_method_call_effect(expr.span);
+                {
+                    let spans = args.iter().chain(named_args.iter().map(|(_, value)| value)).map(|arg| arg.span).collect();
+                    // A type, enum or module path is no argument.
+                    let path = matches!(&object.node, ExprKind::Ident(name) if !self.resolve_symbol(name).is_some_and(|symbol| {
+                        matches!(symbol.kind, SymbolKind::Variable { .. } | SymbolKind::Parameter)
+                    }));
+                    let path_target = match &object.node {
+                        ExprKind::Ident(name) if path && (self.struct_defs.contains_key(name) || self.enums.contains_key(name)) => {
+                            Some(format!("{name}.{method}"))
+                        }
+                        _ => None,
+                    };
+                    self.record_typed_inert_candidate(expr.span, (!path).then_some(object.span), spans, path_target);
+                }
                 if args.iter().chain(named_args.iter().map(|(_, value)| value)).all(Self::is_inert_argument) {
                     self.inert_method_calls.insert((expr.span.start, expr.span.end), Self::is_inert_argument(object));
                 } else {

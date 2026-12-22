@@ -4403,6 +4403,120 @@ fn main() i32 {{ var s = String.from("a long string that is definitely more than
 """, "while it is shared-borrowed"),
 })
 
+VALID.update({
+    # Plan C20f: a call whose arguments and result hold no view by their
+    # checked types (`v.push(b.len())`, `Array.new()`) keeps the summary exact.
+    "view_free_std_calls_keep_summary_exact": (f"""import std.io;
+fn pick(a: &String, b: &String) &String {{
+    var v: Array[usize] = Array.new();
+    v.push(b.len());
+    v.push(a.len());
+    ret a;
+}}
+fn main() void {{
+    const x = String.from("x");
+    var y = String.from("y");
+    const r = pick(&x, &y);
+    y.push_str("z");
+    io.println(r.as_str());
+    io.println(y.as_str());
+}}
+""", "x\nyz\n"),
+})
+REJECTED.update({
+    "view_free_std_calls_still_return_parameter": (f"""import std.io;
+fn pick(a: &String, b: &String) &String {{
+    var v: Array[usize] = Array.new();
+    v.push(b.len());
+    ret b;
+}}
+fn main() void {{
+    const x = String.from("x");
+    var y = String.from("a long string that is definitely more than 32 bytes long");
+    const r = pick(&x, &y);
+    y.push_str("a long string that is definitely more than 32 bytes long");
+    io.println(r.as_str());
+}}
+""", "while it is shared-borrowed"),
+    "view_free_std_calls_still_store_parameter": (f"""import std.io;
+fn keep(out: &Array[str]!, b: &String) void {{
+    var v: Array[usize] = Array.new();
+    v.push(b.len());
+    out.push(b.as_str());
+}}
+fn main() void {{
+    var out: Array[str] = Array.new();
+    if (true) {{
+        const y = String.from("a long string that is definitely more than 32 bytes long");
+        keep(&out!, &y);
+    }}
+    io.println(out[0]);
+}}
+""", "unavailable owner `y`"),
+})
+
+REJECTED.update({
+    # Review of C20f: a receiver passed to a method whose first parameter
+    # is not named `self` is still an argument whose type is checked.
+    "legacy_receiver_holding_views_keeps_summary_conservative": (f"""import std.io;
+struct H {{ names: Array[str], }}
+impl H {{
+    fn touch(h: &H!, n: usize) void {{ const v: Array[str] = Array.new(); }}
+    fn touch2(self: &H!, n: usize) void {{ const v: Array[str] = Array.new(); }}
+}}
+fn pick(a: &String, b: &String, h: H) &String {{
+    var x = h;
+    x.touch(b.len());
+    ret a;
+}}
+fn pick2(a: &String, b: &String, h: H) &String {{
+    var x = h;
+    x.touch2(b.len());
+    ret a;
+}}
+fn main() void {{
+    const x = String.from("x");
+    var y = String.from("y");
+    const r = pick(&x, &y, H {{ names: Array.new() }});
+    y.push_str("z");
+    io.println(r.as_str());
+    const r2 = pick2(&x, &y, H {{ names: Array.new() }});
+    y.push_str("z");
+    io.println(r2.as_str());
+}}
+""", "while it is shared-borrowed"),
+    "legacy_receiver_unsafe_store_keeps_summary_conservative": (f"""import std.io;
+import std.core;
+struct Slot {{ s: str, }}
+struct H {{ names: Array[Slot], }}
+impl H {{
+    fn leaf(h: &H!, s: str) void {{
+        var tmp: Array[Slot] = Array.new();
+        tmp.push(Slot {{ s: s }});
+        unsafe {{
+            const base: *u8! = h.names.as_ptr() as *u8!;
+            core.memcpy(base, tmp.as_ptr() as *u8, size_of[Slot]());
+        }}
+    }}
+}}
+struct W {{ h: H, }}
+fn wrap(w: &W!, s: str) void {{
+    w.h.leaf(s);
+}}
+fn main() void {{
+    var w = W {{ h: H {{ names: Array.new() }} }};
+    w.h.names.push(Slot {{ s: "static" }});
+    if (true) {{
+        const y = String.from("a long string that is definitely more than 32 bytes long");
+        wrap(&w!, y.as_str());
+    }}
+    const z = String.from("another long string that will reuse the freed buffer...");
+    io.println(w.h.names.get_ref(0).s);
+    io.println(z.as_str());
+}}
+""", "unavailable owner `y`"),
+})
+
 
 def build(qz, root, name, source):
     # Linking libc gives programs libc's allocator, which valgrind tracks.

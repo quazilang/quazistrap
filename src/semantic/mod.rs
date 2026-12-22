@@ -222,6 +222,17 @@ pub struct Analyzer {
     /// arguments are literals, and whether named arguments are present
     /// (`io.println("{b.len()}")`, `is_inert_format_call`).
     pub(super) format_method_calls: HashMap<(usize, usize), (Vec<bool>, bool)>,
+    /// Calls whose effect becomes `Inert` when no argument (nor the
+    /// receiver) can hold a reference or view by its checked type and the
+    /// result is a plain scalar (plan C20f): caller, effect index, call
+    /// span, argument spans.
+    /// The receiver span is kept apart: a module or type path has none. The
+    /// last field names the function a type path call (`Array.new()`)
+    /// reaches when the checker left it unresolved.
+    pub(super) typed_inert_candidates: Vec<(String, usize, Span, Option<Span>, Vec<Span>, Option<String>)>,
+    /// The candidates found inert (caller, effect index). The effect keeps
+    /// its call edge; only the verification fixed point treats it as inert.
+    pub(super) typed_inert_calls: HashSet<(String, usize)>,
     ownership_call_sites:
         HashMap<String, std::collections::BTreeMap<(usize, usize), ownership::SourceOwnershipCall>>,
     /// Places written by assignments, compound assignments and increments,
@@ -2881,6 +2892,8 @@ impl Analyzer {
             method_call_effects: Vec::new(),
             inert_method_calls: HashMap::new(),
             format_method_calls: HashMap::new(),
+            typed_inert_candidates: Vec::new(),
+            typed_inert_calls: HashSet::new(),
             ownership_call_sites: HashMap::new(),
             ownership_target_places: HashMap::new(),
             ownership_read_places: HashMap::new(),
@@ -4028,6 +4041,8 @@ impl Analyzer {
         self.method_call_effects.clear();
         self.inert_method_calls.clear();
         self.format_method_calls.clear();
+        self.typed_inert_candidates.clear();
+        self.typed_inert_calls.clear();
         self.uncertified_loans.clear();
         self.param_view_stores.clear();
         self.param_exclusive_captures.clear();
@@ -4739,6 +4754,7 @@ impl Analyzer {
     /// and rejects any path that reaches an opaque boundary.
     fn refresh_source_ownership_effects(&mut self) {
         self.resolve_method_call_effects();
+        self.resolve_typed_inert_calls();
         let mut summaries = self.derive_callable_ownership_summaries(&self.build_symbol_table());
         let candidates = summaries
             .iter()
@@ -4802,7 +4818,8 @@ impl Analyzer {
                         .get(*callable)
                         .into_iter()
                         .flatten()
-                        .all(|effect| match effect {
+                        .enumerate()
+                        .all(|(index, effect)| self.typed_inert_calls.contains(&((*callable).clone(), index)) || match effect {
                             OwnershipCallEffect::Direct(callee) => verified.contains(callee),
                             OwnershipCallEffect::Inert => true,
                             OwnershipCallEffect::Indirect(index) => indirect_targets
@@ -4963,6 +4980,95 @@ impl Analyzer {
                     *effect = OwnershipCallEffect::Dynamic(dyn_index);
                 }
             }
+        }
+    }
+
+    /// Remember the effect just recorded for the call at `call` as a
+    /// candidate for inert by the checked types of `args` (the receiver
+    /// first for a method call; `resolve_typed_inert_calls`). Generic bodies
+    /// are skipped: a type parameter may shadow a declared type there.
+    pub(super) fn record_typed_inert_candidate(
+        &mut self,
+        call: Span,
+        receiver: Option<Span>,
+        args: Vec<Span>,
+        path_target: Option<String>,
+    ) {
+        let Some(caller) = self.current_function.last().cloned() else {
+            return;
+        };
+        if !self.source_function_symbols.contains(&caller)
+            || self.current_generic_params.iter().any(|params| !params.is_empty())
+        {
+            return;
+        }
+        let Some(index) = self.source_call_effects.get(&caller).and_then(|effects| effects.len().checked_sub(1)) else {
+            return;
+        };
+        self.typed_inert_candidates.push((caller, index, call, receiver, args, path_target));
+    }
+
+    /// A call cannot reach anything of its caller's (plan C20f) when every
+    /// argument, the receiver included, is a `str`, a value whose checked
+    /// type holds no reference, view, raw pointer, `fn` or `dyn`, or a
+    /// reference (`&T`, `&T!`) to such a value (`b.len()` with `b: &String`,
+    /// `v.push(n)` with `v: Array[usize]`), and the result is `void` or such
+    /// a value (`Array.new()`). No argument can then hold a view, so the
+    /// callee has nowhere to store one, and its result carries none. Like
+    /// `is_inert_format_call`, this rests on safe code having no other
+    /// escape (no safe mutable statics).
+    fn resolve_typed_inert_calls(&mut self) {
+        let candidates = std::mem::take(&mut self.typed_inert_candidates);
+        for (caller, index, call, receiver, args, path_target) in candidates {
+            // A value holding no view, a `str`, or a reference to such a
+            // value: none of them can hold a view, so the callee has nothing
+            // it could store into one and nowhere to store it.
+            let value_free = |ty: &TypeKind| {
+                // `bytes` is a view of static data today; kept out in case a
+                // safe API ever borrows one from an argument.
+                !matches!(
+                    ty,
+                    TypeKind::Ref { .. } | TypeKind::MutRef { .. } | TypeKind::RawPtr { .. } | TypeKind::Str | TypeKind::Bytes
+                ) && !self.bc_may_hold_borrowed_views(ty)
+            };
+            let borrow_free = |span: Span| {
+                self.latest_annotation(span).and_then(|annotation| annotation.ty.as_ref()).is_some_and(|ty| {
+                    match self.resolve_type_aliases(ty) {
+                        TypeKind::Str => true,
+                        TypeKind::Ref { inner } | TypeKind::MutRef { inner } => {
+                            value_free(&self.resolve_type_aliases(&inner.node))
+                        }
+                        ty => value_free(&ty),
+                    }
+                })
+            };
+            let free_result = self.latest_annotation(call).and_then(|annotation| annotation.ty.as_ref()).is_some_and(|ty| {
+                let ty = self.resolve_type_aliases(ty);
+                matches!(ty, TypeKind::Void) || value_free(&ty)
+            });
+            // A value receiver is always an argument (also of a method whose
+            // first parameter is not named `self`, review of C20f); only a
+            // type or module path has none.
+            let effect = self.source_call_effects.get(&caller).and_then(|effects| effects.get(index));
+            // Only a resolved source function: a bodyless (`extern`) or
+            // `unsafe` callee may keep a reference anywhere.
+            let safe_function = |target: &str| {
+                self.source_function_symbols.contains(target)
+                    && self.resolve_symbol(target).is_some_and(|symbol| !symbol.unsafe_fn)
+            };
+            let safe_source = match effect {
+                Some(OwnershipCallEffect::Direct(target)) => safe_function(target),
+                Some(OwnershipCallEffect::Opaque) => path_target.as_deref().is_some_and(safe_function),
+                _ => false,
+            };
+            if !safe_source {
+                continue;
+            }
+            let receiver_free = receiver.is_none_or(borrow_free);
+            if !free_result || !receiver_free || !args.iter().all(|span| borrow_free(*span)) {
+                continue;
+            }
+            self.typed_inert_calls.insert((caller, index));
         }
     }
 
