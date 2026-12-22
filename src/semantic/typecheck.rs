@@ -12912,6 +12912,23 @@ impl Analyzer {
                         {
                             true
                         }
+                        // The reference a payload binding points to
+                        // (`Some(pp): *pp` with `pp: &&String`, plan C20ao):
+                        // the ownership pass checks what it borrows.
+                        // A raw pointer binding is the author's `unsafe` matter
+                        // and stays rejected (review of C20ao).
+                        ExprKind::Unary { op: UnaryOpKind::Deref, expr: inner }
+                            if matches!(&strip_expr_groups(inner).node, ExprKind::Ident(name)
+                                if crate::parser::ast::pattern_all_bindings(&arm.pattern).contains(name))
+                                && self
+                                    .latest_annotation(inner.span)
+                                    .and_then(|annotation| annotation.ty.as_ref())
+                                    .is_some_and(|ty| {
+                                        matches!(self.resolve_type_aliases(ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+                                    }) =>
+                        {
+                            true
+                        }
                         _ => self.is_parameter_reference(&arm.expr) || self.expr_diverges(&arm.expr),
                     })
             }

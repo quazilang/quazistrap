@@ -3789,6 +3789,72 @@ fn main() void {{
 """, "borrows owner `x`"),
 })
 
+VALID.update({
+    # Plan C20ao: a reference read out of `Some(&r)` (`Some(pp): *pp`)
+    # keeps what `r` refers to, not `r`, locally and through a call.
+    "reference_read_from_optional_slot_releases_variable": (f"""import std.io;
+fn main() void {{
+    const x = String.from("x");
+    const y = String.from("y");
+    const z = String.from("z");
+    var r = &x;
+    const o: Option[&&String] = Option.Some(&r);
+    const q: &String = match o {{ Some(pp): *pp, None: &z }};
+    r = &y;
+    io.println(q.as_str());
+    io.println(r.as_str());
+}}
+""", "x\ny\n"),
+    "returned_deref_of_payload_binding_releases_variable": (f"""import std.io;
+fn first(o: Option[&&String], d: &String) &String {{ ret match o {{ Some(pp): *pp, None: d }}; }}
+fn main() void {{
+    const x = String.from("x");
+    const y = String.from("y");
+    const z = String.from("z");
+    var r = &x;
+    const q = first(Option.Some(&r), &z);
+    r = &y;
+    io.println(q.as_str());
+    io.println(r.as_str());
+}}
+""", "x\ny\n"),
+})
+
+REJECTED.update({
+    "returned_deref_of_payload_binding_keeps_referent": (f"""import std.io;
+fn first(o: Option[&&String], d: &String) &String {{ ret match o {{ Some(pp): *pp, None: d }}; }}
+fn main() void {{
+    var x = String.from("a long string that is definitely more than 32 bytes long");
+    const z = String.from("z");
+    var r = &x;
+    const q = first(Option.Some(&r), &z);
+    x.push_str("grow the buffer well beyond its current capacity now");
+    io.println(q.as_str());
+}}
+""", "while it is shared-borrowed"),
+    "returned_deref_of_local_payload_binding": (f"""import std.io;
+fn first(d: &String) &String {{ const s = String.from("local string that is long enough to be on the heap"); const l = &s; const w: Option[&&String] = Option.Some(&l); const rw = &w; ret match rw {{ Some(pp): *pp, None: d }}; }}
+fn main() void {{
+    const z = String.from("z");
+    io.println(first(&z).as_str());
+}}
+""", "does not outlive this function"),
+    "returned_deref_of_rebound_local_payload_binding": (f"""import std.io;
+fn first(o: Option[&&String], d: &String) &String {{
+    const s = String.from("local string that is long enough to be on the heap");
+    const l = &s;
+    var w = o;
+    w = Option.Some(&l);
+    const rw = &w;
+    ret match rw {{ Some(pp): *pp, None: d }};
+}}
+fn main() void {{
+    const z = String.from("z");
+    io.println(first(Option.None, &z).as_str());
+}}
+""", "does not outlive this function"),
+})
+
 
 def build(qz, root, name, source):
     # Linking libc gives programs libc's allocator, which valgrind tracks.
