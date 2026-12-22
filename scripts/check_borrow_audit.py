@@ -4361,6 +4361,48 @@ fn main() void {{
 """, "while it is shared-borrowed"),
 })
 
+REJECTED.update({
+    # Fresh C18 re-audit 2026-12-22 (pre-existing): a `break`/`continue`
+    # inside an `if` followed by a reassignment ended the loan before the
+    # exit path saved its state.
+    "break_path_keeps_view_killed_later_in_body": (f"""import std.io;
+fn main() i32 {{ var s = String.from("a long string that is definitely more than 32 bytes long"); var v: str = "";
+  for i: 0..2 {{ v = s.as_str(); if (i == 0) {{ break; }} v = ""; }}
+  s.push_str("a long string that is definitely more than 32 bytes long"); io.println(v); ret 0; }}
+""", "while it is shared-borrowed"),
+    "continue_path_keeps_view_killed_later_in_body": (f"""import std.io;
+fn main() i32 {{ var s = String.from("a long string that is definitely more than 32 bytes long"); var v: str = ""; var d: str = "";
+  for i: 0..2 {{ d = v; if (i == 0) {{ v = s.as_str(); continue; }} v = ""; }}
+  s.push_str("a long string that is definitely more than 32 bytes long"); io.println(d); ret 0; }}
+""", "while it is shared-borrowed"),
+    "continue_path_view_used_next_iteration": (f"""import std.io;
+fn main() i32 {{ var s = String.from("a long string that is definitely more than 32 bytes long"); var v: str = "";
+  for i: 0..3 {{ if (i == 1) {{ s.push_str("a long string that is definitely more than 32 bytes long"); io.println(v); }} v = s.as_str(); if (i == 0) {{ continue; }} v = ""; }}
+  ret 0; }}
+""", "while it is shared-borrowed"),
+    "break_path_keeps_closure_killed_later_in_body": (f"""import std.io;
+fn z() void {{ }}
+fn main() i32 {{ var s = String.from("a long string that is definitely more than 32 bytes long"); var c: fn() void = z;
+  for i: 0..2 {{ const v = s.as_str(); c = || io.println(v); if (i == 0) {{ break; }} c = z; }}
+  s.push_str("a long string that is definitely more than 32 bytes long"); c(); ret 0; }}
+""", "while it is shared-borrowed"),
+    "break_path_keeps_exclusive_reference_killed_later": (f"""import std.io;
+fn main() i32 {{ var s = String.from("a long string that is definitely more than 32 bytes long"); var t = String.from("q"); var r: &String! = &t!;
+  for i: 0..2 {{ r = &s!; if (i == 0) {{ break; }} r = &t!; }}
+  const v = s.as_str(); r.push_str("a long string that is definitely more than 32 bytes long"); r.push_str("a long string that is definitely more than 32 bytes long"); io.println(v); ret 0; }}
+""", "while it is exclusively borrowed"),
+    "break_path_keeps_shared_reference_killed_later": (f"""import std.io;
+fn main() i32 {{ var s = String.from("a long string that is definitely more than 32 bytes long"); var t = String.from("q"); var r: &String = &t;
+  for i: 0..2 {{ r = &s; if (i == 0) {{ break; }} r = &t; }}
+  s.push_str("a long string that is definitely more than 32 bytes long"); io.println(r.as_str()); ret 0; }}
+""", "while it is shared-borrowed"),
+    "nested_break_path_keeps_view_killed_later": (f"""import std.io;
+fn main() i32 {{ var s = String.from("a long string that is definitely more than 32 bytes long"); var v: str = "";
+  for j: 0..1 {{ for i: 0..2 {{ v = s.as_str(); if (i == 0) {{ break; }} v = ""; }} }}
+  s.push_str("a long string that is definitely more than 32 bytes long"); io.println(v); ret 0; }}
+""", "while it is shared-borrowed"),
+})
+
 
 def build(qz, root, name, source):
     # Linking libc gives programs libc's allocator, which valgrind tracks.

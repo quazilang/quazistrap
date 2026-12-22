@@ -2128,6 +2128,12 @@ impl Analyzer {
                 _ => {
                     if Self::stmt_may_exit_loop(stmt) {
                         live.extend(live_out.iter().cloned());
+                        // On its `break`/`continue` edge what is live after
+                        // the loop (or at its head) is live after this
+                        // statement too, though the code after it kills a
+                        // name (`v = s.as_str(); if c { break; } v = "";`,
+                        // fresh C18 re-audit 2026-12-22: use after free).
+                        after[index].extend(live_out.iter().cloned());
                     }
                     let mut used = Vec::new();
                     collect_stmt_identifiers(stmt, &mut used);
