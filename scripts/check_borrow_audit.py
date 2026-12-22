@@ -4829,6 +4829,44 @@ fn main() void {{
     io.println("{{r1}} {{r2}} {{r3}} {{r4}} {{r5}} {{r6}} {{r7}} {{r8}} {{r9}} {{q1}} {{q2}} {{r10}} {{x}} {{y}}");
 }}
 """, "2\n1\n4\n3\ncc\nd\nee\nfff\n12 66 1 2 6 34 66 1 66 1 31 44 11 11\n"),
+    # Plan C20ec: a literal format template runs where it is written: its
+    # placeholders before the explicit values, and explicit values that no
+    # `{}` takes are still evaluated (formatting ignores them).
+    "format_values_run_in_written_order": (f"""import std.io;
+fn mk(n: i64) String {{ ret "v{{n}}".to_string(); }}
+fn p(n: i64) i64 {{ io.println("p{{n}}"); ret n; }}
+fn df(t: str, ...xs: Display) usize {{ ret xs.len(); }}
+fn d(t: str, ...vals: Display) void {{ io.println(t, ...vals); }}
+fn take(s: String) usize {{ ret s.len(); }}
+struct S {{ n: i64 }}
+impl S {{ fn dm(self: &S, t: str, ...xs: Display) usize {{ ret xs.len(); }} }}
+fn main() void {{
+    io.println("{{p(10)}} {{}} {{p(20)}} {{}}", p(1), p(2));
+    var x: String;
+    const c = df("V", (x = mk(123)).as_str());
+    io.println(x.as_str());
+    const e = df("W {{}}", p(3), p(4));
+    var s = mk(4567);
+    const n = take(s);
+    d(vals=(s = mk(89)).as_str(), t="lit");
+    io.println(s.as_str());
+    const o = S {{ n: 1 }};
+    const m = o.dm("V {{p(30)}} {{}}", p(5), p(6));
+    const f = format("{{p(40)}} {{}}", p(7), p(8));
+    io.println("{{c}} {{e}} {{n}} {{m}} {{f}}");
+}}
+""", "p10\np20\np1\np2\n10 1 20 2\nv123\np3\np4\nlit\nv89\np30\np5\np6\np40\np7\np8\n1 2 5 3 40 7\n"),
+    # A forwarded tail that no `{}` takes is not a value of its own.
+    "format_template_ignores_forwarded_tail": (f"""import std.io;
+struct S {{ n: i64 }}
+impl S {{ fn dm(self: &S, t: str, ...xs: Display) usize {{ ret xs.len(); }} }}
+fn f(...vals: Display) void {{
+    const a = 1;
+    io.println("x {{a}}", ...vals);
+    io.println("tag", ...vals);
+}}
+fn main() void {{ f(7, "b"); }}
+""", "x 1\ntag\n"),
     "closure_copy_binding_keeps_owner_usable": (f"""import std.io;
 @derive(Copy)
 struct P {{ v: i64, w: i64 }}
@@ -5059,6 +5097,68 @@ fn main() void {{
     const s = String.from("hello world, this is a heap string");
     const q = l.log(rest=s.as_str(), a=take(s));
     io.println("q {{q}}");
+}}
+""", "while it is shared-borrowed"),
+    "format_placeholder_read_before_a_later_assignment": (f"""import std.io;
+fn main() void {{
+    var x: i64;
+    io.println("{{x}} {{}}", (x = 5));
+}}
+""", "before initialization", "S02"),
+    "method_format_void_value": (f"""import std.io;
+fn nothing() void {{}}
+struct S {{ n: i64 }}
+impl S {{ fn dm(self: &S, t: str, ...xs: Display) usize {{ ret xs.len(); }} }}
+fn main() void {{
+    const o = S {{ n: 1 }};
+    const c = o.dm("[{{}}]", nothing());
+}}
+""", "convert `void` explicitly", "S06"),
+    "method_format_void_value_without_placeholder": (f"""import std.io;
+fn nothing() void {{}}
+struct S {{ n: i64 }}
+impl S {{ fn dm(self: &S, t: str, ...xs: Display) usize {{ ret xs.len(); }} }}
+fn main() void {{
+    const o = S {{ n: 1 }};
+    const c = o.dm("x", nothing());
+}}
+""", "convert `void` explicitly", "S06"),
+    # The placeholder's text is a view of the receiver the method may change.
+    "method_format_placeholder_views_exclusive_receiver": (f"""import std.io;
+struct L {{ name: String }}
+impl L {{ fn log(self: &L!, t: str, ...xs: Display) void {{
+    self.name = "new".to_string();
+    io.println(xs[0]);
+}} }}
+fn main() void {{
+    var l = L {{ name: "old".to_string() }};
+    l.log("{{l.name}}");
+}}
+""", "while it is shared-borrowed"),
+    "format_placeholder_text_pending_while_moved": (f"""import std.io;
+fn mk(n: i64) String {{ ret "v{{n}}".to_string(); }}
+fn take(s: String) usize {{ ret s.len(); }}
+fn main() void {{
+    var s = mk(1);
+    io.println("{{s}} {{}}", take(s));
+}}
+""", "while it is shared-borrowed"),
+    "format_placeholder_text_pending_while_reassigned": (f"""import std.io;
+fn mk(n: i64) String {{ ret "v{{n}}".to_string(); }}
+fn main() void {{
+    var s = mk(1);
+    io.println("{{s}} {{}}", (s = mk(22)).len());
+}}
+""", "while it is shared-borrowed"),
+    "method_format_placeholder_text_pending_while_moved": (f"""import std.io;
+fn mk(n: i64) String {{ ret "v{{n}}".to_string(); }}
+fn take(s: String) usize {{ ret s.len(); }}
+struct S {{ n: i64 }}
+impl S {{ fn dm(self: &S, t: str, ...xs: Display) usize {{ ret xs.len(); }} }}
+fn main() void {{
+    const o = S {{ n: 1 }};
+    var s = mk(1);
+    const c = o.dm("{{s}} {{}}", take(s));
 }}
 """, "while it is shared-borrowed"),
     "assignment_arm_mixed_with_value_arm": (f"""import std.io;

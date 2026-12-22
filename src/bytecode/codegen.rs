@@ -11688,7 +11688,11 @@ impl<'a> FnCompiler<'a> {
     /// `format_args!` does: conversions allocate digit buffers, and an early
     /// exit (`?`) or branch inside a later argument must not skip their release.
     fn compile_format_arguments(&mut self, args: &[Expr], specs: &[String]) -> Vec<u8> {
-        let values: Vec<u8> = args.iter().map(|arg| self.argument_value(arg, false)).collect();
+        // Values run in written order and are passed in template order.
+        let mut values = vec![0u8; args.len()];
+        for index in crate::parser::format::format_evaluation_order(args) {
+            values[index] = self.argument_value(&args[index], false);
+        }
         values
             .into_iter()
             .zip(args)

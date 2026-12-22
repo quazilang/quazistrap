@@ -7465,12 +7465,23 @@ impl Analyzer {
                     // or the owner of its view) borrowed while the later
                     // ones run (`"{s.as_str()}{s.clear()}"`, `"{s}{take(s)}"`,
                     // plan C20bd), as the arguments of `println("{}", ..)`.
-                    env.enter_observation_scope();
+                    // A format call's template passes those values to the
+                    // call, so they stay borrowed in the call's scope until
+                    // it returns: `println("{s} {}", take(s))` moves `s`
+                    // while its text is pending (plan C20ec).
+                    let template = self
+                        .format_template_literals
+                        .contains(&(expr.span.start, expr.span.end));
+                    if !template {
+                        env.enter_observation_scope();
+                    }
                     for argument in &expanded.args {
                         self.bc_expr(argument, env, false);
                         self.bc_loan_observation(argument, env);
                     }
-                    env.exit_scope();
+                    if !template {
+                        env.exit_scope();
+                    }
                 }
             }
             ExprKind::Literal(_) => {}

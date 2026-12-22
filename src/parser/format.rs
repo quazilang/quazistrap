@@ -61,6 +61,15 @@ pub struct ExpandedFormatArgs {
     pub invalid: Vec<(String, Span)>,
 }
 
+/// Indices of format values in the order they run: as written, so a literal
+/// template's placeholders come before the explicit values (plan C20ec).
+/// Code generation and the ownership flow share this order.
+pub fn format_evaluation_order(values: &[Expr]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..values.len()).collect();
+    order.sort_by_key(|&index| values[index].span.start);
+    order
+}
+
 /// Whether calls to a function with these parameters follow format-call
 /// rules (template literal, display-converted arguments): an `@format`
 /// function, or one whose final `...args: str` (or reference) follows a fixed
@@ -85,7 +94,8 @@ pub fn is_format_variadic(params: &[Param], _attributes: &[Attribute]) -> bool {
 
 /// Parse `{}` and `{expr}` / `{expr:spec}` placeholders in a format template string.
 ///
-/// Positional `{}` placeholders consume explicit trailing arguments in order.
+/// Positional `{}` placeholders consume explicit trailing arguments in order;
+/// explicit arguments no `{}` takes follow the template's values.
 /// Named/expression `{name}`, `{x:X}`, `{a + b}` placeholders are parsed from
 /// the string content and given file-accurate spans so that semantic analysis and
 /// codegen type-map lookups produce the correct result.
@@ -213,6 +223,18 @@ pub fn expand_format_call_args(args: &[Expr]) -> Option<ExpandedFormatArgs> {
         // multi-byte UTF-8 sequence it's part of).
         clean_template_bytes.push(bytes[i]);
         i += 1;
+    }
+
+    // Explicit values that no `{}` takes are still evaluated, in written
+    // order, and passed after the template's values; formatting ignores them,
+    // as it does for a template known only at run time (plan C20ec). A
+    // forwarded `...values` holds texts that are already evaluated.
+    for explicit in &explicit_args[pos_arg_idx..] {
+        if matches!(explicit.node, ExprKind::Spread(_)) {
+            continue;
+        }
+        out_args.push(explicit.clone());
+        out_specs.push(String::new());
     }
 
     // `clean_template_bytes` is built entirely out of slices of the original
@@ -368,6 +390,27 @@ mod tests {
         } else {
             panic!("expected y ident");
         }
+    }
+
+    #[test]
+    fn test_expand_format_leftover_values_and_order() {
+        let at = |name: &str, start: usize| {
+            Spanned::new(ExprKind::Ident(name.to_string()), make_span(start, start + 1))
+        };
+        let spread = Spanned::new(ExprKind::Spread(Box::new(at("v", 43))), make_span(40, 44));
+        let args = vec![str_lit("{} {y}"), at("a", 30), at("b", 35), spread];
+        let expanded = expand_format_call_args(&args).unwrap();
+        let names: Vec<&str> = expanded
+            .args
+            .iter()
+            .map(|arg| match &arg.node {
+                ExprKind::Ident(name) => name.as_str(),
+                other => panic!("unexpected value {other:?}"),
+            })
+            .collect();
+        assert_eq!(names, ["a", "y", "b"]);
+        assert_eq!(expanded.specs.len(), 3);
+        assert_eq!(format_evaluation_order(&expanded.args), [1, 0, 2]);
     }
 
     #[test]

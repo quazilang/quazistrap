@@ -108,6 +108,13 @@ io.println("x = {}, y = {y}", x);             // format call template
 In a call of a `...args: Display` function (`println`, `format`, ...) the
 first literal is the template: `{}` and `{:spec}` there consume the explicit
 arguments in order ([D-024](../decisions/display-variadics.md)).
+Values are evaluated in the order they are written: the template's
+`{expr}` placeholders first, then the explicit arguments, and each goes to its
+slot: `println("{p(10)} {} {p(20)}", p(1))` runs `p(10)`, `p(20)`, `p(1)`.
+An explicit argument that no `{}` takes is still evaluated, and its text is
+not printed (as with a template known only at run time). A placeholder's text
+stays in use until the call returns, so `println("{s} {}", take(s))` moves `s`
+while it is borrowed (S10).
 
 A spec (`{value:spec}` or `{:spec}`) is one of `x`, `X`, `o`, `b` (hex,
 upper-case hex, octal, binary; `#` before it adds the `0x`/`0o`/`0b`

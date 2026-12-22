@@ -1780,10 +1780,11 @@ fn main() void {}
             _ => None,
         })
         .unwrap();
-    // Template order: the explicit `{}` argument, then the `{later()}` placeholder.
-    assert!(reachable(graph, explicit).contains(&placeholder));
-    assert!(!reachable(graph, placeholder).contains(&explicit));
-    assert!(reachable(graph, placeholder).contains(&shown));
+    // Written order (plan C20ec): the template's `{later()}` placeholder,
+    // then the explicit `{}` argument.
+    assert!(reachable(graph, placeholder).contains(&explicit));
+    assert!(!reachable(graph, explicit).contains(&placeholder));
+    assert!(reachable(graph, explicit).contains(&shown));
     assert!(!reachable(graph, failure).contains(&shown));
     graph.validate().unwrap();
 }

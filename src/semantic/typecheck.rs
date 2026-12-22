@@ -3572,6 +3572,9 @@ impl Analyzer {
                 self.type_check_string_literal(expr, text, reachable)
             }
             ExprKind::Literal(lit) => {
+                if matches!(lit, Literal::String(_)) {
+                    self.type_check_template_placeholders(expr, reachable);
+                }
                 let ty = match lit {
                     // A literal above i64::MAX can only be a u64 value; typing
                     // it as i32 made constant folding and codegen treat it as a
@@ -5789,6 +5792,9 @@ impl Analyzer {
                                             .iter()
                                             .any(|attribute| attribute == "str_variadic")
                                     {
+                                        if let Some(argument) = args.get(i) {
+                                            self.check_display_argument(arg_eval.ty.as_ref(), argument.span);
+                                        }
                                         continue;
                                     }
                                     let param_ty = if is_variadic && i >= fixed_count {
@@ -5946,9 +5952,6 @@ impl Analyzer {
                                     if let Some(expanded) =
                                         crate::parser::format::expand_format_call_args(args)
                                     {
-                                        for argument in &expanded.args {
-                                            self.type_check_placeholder(argument, reachable);
-                                        }
                                         self.check_format_specs(&expanded);
                                     }
                                 }
@@ -8421,9 +8424,23 @@ impl Analyzer {
         }
     }
 
-    /// D-020: an ordinary string literal is a format string. Without
-    /// placeholders it is a `str` whose `{{`/`}}` are single braces; with
-    /// `{expr}` placeholders it formats to an owned `String`.
+    /// The `{expr}` placeholders of a string literal run where it is
+    /// written. In a format call's template that is before the explicit
+    /// values (plan C20ec), so definite initialization sees
+    /// `println("{x} {}", (x = 5))` read `x` first.
+    fn type_check_template_placeholders(&mut self, template: &Expr, reachable: bool) {
+        let Some(expanded) =
+            crate::parser::format::expand_format_call_args(std::slice::from_ref(template))
+        else {
+            return;
+        };
+        self.format_placeholder_depth += 1;
+        for argument in &expanded.args {
+            self.type_check_placeholder(argument, reachable);
+        }
+        self.format_placeholder_depth -= 1;
+    }
+
     /// A `{expr}` placeholder of an interpolated template. A `void` call
     /// has no value to format (`"{nothing()}"` printed a garbage register,
     /// plan C20bt).
@@ -8434,6 +8451,9 @@ impl Analyzer {
         }
     }
 
+    /// D-020: an ordinary string literal is a format string. Without
+    /// placeholders it is a `str` whose `{{`/`}}` are single braces; with
+    /// `{expr}` placeholders it formats to an owned `String`.
     fn type_check_string_literal(&mut self, expr: &Expr, text: &str, reachable: bool) -> ExprEval {
         let view = TypeKind::Ref {
             inner: Box::new(Spanned::new(TypeKind::Str, expr.span)),
@@ -8457,14 +8477,10 @@ impl Analyzer {
                     .cloned()
                     .unwrap_or_else(|| "__program__".to_string());
                 self.add_dependency_edge(DependencyKind::Call, &from, "fmt.format");
+                self.type_check_template_placeholders(expr, reachable);
                 if let Some(expanded) =
                     crate::parser::format::expand_format_call_args(std::slice::from_ref(expr))
                 {
-                    self.format_placeholder_depth += 1;
-                    for argument in &expanded.args {
-                        self.type_check_placeholder(argument, reachable);
-                    }
-                    self.format_placeholder_depth -= 1;
                     self.check_format_specs(&expanded);
                 }
                 let string = self
@@ -8697,16 +8713,9 @@ impl Analyzer {
         // str_variadic fns with >1 arg cause codegen to inject a call to "format".
         if sym.attributes.contains(&"str_variadic".to_string()) {
             self.add_dependency_edge(DependencyKind::Call, &from, "fmt.format");
+            // The explicit arguments and the template's placeholders were
+            // checked as call arguments (`type_check_template_placeholders`).
             if let Some(expanded) = crate::parser::format::expand_format_call_args(args) {
-                // Explicit arguments were already checked as call arguments;
-                // only placeholder expressions from the template are new.
-                self.format_placeholder_depth += 1;
-                for arg in &expanded.args {
-                    if !args.iter().any(|explicit| explicit.span == arg.span) {
-                        self.type_check_placeholder(arg, true);
-                    }
-                }
-                self.format_placeholder_depth -= 1;
                 self.check_format_specs(&expanded);
             }
         }

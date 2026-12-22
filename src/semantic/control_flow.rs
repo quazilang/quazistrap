@@ -24,6 +24,14 @@ use crate::parser::ast::*;
 
 pub type OwnershipFlowBlockId = usize;
 
+/// The values of an expanded format call in the order they run.
+fn written_format_values(expanded: &crate::parser::format::ExpandedFormatArgs) -> Vec<&Expr> {
+    crate::parser::format::format_evaluation_order(&expanded.args)
+        .into_iter()
+        .map(|index| &expanded.args[index])
+        .collect()
+}
+
 /// Template expansions of format calls, keyed by call span; `None` when the
 /// call has no literal template (lowering then formats at run time).
 type FormatExpansions = HashMap<(usize, usize), Option<crate::parser::format::ExpandedFormatArgs>>;
@@ -1880,7 +1888,7 @@ where
                             self.schedule_sequence(
                                 &mut pending,
                                 current,
-                                expanded.args.iter().collect(),
+                                written_format_values(expanded),
                                 invocation,
                                 scopes,
                                 span,
@@ -1913,7 +1921,7 @@ where
                     let key = (expression.span.start, expression.span.end);
                     let operands: Option<Vec<&'a Expr>> = if literal {
                         match self.expansions.get(&key) {
-                            Some(Some(expanded)) => Some(expanded.args.iter().collect()),
+                            Some(Some(expanded)) => Some(written_format_values(expanded)),
                             Some(None) => None,
                             None => {
                                 self.format_requests.push((key, args.clone()));
