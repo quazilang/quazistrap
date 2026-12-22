@@ -5645,40 +5645,88 @@ impl Analyzer {
                 // audit 2026-12-07).
                 let loop_depth = env.scopes.len();
                 let dangling = loop_env.kill_body_origins(loop_depth);
+                let outer_origins = |state: &MoveEnv| -> BTreeSet<(BindingId, ViewOrigin)> {
+                    state
+                        .scopes
+                        .iter()
+                        .take(loop_depth)
+                        .flat_map(|scope| scope.values())
+                        .flat_map(|var| var.view_origins.iter().map(move |origin| (var.binding, origin.clone())))
+                        .collect()
+                };
+                // Also when an outer binding came to refer to something new
+                // without a fresh loan (`v = w` copying a view that existed
+                // before the loop; review of the fixed point).
                 let carried = (outer_view
                     && loop_env
                         .loan_depth_snapshot()
                         .into_iter()
                         .any(|(key, value)| at_entry.get(&key) != Some(&value)))
-                    || dangling;
+                    || dangling
+                    || !outer_origins(&loop_env).is_subset(&outer_origins(&outer));
+                // Later passes run until what the outer bindings may refer to
+                // stops growing: a view saved into an outer holder from a
+                // value rebound later in the body (`out.push(v); v =
+                // y.as_str();`) reaches the holder only on the next pass (C18
+                // re-audit 2026-12-22, use after free).
+                let mut later_states: Vec<MoveEnv> = Vec::new();
                 if carried {
-                    let known: BTreeSet<(usize, usize, String)> = self
+                    let mut known: BTreeSet<(usize, usize, String)> = self
                         .errors
                         .iter()
                         .map(|error| (error.span.start, error.span.end, error.message.clone()))
                         .collect();
-                    let first_new = self.errors.len();
-                    let mut second = loop_env.clone();
-                    self.bc_loop_exits.push(LoopExits { entry_moved: entry_moved.clone(), ..Default::default() });
-                    self.bc_loop_iteration(stmt, kind, body, &outer, &mut second);
-                    if let Some(pass) = self.bc_loop_exits.pop() {
-                        exits.breaks.extend(pass.breaks);
-                        exits.break_states.extend(pass.break_states);
-                    }
-                    let found: Vec<_> = self.errors.drain(first_new..).collect();
-                    for error in found {
-                        let conflict = error.message.contains("borrowed")
-                            || error.message.contains("string view")
-                            || error.message.contains("unavailable owner");
-                        let key = (error.span.start, error.span.end, error.message.clone());
-                        if conflict && !known.contains(&key) {
-                            self.errors.push(error);
+                    let mut seen = outer_origins(&loop_env);
+                    let mut state = loop_env.clone();
+                    let mut converged = false;
+                    for _ in 0..16 {
+                        let first_new = self.errors.len();
+                        let mut next = state.clone();
+                        self.bc_loop_exits.push(LoopExits { entry_moved: entry_moved.clone(), ..Default::default() });
+                        self.bc_loop_iteration(stmt, kind, body, &outer, &mut next);
+                        if let Some(pass) = self.bc_loop_exits.pop() {
+                            exits.breaks.extend(pass.breaks);
+                            exits.break_states.extend(pass.break_states);
                         }
+                        let found: Vec<_> = self.errors.drain(first_new..).collect();
+                        for error in found {
+                            let conflict = error.message.contains("borrowed")
+                                || error.message.contains("string view")
+                                || error.message.contains("unavailable owner")
+                                || error.message.contains("outlive");
+                            let key = (error.span.start, error.span.end, error.message.clone());
+                            if conflict && known.insert(key) {
+                                self.errors.push(error);
+                            }
+                        }
+                        next.kill_body_origins(loop_depth);
+                        let origins = outer_origins(&next);
+                        let grown = !origins.is_subset(&seen);
+                        seen.extend(origins);
+                        later_states.push(next.clone());
+                        if !grown {
+                            converged = true;
+                            break;
+                        }
+                        state = next;
+                    }
+                    if !converged {
+                        self.push_error(
+                            stmt.span,
+                            "S14",
+                            "loop borrow analysis did not converge in 16 passes; simplify what the loop saves into outer bindings".to_string(),
+                        );
                     }
                 }
                 loop_env.exit_scope();
                 env.apply_branch_moves(&loop_env);
                 env.join_exit_borrows(&loop_env);
+                // What the later passes saved into outer bindings is live
+                // after the loop too.
+                for mut later in later_states {
+                    later.exit_scope();
+                    env.join_exit_borrows(&later);
+                }
                 // A `break` path leaves the loop with its owners moved, and
                 // with what its outer references and holders borrow there.
                 for (binding, name, at) in exits.breaks {
@@ -6623,7 +6671,9 @@ impl Analyzer {
                             .map(|(_, argument)| *argument)
                             .chain(callee_value)
                             .collect();
-                        self.bc_record_stored_views(target, others, &sources, env);
+                        if !self.bc_store_into_reference_slot(argument, &others, env) {
+                            self.bc_record_stored_views(target, others, &sources, env);
+                        }
                     }
                 }
                 self.bc_apply_param_view_stores(expr, env);
@@ -6817,7 +6867,9 @@ impl Analyzer {
                             .map(|(_, argument)| *argument)
                             .chain(std::iter::once(object.as_ref()))
                             .collect();
-                        self.bc_record_stored_views(target, others, &sources, env);
+                        if !self.bc_store_into_reference_slot(argument, &others, env) {
+                            self.bc_record_stored_views(target, others, &sources, env);
+                        }
                     }
                 }
                 self.bc_apply_param_view_stores(expr, env);
@@ -7894,6 +7946,147 @@ impl Analyzer {
     /// Views stored through `target` (a mutated receiver or exclusive address
     /// argument) make its root local depend on their owners: `items`,
     /// `h.items`, `self.items` and `*slot` all store into their root.
+    /// A call storing through `&r!` where `r` is itself a reference or a
+    /// view variable writes `r`'s own slot (C18 re-audit 2026-12-22: `fn
+    /// set(p: &RS!, v: &String) { *p = v; }` left `r` pointing at a dead
+    /// `y`): what is stored must outlive `r`, and `r` may now refer to it
+    /// (a weak update: `r` may also keep its old referents).
+    fn bc_store_into_reference_slot(&mut self, argument: &Expr, origins: &BTreeSet<ViewOrigin>, env: &mut MoveEnv) -> bool {
+        let is_slot = |analyzer: &Self, ty: Option<&TypeKind>| {
+            ty.is_some_and(|ty| {
+                matches!(analyzer.resolve_type_aliases(ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. } | TypeKind::Str)
+            })
+        };
+        // `&r!` itself: the store lands only in `r`'s slot.
+        if let ExprKind::Unary { op: UnaryOpKind::RefMut, expr: place } = &strip_groups(argument).node
+            && let ExprKind::Ident(name) = &strip_groups(place).node
+            && let Some(root) = env.owner_root(name)
+            && is_slot(self, env.lookup(name).and_then(|var| var.ty.as_ref()))
+        {
+            let name = name.clone();
+            self.bc_store_into_slot(&root, &name, argument, origins, env);
+            return true;
+        }
+        // A capability to `r`'s slot carried by a computed argument
+        // (`id(&r!)`, `if c { &r! } else { &r2! }`, `W { p: &r! }`, review
+        // of the C18 fix): the store may land in any of those slots, and the
+        // ordinary store path still runs for the rest.
+        // So is a place holding such a capability (`const pp = &sv!;
+        // setv(pp, v)`, review round 3).
+        let slot_capability = self.bc_annotated_type(argument).is_some_and(|ty| {
+            matches!(self.resolve_type_aliases(&ty), TypeKind::MutRef { inner }
+                if is_slot(self, Some(&inner.node)))
+        });
+        if slot_capability
+            || !matches!(
+                strip_groups(argument).node,
+                ExprKind::Ident(_) | ExprKind::Field { .. } | ExprKind::Index { .. } | ExprKind::Unary { .. }
+            )
+        {
+            let mut roots = self.bc_exclusive_roots(&[argument], env);
+            if slot_capability {
+                roots.extend(self.bc_view_origins(argument, env).iter().filter_map(ViewOrigin::storage_root).cloned());
+                // The exclusive loans the capability's holder holds (`pp` of
+                // `const pp = &sv!` has no origins: a `str` slot lends
+                // itself only through the loan).
+                if let ExprKind::Ident(name) = &projection_base(argument).node
+                    && let Some(holder) = env.lookup(name).map(|var| var.binding)
+                {
+                    let held: Vec<BindingId> = env
+                        .loan_holders
+                        .iter()
+                        .filter(|((_, exclusive), holders)| *exclusive && holders.iter().any(|(binding, _)| *binding == holder))
+                        .map(|((root, _), _)| *root)
+                        .collect();
+                    for scope_depth in 0..env.scopes.len() {
+                        for variable in env.scopes[scope_depth].values() {
+                            if held.contains(&variable.binding)
+                                && let Some(name) = env.scopes[scope_depth]
+                                    .iter()
+                                    .find(|(_, var)| var.binding == variable.binding)
+                                    .map(|(name, _)| name.clone())
+                            {
+                                roots.insert(OwnerRoot { binding: variable.binding, name, scope_depth, field: None });
+                            }
+                        }
+                    }
+                }
+            }
+            // In a loop the capability's state describes only the first
+            // pass (`pp = &sv!` later in the body; review round 4): any
+            // reference or `str` variable in scope may be the slot.
+            if env.loop_depth > 0 {
+                for (scope_depth, scope) in env.scopes.iter().enumerate() {
+                    for (name, variable) in scope {
+                        if is_slot(self, variable.ty.as_ref()) {
+                            roots.insert(OwnerRoot { binding: variable.binding, name: name.clone(), scope_depth, field: None });
+                        }
+                    }
+                }
+            }
+            let slots: Vec<OwnerRoot> = roots
+                .into_iter()
+                .filter(|root| root.field.is_none() && is_slot(self, env.root(root).and_then(|var| var.ty.as_ref())))
+                .collect();
+            for root in slots {
+                let name = root.name.clone();
+                self.bc_store_into_slot(&root, &name, argument, origins, env);
+            }
+        }
+        false
+    }
+
+    fn bc_store_into_slot(
+        &mut self,
+        slot: &OwnerRoot,
+        name: &str,
+        argument: &Expr,
+        origins: &BTreeSet<ViewOrigin>,
+        env: &mut MoveEnv,
+    ) {
+        let Some(variable) = env.root(slot) else {
+            return;
+        };
+        let binding = variable.binding;
+        let slot_depth = slot.scope_depth;
+        let parameter_slot = variable
+            .view_origins
+            .iter()
+            .any(|origin| matches!(origin, ViewOrigin::Parameter { .. }));
+        for origin in origins {
+            match origin {
+                ViewOrigin::Temporary | ViewOrigin::UnverifiedCall => {
+                    self.push_error(
+                        argument.span,
+                        "S10",
+                        format!("this call may store a temporary or unverified view into `{name}`, which would outlive it"),
+                    );
+                    return;
+                }
+                ViewOrigin::Owner(owner) if owner.scope_depth > slot_depth || (parameter_slot && owner.binding != binding) => {
+                    self.push_error(
+                        argument.span,
+                        "S10",
+                        format!("this call may store a view of or reference to `{}` into `{name}`, which would outlive it", owner.name),
+                    );
+                    return;
+                }
+                _ => {}
+            }
+        }
+        for root in origins.iter().filter_map(ViewOrigin::storage_root) {
+            let exclusive = env.root(root).is_some_and(|var| var.exclusive_borrow.is_some());
+            env.extend_holder_loan(root, false, argument.span, slot_depth);
+            if exclusive {
+                env.extend_holder_loan(root, true, argument.span, slot_depth);
+            }
+        }
+        if let Some(variable) = env.root_mut(slot) {
+            variable.view_origins.extend(origins.iter().cloned());
+            variable.field_origins = None;
+        }
+    }
+
     /// Apply the callee's `param_view_stores` summary: the views reachable
     /// from a source argument (for `&owner`, the owner itself) are stored
     /// through the target argument.
@@ -8030,7 +8223,9 @@ impl Analyzer {
                     ExprKind::Unary { op: UnaryOpKind::RefMut | UnaryOpKind::Ref, expr: place } => place,
                     _ => *target,
                 };
-                self.bc_record_stored_views(place, origins.clone(), sources, env);
+                if !self.bc_store_into_reference_slot(target, &origins, env) {
+                    self.bc_record_stored_views(place, origins.clone(), sources, env);
+                }
                 // The callee keeps the source's exclusive capability in the
                 // target (`steal(&w!, &v!)` storing `w.r` into `v`).
                 if captured.contains(&source_slot)
@@ -9159,7 +9354,12 @@ impl Analyzer {
         };
         // A field or element of reference type (`out.r`) is itself a borrow
         // (D-037); through a reference variable the referent decides.
-        let projected = matches!(target.node, ExprKind::Field { .. } | ExprKind::Index { .. });
+        // A reference slot reached by a dereference (`*p = v` with `p:
+        // &(&T)!`) is a borrow too (C18 re-audit 2026-12-22).
+        let projected = matches!(
+            strip_groups(target).node,
+            ExprKind::Field { .. } | ExprKind::Index { .. } | ExprKind::Unary { op: UnaryOpKind::Deref, .. }
+        );
         let reference_place = projected
             && self.bc_annotated_type(target).is_some_and(|ty| {
                 matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })

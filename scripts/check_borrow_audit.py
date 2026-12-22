@@ -3855,6 +3855,512 @@ fn main() void {{
 """, "does not outlive this function"),
 })
 
+VALID.update({
+    # C18 re-audit 2026-12-22: a call storing through `&r!` into a
+    # reference variable `r` rebinds it when the stored value lives long
+    # enough.
+    "call_stores_into_reference_slot": (f"""import std.io;
+type RS = &String;
+fn set(p: &RS!, v: &String) void {{ *p = v; }}
+fn main() void {{
+    const x = String.from("x");
+    const y = String.from("y");
+    var r = &x;
+    set(&r!, &y);
+    io.println(r.as_str());
+}}
+""", "y\n"),
+})
+
+REJECTED.update({
+    "call_stores_inner_owner_into_reference_slot": (f"""import std.io;
+type RS = &String;
+fn set(p: &RS!, v: &String) void {{ *p = v; }}
+fn main() void {{
+    const x = String.from("x");
+    var r = &x;
+    if (true) {{
+        const y = String.from("a long string that is definitely more than 32 bytes long");
+        set(&r!, &y);
+    }}
+    io.println(r.as_str());
+}}
+""", "which would outlive it"),
+    "generic_call_stores_into_reference_slot": (f"""import std.io;
+fn set[T](p: &T!, v: T) void {{ *p = v; }}
+fn main() void {{
+    const x = String.from("x");
+    var r = &x;
+    if (true) {{
+        const y = String.from("a long string that is definitely more than 32 bytes long");
+        set(&r!, &y);
+    }}
+    io.println(r.as_str());
+}}
+""", "which would outlive it"),
+    "call_stored_reference_slot_keeps_referent": (f"""import std.io;
+type RS = &String;
+fn set(p: &RS!, v: &String) void {{ *p = v; }}
+fn main() void {{
+    const x = String.from("x");
+    var y = String.from("a long string that is definitely more than 32 bytes long");
+    var r = &x;
+    set(&r!, &y);
+    y.push_str("grow the buffer well beyond its current capacity now");
+    io.println(r.as_str());
+}}
+""", "while it is shared-borrowed"),
+    "fn_value_call_stores_into_reference_slot": (f"""import std.io;
+type RS = &String;
+fn set(p: &RS!, v: &String) void {{ *p = v; }}
+fn main() void {{
+    const x = String.from("x");
+    var r = &x;
+    const f: fn(&RS!, &String) void = set;
+    if (true) {{
+        const y = String.from("a long string that is definitely more than 32 bytes long");
+        f(&r!, &y);
+    }}
+    io.println(r.as_str());
+}}
+""", "which would outlive it"),
+    "generic_swap_of_reference_slots": (f"""import std.io;
+fn swap[T: Copy](a: &T!, b: &T!) void {{ const t: T = *a; *a = *b; *b = t; }}
+fn main() void {{
+    const x = String.from("x");
+    var r1 = &x;
+    if (true) {{
+        const y = String.from("a long string that is definitely more than 32 bytes long");
+        var r2 = &y;
+        swap(&r1!, &r2!);
+    }}
+    io.println(r1.as_str());
+}}
+""", "which would outlive it"),
+    "call_stores_local_into_returned_reference_slot": (f"""import std.io;
+fn set[T](p: &T!, v: T) void {{ *p = v; }}
+fn outer(r: &String) &String {{
+    var q = r;
+    const y = String.from("a long string that is definitely more than 32 bytes long");
+    set(&q!, &y);
+    ret q;
+}}
+fn main() void {{
+    const x = String.from("x");
+    io.println(outer(&x).as_str());
+}}
+""", "which would outlive it"),
+    "call_stores_loop_owner_into_reference_slot": (f"""import std.io;
+fn set[T](p: &T!, v: T) void {{ *p = v; }}
+fn main() void {{
+    const x = String.from("x");
+    var r = &x;
+    var keep: Array[i32] = Array.new();
+    for i: 0..2 {{
+        const y = String.from("a long string that is definitely more than 32 bytes long");
+        io.println(r.as_str());
+        set(&r!, &y);
+    }}
+}}
+""", "which would outlive it"),
+    "call_stored_reference_slot_keeps_moved_owner": (f"""import std.io;
+fn set[T](p: &T!, v: T) void {{ *p = v; }}
+fn main() void {{
+    const x = String.from("x");
+    var r = &x;
+    var y = String.from("a long string that is definitely more than 32 bytes long");
+    set(&r!, &y);
+    const moved = y;
+    io.println(r.as_str());
+}}
+""", "while it is shared-borrowed"),
+})
+
+REJECTED.update({
+    # Review of the C18 fix: a capability to `r`'s slot carried by a
+    # computed argument.
+    "reference_slot_through_identity_call": (f"""import std.io;
+type RS = &String;
+fn set(p: &RS!, v: &String) void {{ *p = v; }}
+fn id(p: &RS!) &RS! {{ ret p; }}
+fn main() void {{
+    const x = String.from("x");
+    var r = &x;
+    if (true) {{
+        const y = String.from("a long string that is definitely more than 32 bytes long");
+        set(id(&r!), &y);
+    }}
+    io.println(r.as_str());
+}}
+""", "which would outlive it"),
+    "reference_slot_through_generic_identity_call": (f"""import std.io;
+type RS = &String;
+fn set(p: &RS!, v: &String) void {{ *p = v; }}
+fn idg[T](p: T) T {{ ret p; }}
+fn main() void {{
+    const x = String.from("x");
+    var r = &x;
+    if (true) {{
+        const y = String.from("a long string that is definitely more than 32 bytes long");
+        set(idg(&r!), &y);
+    }}
+    io.println(r.as_str());
+}}
+""", "which would outlive it"),
+    "reference_slot_through_if_expression": (f"""import std.io;
+type RS = &String;
+fn set(p: &RS!, v: &String) void {{ *p = v; }}
+fn main() void {{
+    const x = String.from("x");
+    var r = &x;
+    var r2 = &x;
+    if (true) {{
+        const y = String.from("a long string that is definitely more than 32 bytes long");
+        set(if (true) {{ &r! }} else {{ &r2! }}, &y);
+    }}
+    io.println(r.as_str());
+}}
+""", "which would outlive it"),
+    "reference_slot_through_struct_argument": (f"""import std.io;
+type RS = &String;
+fn set(p: &RS!, v: &String) void {{ *p = v; }}
+struct W {{ p: &RS! }}
+fn setw(w: W, v: &String) void {{ *w.p = v; }}
+fn main() void {{
+    const x = String.from("x");
+    var r = &x;
+    if (true) {{
+        const y = String.from("a long string that is definitely more than 32 bytes long");
+        setw(W {{ p: &r! }}, &y);
+    }}
+    io.println(r.as_str());
+}}
+""", "which would outlive it"),
+})
+
+REJECTED.update({
+    # Review of the C18 fix, round 3: a local capability `pp = &sv!` to a
+    # `str` slot holding only a literal, passed as a plain argument.
+    "str_slot_capability_variable_stores_inner_view": (f"""import std.io;
+fn setv(p: &str!, v: str) void {{ *p = v; }}
+fn main() void {{
+    var sv: str = "lit";
+    if (true) {{
+        const y = String.from("a long string that is definitely more than 32 bytes long");
+        const pp = &sv!;
+        setv(pp, y.as_str());
+    }}
+    io.println(sv);
+}}
+""", "which would outlive it"),
+})
+
+REJECTED.update({
+    # Review of the C18 fix, round 4: a slot capability rebound later in a
+    # loop body.
+    "slot_capability_rebound_in_loop": (f"""import std.io;
+fn setv(p: &str!, v: str) void {{ *p = v; }}
+fn main() void {{
+    var sv: str = "lit";
+    if (true) {{
+        const y = String.from("a long string that is definitely more than 32 bytes long");
+        var sv2: str = "lit2";
+        var pp = &sv2!;
+        for i: 0..2 {{
+            setv(pp, y.as_str());
+            pp = &sv!;
+        }}
+    }}
+    io.println(sv);
+}}
+""", "which would outlive it"),
+    "copied_slot_capability_rebound_in_loop": (f"""import std.io;
+fn setv(p: &str!, v: str) void {{ *p = v; }}
+fn main() void {{
+    var sv: str = "lit";
+    if (true) {{
+        const y = String.from("a long string that is definitely more than 32 bytes long");
+        var sv2: str = "lit2";
+        var pp = &sv2!;
+        for i: 0..2 {{
+            const q = pp; setv(q, y.as_str());
+            pp = &sv!;
+        }}
+    }}
+    io.println(sv);
+}}
+""", "which would outlive it"),
+})
+
+REJECTED.update({
+    # C18 re-audit 2026-12-22, round 5 (pre-existing): a value rebound later
+    # in a loop body reaches an outer holder only on the next pass; the
+    # later passes now run to a fixed point and keep "outlive" errors.
+    "loop_push_of_value_rebound_later": (f"""import std.io;
+fn main() void {{
+    var out: Array[str] = Array.new();
+    if (true) {{
+        const y = String.from("a long string that is definitely more than 32 bytes long");
+        var v: str = "lit2";
+        for i: 0..2 {{
+            out.push(v);
+            v = y.as_str();
+        }}
+    }}
+    io.println(out[1]);
+}}
+""", "unavailable owner `y`"),
+    "loop_method_store_of_value_rebound_later": (f"""import std.io;
+struct B {{ a: Array[str] }}
+impl B {{ fn add(self: &B!, v: str) void {{ self.a.push(v); }} }}
+fn main() void {{
+    var b = B {{ a: Array.new() }};
+    if (true) {{
+        const y = String.from("a long string that is definitely more than 32 bytes long");
+        var v: str = "lit2";
+        for i: 0..2 {{
+            b.add(v);
+            v = y.as_str();
+        }}
+    }}
+    io.println(b.a[1]);
+}}
+""", "unavailable owner `y`"),
+    "nested_loop_push_of_value_rebound_later": (f"""import std.io;
+fn main() void {{
+    var out: Array[str] = Array.new();
+    for i: 0..2 {{
+        const y = String.from("a long string that is definitely more than 32 bytes long");
+        var v: str = "lit";
+        for j: 0..2 {{
+            out.push(v);
+            v = y.as_str();
+        }}
+    }}
+    io.println(out[3]);
+}}
+""", "unavailable owner `y`"),
+    "loop_call_store_of_value_rebound_later": (f"""import std.io;
+fn push(a: &Array[str]!, v: str) void {{ a.push(v); }}
+fn main() void {{
+    var out: Array[str] = Array.new();
+    if (true) {{
+        const y = String.from("a long string that is definitely more than 32 bytes long");
+        var v: str = "lit2";
+        for i: 0..2 {{
+            push(&out!, v);
+            v = y.as_str();
+        }}
+    }}
+    io.println(out[1]);
+}}
+""", "unavailable owner `y`"),
+    "loop_slot_store_of_value_rebound_later": (f"""import std.io;
+fn setv(p: &str!, v: str) void {{ *p = v; }}
+type RS = &String;
+fn set(p: &RS!, v: &String) void {{ *p = v; }}
+fn main() void {{
+    var sv: str = "lit";
+    if (true) {{
+        const y = String.from("a long string that is definitely more than 32 bytes long");
+        var v: str = "lit2";
+        for i: 0..2 {{
+            setv(&sv!, v);
+            v = y.as_str();
+        }}
+    }}
+    io.println(sv);
+}}
+""", "which would outlive it"),
+    "loop_reference_slot_store_of_value_rebound_later": (f"""import std.io;
+fn setv(p: &str!, v: str) void {{ *p = v; }}
+type RS = &String;
+fn set(p: &RS!, v: &String) void {{ *p = v; }}
+fn main() void {{
+    const x = String.from("x");
+    var r = &x;
+    if (true) {{
+        const y = String.from("a long string that is definitely more than 32 bytes long");
+        var v = &x;
+        for i: 0..2 {{
+            set(&r!, v);
+            v = &y;
+        }}
+    }}
+    io.println(r.as_str());
+}}
+""", "which would outlive it"),
+    "each_loop_slot_store_of_value_rebound_later": (f"""import std.io;
+fn setv(p: &str!, v: str) void {{ *p = v; }}
+type RS = &String;
+fn set(p: &RS!, v: &String) void {{ *p = v; }}
+fn main() void {{
+    var sv: str = "lit";
+    if (true) {{
+        const y = String.from("a long string that is definitely more than 32 bytes long");
+        var v: str = "lit2";
+        const arr = [1, 2];
+        for k : arr {{
+            setv(&sv!, v);
+            v = y.as_str();
+        }}
+    }}
+    io.println(sv);
+}}
+""", "which would outlive it"),
+    "loop_local_capability_store_of_value_rebound_later": (f"""import std.io;
+fn setv(p: &str!, v: str) void {{ *p = v; }}
+type RS = &String;
+fn set(p: &RS!, v: &String) void {{ *p = v; }}
+fn main() void {{
+    var sv: str = "lit";
+    if (true) {{
+        const y = String.from("a long string that is definitely more than 32 bytes long");
+        var v: str = "lit2";
+        for i: 0..2 {{
+            const pp = &sv!; *pp = v;
+            v = y.as_str();
+        }}
+    }}
+    io.println(sv);
+}}
+""", "would outlive `y`"),
+})
+
+VALID.update({
+    "loop_push_of_value_rebound_later_with_outer_owner": (f"""import std.io;
+fn main() void {{
+    const y = String.from("a long string that is definitely more than 32 bytes long");
+    var out: Array[str] = Array.new();
+    var v: str = "lit";
+    for i: 0..2 {{
+        out.push(v);
+        v = y.as_str();
+    }}
+    io.println(out[1]);
+}}
+""", "a long string that is definitely more than 32 bytes long\n"),
+})
+REJECTED.update({
+    "loop_push_through_three_pass_chain": (f"""import std.io;
+fn main() void {{
+    var out: Array[str] = Array.new();
+    if (true) {{
+        const y = String.from("a long string that is definitely more than 32 bytes long");
+        var v1: str = "a";
+        var v2: str = "b";
+        for i: 0..3 {{
+            out.push(v2);
+            v2 = v1;
+            v1 = y.as_str();
+        }}
+    }}
+    io.println(out[2]);
+}}
+""", "unavailable owner `y`"),
+})
+
+REJECTED.update({
+    # Review of the loop fixed point: the rebound value copies a view that
+    # existed before the loop (no fresh loan).
+    "loop_push_of_preexisting_view_rebound_later": (f"""import std.io;
+fn main() void {{
+    var out: Array[str] = Array.new();
+    if (true) {{
+        const y = String.from("a long string that is definitely more than 32 bytes long");
+        const w = y.as_str();
+        var v: str = "lit";
+        for i: 0..2 {{
+            out.push(v);
+            v = w;
+        }}
+    }}
+    io.println(out[1]);
+}}
+""", "unavailable owner `y`"),
+    "loop_chain_of_preexisting_view": (f"""import std.io;
+fn main() void {{
+    var out: Array[str] = Array.new();
+    if (true) {{
+        const y = String.from("a long string that is definitely more than 32 bytes long");
+        const w = y.as_str();
+        var v: str = "lit";
+        var u: str = "lit";
+        for i: 0..3 {{
+            out.push(v);
+            v = u;
+            u = w;
+        }}
+    }}
+    io.println(out[2]);
+}}
+""", "unavailable owner `y`"),
+    "loop_call_copy_of_preexisting_view": (f"""import std.io;
+fn idv(s: str) str {{ ret s; }}
+fn main() void {{
+    var out: Array[str] = Array.new();
+    if (true) {{
+        const y = String.from("a long string that is definitely more than 32 bytes long");
+        const w = y.as_str();
+        var v: str = "lit";
+        for i: 0..2 {{
+            out.push(v);
+            v = idv(w);
+        }}
+    }}
+    io.println(out[1]);
+}}
+""", "unavailable owner `y`"),
+    "loop_method_holder_of_preexisting_view": (f"""import std.io;
+struct B {{ a: Array[str] }}
+impl B {{ fn add(self: &B!, v: str) void {{ self.a.push(v); }} }}
+fn main() void {{
+    var b = B {{ a: Array.new() }};
+    if (true) {{
+        const y = String.from("a long string that is definitely more than 32 bytes long");
+        const w = y.as_str();
+        var v: str = "lit";
+        for i: 0..2 {{
+            b.add(v);
+            v = w;
+        }}
+    }}
+    io.println(b.a[1]);
+}}
+""", "unavailable owner `y`"),
+    "loop_continue_path_of_preexisting_view": (f"""import std.io;
+fn main() void {{
+    var out: Array[str] = Array.new();
+    if (true) {{
+        const y = String.from("a long string that is definitely more than 32 bytes long");
+        const w = y.as_str();
+        var v: str = "lit";
+        for i: 0..2 {{
+            if (i == 0) {{ v = w; continue; }}
+            out.push(v);
+        }}
+    }}
+    io.println(out[0]);
+}}
+""", "unavailable owner `y`"),
+    "owner_mutated_after_loop_of_preexisting_view": (f"""import std.io;
+fn main() void {{
+    var y = String.from("a long string that is definitely more than 32 bytes long");
+    var out: Array[str] = Array.new();
+    if (true) {{
+        const w = y.as_str();
+        var v: str = "lit";
+        for i: 0..2 {{
+            out.push(v);
+            v = w;
+        }}
+    }}
+    y.push_str("grow the buffer well beyond its current capacity now please");
+    io.println(out[1]);
+}}
+""", "while it is shared-borrowed"),
+})
+
 
 def build(qz, root, name, source):
     # Linking libc gives programs libc's allocator, which valgrind tracks.
