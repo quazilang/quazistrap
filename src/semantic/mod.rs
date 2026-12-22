@@ -9178,9 +9178,11 @@ fn main() void {
         let bad = "var x: i32 = 1; const z: i32 = 2; var a: &i32 = &z; const o = O.S(3); match o { O.S(_): a = &x, O.N: a = &z }; x = 5; const v = *a;";
         let report = analyze(&format!("{prelude} fn main() void {{ {bad} }}"));
         assert!(report.errors.iter().any(|e| e.code == "S10" && e.message.contains("borrowed")), "{:?}", report.errors);
+        // An assignment arm has type `void` (plan C20bi): the match yields
+        // no reference to dereference.
         let value = "const x: i32 = 1; const z: i32 = 2; var a: &i32 = &z; const o = O.S(3); const r = match o { O.S(_): a = &x, O.N: a = &z }; const v = *r;";
         let report = analyze(&format!("{prelude} fn main() void {{ {value} }}"));
-        assert!(report.errors.iter().any(|e| e.code == "S10" && e.message.contains("own pattern binding")), "{:?}", report.errors);
+        assert!(report.errors.iter().any(|e| e.code == "S11" && e.message.contains("void")), "{:?}", report.errors);
     }
 
     #[test]

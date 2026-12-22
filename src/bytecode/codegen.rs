@@ -5870,6 +5870,8 @@ impl<'a> FnCompiler<'a> {
             // Every currently supported index read emits one load or calls a
             // single-slot getter. Analysis rejects multi-slot element storage.
             ExprKind::Index { .. } => Some(1),
+            // A match of assignment arms yields nothing (plan C20bi).
+            ExprKind::Match { arms, .. } if arms.iter().any(|arm| crate::parser::ast::is_assignment_arm(&arm.expr)) => Some(0),
             ExprKind::Match { arms, .. } => {
                 let mut widths = arms
                     .iter()
@@ -9037,9 +9039,12 @@ impl<'a> FnCompiler<'a> {
                     self.mark_consumed_expr(elem);
                 }
             }
+            // An assignment arm yields nothing (plan C20bi).
             ExprKind::Match { arms, .. } => {
                 for arm in arms {
-                    self.mark_consumed_expr(&arm.expr);
+                    if !crate::parser::ast::is_assignment_arm(&arm.expr) {
+                        self.mark_consumed_expr(&arm.expr);
+                    }
                 }
             }
             _ => {}
@@ -9353,9 +9358,13 @@ impl<'a> FnCompiler<'a> {
             | ExprKind::Try { expr: inner }
             | ExprKind::Cast { expr: inner, .. } => self.mark_consumed_binding(inner, value),
             ExprKind::Assign { target, .. } => self.mark_consumed_binding(target, value),
+            // An assignment arm yields nothing (plan C20bi): its target
+            // keeps the value.
             ExprKind::Match { arms, .. } => {
                 for arm in arms {
-                    self.mark_consumed_arm_binding(&arm.expr, value);
+                    if !crate::parser::ast::is_assignment_arm(&arm.expr) {
+                        self.mark_consumed_arm_binding(&arm.expr, value);
+                    }
                 }
             }
             _ => {}

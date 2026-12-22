@@ -7314,6 +7314,7 @@ impl Analyzer {
                     .cloned()
                     .unwrap_or_default();
                 let is_top_level_match = top_expr_span == Some(expr.span);
+                let mut arm_states: Vec<MoveEnv> = Vec::new();
                 for arm in arms {
                     let mut arm_env = self.bc_match_arm_env(scrutinee, arms, arm, &base_env);
                     let depth = arm_env.scopes.len() - 1;
@@ -7432,9 +7433,20 @@ impl Analyzer {
                             }
                         }
                     }
-                    self.bc_expr(&arm.expr, &mut arm_env, consumed);
+                    // An assignment arm yields nothing (plan C20bi): its value
+                    // stays with its target.
+                    let arm_consumed = consumed && !crate::parser::ast::is_assignment_arm(&arm.expr);
+                    self.bc_expr(&arm.expr, &mut arm_env, arm_consumed);
                     arm_env.exit_scope();
                     env.apply_branch_moves(&arm_env);
+                    arm_states.push(arm_env);
+                }
+                // When some arm always runs, an owner moved before the match
+                // that every arm assigns again is valid after it, as after an
+                // `if` with an `else` (plan C20bi).
+                if self.bc_match_always_runs_an_arm(scrutinee, arms) {
+                    let states: Vec<&MoveEnv> = arm_states.iter().collect();
+                    env.reinit_where_all(&states);
                 }
                 env.exit_scope();
             }
@@ -8334,6 +8346,34 @@ impl Analyzer {
                     return;
                 }
             }
+        }
+    }
+
+    /// Whether a `match` always runs one of its arms: an unguarded
+    /// catch-all, an enum scrutinee (enum matches are exhaustive), or both
+    /// unguarded `true` and `false` arms. A `void` scalar match may otherwise
+    /// fall through.
+    fn bc_match_always_runs_an_arm(&self, scrutinee: &Expr, arms: &[MatchArm]) -> bool {
+        let unguarded = |arm: &&MatchArm| arm.guard.is_none();
+        if arms
+            .iter()
+            .filter(unguarded)
+            .any(|arm| matches!(arm.pattern.node, PatternKind::Wildcard | PatternKind::Bind(_) | PatternKind::RefBind(_)))
+        {
+            return true;
+        }
+        let scrutinee_ty = self.bc_annotated_type(scrutinee).map(|ty| match self.resolve_type_aliases(&ty) {
+            TypeKind::Ref { inner } | TypeKind::MutRef { inner } => self.resolve_type_aliases(&inner.node),
+            other => other,
+        });
+        match scrutinee_ty {
+            Some(TypeKind::Named { name, .. }) => self.enums.contains_key(&name),
+            Some(TypeKind::Bool) => [true, false].iter().all(|value| {
+                arms.iter().filter(unguarded).any(|arm| {
+                    matches!(&arm.pattern.node, PatternKind::Literal(LiteralValue::Bool(b)) if b == value)
+                })
+            }),
+            _ => false,
         }
     }
 

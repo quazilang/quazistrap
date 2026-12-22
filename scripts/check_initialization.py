@@ -7,6 +7,10 @@ import tempfile
 from pathlib import Path
 
 
+# An assignment `match` arm has type `void` (plan C20bi): arms that do
+# nothing or only read call these.
+HELPERS = "\nfn skip() void {}\nfn use_i32(value: i32) void {}"
+
 INVALID = {
     "partial_if": ("fn test(flag:bool)i32 { var value:i32; if flag {value=1;} ret value; }", "S02"),
     "sibling_if": ("fn test(flag:bool)i32 { var value:i32; if flag {value=1;} else {ret value;} ret 0; }", "S02"),
@@ -20,8 +24,8 @@ INVALID = {
     "or_skip": ("fn test(flag:bool)bool { var value:bool; flag || (value=true); ret value; }", "S02"),
     "constant_and_skip": ("fn test()bool { var value:bool; false && (value=true); ret value; }", "S02"),
     "constant_or_skip": ("fn test()bool { var value:bool; true || (value=true); ret value; }", "S02"),
-    "partial_match": ("fn test(flag:bool)i32 { var value:i32; match flag {true: value=1,false: 0,}; ret value; }", "S02"),
-    "sibling_match": ("fn test(flag:bool)i32 { var value:i32; ret match flag {true: value=1,false: value,}; }", "S02"),
+    "partial_match": ("fn test(flag:bool)i32 { var value:i32; match flag {true: value=1,false: skip(),}; ret value; }", "S02"),
+    "sibling_match": ("fn test(flag:bool)i32 { var value:i32; match flag {true: value=1,false: use_i32(value),}; ret 0; }", "S02"),
     "guard_mismatch": ("fn test(flag:bool)i32 { var value:i32; ret match flag {true if (value=1)>0: 0,false: value,_: 0,}; }", "S02"),
     "pattern_shadow": ("fn test(flag:bool)i32 { var value:i32; match flag {value: 0,}; ret value; }", "S02"),
     "callee": ("fn test()i32 { var action:fn()i32; ret action(); }", "S02"),
@@ -38,14 +42,14 @@ INVALID = {
     "named_method": ("struct Reader{} impl Reader{fn select(self:&Reader,first:i32,second:i32)i32{ret first;}}fn test()i32{var reader=Reader{};var value:i32;ret reader.select(second=(value=7),first=value+1);}", "S02"),
     "named_static": ("struct Reader{} impl Reader{fn select(first:i32,second:i32)i32{ret first;}}fn test()i32{var value:i32;ret Reader.select(second=(value=7),first=value+1);}", "S02"),
     "named_module": ("import choices;fn test()i32{var value:i32;ret choices.select(second=(value=7),first=value+1);}", "S02"),
-    "bool_integer_pattern": ("fn test(flag:bool)i32{var value:i32;ret match flag{1: 0,0: value=7,_: value,};}", "S02"),
+    "bool_integer_pattern": ("fn test(flag:bool)i32{var value:i32;match flag{1: skip(),0: value=7,_: use_i32(value),};ret 0;}", "S02"),
     "nested_literal": ('enum Wrap{Some(i32),None,}fn test()i32{var value:Wrap=Wrap.Some(1);ret match value{Some("one"): 0,_: 1,};}', "S01"),
     "untyped_nested_literal": ('enum Wrap{Some(i32),None,}fn test()i32{var value=Wrap.Some(1);ret match value{Some("one"): 0,_: 1,};}', "S01"),
     "generic_nested_literal": ('enum Wrap[T]{Some(T),None,}fn test()i32{var value:Wrap[i32]=Wrap.Some(1);ret match value{Some("one"): 0,_: 1,};}', "S01"),
     "struct_field_schedule": ("struct Pair{first:i32,second:i32,}fn test()i32{var value:i32;var pair=Pair{second:(value=7),first:value+1};ret pair.first;}", "S02"),
     "indirect_callee_schedule": ("fn helper(value:i32)i32{ret value;}fn get(value:i32)fn(i32)i32{ret helper;}fn test()i32{var value:i32;ret get(value)((value=7));}", "S02"),
     "duplicate_struct_field": ("struct Pair{first:i32,second:i32,}fn test()i32{var value:i32;var pair=Pair{first:0,second:0,second:(value=7)};ret value;}", "S07"),
-    "float_absorber": ("fn test(input:f64)i32{var value:i32;match 0.0*input{0.0: value=7,_: 0,};ret value;}", "S02"),
+    "float_absorber": ("fn test(input:f64)i32{var value:i32;match 0.0*input{0.0: value=7,_: skip(),};ret value;}", "S02"),
 }
 
 # Each check calls a separate function to keep the QZI register budget local.
@@ -88,7 +92,7 @@ VALID = {
     "bool_noncanonical": ("fn bool_noncanonical(flag:bool)i32{var value:i32;match flag{true: value=7,false: value=9,};ret value;}", "bool_noncanonical(false)==9 && bool_noncanonical(true)==7"),
     "bool_integer_exact": ("fn bool_integer_exact(flag:bool)i32{ret match flag{1: 7,0: 9,_: 11,};}", "bool_integer_exact(false)==9 && bool_integer_exact(true)==7"),
     "bool_int_truth": ("fn bool_int_truth(value:i32)i32{ret match value{true: 7,false: 9,};}", "bool_int_truth(2)==7 && bool_int_truth(0)==9"),
-    "bool_const_truth": ("fn bool_const_truth()i32{const flag:bool=true;var value:i32;match flag{true: value=7,_: 0,};ret value;}", "bool_const_truth()==7"),
+    "bool_const_truth": ("fn bool_const_truth()i32{const flag:bool=true;var value:i32;match flag{true: value=7,_: skip(),};ret value;}", "bool_const_truth()==7"),
     "borrowed_int": ("fn borrowed_int(value:&i32)i32{ret match value{1: 7,_: 9,};}fn check_borrowed_int_value()bool{var value=1;ret borrowed_int(&value)==7;}", "check_borrowed_int_value()"),
     "borrowed_bool": ("fn borrowed_bool(value:&bool)i32{ret match value{true: 7,false: 9,};}fn check_borrowed_bool_value()bool{var value:bool=true;ret borrowed_bool(&value)==7;}", "check_borrowed_bool_value()"),
     "borrowed_float": ("fn borrowed_float(value:&f64)i32{ret match value{0.0: 7,_: 9,};}fn check_borrowed_float_value()bool{var value=-0.0;ret borrowed_float(&value)==7;}", "check_borrowed_float_value()"),
@@ -108,7 +112,7 @@ VALID = {
     "borrowed_mut_string": ('fn borrowed_mut_string(value:&str!)i32{ret match value{"one": 7,_: 9,};}fn check_mut_string_value()bool{var value="one";ret borrowed_mut_string(&value!)==7;}', "check_mut_string_value()"),
     "float_absorbing_nan": ("fn float_absorbing_nan(value:f64)i32{ret match 0.0*value{0.0: 7,_: 9,};}", "float_absorbing_nan(divide(0.0,0.0))==9"),
     "float_integer_zero": ("fn float_integer_zero(value:f64)i32{ret match value*0{0.0: 7,_: 9,};}", "float_integer_zero(divide(0.0,0.0))==9"),
-    "match_scrutinee_snapshot": ("fn match_scrutinee_snapshot(flag:bool)i32{var value:i32;ret match flag{false: value=7,true if (flag=false): 0,true: value=7,_: value,};}", "match_scrutinee_snapshot(true)==7 && match_scrutinee_snapshot(false)==7"),
+    "match_scrutinee_snapshot": ("fn match_scrutinee_snapshot(flag:bool)i32{var value:i32;match flag{false: value=7,true if (flag=false): value=0,true: value=7,_: value=value,};ret value;}", "match_scrutinee_snapshot(true)==7 && match_scrutinee_snapshot(false)==7"),
 }
 
 
@@ -135,14 +139,14 @@ def valid_source():
     for index, (name, (source, check)) in enumerate(VALID.items(), 1):
         functions.append(source + f"\nfn check_{name}()bool {{ ret {check}; }}")
         checks.append(f"if !check_{name}() {{ret {index};}}")
-    return "\n".join(functions) + "\nfn main()i32 {" + "\n".join(checks) + "ret 0;}\n"
+    return "\n".join(functions) + HELPERS + "\nfn main()i32 {" + "\n".join(checks) + "ret 0;}\n"
 
 
 def check(qz, directory, before):
     common = ["--no-incremental", "--no-color", "--no-unicode", "--silent"]
     for name, (source, diagnostic) in INVALID.items():
         root = directory / name
-        project(root, source + "\nfn main()i32 {ret 0;}")
+        project(root, source + HELPERS + "\nfn main()i32 {ret 0;}")
         output = invoke([str(qz), "check"], root, succeeds=False)
         assert f"error[{diagnostic}]" in output, output
         for mode, suffix in [([], "native"), (["-i"], "qzi"),

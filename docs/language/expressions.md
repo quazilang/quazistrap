@@ -524,6 +524,24 @@ Match supports:
   (`@repr(C)`) structs cannot be destructured yet.
 - Guards: `if condition` after a pattern.
 
+Every arm has the same type. An arm that is an assignment (`x = v`,
+`x += v`) has type `void`: it yields nothing, so a `match` of such arms is
+a statement, and the assigned value stays with its target:
+
+```quazi
+match t {
+    true: x = make(1),
+    _: x = make(2),
+};
+use(x);
+```
+
+Mixing an assignment arm with a value arm (`true: v = 7, _: 0`) is a type
+error (S01); write an `if` instead. When some arm always runs (an unguarded
+catch-all, an enum scrutinee, or both `true` and `false`) and every arm
+assigns an owner moved before the `match`, the owner is valid after it, as
+after an `if` with an `else`.
+
 Enum matches must be exhaustive: every variant must be covered, or a `_`
 wildcard must be present. A variant arm whose payload is refutable covers
 the variant only together with the other arms: `Some(Some(x))` and

@@ -233,7 +233,18 @@ pub enum PatternKind {
 
 pub type Pattern = Spanned<PatternKind>;
 
-/// Collect all `Bind` names from a pattern tree (recursive).
+/// Whether a `match` arm's expression is an assignment (`x = v`, `x += v`).
+/// Such an arm has type `void` (asks.txt В55 -> А, plan C20bi): its value
+/// is never the match's, so a discarded `match` does not take the assigned
+/// value from its target.
+pub fn is_assignment_arm(expr: &Expr) -> bool {
+    let mut inner = &expr.node;
+    while let ExprKind::Group(group) = inner {
+        inner = &group.node;
+    }
+    matches!(inner, ExprKind::Assign { .. } | ExprKind::CompoundAssign { .. })
+}
+
 /// The prefix of the hidden variables that bind `qo f(args)` arguments
 /// before the spawn (`parse_qo`, D-019). `#` cannot occur in a source
 /// identifier, so user code can neither name nor shadow them; the checks
@@ -245,6 +256,7 @@ pub fn is_qo_argument_name(name: &str) -> bool {
     name.starts_with(QO_ARGUMENT_PREFIX)
 }
 
+/// Collect all `Bind` names from a pattern tree (recursive).
 pub fn collect_pattern_bindings(sub_patterns: &[Pattern]) -> Vec<String> {
     let mut out = Vec::new();
     for p in sub_patterns {

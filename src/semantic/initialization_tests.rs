@@ -151,7 +151,7 @@ fn exhaustive_matches_scrutinees_and_guard_paths_keep_initialization() {
     valid(
         "enum Choice { First, Second } fn test(choice:Choice)i32 { var value:i32; match choice { First:value=1, Second:value=2, }; ret value; }",
     );
-    valid(r#"fn test()i32 {var value:i32;match "a\0b" {"a":value=7,_:0,};ret value;}"#);
+    valid(r#"fn skip()void{}fn test()i32 {var value:i32;match "a\0b" {"a":value=7,_:skip(),};ret value;}"#);
 }
 
 #[test]
@@ -266,15 +266,15 @@ fn boolean_match_coverage_uses_truth_classes_not_canonical_bits() {
         "fn test(flag:bool)i32 {var value:i32;match flag{true:value=1,false:value=2,};ret value;}",
     );
     uninitialized(
-        "fn test(flag:bool)i32 {var value:i32;ret match flag{1:0,0:value=7,_:value,};}",
+        "fn skip()void{}fn read(v:i32)void{}fn test(flag:bool)i32 {var value:i32;match flag{1:skip(),0:value=7,_:read(value),};ret 0;}",
         "value",
     );
     uninitialized(
-        "fn test(flag:bool)i32 {var value:i32;match flag{false:value=7,_:0,};ret value;}",
+        "fn skip()void{}fn test(flag:bool)i32 {var value:i32;match flag{false:value=7,_:skip(),};ret value;}",
         "value",
     );
     valid(
-        "fn test()i32 {const flag:bool=true;var value:i32;match flag{true:value=7,_:0,};ret value;}",
+        "fn skip()void{}fn test()i32 {const flag:bool=true;var value:i32;match flag{true:value=7,_:skip(),};ret value;}",
     );
 }
 
@@ -362,7 +362,7 @@ fn known_absorbing_results_do_not_erase_executed_operands() {
         );
     }
     uninitialized(
-        "fn test(input:f64)i32{var value:i32;match 0.0*input{0.0:value=7,_:0,};ret value;}",
+        "fn skip()void{}fn test(input:f64)i32{var value:i32;match 0.0*input{0.0:value=7,_:skip(),};ret value;}",
         "value",
     );
 }

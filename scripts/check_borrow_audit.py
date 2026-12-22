@@ -4616,6 +4616,49 @@ fn main() void {{
     io.println("ok");
 }}
 """, "ok\n"),
+    # Plan C20bi (asks.txt В55 -> А): an assignment arm has type `void`;
+    # the target keeps the assigned value after a discarded `match`.
+    "assignment_arms_keep_their_targets": (f"""import std.io;
+fn mk(n: i64) String {{ ret "v{{n}}".to_string(); }}
+fn k() i64 {{ ret 1; }}
+struct S {{ s: String }}
+fn set(r: &String!) void {{ match k() {{ 1: *r = mk(1), _: *r = mk(2), }}; }}
+fn main() void {{
+    var x = mk(0);
+    match k() > 0 {{ true: x = mk(1), _: x = mk(2), }};
+    var p = S {{ s: mk(0) }};
+    match k() {{ 2: p.s = mk(1), _: p.s = mk(2), }};
+    var a: [String; 2] = [mk(0), mk(5)];
+    match k() {{ 1: a[0] = mk(3), _: a[1] = mk(4), }};
+    var y = mk(0);
+    for i: 0..3 {{ match i {{ 0: y = mk(1), _: y += "+", }}; }}
+    var z = mk(0);
+    set(&z!);
+    io.println("{{x}} {{p.s}} {{a[0]}} {{y}} {{z}}");
+}}
+""", "v1 v2 v3 v1++ v1\n"),
+    # Every arm of a match that always runs one assigns the moved owner
+    # again: it is valid after the match, as after an `if`/`else`.
+    "assignment_arms_reinitialize_a_moved_owner": (f"""import std.io;
+fn mk(n: i64) String {{ ret "v{{n}}".to_string(); }}
+fn k() i64 {{ ret 1; }}
+fn take(s: String) void {{ }}
+struct S {{ s: String }}
+enum E {{ A, B }}
+fn ke() E {{ ret E.B; }}
+fn main() void {{
+    var x = mk(0);
+    take(x);
+    match k() > 0 {{ true: x = mk(1), false: x = mk(2), }};
+    var y = mk(0);
+    take(y);
+    match ke() {{ E.A: y = mk(3), E.B: y = mk(4), }};
+    var p = S {{ s: mk(0) }};
+    take(p.s);
+    match k() {{ 1: p.s = mk(5), _: p.s = mk(6), }};
+    io.println("{{x}} {{y}} {{p.s}}");
+}}
+""", "v1 v4 v5\n"),
     "closure_copy_binding_keeps_owner_usable": (f"""import std.io;
 @derive(Copy)
 struct P {{ v: i64, w: i64 }}
@@ -4760,6 +4803,37 @@ fn sp() Qoroutine[usize] {{
 }}
 fn main() void {{ const q = sp(); io.println("{{q.join().unwrap()}}"); }}
 """, "cannot cross a thread boundary"),
+    "assignment_arm_moves_the_assigned_owner": (f"""import std.io;
+fn mk(n: i64) String {{ ret "v{{n}}".to_string(); }}
+fn k() i64 {{ ret 1; }}
+fn main() void {{
+    var x = mk(0);
+    const y = mk(5);
+    match k() {{ 1: x = y, _: x = mk(2), }};
+    io.println(y.as_str());
+}}
+""", "use of moved value 'y'"),
+    # A match that may run no arm (guarded or partial arms) or whose arm
+    # leaves the owner moved does not reinitialize it.
+    "assignment_arms_partial_reinitialization": (f"""import std.io;
+fn mk(n: i64) String {{ ret "v{{n}}".to_string(); }}
+fn k() i64 {{ ret 1; }}
+fn take(s: String) void {{ }}
+fn main() void {{
+    var x = mk(0);
+    take(x);
+    match k() {{ _ if k() > 5: x = mk(1), 1: x = mk(2), }};
+    io.println(x.as_str());
+}}
+""", "use of moved value 'x'"),
+    "assignment_arm_mixed_with_value_arm": (f"""import std.io;
+fn k() i64 {{ ret 1; }}
+fn main() void {{
+    var v: i64 = 0;
+    const r = match k() {{ 1: v = 7, _: 0, }};
+    io.println("{{v}}");
+}}
+""", "match arm type mismatch", "S01"),
     "qo_hoisted_reference_argument": (f"""import std.io;
 fn work(s: &String) usize {{ ret s.len(); }}
 fn main() void {{

@@ -6878,7 +6878,13 @@ impl Analyzer {
                         guard_condition.truthy.as_ref().unwrap_or(&fallback),
                     );
                     self.initialization_reachable &= guard_condition.truthy.is_some();
-                    let arm_eval = self.type_check_expr_expected(&arm.expr, reachable, arm_expected.as_ref());
+                    // An assignment arm has type `void` (plan C20bi).
+                    let arm_eval = if crate::parser::ast::is_assignment_arm(&arm.expr) {
+                        let assigned = self.type_check_expr(&arm.expr, reachable);
+                        ExprEval { ty: assigned.ty.map(|_| TypeKind::Void), const_value: None }
+                    } else {
+                        self.type_check_expr_expected(&arm.expr, reachable, arm_expected.as_ref())
+                    };
                     let output = if guard_condition.truthy.is_some() {
                         self.take_initialization_condition(&arm.expr, &arm_eval)
                     } else {
