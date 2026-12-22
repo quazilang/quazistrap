@@ -7733,6 +7733,9 @@ impl Analyzer {
             } => (args, named_args),
             _ => return Vec::new(),
         };
+        // Arguments run in written order, named ones included (asks.txt
+        // В57 -> А, plan C20dz), as code generation and the ownership flow
+        // run them.
         let mut schedule = args
             .iter()
             .enumerate()
@@ -7743,17 +7746,6 @@ impl Analyzer {
                     .map(|(name, arg)| (args.len(), Some(name.as_str()), arg)),
             )
             .collect::<Vec<_>>();
-        if let Some(slots) = self
-            .bc_resolved_call_name(call)
-            .and_then(|callee| self.ownership_call_argument_slots(call, callee))
-        {
-            schedule.sort_by_key(|(_, _, argument)| {
-                slots
-                    .iter()
-                    .position(|slot| slot.iter().any(|value| std::ptr::eq(*value, *argument)))
-                    .unwrap_or(usize::MAX)
-            });
-        }
         // Two-phase exclusive arguments (audit 2026-12-07): `&x!` is only
         // reserved while the other arguments run, so they may read `x`
         // (`add(&x!, x)`); it is checked and loaned after them, where a loan
@@ -11000,19 +10992,22 @@ fn borrowed(owner: &Owner) str { ret owner.view(); }
     }
 
     #[test]
-    fn ownership_checks_follow_declared_named_and_field_slots() {
+    fn ownership_checks_follow_written_arguments_and_declared_fields() {
+        // Call arguments, named ones included, run in written order
+        // (asks.txt В57 -> А, plan C20dz); struct literal fields run in
+        // declared order.
         for body in [
-            "fn take(first:Owner,second:usize)void{first.free();} fn main()void{var owner=make();take(second=(owner=make()).text.len(),first=owner);owner.free();}",
+            "fn take(first:usize,second:Owner)void{second.free();} fn main()void{var owner=make();take(second=owner,first=(owner=make()).text.len());owner.free();}",
             "struct Pair{first:Owner,second:usize,} fn main()void{var owner=make();var pair=Pair{second:(owner=make()).text.len(),first:owner};owner.free();}",
-            "struct Reader{value:i32,} impl Reader{fn take(self:&Reader,first:Owner,second:usize)void{first.free();}} fn main()void{var reader=Reader{value:1};var owner=make();reader.take(second=(owner=make()).text.len(),first=owner);owner.free();}",
+            "struct Reader{value:i32,} impl Reader{fn take(self:&Reader,first:usize,second:Owner)void{second.free();}} fn main()void{var reader=Reader{value:1};var owner=make();reader.take(second=owner,first=(owner=make()).text.len());owner.free();}",
         ] {
             let report = analyze(body);
             assert!(report.errors.is_empty(), "{body}: {:?}", report.errors);
         }
         for body in [
-            "fn take(first:usize,second:Owner)void{second.free();} fn main()void{var owner=make();take(second=owner,first=(owner=make()).text.len());owner.free();}",
+            "fn take(first:Owner,second:usize)void{first.free();} fn main()void{var owner=make();take(second=(owner=make()).text.len(),first=owner);owner.free();}",
             "struct Pair{first:usize,second:Owner,} fn main()void{var owner=make();var pair=Pair{second:owner,first:(owner=make()).text.len()};owner.free();}",
-            "struct Reader{value:i32,} impl Reader{fn take(self:&Reader,first:usize,second:Owner)void{second.free();}} fn main()void{var reader=Reader{value:1};var owner=make();reader.take(second=owner,first=(owner=make()).text.len());owner.free();}",
+            "struct Reader{value:i32,} impl Reader{fn take(self:&Reader,first:Owner,second:usize)void{first.free();}} fn main()void{var reader=Reader{value:1};var owner=make();reader.take(second=(owner=make()).text.len(),first=owner);owner.free();}",
         ] {
             let report = analyze(body);
             assert!(

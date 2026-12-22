@@ -236,7 +236,9 @@ fn main() i32 {
 """)
     native = root / "argument_flow_native"
     artifact = root / "argument_flow.qzi"
-    expected = "first\nfirst\nsecond\ncall\n"
+    # Arguments run in written order, named ones included (asks.txt
+    # В57 -> А, plan C20dz): `later()` runs before `step(ok)?` fails.
+    expected = "second\nfirst\nsecond\nfirst\ncall\n"
     run([qz, "build", "--silent", "--no-incremental", "-o", native], project)
     assert run([native], root) == expected
     run([qz, "build", "--silent", "--no-incremental", "-i", "-o", artifact], project)

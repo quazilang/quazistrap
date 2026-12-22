@@ -4748,6 +4748,87 @@ fn main() void {{
     r.mutate(mk(10));
 }}
 """, "3 4 8 7 12 1\n5 8 v333 5\n"),
+    # Plan C20dz (asks.txt В57 -> А): call arguments run in written order,
+    # named ones included, in code generation, the ownership flow and the
+    # borrow checker alike.
+    "named_arguments_run_in_written_order": (f"""import std.io;
+fn mk(n: i64) String {{ ret "v{{n}}".to_string(); }}
+fn take(s: String) usize {{ ret s.len(); }}
+fn p(n: i64) i64 {{ io.println("{{n}}"); ret n; }}
+fn ps(n: i64) String {{ io.println("s{{n}}"); ret mk(n); }}
+fn bump(x: &i64!) i64 {{ *x += 10; ret 0; }}
+fn w(a: i64, b: i64, c: i64) i64 {{ ret a * 100 + b * 10 + c; }}
+fn wo(a: String, b: String, c: String) usize {{ ret a.len() + b.len() * 10 + c.len() * 100; }}
+fn two(b: usize, c: usize) usize {{ ret b + c; }}
+fn rd(b: i64, c: i64) i64 {{ ret c; }}
+fn v(a: usize, b: usize, ...xs: i64) usize {{ ret a * 10 + b; }}
+struct S {{ n: i64 }}
+impl S {{ fn m(self: &S, a: i64, b: i64, c: i64) i64 {{ ret a * 100 + b * 10 + c; }} }}
+fn main() void {{
+    const r1 = w(p(1), c=p(3), b=p(2));
+    const r2 = wo(ps(1), c=ps(333), b=ps(22));
+    const s = mk(12345);
+    const r3 = two(c=s.len(), b=take(s));
+    var x: i64 = 1;
+    const r4 = rd(c=x, b=bump(&x!));
+    const o = S {{ n: 1 }};
+    const r5 = o.m(p(4), c=p(6), b=p(5));
+    const t = mk(123);
+    const r6 = v(b=t.len(), a=take(t));
+    io.println("{{r1}} {{r2}} {{r3}} {{r4}} {{r5}} {{r6}} {{x}}");
+}}
+""", "1\n3\n2\ns1\ns333\ns22\n4\n6\n5\n123 432 12 1 456 44 11\n"),
+    # Review of plan C20dz: variadic methods, a named variadic tail and
+    # format methods evaluate named actuals in written order too.
+    "named_variadic_actuals_run_in_written_order": (f"""import std.io;
+fn mk(n: i64) String {{ ret "v{{n}}".to_string(); }}
+fn take(s: String) usize {{ ret s.len(); }}
+fn p(n: i64) i64 {{ io.println("{{n}}"); ret n; }}
+fn sv(t: str) str {{ io.println(t); ret t; }}
+fn clr(s: &String!) usize {{ s.clear(); s.push_str("zz"); ret 0; }}
+fn bump(x: &i64!) i64 {{ *x += 10; ret 1; }}
+fn vi(a: i64, ...xs: i64) i64 {{ ret a * 10 + xs[0]; }}
+fn v(a: usize, ...xs: usize) usize {{ ret a * 10 + xs[0]; }}
+fn rv(b: i64, ...xs: i64) i64 {{ ret xs[0]; }}
+fn f2(first: str, ...rest: str) usize {{ ret first.len() * 10 + rest.len(); }}
+struct S {{ n: i64 }}
+impl S {{
+    fn vm(self: &S, a: i64, b: i64, ...xs: i64) i64 {{ ret a * 10 + b; }}
+    fn vt(self: &S, a: usize, b: usize, ...xs: i64) usize {{ ret a * 10 + b; }}
+    fn rd(self: &S, b: i64, c: i64, ...xs: i64) i64 {{ ret c; }}
+    fn vw(self: &S, a: str, b: usize, ...xs: i64) usize {{ ret b + a.len(); }}
+    fn vr(self: &S, first: String, second: usize, ...xs: i64) usize {{ ret first.len() + second; }}
+    fn vs(self: &S, a: usize, ...xs: usize) usize {{ ret a * 10 + xs[0]; }}
+    fn log(self: &S, first: str, ...rest: str) usize {{ ret first.len(); }}
+}}
+struct G[T] {{ n: T }}
+impl G[T] {{ fn vm(self: &G[T], a: usize, b: usize, ...xs: T) usize {{ ret a * 10 + b; }} }}
+fn main() void {{
+    const o = S {{ n: 1 }};
+    const r1 = o.vm(b=p(2), a=p(1));
+    const t1 = mk(12345);
+    const r2 = o.vt(b=t1.len(), a=take(t1));
+    var x: i64 = 1;
+    const r3 = o.rd(c=x, b=bump(&x!));
+    var s = mk(12345);
+    const r4 = o.vw(b=clr(&s!), a=s.as_str());
+    var owner = mk(1);
+    const r5 = o.vr(second=(owner=mk(22)).len(), first=owner);
+    const r6 = vi(xs=p(4), a=p(3));
+    const t2 = mk(12345);
+    const r7 = v(xs=t2.len(), a=take(t2));
+    var y: i64 = 1;
+    const r8 = rv(xs=y, b=bump(&y!));
+    const t3 = mk(12345);
+    const r9 = o.vs(xs=t3.len(), a=take(t3));
+    const q1 = o.log(rest=sv("cc"), first=sv("d"));
+    const q2 = f2(rest=sv("ee"), first=sv("fff"));
+    const g: G[i64] = G {{ n: 1 }};
+    const t4 = mk(123);
+    const r10 = g.vm(b=t4.len(), a=take(t4));
+    io.println("{{r1}} {{r2}} {{r3}} {{r4}} {{r5}} {{r6}} {{r7}} {{r8}} {{r9}} {{q1}} {{q2}} {{r10}} {{x}} {{y}}");
+}}
+""", "2\n1\n4\n3\ncc\nd\nee\nfff\n12 66 1 2 6 34 66 1 66 1 31 44 11 11\n"),
     "closure_copy_binding_keeps_owner_usable": (f"""import std.io;
 @derive(Copy)
 struct P {{ v: i64, w: i64 }}
@@ -4915,6 +4996,71 @@ fn main() void {{
     io.println(x.as_str());
 }}
 """, "use of moved value 'x'"),
+    "named_argument_moved_before_a_later_use": (f"""import std.io;
+fn mk(n: i64) String {{ ret "v{{n}}".to_string(); }}
+fn take(s: String) usize {{ ret s.len(); }}
+fn two(b: usize, c: usize) usize {{ ret b + c; }}
+fn main() void {{
+    const s = mk(12345);
+    const r = two(c=take(s), b=s.len());
+    io.println("{{r}}");
+}}
+""", "use of moved value 's'"),
+    "named_variadic_argument_moved_before_a_later_use": (f"""import std.io;
+fn mk(n: i64) String {{ ret "v{{n}}".to_string(); }}
+fn take(s: String) usize {{ ret s.len(); }}
+fn v(a: usize, b: usize, ...xs: i64) usize {{ ret a + b; }}
+fn main() void {{
+    const s = mk(12345);
+    const r = v(b=take(s), a=s.len());
+    io.println("{{r}}");
+}}
+""", "use of moved value 's'"),
+    "named_method_argument_moved_before_a_later_use": (f"""import std.io;
+fn mk(n: i64) String {{ ret "v{{n}}".to_string(); }}
+fn take(s: String) usize {{ ret s.len(); }}
+struct S {{ n: i64 }}
+impl S {{ fn m(self: &S, b: usize, c: usize) usize {{ ret b + c; }} }}
+fn main() void {{
+    const o = S {{ n: 1 }};
+    const s = mk(12345);
+    const r = o.m(c=take(s), b=s.len());
+    io.println("{{r}}");
+}}
+""", "use of moved value 's'"),
+    "named_variadic_method_argument_moved_before_a_later_use": (f"""import std.io;
+fn mk(n: i64) String {{ ret "v{{n}}".to_string(); }}
+fn take(s: String) usize {{ ret s.len(); }}
+struct S {{ n: i64 }}
+impl S {{ fn vt(self: &S, a: usize, b: usize, ...xs: i64) usize {{ ret a + b; }} }}
+fn main() void {{
+    const o = S {{ n: 1 }};
+    const t = mk(12345);
+    const r = o.vt(a=take(t), b=t.len());
+    io.println("{{r}}");
+}}
+""", "use of moved value 't'"),
+    "named_variadic_tail_read_after_a_move": (f"""import std.io;
+fn mk(n: i64) String {{ ret "v{{n}}".to_string(); }}
+fn take(s: String) usize {{ ret s.len(); }}
+fn v(a: usize, ...xs: usize) usize {{ ret a; }}
+fn main() void {{
+    const t = mk(12345);
+    const r = v(a=take(t), xs=t.len());
+    io.println("{{r}}");
+}}
+""", "use of moved value 't'"),
+    "named_format_method_view_then_move": (f"""import std.io;
+struct L {{ k: i32 }}
+impl L {{ fn log(self: &L, a: str, ...rest: str) usize {{ ret a.len(); }} }}
+fn take(s: String) str {{ ret "x"; }}
+fn main() void {{
+    const l = L {{ k: 0 }};
+    const s = String.from("hello world, this is a heap string");
+    const q = l.log(rest=s.as_str(), a=take(s));
+    io.println("q {{q}}");
+}}
+""", "while it is shared-borrowed"),
     "assignment_arm_mixed_with_value_arm": (f"""import std.io;
 fn k() i64 {{ ret 1; }}
 fn main() void {{

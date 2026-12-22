@@ -176,11 +176,11 @@ fn check_places() i32 {
     unsafe {
         const pointer: *i32! = &log!;
         // A pure value intrinsic is an ordinary call: arguments run in
-        // declared parameter order, also when named in another order.
+        // written order, named ones included (plan C20dz).
         const sum = wrapping(right = stamp(pointer, 2, 2) as u64, left = stamp(pointer, 1, 1) as u64);
         if sum != 3 { ret 47; }
     }
-    if log != 12 { ret 48; }
+    if log != 21 { ret 48; }
     log = 0;
     unsafe {
         const pointer: *i32! = &log!;

@@ -16,7 +16,9 @@ CASES = {
     "range_start": ("fn range_start()i32{var start=1;for index:start..(start=3){ret index;}ret 0;}", "range_start()==1"),
     "range_end": ("fn range_end()i32{var end=3;var count=0;for index:0..end{end=0;count+=1;}ret count;}", "range_end()==3"),
     "array_literal": ("fn array_literal()i32{var value=1;var values=[value,(value=2)];ret values[0];}", "array_literal()==1"),
-    "named": ("fn named()i32{var x=1;ret first(b=(x=2),a=x);}", "named()==1"),
+    # Named arguments run in written order (plan C20dz): `x` is read after
+    # the assignment written before it, and before the one written after it.
+    "named": ("fn named()i32{var x=1;var y=1;ret first(b=(x=2),a=x)*10+first(b=y,a=(y=3))+first(a=y,b=(y=4))*100;}", "named()==323"),
     "generic": ("fn generic_first[T](a:T,b:T)T{ret a;}fn generic()i32{var x=1;ret generic_first[i32](x,(x=2));}", "generic()==1"),
     "indirect": ("fn indirect()i32{var f:fn(i32,i32)i32=first;var x=1;ret f(x,(x=2));}", "indirect()==1"),
     "static": ("struct Factory{value:i32,}impl Factory{fn choose(a:i32,b:i32)i32{ret a;}}fn static_call()i32{var x=1;ret Factory.choose(x,(x=2));}", "static_call()==1"),

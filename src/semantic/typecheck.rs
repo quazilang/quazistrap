@@ -8066,8 +8066,10 @@ impl Analyzer {
         Some(resolved)
     }
 
-    /// Evaluate source arguments in the declared-slot schedule used by codegen,
-    /// retaining lexical positions for existing signature/ownership validation.
+    /// Evaluate source arguments in written order, named ones included, as
+    /// code generation runs them (asks.txt В57 -> А, plan C20dz): definite
+    /// initialization follows the same order. Each named argument is still
+    /// checked against the parameter it names.
     fn type_check_call_arguments(
         &mut self,
         args: &[Expr],
@@ -8083,28 +8085,18 @@ impl Analyzer {
             .and_then(|name| self.resolve_symbol(name))
             .filter(|symbol| symbol.attributes.iter().any(|attribute| attribute == "str_variadic"))
             .map(|symbol| symbol.params.len().saturating_sub(1));
-        let mut schedule = Vec::with_capacity(args.len() + named_args.len());
+        let mut result = Vec::with_capacity(args.len() + named_args.len());
         for (index, arg) in args.iter().enumerate() {
             let expected = signature
                 .filter(|_| format_tail.is_none_or(|tail| index < tail))
                 .and_then(|(params, _)| params.get(index).or_else(|| params.last()));
-            schedule.push((index, index, arg, expected));
+            result.push(self.type_check_expr_expected(arg, reachable, expected));
         }
-        for (index, (name, arg)) in named_args.iter().enumerate() {
+        for (name, arg) in named_args {
             let slot = signature
                 .and_then(|(_, names)| names.iter().position(|parameter| parameter == name));
             let expected = slot.and_then(|slot| signature?.0.get(slot));
-            schedule.push((
-                slot.unwrap_or(usize::MAX),
-                args.len() + index,
-                arg,
-                expected,
-            ));
-        }
-        schedule.sort_by_key(|(slot, _, _, _)| *slot);
-        let mut result = vec![ExprEval::default(); schedule.len()];
-        for (_, index, arg, expected) in schedule {
-            result[index] = self.type_check_expr_expected(arg, reachable, expected);
+            result.push(self.type_check_expr_expected(arg, reachable, expected));
         }
         result
     }

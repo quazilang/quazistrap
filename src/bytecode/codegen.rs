@@ -3462,6 +3462,13 @@ struct FnCompiler<'a> {
     loop_stack: Vec<LoopFrame>,
     expression_depth: usize,
     pending_consumption: HashSet<(usize, usize)>,
+    /// Spans of named call arguments: a call with any of them evaluates its
+    /// arguments in written order, then passes them in declared order
+    /// (asks.txt В57 -> А, plan C20dz).
+    named_argument_spans: HashSet<(usize, usize)>,
+    /// Values of named call arguments already evaluated in written order
+    /// by `evaluate_actuals_in_written_order`, keyed by argument span.
+    written_order_values: HashMap<(usize, usize), u8>,
     expression_temporaries: Vec<ExpressionTemporary>,
     format_result_type: Option<TypeKind>,
     /// Whether the `match` being compiled reaches its scrutinee through an
@@ -3834,6 +3841,8 @@ impl<'a> FnCompiler<'a> {
             loop_stack: Vec::new(),
             expression_depth: 0,
             pending_consumption: HashSet::new(),
+            named_argument_spans: HashSet::new(),
+            written_order_values: HashMap::new(),
             expression_temporaries: Vec::new(),
             format_result_type,
             exclusive_ref_bindings: false,
@@ -3848,16 +3857,85 @@ impl<'a> FnCompiler<'a> {
     }
 
     fn merge_named_args(
-        &self,
+        &mut self,
         span: Span,
         positional: &[Expr],
         named: &[(String, Expr)],
     ) -> Result<Vec<Expr>, String> {
+        self.named_argument_spans
+            .extend(named.iter().map(|(_, value)| (value.span.start, value.span.end)));
         order_named_arguments(
             self.named_call_slots.get(&(span.start, span.end)),
             positional,
             named,
         )
+    }
+
+    /// Compile the by-value arguments of a call (each consumed by it) and
+    /// return their registers in declared order. A call with named
+    /// arguments evaluates them in written order: positional ones precede
+    /// named ones in the source, so ascending source position is that order.
+    fn compile_consumed_arguments(&mut self, args: &[Expr]) -> Vec<u8> {
+        let mut registers = vec![0u8; args.len()];
+        for index in self.written_argument_order(args) {
+            registers[index] = self.argument_value(&args[index], true);
+        }
+        registers
+    }
+
+    /// The order a call evaluates its actuals (given in declared order) in:
+    /// written order, which differs only when some of them are named.
+    fn written_argument_order(&self, args: &[Expr]) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..args.len()).collect();
+        if args
+            .iter()
+            .any(|arg| self.named_argument_spans.contains(&(arg.span.start, arg.span.end)))
+        {
+            order.sort_by_key(|&index| args[index].span.start);
+        }
+        order
+    }
+
+    /// The value of a call argument: the one `evaluate_actuals_in_written_order`
+    /// already computed, or a new one (consumed by the call when `consumed`).
+    fn argument_value(&mut self, arg: &Expr, consumed: bool) -> u8 {
+        if let Some(value) = self.written_order_values.remove(&(arg.span.start, arg.span.end)) {
+            return value;
+        }
+        if consumed {
+            self.mark_consumed_expr(arg);
+        }
+        self.compile_value(arg)
+    }
+
+    /// A call path that assembles its actuals in declared order around a
+    /// variadic tail or a format template evaluates a named call's actuals
+    /// first, in written order (asks.txt В57 -> А, plan C20dz); the path
+    /// then takes each value through `argument_value`. `mode` says how the
+    /// path evaluates actual `index`: `None` when it evaluates nothing (a
+    /// literal template, a forwarded `...tail`), else whether it consumes it.
+    fn evaluate_actuals_in_written_order(
+        &mut self,
+        args: &[Expr],
+        mode: impl Fn(&Self, usize, &Expr) -> Option<bool>,
+    ) {
+        let order = self.written_argument_order(args);
+        if order.iter().enumerate().all(|(position, &index)| position == index) {
+            return;
+        }
+        let modes: Vec<Option<bool>> = args
+            .iter()
+            .enumerate()
+            .map(|(index, arg)| mode(self, index, arg))
+            .collect();
+        for index in order {
+            let Some(consumed) = modes[index] else {
+                continue;
+            };
+            let arg = &args[index];
+            let value = self.argument_value(arg, consumed);
+            self.written_order_values.insert((arg.span.start, arg.span.end), value);
+        }
     }
 
     /// Resolve a type through the monomorphization substitution map.
@@ -11267,13 +11345,7 @@ impl<'a> FnCompiler<'a> {
         }
 
         let fixed_count = declaration.signature.params.len();
-        let arg_regs: Vec<u8> = args
-            .iter()
-            .map(|arg| {
-                self.mark_consumed_expr(arg);
-                self.compile_value(arg)
-            })
-            .collect();
+        let arg_regs: Vec<u8> = self.compile_consumed_arguments(args);
         let mut params = declaration.signature.params.clone();
         for arg in args.iter().skip(fixed_count) {
             let Some(ty) = self
@@ -11354,26 +11426,34 @@ impl<'a> FnCompiler<'a> {
         self.begin_format_scratch(expanded.is_some() || self.str_variadic_fns.contains(name));
         // Variadic call: compile fixed args, pack variadic args into
         // consecutive stack slots, pass (ptr, len) as hidden trailing args.
-        let fixed_regs: Vec<u8> = args[..fixed_count.min(args.len())]
-            .iter()
-            .enumerate()
-            .map(|(index, a)| {
-                if index == 0
-                    && let Some(expanded) = &expanded
-                {
-                    return self.emit_str_constant(expanded.clean_template.clone());
-                }
-                if self.str_variadic_fns.contains(name)
-                    && self.format_fixed_parameter_is_view(name, index)
-                {
-                    let reg = self.compile_value(a);
-                    self.coerce_to_display_str(reg, a.span)
-                } else {
-                    self.mark_consumed_expr(a);
-                    self.compile_value(a)
-                }
-            })
-            .collect();
+        // A named call evaluates every actual in written order first, the
+        // variadic one included (plan C20dz). A literal template expands
+        // into its own values, which are left in template order.
+        let str_variadic = self.str_variadic_fns.contains(name);
+        let expands = expanded.is_some();
+        self.evaluate_actuals_in_written_order(args, |this, index, arg| {
+            if expands || matches!(arg.node, ExprKind::Spread(_)) {
+                None
+            } else if index < fixed_count {
+                Some(!(str_variadic && this.format_fixed_parameter_is_view(name, index)))
+            } else {
+                Some(!str_variadic)
+            }
+        });
+        let fixed = &args[..fixed_count.min(args.len())];
+        let mut fixed_regs = Vec::with_capacity(fixed.len());
+        for (index, a) in fixed.iter().enumerate() {
+            fixed_regs.push(if index == 0
+                && let Some(expanded) = &expanded
+            {
+                self.emit_str_constant(expanded.clean_template.clone())
+            } else if str_variadic && self.format_fixed_parameter_is_view(name, index) {
+                let reg = self.argument_value(a, false);
+                self.coerce_to_display_str(reg, a.span)
+            } else {
+                self.argument_value(a, true)
+            });
+        }
         let var_args = expanded
             .as_ref()
             .map(|expanded| expanded.args.as_slice())
@@ -11478,10 +11558,7 @@ impl<'a> FnCompiler<'a> {
     fn compile_consuming_variadic_block(&mut self, args: &[Expr]) -> (u8, u8) {
         let values: Vec<_> = args
             .iter()
-            .map(|arg| {
-                self.mark_consumed_expr(arg);
-                self.compile_value(arg)
-            })
+            .map(|arg| self.argument_value(arg, true))
             .collect();
         let slots = args
             .iter()
@@ -11506,16 +11583,19 @@ impl<'a> FnCompiler<'a> {
     /// Argument registers of an instance-method call after its receiver. A
     /// variadic method receives its tail packed like a free function's.
     fn compile_method_arguments(&mut self, call_target: &str, args: &[Expr]) -> Vec<u8> {
-        let compile = |this: &mut Self, arg: &Expr| {
-            this.mark_consumed_expr(arg);
-            this.compile_value(arg)
-        };
         let Some(fixed) = self.variadic_info_for(call_target) else {
-            return args.iter().map(|arg| compile(self, arg)).collect();
+            return self.compile_consumed_arguments(args);
         };
-        // `fixed` counts the receiver parameter.
+        // `fixed` counts the receiver parameter. A named call evaluates its
+        // actuals in written order first (plan C20dz).
         let split = fixed.saturating_sub(1).min(args.len());
-        let mut registers: Vec<u8> = args[..split].iter().map(|arg| compile(self, arg)).collect();
+        self.evaluate_actuals_in_written_order(args, |_, _, arg| {
+            (!matches!(arg.node, ExprKind::Spread(_))).then_some(true)
+        });
+        let mut registers: Vec<u8> = args[..split]
+            .iter()
+            .map(|arg| self.argument_value(arg, true))
+            .collect();
         let (pointer, count) = match self.forwarded_variadic(call_target, &args[split..]) {
             Some(forwarded) => forwarded,
             None => self.compile_consuming_variadic_block(&args[split..]),
@@ -11608,7 +11688,7 @@ impl<'a> FnCompiler<'a> {
     /// `format_args!` does: conversions allocate digit buffers, and an early
     /// exit (`?`) or branch inside a later argument must not skip their release.
     fn compile_format_arguments(&mut self, args: &[Expr], specs: &[String]) -> Vec<u8> {
-        let values: Vec<u8> = args.iter().map(|arg| self.compile_value(arg)).collect();
+        let values: Vec<u8> = args.iter().map(|arg| self.argument_value(arg, false)).collect();
         values
             .into_iter()
             .zip(args)
@@ -11668,8 +11748,10 @@ impl<'a> FnCompiler<'a> {
         };
         let _ = span;
         self.begin_format_scratch(true);
+        // A named call evaluates its actuals in written order (plan C20dz).
+        self.evaluate_actuals_in_written_order(args, |_, _, _| Some(false));
         let template = {
-            let value = self.compile_value(&args[0]);
+            let value = self.argument_value(&args[0], false);
             self.coerce_to_display_str(value, args[0].span)
         };
         let arguments = self.compile_format_arguments(&args[1..], &[]);
@@ -12164,6 +12246,15 @@ impl<'a> FnCompiler<'a> {
             self.expression_temporaries.clear();
             self.refresh_pad();
             self.pending_consumption.clear();
+            // Every value evaluated ahead in written order is passed by its
+            // call within the same full expression; one left over was
+            // evaluated for nothing (plan C20dz review).
+            if !self.written_order_values.is_empty() {
+                self.codegen_error.get_or_insert(
+                    "a named call argument was evaluated but not passed".to_string(),
+                );
+                self.written_order_values.clear();
+            }
         }
         reg
     }
@@ -13136,13 +13227,7 @@ impl<'a> FnCompiler<'a> {
                         let extra: Vec<u8> = if literal_message || args.len() < 2 {
                             Vec::new()
                         } else {
-                            args[1..]
-                                .iter()
-                                .map(|a| {
-                                    self.mark_consumed_expr(a);
-                                    self.compile_value(a)
-                                })
-                                .collect()
+                            self.compile_consumed_arguments(&args[1..])
                         };
                         let (r_ptr, r_len) = self.pack_variadic_block_with(&extra, self.str_slots());
                         call_regs.push(r_ptr);
@@ -13171,13 +13256,7 @@ impl<'a> FnCompiler<'a> {
                         if self.variadic_info_for(&mono_name).is_some() {
                             return self.compile_variadic_call(&mono_name, args);
                         }
-                        let arg_regs: Vec<u8> = args
-                            .iter()
-                            .map(|a| {
-                                self.mark_consumed_expr(a);
-                                self.compile_value(a)
-                            })
-                            .collect();
+                        let arg_regs: Vec<u8> = self.compile_consumed_arguments(args);
                         let result_dst = self.alloc_result_block(&mono_name);
                         self.emit_source_call_by_name(&mono_name, &arg_regs, args, result_dst);
                         return result_dst;
@@ -13223,13 +13302,7 @@ impl<'a> FnCompiler<'a> {
                         && let Some(tag) = self.enum_ctor_tag(call_name, self.type_of_expr(expr))
                     {
                         // Enum variant constructor: allocate heap struct, store discriminant + payloads.
-                        let payload_regs: Vec<u8> = args
-                            .iter()
-                            .map(|a| {
-                                self.mark_consumed_expr(a);
-                                self.compile_value(a)
-                            })
-                            .collect();
+                        let payload_regs: Vec<u8> = self.compile_consumed_arguments(args);
                         // Payloads are stored inline: a multi-slot payload
                         // takes consecutive words.
                         let payload_slots: Vec<usize> = args
@@ -13273,13 +13346,7 @@ impl<'a> FnCompiler<'a> {
                             .filter(|ty| matches!(self.resolve_type(ty), TypeKind::Fn { .. } | TypeKind::CFn { .. }))
                             .or_else(|| self.type_of_expr(callee));
                         let fn_reg = self.compile_value(callee);
-                        let arg_regs: Vec<u8> = args
-                            .iter()
-                            .map(|a| {
-                                self.mark_consumed_expr(a);
-                                self.compile_value(a)
-                            })
-                            .collect();
+                        let arg_regs: Vec<u8> = self.compile_consumed_arguments(args);
                         if let Some(signature) = callee_type
                             .as_ref()
                             .and_then(|ty| self.c_callback_signature(ty))
@@ -13293,13 +13360,7 @@ impl<'a> FnCompiler<'a> {
                             }
                         }
                     } else {
-                        let arg_regs: Vec<u8> = args
-                            .iter()
-                            .map(|a| {
-                                self.mark_consumed_expr(a);
-                                self.compile_value(a)
-                            })
-                            .collect();
+                        let arg_regs: Vec<u8> = self.compile_consumed_arguments(args);
                         let result_dst = self.alloc_result_block(call_name);
                         self.emit_source_call_by_name(call_name, &arg_regs, args, result_dst);
                         return result_dst;
@@ -13314,13 +13375,7 @@ impl<'a> FnCompiler<'a> {
                         self.mark_consumed_expr(callee);
                     }
                     let fn_reg = self.compile_value(callee);
-                    let arg_regs: Vec<u8> = args
-                        .iter()
-                        .map(|a| {
-                            self.mark_consumed_expr(a);
-                            self.compile_value(a)
-                        })
-                        .collect();
+                    let arg_regs: Vec<u8> = self.compile_consumed_arguments(args);
                     if let Some(signature) = callee_type
                         .as_ref()
                         .and_then(|ty| self.c_callback_signature(ty))
@@ -13472,13 +13527,7 @@ impl<'a> FnCompiler<'a> {
                     }
                     // Fallthrough: plain call (format expansion not applicable or no template match).
                     {
-                        let arg_regs: Vec<u8> = args
-                            .iter()
-                            .map(|a| {
-                                self.mark_consumed_expr(a);
-                                self.compile_value(a)
-                            })
-                            .collect();
+                        let arg_regs: Vec<u8> = self.compile_consumed_arguments(args);
                         let result_dst = self.alloc_result_block(&call_target);
                         self.emit_source_call_by_name(&call_target, &arg_regs, args, result_dst);
                         return result_dst;
@@ -13494,13 +13543,7 @@ impl<'a> FnCompiler<'a> {
                         && let Some(variants) = self.enum_defs.get(type_name.as_str())
                         && let Some(&tag) = variants.get(method.as_str())
                     {
-                        let payload_regs: Vec<u8> = args
-                            .iter()
-                            .map(|a| {
-                                self.mark_consumed_expr(a);
-                                self.compile_value(a)
-                            })
-                            .collect();
+                        let payload_regs: Vec<u8> = self.compile_consumed_arguments(args);
                         // Payloads are stored inline: a multi-slot payload
                         // takes consecutive words.
                         let payload_slots: Vec<usize> = args
@@ -13614,13 +13657,7 @@ impl<'a> FnCompiler<'a> {
                             if self.variadic_info_for(&call_target).is_some() {
                                 return self.compile_variadic_call(&call_target, args);
                             }
-                            let arg_regs: Vec<u8> = args
-                                .iter()
-                                .map(|a| {
-                                    self.mark_consumed_expr(a);
-                                    self.compile_value(a)
-                                })
-                                .collect();
+                            let arg_regs: Vec<u8> = self.compile_consumed_arguments(args);
                             let result_dst = self.alloc_result_block(&call_target);
                             self.emit_source_call_by_name(&call_target, &arg_regs, args, result_dst);
                             return result_dst;
@@ -13855,10 +13892,10 @@ impl<'a> FnCompiler<'a> {
                     let receiver = self.dynamic_receiver(obj, data_ptr, &trait_name, method);
                     let consumes_value = receiver == data_ptr;
                     let mut all_args = vec![(receiver, 1usize)];
-                    for a in args {
-                        self.mark_consumed_expr(a);
+                    let registers = self.compile_consumed_arguments(args);
+                    for (a, reg) in args.iter().zip(registers) {
                         let slots = self.known_value_slot_count(a).unwrap_or(1).max(1);
-                        all_args.push((self.compile_value(a), slots));
+                        all_args.push((reg, slots));
                     }
                     // The method owns its by-value owned arguments, as in a
                     // direct call: the pending full-expression owner of each
@@ -14060,13 +14097,7 @@ impl<'a> FnCompiler<'a> {
                         0
                     }
                 };
-                let arg_regs: Vec<u8> = args
-                    .iter()
-                    .map(|a| {
-                        self.mark_consumed_expr(a);
-                        self.compile_value(a)
-                    })
-                    .collect();
+                let arg_regs: Vec<u8> = self.compile_consumed_arguments(args);
                 for &r in &arg_regs {
                     self.chunk.emit(rrr(Opcode::CallArg, r, 0, 0));
                 }

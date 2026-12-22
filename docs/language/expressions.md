@@ -193,6 +193,14 @@ Positional arguments must precede named arguments:
 greet(punctuation="!", name="Quazi");
 ```
 
+Arguments are evaluated left to right in the order they are written, named
+ones included, and then passed to the parameters they name:
+`w(p(1), c=p(3), b=p(2))` runs `p(1)`, `p(3)`, `p(2)`, as `qo w(...)` does.
+Moves and borrows are checked in the same order, so
+`w(c=s.len(), b=take(s))` is accepted and `w(c=take(s), b=s.len())` is a use
+of a moved value (S10). The fields of a struct literal are evaluated in the
+order the struct declares them.
+
 ### Quazi variadics
 
 A typed final parameter `...values: T` collects additional arguments:

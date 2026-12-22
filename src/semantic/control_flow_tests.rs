@@ -213,7 +213,7 @@ fn source_control_flow_try_and_deferred_closure_have_separate_returns() {
 }
 
 #[test]
-fn source_control_flow_invokes_direct_calls_in_declared_slot_order() {
+fn source_control_flow_invokes_direct_call_arguments_in_written_order() {
     let source = r#"
 fn step(value: Option[i32]) Option[i32] { ret value; }
 fn later() i32 { ret 2; }
@@ -255,10 +255,12 @@ fn main() void {}
         } => Some((then_target, else_target)),
         _ => None,
     }).unwrap();
+    // Arguments run in written order (asks.txt В57 -> А, plan C20dz):
+    // `later()` runs before `step(value)?` can fail.
+    assert!(reachable(sequence, later).contains(&step));
     assert!(reachable(sequence, step).contains(&failure));
-    assert!(reachable(sequence, success).contains(&later));
-    assert!(reachable(sequence, later).contains(&combine));
-    assert!(!reachable(sequence, later).contains(&step));
+    assert!(reachable(sequence, success).contains(&combine));
+    assert!(!reachable(sequence, step).contains(&later));
     assert!(!reachable(sequence, failure).contains(&later));
     assert!(!reachable(sequence, failure).contains(&combine));
 
@@ -993,7 +995,7 @@ fn source_control_flow_named_increments_have_result_identities() {
 }
 
 #[test]
-fn source_control_flow_invokes_resolved_methods_after_receiver_and_slots() {
+fn source_control_flow_invokes_resolved_methods_after_receiver_and_written_arguments() {
     let source = r#"
 struct Counter { value: i32 }
 impl Counter {
@@ -1046,10 +1048,10 @@ fn main() void {}
             _ => None,
         })
         .unwrap();
-    // Declaration slots order the actuals: `first` before `second`.
-    assert!(reachable(graph, step).contains(&later));
-    assert!(!reachable(graph, later).contains(&step));
-    assert!(reachable(graph, later).contains(&add));
+    // The actuals run in written order (plan C20dz): `second` first.
+    assert!(reachable(graph, later).contains(&step));
+    assert!(!reachable(graph, step).contains(&later));
+    assert!(reachable(graph, step).contains(&add));
     assert!(!reachable(graph, failure).contains(&add));
 }
 
@@ -1090,9 +1092,10 @@ fn main() void {}
     let create = invoke("Counter.create(").expect("associated call is scheduled");
     let step = invoke("step(value)?").unwrap();
     let later = invoke("later(), first").unwrap();
-    assert!(reachable(graph, step).contains(&later));
-    assert!(reachable(graph, later).contains(&create));
-    assert!(!reachable(graph, later).contains(&step));
+    // Written order (plan C20dz): `second = later()` runs first.
+    assert!(reachable(graph, later).contains(&step));
+    assert!(reachable(graph, step).contains(&create));
+    assert!(!reachable(graph, step).contains(&later));
     // A receiver passed explicitly through the type name is scheduled as an
     // ordinary positional argument.
     assert!(invoke("Counter.get(").is_some());
@@ -1526,7 +1529,7 @@ fn main() void {}
 }
 
 #[test]
-fn source_control_flow_invokes_generic_calls_in_declared_slot_order() {
+fn source_control_flow_invokes_generic_call_arguments_in_written_order() {
     let source = r#"
 fn pick[T](first: T, second: T) T { ret first; }
 fn step(value: Option[i32]) Option[i32] { ret value; }
@@ -1562,9 +1565,10 @@ fn main() void {}
     let pick = invoke("pick(second");
     let first = invoke("step(value)?");
     let second = invoke("later(), first");
-    assert!(reachable(graph, first).contains(&second));
-    assert!(!reachable(graph, second).contains(&first));
-    assert!(reachable(graph, second).contains(&pick));
+    // Written order (plan C20dz): `second` runs before `first`.
+    assert!(reachable(graph, second).contains(&first));
+    assert!(!reachable(graph, first).contains(&second));
+    assert!(reachable(graph, first).contains(&pick));
 }
 
 #[test]

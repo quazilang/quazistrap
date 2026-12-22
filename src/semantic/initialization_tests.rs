@@ -216,27 +216,29 @@ fn literal_patterns_require_matching_runtime_representations() {
 }
 
 #[test]
-fn named_arguments_use_the_declared_slot_schedule_for_initialization() {
+fn named_arguments_initialize_in_written_order() {
+    // Arguments run in written order, named ones included (asks.txt
+    // В57 -> А, plan C20dz).
     let function = "fn select(first:i32,second:i32)i32 {ret first;}";
     uninitialized(
         &format!(
-            "{function} fn test()i32 {{var value:i32;ret select(second=(value=7),first=value+1);}}"
+            "{function} fn test()i32 {{var value:i32;ret select(second=value+1,first=(value=7));}}"
         ),
         "value",
     );
     valid(&format!(
-        "{function} fn test()i32 {{var value:i32;ret select(second=value+1,first=(value=7));}}"
+        "{function} fn test()i32 {{var value:i32;ret select(second=(value=7),first=value+1);}}"
     ));
     let method =
         "struct Reader{} impl Reader {fn select(self:&Reader,first:i32,second:i32)i32{ret first;}}";
     uninitialized(
         &format!(
-            "{method} fn test()i32 {{var reader=Reader{{}};var value:i32;ret reader.select(second=(value=7),first=value+1);}}"
+            "{method} fn test()i32 {{var reader=Reader{{}};var value:i32;ret reader.select(second=value+1,first=(value=7));}}"
         ),
         "value",
     );
     valid(&format!(
-        "{method} fn test()i32 {{var reader=Reader{{}};var value:i32;ret reader.select(second=value+1,first=(value=7));}}"
+        "{method} fn test()i32 {{var reader=Reader{{}};var value:i32;ret reader.select(second=(value=7),first=value+1);}}"
     ));
 }
 

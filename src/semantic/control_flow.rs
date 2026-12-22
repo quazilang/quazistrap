@@ -2136,6 +2136,9 @@ where
                         Some((site, receiver, args, named_args)) => {
                             self.budget
                                 .charge(1 + site.actuals.len() * 3, expression.span)?;
+                            // The mapping is checked against the declaration;
+                            // the arguments run in written order (asks.txt
+                            // В57 -> А, plan C20dz), as code generation runs them.
                             ordered_call_arguments(
                                 site.actuals
                                     .iter()
@@ -2144,7 +2147,13 @@ where
                                 named_args,
                             )
                             .ok()
-                            .map(|ordered| receiver.into_iter().chain(ordered).collect::<Vec<_>>())
+                            .map(|_| {
+                                receiver
+                                    .into_iter()
+                                    .chain(args.iter())
+                                    .chain(named_args.iter().map(|(_, value)| value))
+                                    .collect::<Vec<_>>()
+                            })
                         }
                         None => None,
                     };
