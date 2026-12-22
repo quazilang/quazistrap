@@ -11,12 +11,12 @@ never one percentage.
 
 - **Implementation:** the original compiler checklist is complete except
   the borrow-checker plan item
-  ([D-038](decisions/borrow-checker-completion.md)): 51/54 items closed.
-  Open: item 8 (full tracking), item 11 (full audit) and item 53 (remaining
-  "not yet" diagnostics).
+  ([D-038](decisions/borrow-checker-completion.md)): 52/54 items closed.
+  Open: item 11 (full audit) and item 53 (remaining "not yet"
+  diagnostics).
 - **Verification:** every closed item has positive and negative
-  regressions and passes the full suite (`cargo test --release` 1235,
-  84 `scripts/check_*.py`, std `qz test` 111, std under valgrind 111).
+  regressions and passes the full suite (`cargo test --release` 1245,
+  88 `scripts/check_*.py`, std `qz test` 111, std under valgrind 111).
   Native Windows (tiny11 VM): the linker and codec matrices, the whole std
   suite and every std target matrix. NetBSD VM: std 108/108.
 - **Production-readiness blocker:** the borrow checker is not fully

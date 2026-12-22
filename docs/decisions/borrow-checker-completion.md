@@ -196,3 +196,9 @@ modules and for QZI libraries without sources)
   moves its arm's owner), `&fn`/slices/raw pointers of closures in declared
   types borrow; `*r` copies `Copy` values (and fixed arrays of plain `Copy`
   words; whether such arrays are `Copy` themselves is asked as В49). Remaining "not yet" diagnostics are plan item 53.
+- Item 8 closed (2026-12-22): a focused re-audit (seven rounds) and two
+  fresh independent audits (~175 programs). They found three unsafe
+  families, all fixed with regressions in `check_borrow_audit.py`: stores
+  through `&r!` into a reference variable's own slot, loop passes that
+  did not reach a fixed point, and loans ended before a `break`/`continue`
+  edge. The last audit found no hole.
