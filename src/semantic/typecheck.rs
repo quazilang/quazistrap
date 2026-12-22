@@ -3192,6 +3192,14 @@ impl Analyzer {
         collect_expr_identifiers(body, &mut captured_names);
         captured_names.sort();
         captured_names.dedup();
+        // What the body changes as written, and what template text in it
+        // changes (D-044 lowers neither of the latter).
+        let direct_changes = crate::parser::captures::capture_changes(body, params);
+        let placeholder_changes: Vec<_> = crate::parser::captures::placeholder_arguments(body, params)
+            .iter()
+            .flat_map(|(argument, bound)| crate::parser::captures::capture_changes(argument, bound))
+            .collect();
+        let mut capture_checks: Vec<CaptureCheck> = Vec::new();
         for name in captured_names {
             if params.contains(&name) {
                 continue;
@@ -3247,27 +3255,106 @@ impl Analyzer {
                 }
                 // A method call mutates a capture only through an exclusive
                 // `&T!` receiver; consuming calls are moves (borrow pass).
-                let type_name = super::declare::type_kind_base_name(&resolved);
-                let exclusive = |method: &str| {
+                // The receiver's own type decides (`o.w.bump()` calls
+                // `W.bump`), followed from the capture through fields and
+                // elements; an unknown path falls back to the capture's type.
+                // A receiver reached through a reference (`l.target.bump()`
+                // with `target: &W!`) changes the referent, not the capture.
+                let exclusive = |object: &Expr, method: &str| {
+                    let receiver = match self.capture_place_type(&name, &resolved, object) {
+                        // A reference stored in the capture (`o.r.bump()`).
+                        CapturePlace::Owned(TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+                            if !matches!(&ungrouped_expr(object).node, ExprKind::Ident(_)) =>
+                        {
+                            return false;
+                        }
+                        CapturePlace::Owned(ty) => ty,
+                        CapturePlace::ThroughReference => return false,
+                        CapturePlace::Unknown => resolved.clone(),
+                    };
+                    let receiver = match receiver {
+                        TypeKind::Ref { inner } | TypeKind::MutRef { inner } => self.resolve_type_aliases(&inner.node),
+                        other => other,
+                    };
+                    let type_name = super::declare::type_kind_base_name(&receiver);
                     self.explicit_exclusive_receiver_methods
                         .contains(&format!("{type_name}.{method}"))
                 };
-                if expr_mutates_ident_with(body, &name, &exclusive, matches!(resolved, TypeKind::MutRef { .. })) {
-                    // D-044: assignments to a captured `var` and `&v!` in
-                    // the body were lowered by the parser to an implicit
-                    // `&v!` (parser/captures.rs); what reaches here is a
-                    // `const`/parameter, or an exclusive method receiver.
-                    let message = if matches!(symbol.kind, SymbolKind::Variable { mutable: true }) {
-                        format!(
-                            "closure calls a method with an exclusive receiver on captured `{name}`; write `(&{name}!).method(...)` so the closure borrows `{name}` exclusively while it is live (D-044)"
-                        )
-                    } else {
-                        format!(
-                            "closure cannot mutate captured `{name}`: only a `var` can be mutated by a closure (D-044); declare `{name}` with `var`"
-                        )
-                    };
-                    self.push_error(expr.span, "S07", message);
-                }
+                let reference_capture = matches!(resolved, TypeKind::Ref { .. } | TypeKind::MutRef { .. });
+                let through_reference = matches!(resolved, TypeKind::MutRef { .. });
+                // A `const` gets its own assignment errors; a `var` or a
+                // parameter changed in template text would change the
+                // closure's copy. D-044 lowers neither template text nor a
+                // closure written in it.
+                let changeable = matches!(
+                    symbol.kind,
+                    SymbolKind::Variable { mutable: true } | SymbolKind::Parameter
+                );
+                // Whether a change reaches the captured value itself: a
+                // place reached through a reference stored in it, or a
+                // method through a captured reference, changes the referent;
+                // a captured reference itself changes only when rebound.
+                // `&p!` is decided after the body is checked: lent on as a
+                // shared reference (`peek(&w!)` with `w: &W`) or
+                // auto-dereferenced (`bumpw(&r!)` for `r: &W!`, `byint(&n!)`)
+                // it changes nothing; kept exclusive (`rebind(&r!, to)`,
+                // `bump(&n!)`) it can change the copy.
+                let changes_capture = |changes: &[(String, crate::parser::captures::CaptureChange)]| {
+                    let mut found = CaptureChanges::default();
+                    for (root, change) in changes {
+                        if root != &name {
+                            continue;
+                        }
+                        use crate::parser::captures::CaptureChange;
+                        let place_kind = |place: &Expr| {
+                            if reference_capture {
+                                if matches!(&bare_place(place).node, ExprKind::Ident(ident) if ident == &name) {
+                                    CapturePlace::Owned(resolved.clone())
+                                } else {
+                                    CapturePlace::ThroughReference
+                                }
+                            } else {
+                                self.capture_place_type(&name, &resolved, place)
+                            }
+                        };
+                        match change {
+                            CaptureChange::Place(place) => {
+                                found.definite |= !matches!(place_kind(place), CapturePlace::ThroughReference);
+                            }
+                            // `match &n! { p: .. }` binds copies of what it
+                            // reaches, never the capture itself.
+                            CaptureChange::Borrow { copied: true, .. } => {}
+                            // `&p!` of a part of the capture: decided once the
+                            // body is checked (lent on as a shared reference
+                            // or auto-dereferenced to a value it changes
+                            // nothing).
+                            CaptureChange::Borrow { place, span, .. } => match place_kind(place) {
+                                CapturePlace::ThroughReference => {}
+                                CapturePlace::Owned(_) => found.reborrows.push(*span),
+                                CapturePlace::Unknown => found.definite = true,
+                            },
+                            CaptureChange::Method { receiver, method } => {
+                                found.definite |= !reference_capture && exclusive(receiver, method);
+                            }
+                        }
+                    }
+                    found
+                };
+                let direct = changes_capture(&direct_changes);
+                let mut check = CaptureCheck {
+                    name: name.clone(),
+                    mutable_var: matches!(symbol.kind, SymbolKind::Variable { mutable: true }),
+                    is_parameter: matches!(symbol.kind, SymbolKind::Parameter),
+                    // D-044 lowers only a `var`: `&n!` of a captured
+                    // parameter borrowed the closure's copy (`|| bump(&n!)`
+                    // left `n` as it was).
+                    parameter: if matches!(symbol.kind, SymbolKind::Parameter) { direct.clone() } else { CaptureChanges::default() },
+                    in_placeholder: if changeable { changes_capture(&placeholder_changes) } else { CaptureChanges::default() },
+                    unlowered: if changeable && self.format_placeholder_depth > 0 { direct } else { CaptureChanges::default() },
+                    body: false,
+                };
+                check.body = expr_mutates_ident_with(body, &name, &exclusive, through_reference);
+                capture_checks.push(check);
             }
         }
         let expected = expected.map(|ty| self.resolve_type_aliases(ty));
@@ -3377,10 +3464,14 @@ impl Analyzer {
             );
         }
         let previous_return = self.current_return_type.replace(expected_return.clone());
+        // Shared coercions are looked up by offset: only this body's count.
+        let outer_shared_arguments = std::mem::take(&mut self.shared_reference_arguments);
         let body_eval = self.type_check_expr_expected(body, reachable, Some(&expected_return));
         if once {
             self.reject_borrowed_qo_arguments(body);
         }
+        self.report_capture_changes(expr.span, capture_checks);
+        self.shared_reference_arguments.extend(outer_shared_arguments);
         self.current_return_type = previous_return;
         self.exit_scope_collect();
         self.restore_initialization(&outer_initialization);
@@ -10988,6 +11079,9 @@ impl Analyzer {
     fn check_expr_compat(&mut self, expr: &Expr, expected: &TypeKind, actual: &TypeKind) -> bool {
         // Only the argument itself converts, not values nested inside it.
         let call_argument = std::mem::replace(&mut self.checking_call_argument, false);
+        // The last check of an expression decides whether it is lent on
+        // shared (a speculative earlier check does not).
+        self.shared_reference_arguments.remove(&(expr.span.start, expr.span.end));
         let expected_resolved = self.resolve_type_aliases(expected);
         let actual_resolved = self.resolve_type_aliases(actual);
         // The null pointer constant.
@@ -11217,6 +11311,10 @@ impl Analyzer {
                     inner: actual_inner,
                 },
             ) => {
+                // `&r!` lent on shared: the callee cannot write through it.
+                if matches!(actual_resolved, TypeKind::MutRef { .. }) {
+                    self.shared_reference_arguments.insert((expr.span.start, expr.span.end));
+                }
                 return self
                     .types_have_same_runtime_shape(&expected_inner.node, &actual_inner.node);
             }
@@ -11898,6 +11996,109 @@ impl Analyzer {
                 .iter()
                 .all(|sub_pattern| matches!(sub_pattern.node, PatternKind::Wildcard)),
             PatternKind::Bind(_) | PatternKind::RefBind(_) | PatternKind::Literal(_) | PatternKind::Struct { .. } => false,
+        }
+    }
+
+    /// Report the capture changes of the closure at `span` (D-044, C20ef).
+    fn report_capture_changes(&mut self, span: Span, checks: Vec<CaptureCheck>) {
+        // A reborrow auto-dereferenced into a `&W!` argument, or passed on
+        // as a shared reference to the reference (`h(&r!)` with `x: &RW`),
+        // cannot rebind the closure's copy.
+        let fires = |analyzer: &Self, changes: &CaptureChanges| {
+            changes.definite
+                || changes.reborrows.iter().any(|borrow| {
+                    !analyzer.shared_reference_arguments.contains(&(borrow.start, borrow.end))
+                        && !analyzer
+                            .annotated_exprs
+                            .iter()
+                            .rev()
+                            .find(|annotation| annotation.span == *borrow)
+                            .is_some_and(|annotation| annotation.auto_deref)
+                })
+        };
+        for check in checks {
+            let name = &check.name;
+            let in_template = fires(self, &check.unlowered) || fires(self, &check.in_placeholder);
+            let message = if check.is_parameter && in_template {
+                format!(
+                    "closure cannot change captured parameter `{name}` inside a `{{...}}` placeholder: only a `var` can be mutated by a closure, and not in template text (D-044); copy `{name}` into a local `var` and change it outside the template"
+                )
+            } else if check.is_parameter && (fires(self, &check.parameter) || check.body) {
+                format!(
+                    "closure cannot change captured parameter `{name}`: only a `var` can be mutated by a closure (D-044); copy `{name}` into a local `var` first"
+                )
+            } else if fires(self, &check.unlowered) {
+                format!(
+                    "a closure written inside a `{{...}}` placeholder cannot change captured `{name}`; define the closure outside the template (D-044)"
+                )
+            } else if fires(self, &check.in_placeholder) {
+                format!(
+                    "closure cannot change captured `{name}` inside a `{{...}}` placeholder; change `{name}` outside the template (D-044)"
+                )
+            } else if fires(self, &check.parameter) || check.body {
+                // D-044: assignments to a captured `var` and `&v!` in the
+                // body were lowered by the parser to an implicit `&v!`
+                // (parser/captures.rs); what reaches here is a
+                // `const`/parameter, or an exclusive method receiver.
+                if check.mutable_var {
+                    format!(
+                        "closure calls a method with an exclusive receiver on captured `{name}`; write `(&{name}!).method(...)` so the closure borrows `{name}` exclusively while it is live (D-044)"
+                    )
+                } else {
+                    format!(
+                        "closure cannot mutate captured `{name}`: only a `var` can be mutated by a closure (D-044); declare `{name}` with `var`"
+                    )
+                }
+            } else {
+                continue;
+            };
+            self.push_error(span, "S07", message);
+        }
+    }
+
+    /// What the place `place` rooted at the capture `name` of type `root`
+    /// (`o`, `o.w`, `o.items[i].w`) is: a part of the captured value, of its
+    /// type (a reference stored there too: `l.r = rb` replaces it); something
+    /// reached through such a reference (`l.r.x`, `*l.r`: a write there
+    /// changes the referent); or unknown.
+    fn capture_place_type(&self, name: &str, root: &TypeKind, place: &Expr) -> CapturePlace {
+        let part = CapturePlace::Owned;
+        let through = |owner: CapturePlace| match owner {
+            CapturePlace::Owned(TypeKind::Ref { .. } | TypeKind::MutRef { .. }) => Err(CapturePlace::ThroughReference),
+            CapturePlace::Owned(owner) => Ok(owner),
+            other => Err(other),
+        };
+        match &place.node {
+            ExprKind::Ident(ident) if ident == name => CapturePlace::Owned(root.clone()),
+            ExprKind::Group(inner) => self.capture_place_type(name, root, inner),
+            // `*(&p!)` is the place `p`.
+            ExprKind::Unary { op: UnaryOpKind::Deref, expr: inner }
+                if let ExprKind::Unary { op: UnaryOpKind::RefMut, expr: place } = &ungrouped_expr(inner).node =>
+            {
+                self.capture_place_type(name, root, place)
+            }
+            // `*p` of a reference reached through the capture is its referent.
+            ExprKind::Unary { op: UnaryOpKind::Deref, expr: inner } => match through(self.capture_place_type(name, root, inner)) {
+                Err(CapturePlace::ThroughReference) => CapturePlace::ThroughReference,
+                _ => CapturePlace::Unknown,
+            },
+            ExprKind::Field { object, name: field } => match through(self.capture_place_type(name, root, borrowed_object(object))) {
+                Ok(owner) => self
+                    .struct_pattern_field_type(&owner, field)
+                    .map_or(CapturePlace::Unknown, part),
+                Err(other) => other,
+            },
+            ExprKind::Index { object, indices } if indices.len() == 1 => {
+                match through(self.capture_place_type(name, root, borrowed_object(object))) {
+                    Ok(TypeKind::Array { elem_ty, .. }) => part(self.resolve_type_aliases(&elem_ty.node)),
+                    Ok(TypeKind::Named { name: container, type_args }) if container == "Array" && type_args.len() == 1 => {
+                        part(self.resolve_type_aliases(&type_args[0].node))
+                    }
+                    Ok(_) => CapturePlace::Unknown,
+                    Err(other) => other,
+                }
+            }
+            _ => CapturePlace::Unknown,
         }
     }
 
@@ -13609,17 +13810,84 @@ fn assignment_ident(expr: &Expr) -> Option<&str> {
 /// Whether `expr` may mutate `target`; a method call on `target` mutates it
 /// when `mutating_method(method)` says so (closure bodies ask the method's
 /// receiver: only an exclusive `&T!` receiver mutates).
+/// How a closure body changes one capture (`CaptureCheck`): surely, or by
+/// `&p!` written at these spans, which changes the capture unless analysis
+/// auto-dereferenced it or lent it on as a shared reference.
+#[derive(Clone, Default)]
+struct CaptureChanges {
+    definite: bool,
+    reborrows: Vec<Span>,
+}
+
+/// The changes a closure makes to one capture, reported after its body is
+/// checked (`Analyzer::report_capture_changes`).
+struct CaptureCheck {
+    name: String,
+    mutable_var: bool,
+    /// A parameter: D-044 never lowers it, so moving a change out of the
+    /// template does not help; the hint asks for a local `var` copy.
+    is_parameter: bool,
+    /// Direct changes of a captured parameter (D-044 lowers only a `var`).
+    parameter: CaptureChanges,
+    /// Changes in template text, of a `var` or parameter.
+    in_placeholder: CaptureChanges,
+    /// Direct changes by a closure written inside a placeholder.
+    unlowered: CaptureChanges,
+    /// An exclusive method receiver or other change left after lowering.
+    body: bool,
+}
+
+/// The place `expr` names, without parentheses and `*(&..!)` (`*(&r!)` is
+/// `r`).
+fn bare_place(mut expr: &Expr) -> &Expr {
+    loop {
+        expr = ungrouped_expr(expr);
+        match &expr.node {
+            ExprKind::Unary { op: UnaryOpKind::Deref, expr: inner } => match &ungrouped_expr(inner).node {
+                ExprKind::Unary { op: UnaryOpKind::RefMut, expr: place } => expr = place,
+                _ => return expr,
+            },
+            _ => return expr,
+        }
+    }
+}
+
+/// The object of a field or element access: `(&p!).f` names `p.f`.
+fn borrowed_object(object: &Expr) -> &Expr {
+    match &ungrouped_expr(object).node {
+        ExprKind::Unary { op: UnaryOpKind::RefMut, expr: place } => place,
+        _ => object,
+    }
+}
+
+/// `expr` without enclosing parentheses.
+fn ungrouped_expr(mut expr: &Expr) -> &Expr {
+    while let ExprKind::Group(inner) = &expr.node {
+        expr = inner;
+    }
+    expr
+}
+
+/// A place inside a closure's capture (`Analyzer::capture_place_type`).
+enum CapturePlace {
+    /// A part of the captured value, of this type.
+    Owned(TypeKind),
+    /// A place reached through a reference stored in the captured value.
+    ThroughReference,
+    Unknown,
+}
+
 fn expr_mutates_ident_with(
     expr: &Expr,
     target: &str,
-    mutating_method: &dyn Fn(&str) -> bool,
+    mutating_method: &dyn Fn(&Expr, &str) -> bool,
     reference: bool,
 ) -> bool {
     // Through a captured `&T!` (`reference`), only rebinding the capture
     // itself mutates it; writes and `&T!` methods change the referent.
     let rebinds = |place: &Expr| {
         if reference {
-            matches!(&place.node, ExprKind::Ident(name) if name == target)
+            matches!(&bare_place(place).node, ExprKind::Ident(name) if name == target)
         } else {
             expression_root_ident(place) == Some(target)
         }
@@ -13648,7 +13916,7 @@ fn expr_mutates_ident_with(
             named_args,
             ..
         } => {
-            (!reference && expression_root_ident(object) == Some(target) && mutating_method(method))
+            (!reference && expression_root_ident(object) == Some(target) && mutating_method(object, method))
                 || expr_mutates_ident_with(object, target, mutating_method, reference)
                 || args
                     .iter()

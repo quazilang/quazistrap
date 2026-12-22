@@ -4867,6 +4867,281 @@ fn f(...vals: Display) void {{
 }}
 fn main() void {{ f(7, "b"); }}
 """, "x 1\ntag\n"),
+    # C20ef: a value shown through `Display.to_string` becomes its text
+    # before the next format value runs, so a later argument that changes,
+    # moves or frees it (through an element, an `if` arm, `*r`, a reference
+    # or a closure's capture) does not change what is shown; the text is
+    # released when a later `?` leaves.
+    "format_display_text_taken_before_later_values": (f"""import std.io;
+@derive(Copy)
+struct V {{ x: i64 }}
+impl Display for V {{ fn to_string(self: &V) String {{ ret format("V{{self.x}}"); }} }}
+struct W {{ s: String }}
+impl Display for W {{ fn to_string(self: &W) String {{ ret format("W{{self.s}}"); }} }}
+@derive(Copy)
+enum E {{ A(i64, i64, i64), B }}
+impl Display for E {{ fn to_string(self: &E) String {{ ret match *self {{ E.A(n, m, k): format("A{{n}},{{m}},{{k}}"), E.B: String.from("B") }}; }} }}
+fn take(w: W) usize {{ ret w.s.len(); }}
+fn clearw(w: &W!) usize {{ w.s = String.from("zz"); ret 0; }}
+fn setfirst(a: &Array[V]!) i64 {{ a[0] = V {{ x: 42 }}; ret 0; }}
+fn grow(a: &Array[V]!) i64 {{ a[0] = V {{ x: 43 }}; for i : 0..64 {{ a.push(V {{ x: 99 }}); }} ret 1; }}
+fn bumpv(v: &V!) i64 {{ v.x = v.x + 1; ret v.x; }}
+fn setb(e: &E!) i64 {{ *e = E.B; const t = E.A(77, 77, 77); ret 9; }}
+fn df(t: str, ...xs: Display) i64 {{ io.println(t, ...xs); ret 3; }}
+fn get(n: i64) Result[i64, str] {{ if (n % 2 == 0) {{ ret Err("even"); }} Ok(n) }}
+fn show(n: i64) Result[usize, str] {{
+    const v = V {{ x: n }};
+    const w = W {{ s: String.from("abc") }};
+    const t = format("{{}} {{}} {{}} {{}}", v, w, get(n)?, n);
+    Ok(t.len())
+}}
+fn viaref(r: &V!) void {{ io.println("{{}} {{}}", r, bumpv(r)); }}
+fn viaderef(r: &E!) void {{ io.println("{{}} {{}}", *r, setb(r)); }}
+struct O {{ n: i64 }}
+impl O {{ fn dm(self: &O, t: str, ...xs: Display) void {{ io.println(t, ...xs); }} }}
+fn main() void {{
+    var a: Array[V] = Array.new();
+    a.push(V {{ x: 1 }});
+    io.println("{{}} {{}}", a[0], setfirst(&a!));
+    const c = a.len() > 0;
+    io.println("{{}} {{}}", if c {{ a[0] }} else {{ V {{ x: 7 }} }}, grow(&a!));
+    io.println("{{}} {{}}", a[0], a.len());
+    var v = V {{ x: 1 }};
+    io.println("{{}} {{}}", v, bumpv(&v!));
+    const s = format("{{}} {{}}", v, bumpv(&v!));
+    io.println(s.as_str());
+    const r = df("{{}} {{}}", v, bumpv(&v!));
+    const o = O {{ n: 1 }};
+    o.dm("{{}} {{}}", v, bumpv(&v!));
+    viaref(&v!);
+    const w = W {{ s: String.from("abc") }};
+    io.println("{{}} {{}}", w, take(w));
+    var w2 = W {{ s: String.from("xy") }};
+    io.println("{{}} {{}}", w2, clearw(&w2!));
+    io.println("{{}}", w2);
+    var e: E = E.A(5, 6, 7);
+    viaderef(&e!);
+    var e2: E = E.A(1, 2, 3);
+    const f = || df("{{}} {{}}", e2, setb(&e2!));
+    const q = f();
+    io.println("{{}} {{}}", e, e2);
+    var failures = 0;
+    for i : 0..200 {{ if (show(i as i64).is_err()) {{ failures += 1; }} }}
+    io.println("failures {{failures}}");
+}}
+""", "V1 0\nV42 1\nV43 65\nV1 2\nV2 3\nV3 4\nV4 5\nV5 6\nWabc 3\nWxy 0\nWzz\nA5,6,7 9\nA1,2,3 9\nB B\nfailures 100\n"),
+    # C20ef review 2: an exclusive method reached through a reference stored
+    # in a by-value capture changes the referent, not the closure's copy.
+    "closure_method_through_a_captured_reference_field": (f"""import std.io;
+@derive(Copy)
+struct W {{ x: i64 }}
+impl W {{ fn bump(self: &W!) i64 {{ self.x += 1; ret self.x; }} }}
+struct Lens {{ target: &W!, step: i64 }}
+struct O {{ r: &W! }}
+fn df(t: str, ...xs: Display) i64 {{ io.println(t, ...xs); ret 3; }}
+fn drive(l: Lens) i64 {{
+    const tick = || l.target.bump();
+    ret tick() + tick();
+}}
+fn main() void {{
+    var w = W {{ x: 0 }};
+    const total = drive(Lens {{ target: &w!, step: 1 }});
+    io.println("{{total}} {{w.x}}");
+    var w1 = W {{ x: 10 }};
+    var w2 = W {{ x: 20 }};
+    const a: [&W!; 2] = [&w1!, &w2!];
+    const g = || a[1].bump();
+    io.println("{{g()}}");
+    var w3 = W {{ x: 10 }};
+    const o = O {{ r: &w3! }};
+    const h = || df("bumped {{o.r.bump()}}");
+    const r1 = h();
+    const r2 = h();
+}}
+""", "3 2\n21\nbumped 11\nbumped 12\n"),
+    # C20ef review 2: a text slot per `Display` value only when a `?` may
+    # leave the call (30 values fit the register budget).
+    "format_many_display_values": (f"""import std.io;
+struct W {{ s: String }}
+impl Display for W {{ fn to_string(self: &W) String {{ ret format("W{{self.s}}"); }} }}
+fn main() void {{
+    const w = W {{ s: String.from("a") }};
+    io.println("{{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}}", w, w, w, w, w, w, w, w, w, w, w, w, w, w, w, w, w, w, w, w, w, w, w, w, w, w, w, w, w, w);
+}}
+""", "Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa\n"),
+    # C20ef review 6: `&r!` of a captured reference (or of one stored in a
+    # capture) passed where `&W!` is expected reborrows the referent.
+    "closure_reborrows_a_captured_reference": (f"""import std.io;
+@derive(Copy)
+struct W {{ x: i64 }}
+struct Lens {{ target: &W!, step: i64 }}
+fn df(t: str, ...xs: Display) i64 {{ io.println(t, ...xs); ret 3; }}
+fn bumpw(w: &W!) i64 {{ w.x += 100; ret w.x; }}
+fn k(w: &W!) i64 {{ const f = || bumpw(&w!); ret f() + f(); }}
+impl W {{ fn twice(self: &W!) i64 {{ const f = || bumpw(&self!); ret f() + f(); }} }}
+fn drive(l: Lens) i64 {{ const tick = || bumpw(&l.target!); ret tick() + tick(); }}
+fn shown(w: &W!) i64 {{ const f = || df("{{bumpw(&w!)}}"); ret f() + f(); }}
+fn matched(w: &W!) i64 {{ const f = || match &w! {{ p: bumpw(p) }}; ret f() + f(); }}
+fn main() void {{
+    var w = W {{ x: 1 }};
+    io.println("{{k(&w!)}} {{w.x}}");
+    const t = w.twice();
+    io.println("{{t}} {{w.x}}");
+    var v = W {{ x: 0 }};
+    const d = drive(Lens {{ target: &v!, step: 1 }});
+    io.println("{{d}} {{v.x}}");
+    var u = W {{ x: 1 }};
+    var r = &u!;
+    const g = || df("{{bumpw(&r!)}}");
+    const a = g();
+    const s = shown(&u!);
+    io.println("{{a}} {{s}} {{u.x}}");
+    io.println("{{matched(&u!)}} {{u.x}}");
+}}
+""", "302 201\n702 401\n300 200\n101\n201\n301\n3 6 301\n902 501\n"),
+    # C20ef review 8: a `match` on `&n!` without `ref` bindings copies what
+    # it reaches, for any place type; parentheses around a reborrow keep it
+    # a reborrow.
+    "closure_matches_a_borrowed_capture_by_copy": (f"""import std.io;
+@derive(Copy)
+struct W {{ x: i64 }}
+fn bumpw(w: &W!) i64 {{ w.x += 100; ret w.x; }}
+fn df(t: str, ...xs: Display) i64 {{ io.println(t, ...xs); ret 3; }}
+fn k(n: i64, o: Option[i64], w: W) i64 {{
+    const f = || match &n! {{ p: p + 1 }};
+    const g = || match &o! {{ Some(x): x, None: 0 }};
+    const h = || match &w! {{ W {{ x }}: x }};
+    ret f() + g() + h();
+}}
+fn a3(r: &W!) i64 {{ const f = || bumpw((&r!)); ret f() + f(); }}
+fn a4(r: &W!) i64 {{ const f = || match (&r!) {{ p: bumpw(p) }}; ret f() + f(); }}
+fn a5(r: &W!) i64 {{ const f = || bumpw(*(&r!)); ret f() + f(); }}
+fn a6(r: &W!) i64 {{ const f = || (*&r!).x += 5; f(); f(); ret r.x; }}
+fn a7(w: W) i64 {{ const f = || (&w!).x; ret f(); }}
+impl W {{ fn get(self: &W) i64 {{ ret self.x; }} }}
+fn a8(w: W) i64 {{ const f = || (&w!).get(); ret f(); }}
+fn a9(s: String) usize {{ const f = || (&s!).len(); ret f(); }}
+type MW = &W!;
+fn peek(x: &MW) i64 {{ const y: &W = *x; ret y.x; }}
+fn a10(r: &W!) i64 {{ const f = || peek(&r!); ret f(); }}
+fn peekw(v: &W) i64 {{ ret v.x; }}
+fn byint(n: i64) i64 {{ ret n; }}
+fn a11(v: W, n: i64) i64 {{ const f = || peekw(&v!) + byint(&n!); ret f(); }}
+fn main() void {{
+    io.println("{{k(1, Some(5), W {{ x: 7 }})}}");
+    var n: i64 = 5;
+    const q = || df("{{match &n! {{ p: p + 1 }}}}");
+    const z = q();
+    io.println("{{n}}");
+    var w = W {{ x: 1 }};
+    io.println("{{a3(&w!)}} {{w.x}}");
+    io.println("{{a4(&w!)}} {{w.x}}");
+    var u = W {{ x: 1 }};
+    var r = &u!;
+    const h = || df("{{bumpw((&r!))}}");
+    const y = h();
+    io.println("{{a5(&w!)}} {{w.x}}");
+    io.println("{{a6(&w!)}} {{w.x}}");
+    io.println("{{a7(W {{ x: 4 }})}}");
+    const t = a9(String.from("abc"));
+    io.println("{{a8(W {{ x: 5 }})}} {{t}}");
+    const m = || df("{{(&w!).get()}}");
+    const e = m();
+    io.println("{{a10(&w!)}}");
+    io.println("{{a11(W {{ x: 3 }}, 4)}}");
+    const sh = || df("{{peekw(&w!)}}");
+    const sz = sh();
+}}
+""", "14\n6\n5\n302 201\n702 401\n101\n1102 601\n611 611\n4\n5 3\n611\n611\n7\n611\n"),
+    # C20ef review 4: a write through a reference stored in a captured
+    # parameter (`&l.target.x!`, `{l.target.x++}`, by-value `self` too)
+    # reaches the referent, so it is no change of the closure's copy.
+    "closure_writes_through_a_reference_in_a_captured_parameter": (f"""import std.io;
+@derive(Copy)
+struct W {{ x: i64 }}
+struct Lens {{ target: &W!, step: i64 }}
+fn bump(x: &i64!) i64 {{ *x += 10; ret *x; }}
+fn df(t: str, ...xs: Display) i64 {{ io.println(t, ...xs); ret 3; }}
+fn drive(l: Lens) i64 {{
+    const tick = || bump(&l.target.x!);
+    ret tick() + tick();
+}}
+fn drive2(l: Lens) i64 {{
+    const tick = || df("{{l.target.x++}}");
+    ret tick() + tick();
+}}
+impl Lens {{ fn go(self: Lens) i64 {{ const f = || bump(&self.target.x!); ret f() + f(); }} }}
+fn main() void {{
+    var w = W {{ x: 0 }};
+    const t = drive(Lens {{ target: &w!, step: 1 }});
+    io.println("{{t}} {{w.x}}");
+    var w2 = W {{ x: 0 }};
+    const t2 = drive2(Lens {{ target: &w2!, step: 1 }});
+    io.println("{{t2}} {{w2.x}}");
+    var w3 = W {{ x: 0 }};
+    const t3 = Lens {{ target: &w3!, step: 1 }}.go();
+    io.println("{{t3}} {{w3.x}}");
+}}
+""", "30 20\n0\n1\n6 2\n30 20\n"),
+    # C20ef review 3: a text converted early is released by an isolated
+    # panic (D-041) of a later value, and a call with a `?` keeps the
+    # register budget it had.
+    "format_display_text_released_by_an_isolated_panic": (f"""import std.io;
+import std.thread;
+struct W {{ s: String }}
+impl Display for W {{ fn to_string(self: &W) String {{ ret format("W{{self.s}}"); }} }}
+fn boom(n: i64) i64 {{ if (n > 0) {{ panic("boom"); }} ret n; }}
+fn work(n: i64) i64 {{
+    const w = W {{ s: String.from("abc") }};
+    io.println("{{}} {{}}", w, boom(n));
+    ret 1;
+}}
+fn get(n: i64) Result[i64, str] {{ if (n % 2 == 0) {{ ret Err("even"); }} Ok(n) }}
+fn show(n: i64) Result[i64, str] {{
+    const w = W {{ s: String.from("a") }};
+    io.println("{{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}}", w, w, w, w, w, w, w, w, w, w, w, w, w, w, w, w, w, w, w, w, w, w, w, w, w, w, w, get(n)?);
+    Ok(1)
+}}
+fn main() i32 {{
+    const r = thread.spawn(|| work(1));
+    const j = r.unwrap().join();
+    io.println("joined {{j.is_err()}}");
+    var failures = 0;
+    for i : 0..4 {{ if (show(i as i64).is_err()) {{ failures += 1; }} }}
+    io.println("failures {{failures}}");
+    ret 0;
+}}
+""", "joined true\nWa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa 1\nWa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa Wa 3\nfailures 2\n"),
+    # C20ef review: a closure may write through a captured `&T!` inside a
+    # placeholder (it changes the referent), and a shared method of a
+    # field (`o.w.get()`) is not the root type's exclusive `get`.
+    "closure_placeholder_writes_through_a_captured_reference": (f"""import std.io;
+struct Counter {{ hits: i64 }}
+@derive(Copy)
+struct W {{ x: i64 }}
+impl W {{ fn get(self: &W) i64 {{ ret self.x; }} }}
+@derive(Copy)
+struct O {{ w: W, hits: i64 }}
+impl O {{ fn get(self: &O!) i64 {{ self.hits += 1; ret self.hits; }} }}
+fn log_all(c: &Counter!, names: &Array[String]) void {{
+    const each: fn(usize) void = |i| io.println("#{{c.hits++}} {{names.get_ref(i)}}");
+    each(0);
+    each(1);
+}}
+fn main() void {{
+    var c = Counter {{ hits: 0 }};
+    var names: Array[String] = Array.new();
+    names.push(String.from("alpha"));
+    names.push(String.from("beta"));
+    log_all(&c!, &names);
+    io.println("hits={{c.hits}}");
+    const o = O {{ w: W {{ x: 7 }}, hits: 0 }};
+    const g = || io.println("w = {{o.w.get()}}");
+    g();
+    const h = || o.w.get();
+    io.println("{{h()}}");
+}}
+""", "#0 alpha\n#1 beta\nhits=2\nw = 7\n7\n"),
     "closure_copy_binding_keeps_owner_usable": (f"""import std.io;
 @derive(Copy)
 struct P {{ v: i64, w: i64 }}
@@ -5161,6 +5436,177 @@ fn main() void {{
     const c = o.dm("{{s}} {{}}", take(s));
 }}
 """, "while it is shared-borrowed"),
+    # C20ec review: D-044 cannot lower a mutation written inside template
+    # text, so the closure captured the value and the placeholder assigned
+    # its copy (an uninitialized String freed).
+    "closure_placeholder_assigns_a_capture": (f"""import std.io;
+fn mk() String {{ ret String.from("abcdefghijklmnopqrstuvwxyz"); }}
+fn df(t: str, ...xs: Display) i64 {{ io.println(t, ...xs); ret 3; }}
+fn main() void {{
+    var s: String;
+    const f = || df("{{(s = mk())}}");
+    const r = f();
+}}
+""", "inside a `{...}` placeholder", "S07"),
+    "qo_placeholder_assigns_a_capture": (f"""import std.io;
+fn mk() String {{ ret String.from("abcdefghijklmnopqrstuvwxyz"); }}
+fn df(t: str, ...xs: Display) i64 {{ io.println(t, ...xs); ret 3; }}
+fn main() void {{
+    var s: String;
+    const h: Qoroutine[i64] = qo df("{{(s = mk())}} {{}}", s);
+    const v = h.join().unwrap();
+}}
+""", "inside a `{...}` placeholder", "S07"),
+    # C20ef review: D-044 does not lower a closure written inside template
+    # text either: it changed a copy of `x`.
+    "closure_inside_a_placeholder_borrows_a_capture": (f"""import std.io;
+fn bump(x: &i64!) i64 {{ *x += 10; ret *x; }}
+fn main() void {{
+    var x: i64 = 1;
+    io.println("got {{(|| bump(&x!))()}}");
+    io.println("{{x}}");
+}}
+""", "written inside a `{...}` placeholder", "S07"),
+    # C20ef review 6: `&r!` of a captured reference used as a reference to
+    # the reference rebinds the closure's copy.
+    "closure_rebinds_a_captured_reference_through_its_address": (f"""import std.io;
+@derive(Copy)
+struct W {{ x: i64 }}
+type RW = &W;
+fn rebind(r: &RW!, to: RW) i64 {{ *r = to; ret 0; }}
+fn k(r: RW, to: RW) i64 {{ const f = || rebind(&r!, to); const z = f(); ret r.x; }}
+fn main() void {{
+    const a = W {{ x: 1 }};
+    const b = W {{ x: 2 }};
+    io.println("{{k(&a, &b)}}");
+}}
+""", "only a `var` can be mutated by a closure", "S07"),
+    # C20ef review 9: `*(&r!) = to` is an assignment of the capture `r`.
+    "closure_rebinds_a_captured_reference_through_a_dereferenced_borrow": (f"""import std.io;
+@derive(Copy)
+struct W {{ x: i64 }}
+type RW = &W;
+fn k(r: RW, to: RW) i64 {{ const f = || (*(&r!) = to); f(); ret r.x; }}
+fn main() void {{
+    const a = W {{ x: 1 }};
+    const b = W {{ x: 2 }};
+    io.println("{{k(&a, &b)}}");
+}}
+""", "only a `var` can be mutated by a closure", "S07"),
+    # C20ef review 10: `(&w!).x = 5` of a captured parameter changes the
+    # closure's copy; a shared `*(&n) = 5` keeps its own error.
+    "closure_assigns_a_field_of_a_borrowed_captured_parameter": (f"""import std.io;
+@derive(Copy)
+struct W {{ x: i64 }}
+fn k(w: W) i64 {{ const f = || ((&w!).x = 5); f(); ret w.x; }}
+fn main() void {{ io.println("{{k(W {{ x: 4 }})}}"); }}
+""", "only a `var` can be mutated by a closure", "S07"),
+    "closure_assigns_through_a_shared_borrow_of_a_var": ("""import std.io;
+fn main() void {
+    var n: i64 = 1;
+    const f = || (*(&n) = 5);
+    f();
+    io.println("{n}");
+}
+""", "cannot assign through a shared reference", "S07"),
+    # C20ef review 11: `(&w!).bump()` of a captured parameter changes the
+    # closure's copy (the baseline accepted it).
+    "closure_calls_an_exclusive_method_through_a_borrow_of_a_parameter": (f"""import std.io;
+@derive(Copy)
+struct W {{ x: i64 }}
+impl W {{ fn bump(self: &W!) i64 {{ self.x += 1; ret self.x; }} }}
+fn k(w: W) i64 {{ const f = || (&w!).bump(); ret f(); }}
+fn main() void {{ io.println("{{k(W {{ x: 4 }})}}"); }}
+""", "only a `var` can be mutated by a closure", "S07"),
+    # C20ef review 5: assigning a reference stored in a capture (`l.r =
+    # rb`, `rs[0] = rb`) or rebinding a captured reference in parentheses
+    # (`(r) = rb`) inside a placeholder changed the closure's copy.
+    "closure_placeholder_rebinds_a_reference_field_of_a_capture": (f"""import std.io;
+@derive(Copy)
+struct W {{ x: i64 }}
+@derive(Copy)
+struct L {{ r: &W }}
+fn id(r: &W) i64 {{ ret r.x; }}
+fn df(t: str, ...xs: Display) i64 {{ io.println(t, ...xs); ret 3; }}
+fn main() void {{
+    const a = W {{ x: 1 }};
+    const b = W {{ x: 2 }};
+    const rb = &b;
+    var l = L {{ r: &a }};
+    const f = || df("{{id(l.r = rb)}} {{l.r.x}}");
+    const q = f();
+    io.println("{{l.r.x}}");
+}}
+""", "inside a `{...}` placeholder", "S07"),
+    "closure_placeholder_rebinds_a_grouped_captured_reference": (f"""import std.io;
+@derive(Copy)
+struct W {{ x: i64 }}
+fn id(r: &W) i64 {{ ret r.x; }}
+fn df(t: str, ...xs: Display) i64 {{ io.println(t, ...xs); ret 3; }}
+fn main() void {{
+    const a = W {{ x: 1 }};
+    const b = W {{ x: 2 }};
+    const rb = &b;
+    var r: &W = &a;
+    const f = || df("{{id((r) = rb)}} {{r.x}}");
+    const q = f();
+    io.println("{{r.x}}");
+}}
+""", "inside a `{...}` placeholder", "S07"),
+    # C20ef review 3: a captured parameter is a copy too; D-044 lowers
+    # only a `var`.
+    "closure_placeholder_changes_a_captured_parameter": (f"""import std.io;
+fn mk() String {{ ret String.from("abcdefghijklmnopqrstuvwxyz"); }}
+fn df(t: str, ...xs: Display) i64 {{ io.println(t, ...xs); ret 3; }}
+fn k(s: String) void {{ const f = || df("{{(s = mk())}}"); const a = f(); }}
+fn main() void {{ k(String.from("hello")); }}
+""", "inside a `{...}` placeholder", "S07"),
+    "closure_borrows_a_captured_parameter_exclusively": (f"""import std.io;
+fn bump(x: &i64!) i64 {{ *x += 10; ret *x; }}
+fn k(n: i64) void {{
+    const f = || bump(&n!);
+    const a = f();
+    const b = f();
+    io.println("{{n}} {{a}} {{b}}");
+}}
+fn main() void {{ k(1); }}
+""", "only a `var` can be mutated by a closure", "S07"),
+    # C20ef review 2: an exclusive method call in a closure written inside
+    # a placeholder changed a copy too.
+    "closure_inside_a_placeholder_calls_an_exclusive_method": (f"""import std.io;
+@derive(Copy)
+struct W {{ x: i64 }}
+impl W {{ fn bump(self: &W!) i64 {{ self.x += 1; ret self.x; }} }}
+fn main() void {{
+    var w = W {{ x: 1 }};
+    io.println("{{(|| w.bump())()}}");
+    io.println("{{w.x}}");
+}}
+""", "written inside a `{...}` placeholder", "S07"),
+    # C20ef review: the receiver's own type decides whether a method call
+    # mutates a capture (`o.w.bump()` is `W.bump`, exclusive).
+    "closure_field_exclusive_method_changes_a_copy": (f"""import std.io;
+@derive(Copy)
+struct W {{ x: i64 }}
+impl W {{ fn bump(self: &W!) i64 {{ self.x += 1; ret self.x; }} }}
+@derive(Copy)
+struct O {{ w: W }}
+fn main() void {{
+    var o = O {{ w: W {{ x: 1 }} }};
+    const g = || o.w.bump();
+    const r = g();
+    io.println("{{o.w.x}}");
+}}
+""", "exclusive receiver", "S07"),
+    "closure_placeholder_borrows_a_capture_exclusively": (f"""import std.io;
+fn bump(x: &i64!) i64 {{ *x += 10; ret *x; }}
+fn main() void {{
+    var x: i64 = 1;
+    const f = || "{{bump(&x!)}}".len();
+    const r = f();
+    io.println("{{x}}");
+}}
+""", "inside a `{...}` placeholder", "S07"),
     "assignment_arm_mixed_with_value_arm": (f"""import std.io;
 fn k() i64 {{ ret 1; }}
 fn main() void {{

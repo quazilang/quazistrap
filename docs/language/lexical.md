@@ -115,6 +115,20 @@ An explicit argument that no `{}` takes is still evaluated, and its text is
 not printed (as with a template known only at run time). A placeholder's text
 stays in use until the call returns, so `println("{s} {}", take(s))` moves `s`
 while it is borrowed (S10).
+A `qo` call is the exception: its explicit arguments are evaluated when the
+qoroutine is started and its template is formatted in the qoroutine
+([expressions](expressions.md)).
+A value shown through its type's `Display.to_string` becomes its text before
+the next value runs, so `println("{} {}", v, bump(&v!))` shows `v` as it was
+when written.
+Inside a closure (and a `qo` call) a placeholder cannot change a captured
+variable (`|| "{(s = mk())}"`, `|| "{bump(&x!)}"`, `|| "{v.push(1)}"` are
+S07), and neither can a closure written inside a placeholder
+(`"{(|| bump(&x!))()}"`): template text is not lowered to the borrow a
+closure body gets (D-044), so change the variable outside the template
+(a captured parameter: copy it into a local `var` first).
+Writing through a captured reference (`|| "{p.f += 1}"` with `p: &S!`)
+changes the referent and is allowed.
 
 A spec (`{value:spec}` or `{:spec}`) is one of `x`, `X`, `o`, `b` (hex,
 upper-case hex, octal, binary; `#` before it adds the `0x`/`0o`/`0b`

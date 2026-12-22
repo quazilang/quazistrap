@@ -242,38 +242,189 @@ fn lower_closure(span: Span, excluded: &[String], body: &mut Expr, scopes: &Scop
 /// first mutation. Closure parameters and names rebound inside the body
 /// (nested closure parameters, match bindings) are not captures there.
 fn collect_mutated_roots(expr: &Expr, bound: &[String], out: &mut Vec<String>) {
-    let target = match &expr.node {
-        ExprKind::Assign { target, .. } | ExprKind::CompoundAssign { target, .. } => Some(target.as_ref()),
-        ExprKind::IncDec { expr, .. } => Some(expr.as_ref()),
-        ExprKind::Unary { op: UnaryOpKind::RefMut, expr } => Some(expr.as_ref()),
+    let mut changes = Vec::new();
+    collect_capture_changes(expr, bound, &mut changes);
+    for (name, change) in changes {
+        if matches!(change, CaptureChange::Place(_) | CaptureChange::Borrow { .. }) && !out.contains(&name) {
+            out.push(name);
+        }
+    }
+}
+
+/// A way a closure body changes a name it does not bind.
+pub enum CaptureChange {
+    /// An assignment or `++`/`--` of this place.
+    Place(Expr),
+    /// `&place!`, written at `span`: of a reference-typed place it may be a
+    /// reborrow of the referent (`bumpw(&r!)` for `r: &W!`). `copied`: the
+    /// scrutinee of a `match` none of whose arms binds by `ref` (D-047), so
+    /// the arms see copies of what it reaches, or the operand of `*`
+    /// (`*(&r!)` is `r`); neither lends the place out.
+    Borrow { place: Expr, span: Span, copied: bool },
+    /// A method call on this receiver place (exclusive or not: the caller
+    /// knows the types).
+    Method { receiver: Expr, method: String },
+}
+
+/// The changes `body` makes to names outside `bound`, by root name, as
+/// written (template text excluded: see `placeholder_arguments`). D-044
+/// lowers the `Place` changes of a `var`; analysis decides with the types
+/// whether a change reaches the captured value or only a referent.
+pub fn capture_changes(body: &Expr, bound: &[String]) -> Vec<(String, CaptureChange)> {
+    let mut out = Vec::new();
+    collect_capture_changes(body, bound, &mut out);
+    out
+}
+
+fn collect_capture_changes(expr: &Expr, bound: &[String], out: &mut Vec<(String, CaptureChange)>) {
+    let free_root = |place: &Expr| place_root(place).filter(|name| !bound.iter().any(|bound| bound == name)).map(str::to_string);
+    // `*(&r!)` is the place `r` itself, `(&p!).f` the place `p.f`: the
+    // borrow lends nothing out (what changes the place is recorded by the
+    // assignment, `++` or call around it).
+    let borrowed_place = match &expr.node {
+        ExprKind::Unary { op: UnaryOpKind::Deref, expr: inner }
+        | ExprKind::Field { object: inner, .. }
+        | ExprKind::Index { object: inner, .. } => match &ungrouped(inner).node {
+            ExprKind::Unary { op: UnaryOpKind::RefMut, expr: place } => Some((inner, place)),
+            _ => None,
+        },
         _ => None,
     };
-    if let Some(name) = target.and_then(place_root)
-        && !bound.iter().any(|bound| bound == name)
-        && !out.iter().any(|seen| seen == name)
+    // `(&p!).method(..)` calls the method on `p`: whether it changes `p`
+    // depends on its receiver, as for `p.method(..)`.
+    if let ExprKind::MethodCall { object, method, args, named_args, .. } = &expr.node
+        && let ExprKind::Unary { op: UnaryOpKind::RefMut, expr: place } = &ungrouped(object).node
     {
-        out.push(name.to_string());
+        if let Some(name) = free_root(place) {
+            out.push((name.clone(), CaptureChange::Method { receiver: place.as_ref().clone(), method: method.clone() }));
+            out.push((name, CaptureChange::Borrow { place: place.as_ref().clone(), span: object.span, copied: true }));
+        }
+        collect_capture_changes(place, bound, out);
+        for argument in args.iter().chain(named_args.iter().map(|(_, argument)| argument)) {
+            collect_capture_changes(argument, bound, out);
+        }
+        return;
+    }
+    if let Some((borrow, place)) = borrowed_place {
+        if let Some(name) = free_root(place) {
+            out.push((name, CaptureChange::Borrow { place: place.as_ref().clone(), span: borrow.span, copied: true }));
+        }
+        collect_capture_changes(place, bound, out);
+        if let ExprKind::Index { indices, .. } = &expr.node {
+            for index in indices {
+                collect_capture_changes(index, bound, out);
+            }
+        }
+        return;
+    }
+    // `(&r!)`: analysis annotates the outermost parentheses (an argument's
+    // auto-deref, a `match` scrutinee), so the borrow is recorded there.
+    let core = ungrouped(expr);
+    if !std::ptr::eq(core, expr)
+        && let ExprKind::Unary { op: UnaryOpKind::RefMut, expr: place } = &core.node
+    {
+        if let Some(name) = free_root(place) {
+            out.push((name, CaptureChange::Borrow { place: place.as_ref().clone(), span: expr.span, copied: false }));
+        }
+        collect_capture_changes(place, bound, out);
+        return;
+    }
+    match &expr.node {
+        ExprKind::Assign { target, .. } | ExprKind::CompoundAssign { target, .. } => {
+            if let Some(name) = free_root(target) {
+                out.push((name, CaptureChange::Place(target.as_ref().clone())));
+            }
+        }
+        ExprKind::IncDec { expr: place, .. } => {
+            if let Some(name) = free_root(place) {
+                out.push((name, CaptureChange::Place(place.as_ref().clone())));
+            }
+        }
+        ExprKind::Unary { op: UnaryOpKind::RefMut, expr: place } => {
+            if let Some(name) = free_root(place) {
+                out.push((name, CaptureChange::Borrow { place: place.as_ref().clone(), span: expr.span, copied: false }));
+            }
+        }
+        ExprKind::MethodCall { object, method, .. } => {
+            if let Some(name) = free_root(object) {
+                out.push((name, CaptureChange::Method { receiver: object.as_ref().clone(), method: method.clone() }));
+            }
+        }
+        _ => {}
     }
     match &expr.node {
         ExprKind::Closure { params, body, .. } => {
             let mut inner = bound.to_vec();
             inner.extend(params.iter().cloned());
-            collect_mutated_roots(body, &inner, out);
+            collect_capture_changes(body, &inner, out);
         }
         ExprKind::Match { scrutinee, arms } => {
-            collect_mutated_roots(scrutinee, bound, out);
+            let first = out.len();
+            collect_capture_changes(scrutinee, bound, out);
+            let by_ref = arms
+                .iter()
+                .any(|arm| !super::ast::pattern_ref_bindings(&arm.pattern).is_empty());
+            if !by_ref
+                && let Some((_, CaptureChange::Borrow { span, copied, .. })) = out.get_mut(first)
+                && *span == scrutinee.span
+            {
+                *copied = true;
+            }
             for arm in arms {
                 let mut inner = bound.to_vec();
                 inner.extend(collect_pattern_bindings(std::slice::from_ref(&arm.pattern)));
                 if let Some(guard) = &arm.guard {
-                    collect_mutated_roots(guard, &inner, out);
+                    collect_capture_changes(guard, &inner, out);
                 }
-                collect_mutated_roots(&arm.expr, &inner, out);
+                collect_capture_changes(&arm.expr, &inner, out);
             }
         }
         _ => {
             for child in children(expr) {
-                collect_mutated_roots(child, bound, out);
+                collect_capture_changes(child, bound, out);
+            }
+        }
+    }
+}
+
+/// Every `{...}` placeholder of a string literal in `body` (nested ones too),
+/// with the names bound around it (closure parameters, match bindings) on
+/// top of `bound`.
+pub fn placeholder_arguments(body: &Expr, bound: &[String]) -> Vec<(Expr, Vec<String>)> {
+    let mut out = Vec::new();
+    collect_placeholder_arguments(body, bound, &mut out);
+    out
+}
+
+fn collect_placeholder_arguments(expr: &Expr, bound: &[String], out: &mut Vec<(Expr, Vec<String>)>) {
+    match &expr.node {
+        ExprKind::Literal(Literal::String(_)) => {
+            if let Some(expanded) = super::format::expand_format_call_args(std::slice::from_ref(expr)) {
+                for placeholder in expanded.args {
+                    collect_placeholder_arguments(&placeholder, bound, out);
+                    out.push((placeholder, bound.to_vec()));
+                }
+            }
+        }
+        ExprKind::Closure { params, body, .. } => {
+            let mut inner = bound.to_vec();
+            inner.extend(params.iter().cloned());
+            collect_placeholder_arguments(body, &inner, out);
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            collect_placeholder_arguments(scrutinee, bound, out);
+            for arm in arms {
+                let mut inner = bound.to_vec();
+                inner.extend(collect_pattern_bindings(std::slice::from_ref(&arm.pattern)));
+                if let Some(guard) = &arm.guard {
+                    collect_placeholder_arguments(guard, &inner, out);
+                }
+                collect_placeholder_arguments(&arm.expr, &inner, out);
+            }
+        }
+        _ => {
+            for child in children(expr) {
+                collect_placeholder_arguments(child, bound, out);
             }
         }
     }
@@ -283,9 +434,28 @@ fn collect_mutated_roots(expr: &Expr, bound: &[String], out: &mut Vec<String>) {
 fn place_root(expr: &Expr) -> Option<&str> {
     match &expr.node {
         ExprKind::Ident(name) => Some(name),
-        ExprKind::Field { object, .. } | ExprKind::Index { object, .. } | ExprKind::Group(object) => place_root(object),
+        // `(&p!).f` is the place `p.f`.
+        ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => match &ungrouped(object).node {
+            ExprKind::Unary { op: UnaryOpKind::RefMut, expr: place } => place_root(place),
+            _ => place_root(object),
+        },
+        ExprKind::Group(object) => place_root(object),
+        // `*(&p!)` is the place `p` (a shared `*(&p)` is read-only and
+        // keeps its own errors).
+        ExprKind::Unary { op: UnaryOpKind::Deref, expr: inner } => match &ungrouped(inner).node {
+            ExprKind::Unary { op: UnaryOpKind::RefMut, expr: place } => place_root(place),
+            _ => None,
+        },
         _ => None,
     }
+}
+
+/// `expr` without enclosing parentheses.
+fn ungrouped(mut expr: &Expr) -> &Expr {
+    while let ExprKind::Group(inner) = &expr.node {
+        expr = inner;
+    }
+    expr
 }
 
 /// Replace the captured `name` with the hidden reference inside a closure

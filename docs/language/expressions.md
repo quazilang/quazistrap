@@ -315,8 +315,14 @@ it outside the closure is S10 ("borrowed at" points at the closure). Such a
 closure holds an exclusive reference, so it cannot return or store borrowed
 values, cannot reach another thread and cannot outlive `count`
 ([function value ownership](safety.md#function-value-ownership)). A
-`const` or parameter cannot be changed by a closure (S07). Captures the body
-only reads are copied (or moved, for owners) when the closure is created.
+`const` or parameter cannot be changed by a closure (S07): assigning it,
+`&p!` of it kept exclusive (`|| bump(&n!)`) or an exclusive method on it
+would change the closure's copy, so copy a parameter into a local `var`
+first. `&p!` lent on as a shared reference (`|| peek(&w!)` with `peek(x:
+&W)`) or dereferenced to a value changes nothing and is allowed, and so is
+writing through a reference the capture holds (`|| bumpw(&l.target!)`
+with `target: &W!`). Captures the body only reads are copied (or moved,
+for owners) when the closure is created.
 
 Current closure limitations:
 

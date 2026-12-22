@@ -355,6 +355,9 @@ pub struct Analyzer {
     /// Arguments converted from `&Concrete` to `&dyn Trait` whose call has
     /// not finished checking yet.
     pub(super) borrowed_dyn_arguments: Vec<Span>,
+    /// Exclusive references checked where a shared one is expected
+    /// (`&r!` passed as `&RW`): closure capture checks (C20ef).
+    pub(super) shared_reference_arguments: HashSet<(usize, usize)>,
     /// Generic functions that build a trait object from a value of one of
     /// their type parameters: function → (parameter, trait). Each concrete
     /// specialization needs that type's vtable methods.
@@ -2971,6 +2974,7 @@ impl Analyzer {
             generic_bounds: HashMap::new(),
             checking_call_argument: false,
             borrowed_dyn_arguments: Vec::new(),
+            shared_reference_arguments: HashSet::new(),
             generic_dyn_vtables: HashMap::new(),
             address_taken_functions: BTreeSet::new(),
             function_value_uses: Vec::new(),
@@ -4099,6 +4103,7 @@ impl Analyzer {
         self.function_value_uses.clear();
         self.closure_values.clear();
         self.borrowed_dyn_arguments.clear();
+        self.shared_reference_arguments.clear();
         self.checking_call_argument = false;
         self.bound_method_calls.clear();
         self.consuming_bound_calls.clear();
@@ -12615,6 +12620,47 @@ fn main() void {
                 "unsupported closure ownership was accepted: {source}\n{:?}",
                 report.errors
             );
+        }
+    }
+
+    #[test]
+    fn closures_cannot_change_captures_inside_template_placeholders() {
+        // Plan C20ef: D-044 does not lower template text, so a placeholder of
+        // a closure body, or a closure written in a placeholder, changing a
+        // by-value capture is S07; writes through a captured `&T!` and
+        // shadowing parameters are not.
+        let placeholder_error = |source: &str| {
+            analyze(source)
+                .errors
+                .into_iter()
+                .any(|error| error.code == "S07" && error.message.contains("placeholder"))
+        };
+        for source in [
+            r#"fn main() void { var x: i32 = 1; var f = || "{(x = 2)}"; }"#,
+            r#"fn main() void { var x: i32 = 1; var f = || "{x++}"; }"#,
+            r#"fn bump(x: &i32!) i32 { ret *x; } fn main() void { var x: i32 = 1; var f = || "{bump(&x!)}"; }"#,
+            r#"fn bump(x: &i32!) i32 { ret *x; } fn main() void { var x: i32 = 1; var t = "{(|| bump(&x!))()}"; }"#,
+            r#"fn main() void { var x: i32 = 1; var t = "{(|| (x = 5))()}"; }"#,
+            r#"fn k(x: i32) void { var f = || "{(x = 2)}"; } fn main() void {}"#,
+        ] {
+            assert!(placeholder_error(source), "{source}: {:?}", analyze(source).errors);
+        }
+        // D-044 lowers only a `var`: `&n!` of a captured parameter borrowed
+        // the closure's copy.
+        let parameter = analyze(r#"fn bump(x: &i32!) i32 { ret *x; } fn k(n: i32) void { var f = || bump(&n!); } fn main() void {}"#);
+        assert!(
+            parameter.errors.iter().any(|error| error.code == "S07"
+                && error.message.contains("only a `var`")
+                && error.message.contains("copy `n` into a local `var`")),
+            "{:?}",
+            parameter.errors
+        );
+        for source in [
+            r#"struct S { f: i32, } fn work(p: &S!) void { var g = || "{(p.f += 1)}"; } fn main() void {}"#,
+            r#"fn main() void { var x: i32 = 1; var f: fn(i32) i32 = |x| "{(x = 2)}"; }"#,
+            r#"fn main() void { var x: i32 = 1; var f = || "{x + 1}"; var t = "{(|| x + 1)()}"; }"#,
+        ] {
+            assert!(!placeholder_error(source), "{source}: {:?}", analyze(source).errors);
         }
     }
 

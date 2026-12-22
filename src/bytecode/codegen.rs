@@ -3490,6 +3490,10 @@ struct FnCompiler<'a> {
 
 /// One guarded owner in the current full expression. A local identifier only
 /// acquires this owner slot while it is an argument awaiting transfer.
+/// A full-expression owner site: span, drop action, producer, synthetic
+/// format result, borrowed trait-object block, `Display` text.
+type OwnerSite = ((usize, usize), DropAction, bool, bool, bool, bool);
+
 #[derive(Clone)]
 struct ExpressionTemporary {
     span: (usize, usize),
@@ -3503,6 +3507,10 @@ struct ExpressionTemporary {
     /// The trait-object block of a `&Concrete` argument passed as
     /// `&dyn Trait`: it borrows the value, so only the block is released.
     borrowed_dyn: bool,
+    /// The `to_string` text of a format value shown through `Display`
+    /// (plan C20ef): it outlives the later values, and a `?` in one of
+    /// them releases it.
+    display_text: bool,
 }
 
 /// A flat slot index into a fixed-array register block.
@@ -8751,7 +8759,7 @@ impl<'a> FnCompiler<'a> {
         expr: &Expr,
         root: bool,
         transfer: bool,
-        sites: &mut Vec<((usize, usize), DropAction, bool, bool, bool)>,
+        sites: &mut Vec<OwnerSite>,
     ) {
         // The element selected from a fixed-array temporary (`mkt()[i].id`,
         // `"{mks()[0]}"`) is itself a temporary: the indexing destroys the
@@ -8872,7 +8880,7 @@ impl<'a> FnCompiler<'a> {
                     && self.is_copy_aggregate(&ty)
                     && let Some(action) = self.drop_action_for_type(&ty)
                 {
-                    sites.push(((scrutinee.span.start, scrutinee.span.end), action, true, false, false));
+                    sites.push(((scrutinee.span.start, scrutinee.span.end), action, true, false, false, false));
                 }
                 for arm in arms {
                     if let Some(guard) = &arm.guard {
@@ -8889,6 +8897,7 @@ impl<'a> FnCompiler<'a> {
                 {
                     for argument in &expanded.args {
                         self.expression_owner_sites(argument, false, false, sites);
+                        self.display_text_site(argument, sites);
                     }
                 }
             }
@@ -8917,7 +8926,12 @@ impl<'a> FnCompiler<'a> {
             && let Some(ty) = &self.format_result_type
             && let Some(action) = self.drop_action_for_resolved_type(ty)
         {
-            sites.push(((expr.span.start, expr.span.end), action, true, true, false));
+            sites.push(((expr.span.start, expr.span.end), action, true, true, false, false));
+            if let ExprKind::Call { args, named_args, .. } | ExprKind::MethodCall { args, named_args, .. } = &expr.node {
+                for argument in args.iter().chain(named_args.iter().map(|(_, argument)| argument)) {
+                    self.display_text_site(argument, sites);
+                }
+            }
         }
         // A field moved out of a local (`two(p.a, chk(f)?)`, `self.a`) is a
         // pending owner too: its bit is already set in the local's drop
@@ -8944,7 +8958,7 @@ impl<'a> FnCompiler<'a> {
                 || ((!producer || transfer) && matches!(ty, TypeKind::Fn { .. } | TypeKind::Dyn { .. })))
             && let Some(action) = self.drop_action_for_type(&ty)
         {
-            sites.push(((expr.span.start, expr.span.end), action, producer, false, false));
+            sites.push(((expr.span.start, expr.span.end), action, producer, false, false, false));
         }
         if self.is_borrowed_dyn_coercion(expr) {
             sites.push((
@@ -8953,6 +8967,7 @@ impl<'a> FnCompiler<'a> {
                 true,
                 false,
                 true,
+                false,
             ));
         }
     }
@@ -8964,7 +8979,7 @@ impl<'a> FnCompiler<'a> {
     fn pending_array_argument_site(
         &self,
         expr: &Expr,
-        sites: &mut Vec<((usize, usize), DropAction, bool, bool, bool)>,
+        sites: &mut Vec<OwnerSite>,
     ) {
         let producer = matches!(expr.node, ExprKind::Call { .. } | ExprKind::MethodCall { .. });
         // A fixed-array field moved out of a local (`twoa(q.arr, chk(f)?)`,
@@ -8991,7 +9006,7 @@ impl<'a> FnCompiler<'a> {
             })
             && let Some(action) = self.drop_action_for_type(&ty)
         {
-            sites.push(((expr.span.start, expr.span.end), action, producer, false, false));
+            sites.push(((expr.span.start, expr.span.end), action, producer, false, false, false));
         }
     }
 
@@ -9020,12 +9035,46 @@ impl<'a> FnCompiler<'a> {
             if self.enum_defs.get(&target).is_some_and(|variants| variants.contains_key(&variant)))
     }
 
+    /// The owner of the `to_string` text of a format value shown through
+    /// `Display` (`compile_format_arguments`): the text exists before the
+    /// later values run, and a `?` or an isolated panic (D-041) in one of
+    /// them releases it.
+    fn display_text_site(&self, argument: &Expr, sites: &mut Vec<OwnerSite>) {
+        if self.shows_through_to_string(argument)
+            && let Some(ty) = &self.format_result_type
+            && let Some(action) = self.drop_action_for_resolved_type(ty)
+        {
+            sites.push(((argument.span.start, argument.span.end), action, true, false, false, true));
+        }
+    }
+
+    /// Whether a format value's text comes from its type's
+    /// `Display.to_string` (not a number, `bool`, `str` or `String`).
+    fn shows_through_to_string(&self, argument: &Expr) -> bool {
+        let Some(ty) = self.type_of_span((argument.span.start, argument.span.end)) else {
+            return false;
+        };
+        let ty = match ty {
+            TypeKind::Ref { inner } | TypeKind::MutRef { inner } => self.resolve_type(&inner.node),
+            other => self.resolve_type(&other),
+        };
+        let TypeKind::Named { name, .. } = &ty else {
+            return false;
+        };
+        self.owned_string_data_offset(&ty).is_none()
+            && !is_string_view_type(&ty)
+            && self
+                .trait_impls
+                .get(name.as_str())
+                .is_some_and(|traits| traits.contains("Display"))
+    }
+
     fn begin_expression_temporaries(&mut self, expr: &Expr) {
         let mut sites = Vec::new();
         self.expression_owner_sites(expr, true, false, &mut sites);
         let mut seen = HashSet::new();
-        for (span, action, producer, synthetic_format, borrowed_dyn) in sites {
-            if !seen.insert((span, synthetic_format, borrowed_dyn)) {
+        for (span, action, producer, synthetic_format, borrowed_dyn, display_text) in sites {
+            if !seen.insert((span, synthetic_format, borrowed_dyn, display_text)) {
                 continue;
             }
             // A fixed array owner is a register block: its slot holds the
@@ -9045,6 +9094,7 @@ impl<'a> FnCompiler<'a> {
                 value_reg: None,
                 synthetic_format,
                 borrowed_dyn,
+                display_text,
             });
         }
         self.refresh_pad();
@@ -9088,7 +9138,7 @@ impl<'a> FnCompiler<'a> {
             .expression_temporaries
             .iter_mut()
             .filter_map(|temp| {
-                if !temp.produced || temp.borrowed_dyn {
+                if !temp.produced || temp.borrowed_dyn || temp.display_text {
                     return None;
                 }
                 let direct = temp.value_reg == Some(owner);
@@ -9122,6 +9172,10 @@ impl<'a> FnCompiler<'a> {
         }
         let zero = self.alloc_reg();
         self.chunk.emit(ri16(Opcode::MovI, zero, 0));
+        // One copy register (block) per width serves every owner: a format
+        // call with many `Display` texts must not take a register per text
+        // on each exit path (plan C20ef review 3).
+        let mut copies: HashMap<usize, u8> = HashMap::new();
         for temp in temps.into_iter().rev() {
             self.chunk.emit(rrr(Opcode::Cmp, 0, temp.slot, zero));
             let empty = self.chunk.emit(ri16(Opcode::Je, 0, 0));
@@ -9132,7 +9186,14 @@ impl<'a> FnCompiler<'a> {
             // A fixed-array owner is a register block (plan C35): its drop
             // reads every slot of the block (plan C20e review).
             let width = temp.action.inline_slots().max(1);
-            let owner = if width > 1 { self.reserve_reg_block(width) } else { self.alloc_reg() };
+            let owner = match copies.get(&width) {
+                Some(&owner) => owner,
+                None => {
+                    let owner = if width > 1 { self.reserve_reg_block(width) } else { self.alloc_reg() };
+                    copies.insert(width, owner);
+                    owner
+                }
+            };
             if width > 1 {
                 self.emit_block_copy(owner, temp.slot, width);
             } else {
@@ -9159,6 +9220,7 @@ impl<'a> FnCompiler<'a> {
             .find(|temp| {
                 !temp.synthetic_format
                     && !temp.borrowed_dyn
+                    && !temp.display_text
                     && temp.span == (expr.span.start, expr.span.end)
             })
         {
@@ -10936,7 +10998,7 @@ impl<'a> FnCompiler<'a> {
     fn compile_condition_jump(&mut self, expr: &Expr, jump_if_false: bool) -> usize {
         let mut owned_sites = Vec::new();
         self.expression_owner_sites(expr, true, false, &mut owned_sites);
-        if owned_sites.iter().any(|(_, _, producer, _, _)| *producer) {
+        if owned_sites.iter().any(|(_, _, producer, _, _, _)| *producer) {
             let condition = self.compile_expr(expr);
             let zero = self.alloc_reg();
             self.chunk.emit(ri16(Opcode::MovI, zero, 0));
@@ -11688,18 +11750,30 @@ impl<'a> FnCompiler<'a> {
     /// `format_args!` does: conversions allocate digit buffers, and an early
     /// exit (`?`) or branch inside a later argument must not skip their release.
     fn compile_format_arguments(&mut self, args: &[Expr], specs: &[String]) -> Vec<u8> {
-        // Values run in written order and are passed in template order.
+        // Values run in written order and are passed in template order. A
+        // value shown through `Display.to_string` becomes its text right
+        // away: `to_string` reads the value in place, which a later value
+        // may change or free (`println("{} {}", a[0], set(&a!))` read a
+        // freed element, plan C20ef). Its text is a full-expression owner,
+        // released by a later `?` too. Numbers and strings become text after
+        // every value ran, so such an exit leaves no digit buffer behind.
         let mut values = vec![0u8; args.len()];
+        let mut texts: Vec<Option<u8>> = vec![None; args.len()];
         for index in crate::parser::format::format_evaluation_order(args) {
-            values[index] = self.argument_value(&args[index], false);
-        }
-        values
-            .into_iter()
-            .zip(args)
-            .enumerate()
-            .map(|(index, (value, arg))| {
+            let value = self.argument_value(&args[index], false);
+            values[index] = value;
+            if self.shows_through_to_string(&args[index]) {
                 let spec = specs.get(index).map(String::as_str).unwrap_or("");
-                self.coerce_with_spec(value, spec, arg.span)
+                texts[index] = Some(self.coerce_with_spec(value, spec, args[index].span));
+            }
+        }
+        (0..args.len())
+            .map(|index| match texts[index] {
+                Some(text) => text,
+                None => {
+                    let spec = specs.get(index).map(String::as_str).unwrap_or("");
+                    self.coerce_with_spec(values[index], spec, args[index].span)
+                }
             })
             .collect()
     }
@@ -11831,7 +11905,7 @@ impl<'a> FnCompiler<'a> {
             let data = self.emit_inline_load(reg, offset, self.str_slots());
             return data;
         }
-        if let Some(text) = self.display_through_to_string(reg, source_reg, &source_ty_kept, &value_ty) {
+        if let Some(text) = self.display_through_to_string(reg, source_reg, &source_ty_kept, &value_ty, span) {
             return text;
         }
         let unsigned = matches!(
@@ -11916,6 +11990,7 @@ impl<'a> FnCompiler<'a> {
         source: u8,
         source_ty: &Option<TypeKind>,
         value_ty: &Option<TypeKind>,
+        span: Span,
     ) -> Option<u8> {
         let Some(ty @ TypeKind::Named { name, type_args }) = value_ty else {
             return None;
@@ -11949,11 +12024,25 @@ impl<'a> FnCompiler<'a> {
             self.chunk.emit(mem_lea_block(value, reference, 0, 1));
             reference
         };
-        let owner = self.alloc_reg();
+        // The text is produced into its full-expression slot when it has one
+        // (no register of its own: a call may show many values).
+        let slot = self
+            .expression_temporaries
+            .iter()
+            .find(|temp| temp.display_text && temp.span == (span.start, span.end))
+            .map(|temp| temp.slot);
+        let owner = slot.unwrap_or_else(|| self.alloc_reg());
         self.emit_call_by_name(&target, &[reference], owner);
         let string_ty = self.format_result_type.clone()?;
         let offset = self.owned_string_data_offset(&string_ty)?;
-        if let Some(action) = self.drop_action_for_resolved_type(&string_ty)
+        if let Some(temp) = self
+            .expression_temporaries
+            .iter_mut()
+            .find(|temp| temp.display_text && temp.span == (span.start, span.end))
+        {
+            temp.produced = true;
+            temp.value_reg = Some(owner);
+        } else if let Some(action) = self.drop_action_for_resolved_type(&string_ty)
             && let Some(owners) = self.format_owners.last_mut()
         {
             owners.push((owner, action));
@@ -12196,6 +12285,7 @@ impl<'a> FnCompiler<'a> {
             .find(|temp| {
                 !temp.synthetic_format
                     && !temp.borrowed_dyn
+                    && !temp.display_text
                     && temp.span == (expr.span.start, expr.span.end)
             })
             && (temp.producer || temp.consumed || consumed)
@@ -12211,7 +12301,10 @@ impl<'a> FnCompiler<'a> {
                 .expression_temporaries
                 .iter_mut()
                 .find(|temp| {
-                    !temp.synthetic_format && !temp.borrowed_dyn && temp.span == (expr.span.start, expr.span.end)
+                    !temp.synthetic_format
+                        && !temp.borrowed_dyn
+                        && !temp.display_text
+                        && temp.span == (expr.span.start, expr.span.end)
                 })
                 .expect("temporary found above");
             temp.produced = true;
