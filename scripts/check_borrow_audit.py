@@ -3568,6 +3568,227 @@ fn main() void {{
 """, "while it is shared-borrowed"),
 })
 
+VALID.update({
+    # Plan C20ap: `*pp = &y` through `pp = &r!` rebinds the local reference
+    # `r`; `x`, which `r` referred to, is not written.
+    "reference_slot_write_rebinds_reference": (f"""import std.io;
+fn main() void {{
+    const x = String.from("x");
+    const y = String.from("y");
+    var r = &x;
+    const pp = &r!;
+    *pp = &y;
+    io.println(r.as_str());
+}}
+""", "y\n"),
+    "reference_slot_write_with_later_owner": (f"""import std.io;
+fn main() void {{
+    const x = String.from("x");
+    var r = &x;
+    const pp = &r!;
+    const y = String.from("a long string that is definitely more than 32 bytes long");
+    *pp = &y;
+    io.println(r.as_str());
+}}
+""", "a long string that is definitely more than 32 bytes long\n"),
+})
+
+REJECTED.update({
+    "reference_slot_write_of_inner_owner": (f"""import std.io;
+fn main() void {{
+    const x = String.from("x");
+    var r = &x;
+    if (true) {{
+        const y = String.from("a long string that is definitely more than 32 bytes long");
+        const pp = &r!;
+        *pp = &y;
+    }}
+    io.println(r.as_str());
+}}
+""", "would outlive `y`"),
+    "reference_slot_write_keeps_new_referent": (f"""import std.io;
+fn main() void {{
+    const x = String.from("x");
+    var y = String.from("a long string that is definitely more than 32 bytes long");
+    var r = &x;
+    const pp = &r!;
+    *pp = &y;
+    y.push_str("grow the buffer well beyond its current capacity now");
+    io.println(r.as_str());
+}}
+""", "while it is shared-borrowed"),
+    "reference_slot_write_in_block_keeps_new_referent": (f"""import std.io;
+fn main() void {{
+    const x = String.from("x");
+    var y = String.from("a long string that is definitely more than 32 bytes long");
+    var r = &x;
+    if (true) {{
+        const pp = &r!;
+        *pp = &y;
+    }}
+    y.push_str("grow the buffer well beyond its current capacity now");
+    io.println(r.as_str());
+}}
+""", "while it is shared-borrowed"),
+    "reference_slot_write_after_block_keeps_new_referent": (f"""import std.io;
+fn main() void {{
+    const x = String.from("x");
+    var y = String.from("a long string that is definitely more than 32 bytes long");
+    var r = &x;
+    if (true) {{
+        const pp = &r!;
+        *pp = &y;
+        io.println("in");
+    }}
+    y.push_str("grow");
+    io.println(r.as_str());
+}}
+""", "while it is shared-borrowed"),
+    "reference_slot_write_in_loop_of_loop_owner": (f"""import std.io;
+fn main() void {{
+    const x = String.from("x");
+    var r = &x;
+
+    for i: 0..2 {{
+        const y = String.from("a long string that is definitely more than 32 bytes long");
+        const pp = &r!;
+        *pp = &y;
+
+    }}
+    io.println(r.as_str());
+}}
+""", "would outlive `y`"),
+    "reference_slot_write_through_merged_pointer": (f"""import std.io;
+fn main() void {{
+    const x = String.from("x");
+    var y = String.from("a long string that is definitely more than 32 bytes long");
+    var r = &x;
+    var r2 = &x;
+    var pp = &r!;
+    if (true) {{ pp = &r2!; }}
+    *pp = &y;
+    y.push_str("grow the buffer well beyond its current capacity now");
+    io.println(r.as_str());
+    io.println(r2.as_str());
+}}
+""", "would outlive `y`"),
+})
+
+REJECTED.update({
+    # Review of plan C20ap: in a loop `pp`'s origins describe only the first
+    # pass; a later `pp = &r2!` makes the next `*pp = &y` write `r2`.
+    "reference_slot_write_in_loop_after_pointer_rebind": (f"""import std.io;
+fn main() void {{
+    const x = String.from("x");
+    var r2 = &x;
+    if (true) {{
+        const y = String.from("a long string that is definitely more than 32 bytes long");
+        var r = &x;
+        var pp = &r!;
+        for i: 0..2 {{
+            *pp = &y;
+            pp = &r2!;
+        }}
+    }}
+    io.println(r2.as_str());
+}}
+""", "borrows owner `x`"),
+    "reference_slot_write_in_loop_then_move": (f"""import std.io;
+fn take(s: String) void {{ io.println(s.as_str()); }}
+fn main() void {{
+    const x = String.from("x");
+    const y = String.from("a long string that is definitely more than 32 bytes long");
+    var r2 = &x;
+    if (true) {{
+        var r = &x;
+        var pp = &r!;
+        for i: 0..2 {{
+            *pp = &y;
+            pp = &r2!;
+        }}
+    }}
+    take(y);
+    io.println(r2.as_str());
+}}
+""", "borrows owner `x`"),
+    "conditional_reference_slot_write_in_loop": (f"""import std.io;
+fn take(s: String) void {{ io.println(s.as_str()); }}
+fn main() void {{
+    const x = String.from("x");
+    const y = String.from("a long string that is definitely more than 32 bytes long");
+    var r2 = &x;
+    if (true) {{
+        var r = &x;
+        var pp = &r!;
+        for i: 0..2 {{
+            if (i == 1) {{ *pp = &y; }}
+            pp = &r2!;
+        }}
+    }}
+    take(y);
+    io.println(r2.as_str());
+}}
+""", "borrows owner `x`"),
+    "reference_slot_write_through_copied_pointer_in_loop": (f"""import std.io;
+fn take(s: String) void {{ io.println(s.as_str()); }}
+fn main() void {{
+    const x = String.from("x");
+    const y = String.from("a long string that is definitely more than 32 bytes long");
+    var r2 = &x;
+    if (true) {{
+        var r = &x;
+        var q = &r!;
+        for i: 0..2 {{
+            const pp = q;
+            *pp = &y;
+            q = &r2!;
+        }}
+    }}
+    take(y);
+    io.println(r2.as_str());
+}}
+""", "borrows owner `x`"),
+})
+
+REJECTED.update({
+    # Review of plan C20ap, round 2: without the rebinding a write through a
+    # merged or looped `pp` keeps the conservative check.
+    "parameter_stored_through_merged_reference_slot": (f"""import std.io;
+fn f(a: &String!, c: bool) void {{
+    const x = String.from("x");
+    var r = &x;
+    var r2 = &x;
+    var pp = &r!;
+    if (c) {{ pp = &r2!; }}
+    *pp = a;
+    const s = r.as_str();
+    a.push_str("grow the buffer well beyond its current capacity now, really grow it a lot");
+    io.println(s);
+}}
+fn main() void {{
+    var y = String.from("a long string that is definitely more than 32 bytes long");
+    f(&y!, false);
+}}
+""", "borrows owner `x`"),
+    "parameter_stored_through_reference_slot_in_loop": (f"""import std.io;
+fn f(a: &String!) void {{
+    const x = String.from("x");
+    var r = &x;
+    const pp = &r!;
+    for i: 0..1 {{
+        *pp = a;
+    }}
+    const s = r.as_str();
+    a.push_str("grow the buffer well beyond its current capacity now, really grow it a lot");
+    io.println(s);
+}}
+fn main() void {{
+    var y = String.from("a long string that is definitely more than 32 bytes long");
+    f(&y!);
+}}
+""", "borrows owner `x`"),
+})
+
 
 def build(qz, root, name, source):
     # Linking libc gives programs libc's allocator, which valgrind tracks.

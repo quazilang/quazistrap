@@ -6341,6 +6341,51 @@ impl Analyzer {
                     } else {
                         self.bc_reject_view_escape(value, env, "store");
                     }
+                } else if let Some(slot) = self.bc_local_reference_slot(target, env) {
+                    // `*pp = value` with `pp = &r!` rebinds the local
+                    // reference `r` (plan C20ap): the value must outlive `r`,
+                    // and `r` now refers to what the value refers to.
+                    let origins = self.bc_referent_view_origins(value, env);
+                    let mut escaped = false;
+                    for origin in &origins {
+                        match origin {
+                            ViewOrigin::Temporary | ViewOrigin::UnverifiedCall => {
+                                self.bc_reject_view_escape(value, env, "store");
+                                escaped = true;
+                                break;
+                            }
+                            ViewOrigin::Owner(owner) if owner.scope_depth > slot.scope_depth => {
+                                escaped = true;
+                                self.push_error(
+                                    value.span,
+                                    "S10",
+                                    format!("`{}` would outlive `{}`, whose view is stored in it", slot.name, owner.name),
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
+                    if !escaped && let Some(variable) = env.root(&slot) {
+                        let binding = variable.binding;
+                        let released: Vec<OwnerRoot> = variable
+                            .view_origins
+                            .iter()
+                            .filter_map(|origin| origin.storage_root().cloned())
+                            .filter(|old| !origins.iter().any(|new| new.storage_root().is_some_and(|new| new.binding == old.binding)))
+                            .collect();
+                        // What `r` now borrows stays borrowed while `r` lives,
+                        // also past the scope of this write.
+                        for root in origins.iter().filter_map(ViewOrigin::storage_root) {
+                            env.extend_holder_loan(root, false, value.span, slot.scope_depth);
+                        }
+                        if let Some(variable) = env.root_mut(&slot) {
+                            variable.view_origins = origins;
+                            variable.field_origins = None;
+                        }
+                        for old in released {
+                            env.release_holder(&old, binding);
+                        }
+                    }
                 } else if let Some(root) = self.bc_local_container_root(target, env) {
                     // D-037: a view stored in a field or element of a local
                     // aggregate keeps its owner borrowed while the aggregate
@@ -9012,6 +9057,50 @@ impl Analyzer {
 
     /// The local variable owning the place `target` (`n.first`, `items[0]`),
     /// when it is an aggregate value rather than a reference or parameter.
+    /// The local reference variable `r` a write `*pp` lands in, when `pp`
+    /// (`&(&T)!`, a local) can only point at `r`: every other root `pp`
+    /// names is an owner holding no views (`x` that `r` refers to). Outside
+    /// loops only.
+    fn bc_local_reference_slot(&self, target: &Expr, env: &MoveEnv) -> Option<OwnerRoot> {
+        // In a loop `pp`'s origins describe only the first pass: a later
+        // `pp = &r2!` in the body makes the next `*pp` write `r2` (review of
+        // plan C20ap: use after free).
+        if env.loop_depth > 0 {
+            return None;
+        }
+        let ExprKind::Unary { op: UnaryOpKind::Deref, expr: inner } = &strip_groups(target).node else {
+            return None;
+        };
+        let ExprKind::Ident(name) = &strip_groups(inner).node else {
+            return None;
+        };
+        let pointer = env.lookup(name)?;
+        let TypeKind::MutRef { inner: pointee } = self.resolve_type_aliases(pointer.ty.as_ref()?) else {
+            return None;
+        };
+        if !matches!(self.resolve_type_aliases(&pointee.node), TypeKind::Ref { .. } | TypeKind::Str) {
+            return None;
+        }
+        let mut slot: Option<OwnerRoot> = None;
+        for origin in &pointer.view_origins {
+            let ViewOrigin::Owner(root) = origin else {
+                return None;
+            };
+            let ty = env.root(root)?.ty.as_ref()?;
+            match self.resolve_type_aliases(ty) {
+                TypeKind::Ref { .. } | TypeKind::Str if root.field.is_none() => {
+                    if slot.as_ref().is_some_and(|slot| slot.binding != root.binding) {
+                        return None;
+                    }
+                    slot = Some(root.clone());
+                }
+                other if !self.bc_may_hold_borrowed_views(&other) => {}
+                _ => return None,
+            }
+        }
+        slot
+    }
+
     fn bc_local_container_root(&self, target: &Expr, env: &MoveEnv) -> Option<String> {
         let mut root = target;
         loop {
@@ -10212,7 +10301,13 @@ impl Analyzer {
         });
         if !holds_views_by_value && through {
             let written = self.bc_owned_field_written(target, name, env);
-            self.bc_reject_write_into_borrowed_referents(name, target.span, written, env);
+            // `*pp = &y` with `pp = &r!` rebinds `r` (plan C20ap): what `r`
+            // referred to is not written. Only when that rebinding applies
+            // (`bc_local_reference_slot`); otherwise the new referent is not
+            // recorded in the slot and the write stays conservative (review
+            // of C20ap: a parameter stored through a merged `pp`).
+            let slot_write = self.bc_local_reference_slot(target, env).is_some();
+            self.bc_reject_write_into_borrowed_referents(name, target.span, written, slot_write, env);
         }
         // A write through a reference stored in a field (`*c.buf = ..` with
         // `buf: &String!`) writes into that reference's referents; assigning
@@ -10293,7 +10388,7 @@ impl Analyzer {
         if let ExprKind::Ident(name) = &projection_base(argument).node {
             let name = name.clone();
             let written = self.bc_owned_field_written(argument, &name, env);
-            self.bc_reject_write_into_borrowed_referents(&name, argument.span, written, env);
+            self.bc_reject_write_into_borrowed_referents(&name, argument.span, written, false, env);
         }
     }
 
@@ -10436,12 +10531,31 @@ impl Analyzer {
         self.bc_root_field(target, env)
     }
 
-    fn bc_reject_write_into_borrowed_referents(&mut self, name: &str, at: Span, written: Option<u64>, env: &MoveEnv) {
+    fn bc_reject_write_into_borrowed_referents(
+        &mut self,
+        name: &str,
+        at: Span,
+        written: Option<u64>,
+        slot_write: bool,
+        env: &MoveEnv,
+    ) {
         let Some(variable) = env.lookup(name) else {
             return;
         };
         let reference_binding = variable.binding;
         for origin in &variable.view_origins {
+            // A reference slot (`*pp` of type `&T`) lies only in storage
+            // that can hold a reference: an owner holding no views (`x:
+            // String`, reached through the slot's old value) is not written.
+            if slot_write
+                && let Some(root) = origin.storage_root()
+                && env
+                    .root(root)
+                    .and_then(|var| var.ty.as_ref())
+                    .is_some_and(|ty| !self.bc_may_hold_borrowed_views(ty))
+            {
+                continue;
+            }
             // What `name`'s referent holds through another shared reference
             // parameter (`self.values.push(value)` with `value: &V`) is no
             // storage `name` writes: a shared referent is never written, and
