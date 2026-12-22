@@ -5783,7 +5783,9 @@ impl Analyzer {
         match &resolved {
             // Primitives and shared references are Copy. Exclusive references are
             // affine capabilities, so assigning one transfers it instead.
-            TypeKind::Bool
+            // `void` holds nothing to move (plan C20ea).
+            TypeKind::Void
+            | TypeKind::Bool
             | TypeKind::Int8
             | TypeKind::Int16
             | TypeKind::Int32

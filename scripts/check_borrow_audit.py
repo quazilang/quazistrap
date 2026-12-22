@@ -4659,6 +4659,54 @@ fn main() void {{
     io.println("{{x}} {{y}} {{p.s}}");
 }}
 """, "v1 v4 v5\n"),
+    # Plan C20ea: a `void` parameter takes one register in every call ABI
+    # (a direct caller passed none and shifted the later arguments), `void`
+    # is Copy, and a zero-sized container element has no storage (it was
+    # stored as a word past the allocation).
+    "void_arguments_and_zero_sized_elements": (f"""import std.io;
+fn noop() void {{ }}
+fn mk(n: i64) String {{ ret "v{{n}}".to_string(); }}
+fn two(a: void, b: i64) i64 {{ ret b; }}
+fn twos(a: void, b: String) usize {{ ret b.len(); }}
+fn gtwo[T](a: T, b: i64) i64 {{ ret b; }}
+fn named(a: void, b: i64, c: i64) i64 {{ ret b * 10 + c; }}
+fn main() void {{
+    const v = noop();
+    const f: fn(void, i64) i64 = two;
+    const s = mk(7);
+    const cl = || two(v, s.len() as i64);
+    const n = named(noop(), c=2, b=4);
+    io.println("{{two(noop(), 42)}} {{twos(noop(), mk(77777))}} {{gtwo(noop(), 43)}} {{f(noop(), 44)}} {{two(v, 1)}} {{two(v, 2)}} {{cl()}} {{cl()}} {{n}}");
+    var a: Array[void] = Array.new();
+    for i: 0..20 {{ a.push(noop()); }}
+    const x = a.get(3);
+    var o: Array[Option[void]] = Array.new();
+    o.push(Some(noop()));
+    o.push(None);
+    const b: Box[void] = Box.new(noop());
+    var w: Array[i64] = Array.new();
+    for i: 0..9 {{ w.push(i * 3); }}
+    for i: 0..20 {{ a.set(i as usize, noop()); }}
+    for i: 0..5 {{ const r = a.remove(0); }}
+    var t: Array[[void; 3]] = Array.new();
+    for i: 0..20 {{ t.push([noop(), noop(), noop()]); }}
+    t.set(17, [noop(), noop(), noop()]);
+    const u = t.remove(16);
+    var q: Array[String] = Array.new();
+    for i: 0..5 {{ q.push(mk(i)); }}
+    q.set(2, mk(9));
+    const removed = q.remove(1);
+    unsafe {{
+        const p: *u8 = core.malloc(8);
+        *(p as *void!) = noop();
+        const z: void = *(p as *void);
+        core.free(p);
+    }}
+    var e: Array[[String; 0]] = Array.new();
+    for i: 0..6 {{ e.push([]); }}
+    io.println("{{a.len()}} {{o.len()}} {{w.get(4)}} {{t.len()}} {{q.get_ref(1)}} {{removed}} {{q.len()}} {{e.len()}}");
+}}
+""", "42 6 43 44 1 2 2 2 42\n15 2 12 19 v9 v1 4 6\n"),
     "closure_copy_binding_keeps_owner_usable": (f"""import std.io;
 @derive(Copy)
 struct P {{ v: i64, w: i64 }}

@@ -388,6 +388,19 @@ fn main() void {
     io.println("{a.join().unwrap()} {n} {b.join().unwrap()} {c.join().unwrap()} {d.join().unwrap()}");
 }
 """, "50 6 12 6 6\n"),
+    # A computed `void` argument binds a `void` the spawn captures (plan
+    # C20ea: the capture was S10 and named the hidden binding).
+    (r"""import std.io;
+fn noop() void { }
+fn mk(n: i64) String { ret "v{n}".to_string(); }
+fn two(a: void, b: i64) i64 { ret b; }
+fn twos(a: void, b: String) usize { ret b.len(); }
+fn main() void {
+    const h = qo two(noop(), 46);
+    const g = qo twos(noop(), mk(4444));
+    io.println("{h.join().unwrap()} {g.join().unwrap()}");
+}
+""", "46 5\n"),
 ]
 
 

@@ -1824,14 +1824,19 @@ const QZI_UNCERTIFIED_VERSION: u8 = 16;
 /// disjoint target sets. Calls are resolved by name when a target is
 /// selected, so shared code links to that target's implementation.
 ///
-/// Layout: magic, 19, u8 target count and u8-length target names; a u32-length
+/// Layout: magic, 21, u8 target count and u8-length target names; a u32-length
 /// module in the format 14 sectioned layout holding every distinct function
 /// body (metadata, interface, call relocations, ownership certificate in
 /// schema 3 (schema 2 is still read), bytecode);
 /// a u32 count and one target-mask byte per function body; a u8 count of
 /// interface overrides, each a target mask and a u32-length interface; then a
 /// SHA-256 of all preceding bytes.
-pub const QZI_VERSION: u8 = 20;
+pub const QZI_VERSION: u8 = 21;
+
+/// Retired format 20: the same layout as 21, from compilers whose direct
+/// calls passed no register for a `void` parameter while the callee bound
+/// one (plan C20ea). Rejected with a rebuild request.
+const QZI_ZERO_REGISTER_VOID_VERSION: u8 = 20;
 
 /// `SetPad` operand clearing the frame's cleanup pad (D-041).
 pub const NO_PAD: u16 = 0xFFFF;
@@ -2133,6 +2138,13 @@ fn selected_qzi_target() -> String {
 pub fn deserialize_qzi_module(bytes: &[u8]) -> Result<QziModule, String> {
     if bytes.len() > 4 && &bytes[..4] == QZI_MAGIC.as_slice() && bytes[4] == QZI_VERSION {
         return project_qzi_for_target(decode_qzi(bytes)?, &selected_qzi_target());
+    }
+    if bytes.len() > 4 && &bytes[..4] == QZI_MAGIC.as_slice() && bytes[4] == QZI_ZERO_REGISTER_VOID_VERSION
+    {
+        return Err(
+            "QZI format 20 passes no register for a `void` parameter; rebuild it from source with this compiler"
+                .to_string(),
+        );
     }
     if bytes.len() > 4 && &bytes[..4] == QZI_MAGIC.as_slice() && bytes[4] == QZI_ONE_WORD_STR_VERSION
     {
@@ -3789,6 +3801,15 @@ fn main() i32 {
         merge_certified_effect(&mut effects, "dep.g".into(), record(0, 1));
         merge_certified_effect(&mut effects, "dep.g".into(), QziOwnershipRecord::unverified(1));
         assert!(!effects["dep.g"].is_complete());
+    }
+
+    #[test]
+    fn qzi_format_20_requires_a_rebuild_for_void_parameters() {
+        let mut bytes = Vec::from(QZI_MAGIC.as_slice());
+        bytes.push(QZI_ZERO_REGISTER_VOID_VERSION);
+        bytes.extend_from_slice(&[0; 40]);
+        let error = deserialize_qzi_module(&bytes).expect_err("format 20 is retired");
+        assert!(error.contains("`void` parameter"), "{error}");
     }
 
     #[test]

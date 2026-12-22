@@ -107,8 +107,8 @@ def project(root, source, name="qzi_app"):
 
 
 def qzi_layout(data):
-    """(targets, masks of every function body, body names) of a format-20 QZI."""
-    assert data[:5] == b"\x00QZI\x14", "expected a QZI (format 20)"
+    """(targets, masks of every function body, body names) of a format-21 QZI."""
+    assert data[:5] == b"\x00QZI\x15", "expected a QZI (format 21)"
     offset = 6
     targets = []
     for _ in range(data[5]):

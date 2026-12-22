@@ -3228,7 +3228,15 @@ impl Analyzer {
                 // unreachable.
                 let rejected_qo_argument = crate::parser::ast::is_qo_argument_name(&name)
                     && matches!(resolved, TypeKind::Error | TypeKind::Never);
-                if !closure_capture_is_plain_copy(&resolved) && !moved_owner && !borrowed_capture && !rejected_qo_argument {
+                // A `void` value holds nothing (`qo f(noop(), k())` binds
+                // one; plan C20ea).
+                let void_capture = matches!(resolved, TypeKind::Void);
+                if !closure_capture_is_plain_copy(&resolved)
+                    && !moved_owner
+                    && !borrowed_capture
+                    && !rejected_qo_argument
+                    && !void_capture
+                {
                     self.push_error(
                         expr.span,
                         "S10",
@@ -10312,6 +10320,8 @@ impl Analyzer {
 
     pub(super) fn is_copy_type(&self, ty: &TypeKind) -> bool {
         match self.resolve_type_aliases(ty) {
+            // `void` holds nothing to move (plan C20ea).
+            TypeKind::Void => true,
             TypeKind::Bool
             | TypeKind::Int8
             | TypeKind::Int16

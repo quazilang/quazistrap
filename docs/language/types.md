@@ -31,6 +31,10 @@ ordinary floats that propagate through calculations.
 ### Void and never
 
 `void` — the unit type. Functions with no meaningful return value use `void`.
+A `void` value is `Copy` and holds nothing: it may be bound, passed as an
+argument (`f(noop(), 1)`), captured by a closure, or used as a type argument
+(`Option[void]`, `Result[void, E]`, `Array[void]`, whose elements take no
+storage).
 
 `!` — the never type. Functions that never return (such as `@panic_handler`
 handlers or infinite loops that always exit through `core.exit`) use `!`.

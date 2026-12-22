@@ -2462,10 +2462,13 @@ impl<'a> Codegen<'a> {
         let needs_sret = result_slots > 1;
         let effective_param_count = layouts
             .map(|layout| {
+                // A `void` parameter still takes one register, as in the
+                // indirect-call and forwarder ABI (plan C20ea: a direct
+                // caller passing none shifted every later argument).
                 let fixed_slots: usize = layout
                     .params
                     .iter()
-                    .map(|param| param.layout.slot_count().unwrap_or(1))
+                    .map(|param| param.layout.slot_count().unwrap_or(1).max(1))
                     .sum();
                 let sret_slot = if needs_sret { 1 } else { 0 };
                 fixed_slots
@@ -5115,6 +5118,13 @@ impl<'a> FnCompiler<'a> {
                         slots: reference_slots,
                     };
                 }
+                if self.raw_pointee_is_zero_sized(self.type_of_expr(ptr_expr).as_ref()) {
+                    return LvalueAddr::FieldBlock {
+                        obj: ptr,
+                        offset: 0,
+                        slots: 0,
+                    };
+                }
                 let slots = self.raw_pointee_slots(self.type_of_expr(ptr_expr).as_ref());
                 if slots > 1 {
                     return LvalueAddr::FieldBlock {
@@ -5357,7 +5367,11 @@ impl<'a> FnCompiler<'a> {
                 self.emit_reference_block_load(*reference, *slots)
             }
             LvalueAddr::FieldBlock { obj, offset, slots } => {
-                let dst = self.reserve_reg_block(*slots);
+                let dst = self.reserve_reg_block((*slots).max(1));
+                if *slots == 0 {
+                    // A zero-sized pointee reads nothing (plan C20ea).
+                    self.chunk.emit(ri16(Opcode::MovI, dst, 0));
+                }
                 for slot in 0..*slots {
                     self.chunk
                         .emit(field_load(dst + slot as u8, *obj, *offset + 8 * slot as u16));
@@ -5921,7 +5935,8 @@ impl<'a> FnCompiler<'a> {
             .fn_value_layouts
             .get(callee_name)
             .and_then(|layout| layout.result.layout.slot_count())
-            .or_else(|| self.generic_storage_intrinsic_slots(callee_name))
+            // A zero-sized element load still writes its result register.
+            .or_else(|| self.generic_storage_intrinsic_slots(callee_name).map(|slots| slots.max(1)))
             .unwrap_or(1);
         self.reserve_reg_block(slots)
     }
@@ -5943,7 +5958,10 @@ impl<'a> FnCompiler<'a> {
             .or_else(|| self.type_subst.values().next())?;
         let resolved = self.resolve_type(ty);
         let slots = crate::runtime_layout::runtime_value_layout(&resolved).slot_count()?;
-        (slots > 1).then_some(slots)
+        // A zero-sized element (`Array[void]`, plan C20ea) is specialized
+        // too: the shared single-slot chunk would store and load a word in
+        // storage that has none.
+        (slots != 1).then_some(slots)
     }
 
     fn emit_specialized_storage_intrinsic(
@@ -5961,6 +5979,12 @@ impl<'a> FnCompiler<'a> {
             _ => return false,
         };
         match opcode {
+            // A zero-sized element has no storage to write or read.
+            Opcode::ArrayStore if arg_bases.len() == 3 && slots == 0 => true,
+            Opcode::ArrayLoad if arg_bases.len() == 2 && slots == 0 => {
+                self.chunk.emit(ri16(Opcode::MovI, dst, 0));
+                true
+            }
             Opcode::ArrayStore if arg_bases.len() == 3 => {
                 let mut store = rrr(Opcode::ArrayStore, arg_bases[2], arg_bases[0], arg_bases[1]);
                 store.flags = slots as u8;
@@ -6594,6 +6618,17 @@ impl<'a> FnCompiler<'a> {
 
     /// Register slots of the value a raw pointer of type `pointer_ty` points
     /// to (1 for scalars, handles and unknown types).
+    /// A raw pointer to a zero-sized value (`*void`, a generic `*T` with
+    /// `T = void`): reading or writing it moves no word (plan C20ea).
+    fn raw_pointee_is_zero_sized(&self, pointer_ty: Option<&TypeKind>) -> bool {
+        match pointer_ty.map(|ty| self.resolve_type(ty)) {
+            Some(TypeKind::RawPtr { inner, .. }) => {
+                crate::runtime_layout::runtime_value_layout(&self.resolve_type(&inner.node)).slot_count() == Some(0)
+            }
+            _ => false,
+        }
+    }
+
     fn raw_pointee_slots(&self, pointer_ty: Option<&TypeKind>) -> usize {
         match pointer_ty.map(|ty| self.resolve_type(ty)) {
             Some(TypeKind::RawPtr { inner, .. }) => {
@@ -8066,7 +8101,9 @@ impl<'a> FnCompiler<'a> {
             } => {
                 let pointer = self.alloc_reg();
                 self.chunk.emit(field_load(pointer, reg, pointer_offset));
-                if let Some(element_action) = element_action {
+                // A zero-sized element (`[String; 0]`) owns nothing and has no
+                // storage to read: `flags = 0` would load a word (plan C20ea).
+                if let Some(element_action) = element_action.filter(|_| element_slots > 0) {
                     let length = self.alloc_reg();
                     self.chunk.emit(field_load(length, reg, length_offset));
                     let index = self.alloc_reg();
@@ -8321,6 +8358,14 @@ impl<'a> FnCompiler<'a> {
         self.chunk
             .emit(field_load(length, receiver_reg, metadata.length_offset));
         self.emit_bounds_guard(index_reg, length, index.ty.span);
+        // A zero-sized element (`Array[void]`, plan C20ea) has no storage:
+        // `flags = 0` would move one word.
+        if element_slots == 0 {
+            self.deactivate_drop_local(&value.name);
+            self.chunk.emit(ri16(Opcode::MovI, 0, 0));
+            self.chunk.emit(rrr(Opcode::Ret, 0, 0, 0));
+            return;
+        }
         if let Some(action) = self.drop_action_for_type(&element_ty) {
             let old = self.reserve_reg_block(element_slots as usize);
             let destination = if element_slots > 1 {
@@ -8416,6 +8461,17 @@ impl<'a> FnCompiler<'a> {
             self.codegen_error.get_or_insert_with(|| {
                 format!("contiguous removal result layout for `{element_ty}` is inconsistent")
             });
+            return;
+        }
+        // A zero-sized element has no storage to read or shift (plan C20ea).
+        if element_slots == 0 {
+            let one = self.alloc_reg();
+            self.chunk.emit(ri16(Opcode::MovI, one, 1));
+            let new_length = self.alloc_reg();
+            self.chunk.emit(rrr(Opcode::Sub, new_length, length, one));
+            self.chunk.emit(field_store(new_length, receiver_reg, metadata.length_offset));
+            self.chunk.emit(ri16(Opcode::MovI, 0, 0));
+            self.chunk.emit(rrr(Opcode::Ret, 0, 0, 0));
             return;
         }
         // Keep the removed owner out of ABI registers until after mutation:
@@ -11054,7 +11110,8 @@ impl<'a> FnCompiler<'a> {
             if let Some(layout) = self.fn_value_layouts.get(name) {
                 let fixed = layout.params.len();
                 for (i, &base) in arg_bases.iter().take(fixed).enumerate() {
-                    let slots = layout.params[i].layout.slot_count().unwrap_or(1);
+                    // One register for a `void` argument (see the callee).
+                    let slots = layout.params[i].layout.slot_count().unwrap_or(1).max(1);
                     for offset in 0..slots {
                         self.chunk
                             .emit(rrr(Opcode::CallArg, base + offset as u8, 0, 0));
@@ -12439,6 +12496,11 @@ impl<'a> FnCompiler<'a> {
                             // A C aggregate value is represented by its inline
                             // storage address, not by the contents of word zero.
                             return ptr;
+                        }
+                        if self.raw_pointee_is_zero_sized(pointer_ty.as_ref()) {
+                            let dst = self.alloc_reg();
+                            self.chunk.emit(ri16(Opcode::MovI, dst, 0));
+                            return dst;
                         }
                         // A multi-slot pointee (`*[i64; 3]`, a generic `*T`)
                         // occupies consecutive words.
@@ -18654,6 +18716,28 @@ fn field(cell: Cell) f32 { ret cell.value--; }
                 instruction.opcode(),
                 Some(Opcode::Inc | Opcode::Dec)
             )));
+        }
+    }
+
+    #[test]
+    fn zero_sized_raw_pointees_move_no_word() {
+        // Plan C20ea: `qo` of a `void` function stored its result through a
+        // `*void` into a task record with no room for it.
+        let chunks = compile(
+            r#"unsafe fn write(p: *void!, value: void) void { *p = value; }
+               unsafe fn read(p: *void) void { const v: void = *p; }"#,
+        );
+        for name in ["write", "read"] {
+            let chunk = chunks.iter().find(|chunk| chunk.name == name).unwrap();
+            assert!(
+                !chunk.code.iter().any(|instr| {
+                    [Opcode::Load, Opcode::Store, Opcode::FieldLoad, Opcode::FieldStore]
+                        .iter()
+                        .any(|opcode| instr.opcode == *opcode as u8)
+                }),
+                "{name}: {:?}",
+                chunk.code
+            );
         }
     }
 
