@@ -4707,6 +4707,47 @@ fn main() void {{
     io.println("{{a.len()}} {{o.len()}} {{w.get(4)}} {{t.len()}} {{q.get_ref(1)}} {{removed}} {{q.len()}} {{e.len()}}");
 }}
 """, "42 6 43 44 1 2 2 2 42\n15 2 12 19 v9 v1 4 6\n"),
+    # Plan C20eb: a trait method called through `dyn` owns its by-value
+    # owned arguments; the caller's pending owner (a temporary, a moved
+    # local, a `Copy` shell) was destroyed a second time.
+    "dyn_method_calls_take_owned_arguments_once": (f"""import std.io;
+fn mk(n: i64) String {{ ret "v{{n}}".to_string(); }}
+fn noop() void {{ }}
+@derive(Copy)
+struct P {{ x: i64, y: i64 }}
+trait T {{
+    fn m(self: &Self, b: String) usize;
+    fn two(self: &Self, a: void, b: String, c: i64) usize;
+    fn opt(self: &Self, o: Option[i64], p: P) i64;
+    fn arr(self: &Self, a: [String; 2]) usize;
+    fn view(self: &Self, s: str, r: &String) usize;
+    fn mutate(self: &Self!, b: String) void;
+}}
+struct S {{ n: i64, last: String }}
+impl T for S {{
+    fn m(self: &S, b: String) usize {{ ret b.len(); }}
+    fn two(self: &S, a: void, b: String, c: i64) usize {{ ret b.len() + c as usize; }}
+    fn opt(self: &S, o: Option[i64], p: P) i64 {{ ret o.unwrap_or(0) + p.x + p.y; }}
+    fn arr(self: &S, a: [String; 2]) usize {{ ret a[0].len() + a[1].len(); }}
+    fn view(self: &S, s: str, r: &String) usize {{ ret s.len() + r.len(); }}
+    fn mutate(self: &S!, b: String) void {{ self.last = b; }}
+}}
+fn through(d: &dyn T) usize {{ ret d.m(mk(77)); }}
+fn mkd() dyn T {{ ret S {{ n: 1, last: mk(0) }}; }}
+fn main() void {{
+    const s = S {{ n: 1, last: mk(0) }};
+    var d: dyn T = S {{ n: 1, last: mk(0) }};
+    const x = mk(123);
+    const p = P {{ x: 1, y: 2 }};
+    const o: Option[i64] = Some(4);
+    const v = mk(333);
+    io.println("{{through(&s)}} {{d.m(x)}} {{d.two(noop(), mk(5555), 3)}} {{d.opt(o, p)}} {{d.opt(Some(5), P {{ x: 3, y: 4 }})}} {{p.x}}");
+    io.println("{{d.arr([mk(1), mk(22)])}} {{d.view(v.as_str(), &v)}} {{v}} {{mkd().m(mk(4444))}}");
+    const r = &d!;
+    r.mutate(mk(9));
+    r.mutate(mk(10));
+}}
+""", "3 4 8 7 12 1\n5 8 v333 5\n"),
     "closure_copy_binding_keeps_owner_usable": (f"""import std.io;
 @derive(Copy)
 struct P {{ v: i64, w: i64 }}

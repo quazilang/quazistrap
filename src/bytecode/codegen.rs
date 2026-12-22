@@ -13860,6 +13860,32 @@ impl<'a> FnCompiler<'a> {
                         let slots = self.known_value_slot_count(a).unwrap_or(1).max(1);
                         all_args.push((self.compile_value(a), slots));
                     }
+                    // The method owns its by-value owned arguments, as in a
+                    // direct call: the pending full-expression owner of each
+                    // (a temporary, a moved local, a `Copy` shell) is
+                    // committed to it, or it was destroyed twice (plan C20eb).
+                    let parameter_types: Vec<TypeKind> = self
+                        .trait_method_signatures
+                        .get(&trait_name)
+                        .and_then(|methods| methods.get(method))
+                        .map(|signature| {
+                            signature
+                                .params
+                                .iter()
+                                .skip(usize::from(signature.has_explicit_receiver))
+                                .cloned()
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    for (index, (a, &(reg, _))) in args.iter().zip(all_args.iter().skip(1)).enumerate() {
+                        let parameter = parameter_types.get(index).cloned().or_else(|| self.type_of_expr(a));
+                        if parameter.is_some_and(|ty| {
+                            crate::runtime_layout::runtime_move_kind(&self.resolve_type(&ty))
+                                == crate::runtime_layout::MoveKind::Owned
+                        }) {
+                            self.transfer_expression_temporary(reg);
+                        }
+                    }
                     // A multi-slot result (a fat `str`) comes back through the
                     // hidden result pointer, passed first like a direct call.
                     let result_slots = self.known_value_slot_count(expr).unwrap_or(1);
