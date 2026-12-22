@@ -6841,8 +6841,14 @@ impl<'a> FnCompiler<'a> {
                 // and recording an owning type made a capture own (and free)
                 // what it borrows. Owned bindings of a consuming match are
                 // typed by `consume_pattern`.
+                // A `Copy` aggregate binding is recorded too: a capture then
+                // copies its storage shell like a local's, where it shared the
+                // scrutinee's shell, which the match freed while an escaping
+                // closure still read it (`match mk() { a: || wi(a) }` with
+                // `Option[i64]`, or a temporary `@derive(Copy)` struct; found
+                // while reviewing plan C20h).
                 if let Some(ty) = value_ty
-                    && self.drop_action_for_type(ty).is_none()
+                    && (self.drop_action_for_type(ty).is_none() || self.is_copy_aggregate(ty))
                 {
                     self.local_types.insert(name.clone(), ty.clone());
                 }
@@ -14667,9 +14673,13 @@ impl<'a> FnCompiler<'a> {
                         if let Some(ty) = ty {
                             anon.local_types.insert(cap_name.clone(), ty.clone());
                         }
-                    } else if *slots > 1
-                        && let Some(ty) = ty
+                    } else if let Some(ty) = ty
+                        && (*slots > 1 || self.is_copy_aggregate(ty))
                     {
+                        // A `Copy` aggregate capture is typed too, so a closure
+                        // nested in this body copies its shell instead of
+                        // sharing this environment's copy, which the outer
+                        // closure's drop glue frees (review of C20dy).
                         anon.local_types.insert(cap_name.clone(), ty.clone());
                     }
                 }

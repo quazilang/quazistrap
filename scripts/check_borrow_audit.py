@@ -4517,6 +4517,89 @@ fn main() void {{
 """, "unavailable owner `y`"),
 })
 
+VALID.update({
+    # Found while reviewing plan C20h (pre-existing): a closure capturing a
+    # `match` binding of a `Copy` aggregate shared the scrutinee's storage
+    # shell, which the match freed while the escaping closure still read it.
+    "closure_captures_copy_enum_binding_of_temporary": (f"""import std.io;
+@derive(Copy)
+struct P {{ v: i64, w: i64 }}
+fn mkp() P {{ ret P {{ v: 5, w: 1 }}; }}
+fn wi(n: Option[i64]) i64 {{ ret n.unwrap(); }}
+fn mk() Option[i64] {{ ret Some(5); }}
+fn main() void {{ const f: fn() i64 = match mk() {{ a: || wi(a), }}; io.println("{{f()}}"); }}
+""", "5\n"),
+    "closure_captures_copy_struct_binding_of_temporary": (f"""import std.io;
+@derive(Copy)
+struct P {{ v: i64, w: i64 }}
+fn mkp() P {{ ret P {{ v: 5, w: 1 }}; }}
+fn wi(n: Option[i64]) i64 {{ ret n.unwrap(); }}
+fn mk() Option[i64] {{ ret Some(5); }}
+fn main() void {{ const f: fn() i64 = match mkp() {{ a: || a.v, }}; io.println("{{f()}}"); }}
+""", "5\n"),
+    "returned_closure_captures_copy_enum_binding": (f"""import std.io;
+@derive(Copy)
+struct P {{ v: i64, w: i64 }}
+fn mkp() P {{ ret P {{ v: 5, w: 1 }}; }}
+fn wi(n: Option[i64]) i64 {{ ret n.unwrap(); }}
+fn mk() Option[i64] {{ ret Some(5); }}
+fn g() fn() i64 {{ ret match mk() {{ a: || wi(a), }}; }}
+fn main() void {{ const f = g(); io.println("{{f()}}"); }}
+""", "5\n"),
+    "closure_captures_copy_binding_of_inner_local": (f"""import std.io;
+@derive(Copy)
+struct P {{ v: i64, w: i64 }}
+fn mkp() P {{ ret P {{ v: 5, w: 1 }}; }}
+fn wi(n: Option[i64]) i64 {{ ret n.unwrap(); }}
+fn mk() Option[i64] {{ ret Some(5); }}
+fn main() void {{
+    var f: fn() i64 = || 0;
+    if (true) {{
+        const p = mkp();
+        f = match p {{ a: || a.v + a.w, }};
+    }}
+    io.println("{{f()}}");
+}}
+""", "6\n"),
+    # Review of C20dy: a closure nested in a closure body shared the outer
+    # environment's copy of a `Copy` capture, freed by the outer drop glue.
+    "nested_closure_copies_copy_capture_of_binding": (f"""import std.io;
+@derive(Copy)
+struct P {{ v: i64, w: i64 }}
+fn mkp() P {{ ret P {{ v: 5, w: 1 }}; }}
+fn wi(n: Option[i64]) i64 {{ ret n.unwrap(); }}
+fn mk() Option[i64] {{ ret Some(5); }}
+fn h() fn() i64 {{ const f: fn() fn() i64 = match mkp() {{ a: || || a.v, }}; ret f(); }}
+fn main() void {{ const g = h(); io.println("{{g()}}"); }}
+""", "5\n"),
+    "nested_closure_copies_copy_capture_of_local": (f"""import std.io;
+@derive(Copy)
+struct P {{ v: i64, w: i64 }}
+fn mkp() P {{ ret P {{ v: 5, w: 1 }}; }}
+fn wi(n: Option[i64]) i64 {{ ret n.unwrap(); }}
+fn mk() Option[i64] {{ ret Some(5); }}
+fn h() fn() i64 {{ const p = mkp(); const f: fn() fn() i64 = || || p.v; ret f(); }}
+fn main() void {{ const g = h(); io.println("{{g()}}"); }}
+""", "5\n"),
+    "nested_closure_copies_copy_enum_capture": (f"""import std.io;
+@derive(Copy)
+struct P {{ v: i64, w: i64 }}
+fn mkp() P {{ ret P {{ v: 5, w: 1 }}; }}
+fn wi(n: Option[i64]) i64 {{ ret n.unwrap(); }}
+fn mk() Option[i64] {{ ret Some(5); }}
+fn h() fn() i64 {{ const f: fn() fn() i64 = match mk() {{ a: || || wi(a), }}; ret f(); }}
+fn main() void {{ const g = h(); io.println("{{g()}}"); }}
+""", "5\n"),
+    "closure_copy_binding_keeps_owner_usable": (f"""import std.io;
+@derive(Copy)
+struct P {{ v: i64, w: i64 }}
+fn mkp() P {{ ret P {{ v: 5, w: 1 }}; }}
+fn wi(n: Option[i64]) i64 {{ ret n.unwrap(); }}
+fn mk() Option[i64] {{ ret Some(5); }}
+fn main() void {{ const p = mkp(); const f: fn() i64 = match p {{ a: || a.v, }}; io.println("{{f()}} {{p.v}}"); }}
+""", "5 5\n"),
+})
+
 
 def build(qz, root, name, source):
     # Linking libc gives programs libc's allocator, which valgrind tracks.
