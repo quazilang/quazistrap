@@ -7529,6 +7529,17 @@ impl Analyzer {
                                 null_result_arms = None;
                             }
                         }
+                        // A diverging arm gives no value: the first arm that
+                        // does gives the result type (C20fb: `match c { 0:
+                        // panic(..), _: clear }` had type `!`, which converts
+                        // to anything).
+                        if !arm_diverges
+                            && result_ty
+                                .as_ref()
+                                .is_some_and(|ty| matches!(self.resolve_type_aliases(ty), TypeKind::Never))
+                        {
+                            result_ty = None;
+                        }
                         // Arms of `*T!` and `*T` give a `*T` (the weaker access),
                         // in either order.
                         if let (
@@ -7834,6 +7845,15 @@ impl Analyzer {
                         .as_ref()
                         .is_some_and(|got| matches!(self.resolve_type_aliases(got), TypeKind::Never));
                     diverging |= diverges;
+                    // A diverging element gives no value: the first one that
+                    // does gives the element type (C20fb).
+                    if !diverges
+                        && elem_ty
+                            .as_ref()
+                            .is_some_and(|ty| matches!(self.resolve_type_aliases(ty), TypeKind::Never))
+                    {
+                        elem_ty = None;
+                    }
                     if let (Some(current), Some(got)) = (&elem_ty, &got)
                         && self.exclusive_elements_lend_as(current, got)
                     {

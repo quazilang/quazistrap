@@ -37,18 +37,16 @@ struct K { a: i64 }
 impl Val for K { fn get(self: &K) i64 { ret self.a; } }
 fn main() void { const a: [K; 1] = [K { a: 5 }]; const d: [dyn Val; 1] = a; io.println("{d[0].get()}"); }
 """, "declared [dyn Val; 1], got [K; 1]", "S01"),
-    # C20ey review 4: the diverging-element rule holds in every element
-    # order, and a generic qualified constructor checks a reference payload
-    # (`Option.Some(b)` of `b: &T` for `Option[&T!]` wrote through `&T`).
+    # C20ey review 4: a real diverging element (`panic("x")`) keeps `&str`
+    # and `&str!` elements apart (after C20fb, `if (c) { panic("x") } else
+    # { &u! }` has type `&str!` and lends cleanly; see VALID).
     "exclusive_str_view_array_with_a_diverging_element_after_a_view": ("""import std.io;
 fn show(s: &str) void { io.println(s); }
 fn main() void {
     var s: str = "hello";
-    var u: str = "u";
     const d: str = "d";
-    const c = false;
-    const a = [&d, &s!, if (c) { panic("x") } else { &u! }];
-    show(a[2]);
+    const a = [&d, &s!, panic("x")];
+    show(a[0]);
 }
 """, "a diverging element keeps the elements apart", "S01"),
     # C20ey review 5: a scrutinee constructor typed by the enclosing result
@@ -62,16 +60,14 @@ fn main() void { const a: i64 = 1; var b: i64 = 2; *f(&a, &b!).unwrap() = 3; io.
 fn mk[T](b: &T) Option[&T!] { ret Option.Some(b); }
 fn main() void { const k: i64 = 2; *mk(&k).unwrap() = 99; io.println("{k}"); }
 """, "Option.Some payload: expected &T!, got &T", "S08"),
-    # C20ey review 3: a diverging element (typed `!`, C20fb) may hold an
-    # unlent `&str!`, so `&str!` and `&str` elements do not unify beside it.
+    # C20ey review 3: a diverging element (`panic("x")`) keeps `&str!` and
+    # `&str` elements apart in either order.
     "exclusive_str_view_array_with_a_diverging_element": ("""import std.io;
 fn show(s: &str) void { io.println(s); }
 fn main() void {
     var s: str = "hello";
-    var u: str = "u";
     const d: str = "d";
-    const c = false;
-    const a = [&s!, &d, if (c) { panic("x") } else { &u! }];
+    const a = [&s!, &d, panic("x")];
     show(a[0]);
 }
 """, "a diverging element keeps the elements apart", "S01"),
@@ -290,6 +286,20 @@ fn main() void { const b: [i32; 2] = [1, 2]; const a: [[f64; 2]; 2] = [b, [3, 4]
     "closure_returning_integer_value_for_float": ("""import std.io;
 fn main() void { const n: i64 = 2; const f: fn() f64 = || n; io.println("{f()}"); }
 """, "closure return type mismatch: expected f64, got i64", "S01"),
+    # C20fb: a diverging first arm or element gives no type (`!` converted to
+    # any type, letting a `fn(&String!)` pass for `fn(&String)` or an integer
+    # for a `String`).
+    "diverging_first_match_arm_hides_fn_type": ("""import std.io;
+fn clear(s: &String!) usize { s.clear(); ret 0; }
+fn lend(h: fn(&String) usize) usize { const s = String.from("abc"); ret h(&s); }
+fn main() void { const c: i64 = 1; const h = match c { 0: panic("no"), _: clear }; io.println("{lend(h)}"); }
+""", "expected fn(&String) usize, got fn(&String!) usize", "S08"),
+    "diverging_first_if_branch_hides_int_type": ("""import std.io;
+fn main() void { const c: i64 = 1; const b = if c == 0 { panic("no") } else { 12345 }; const s: String = b; io.println("{s}"); }
+""", "declared String, got i32", "S01"),
+    "diverging_first_array_element_hides_element_type": ("""import std.io;
+fn main() void { const a = [panic("no"), 6]; const s: String = a[1]; io.println("{s}"); }
+""", "declared String, got i32", "S01"),
     # C20fq review 1: the numeric array literal check skipped the lengths,
     # so the declared layout read slots the literal never wrote.
     "short_numeric_array_literal_declared": ("""import std.io;
@@ -1309,6 +1319,34 @@ fn main() void {
     io.println("{nested[0][0]} {nested[1][1]} {a[0]} {a[1]} {h[0]} {h[1]}");
 }
 """, "2.5 2 1 2 3 4\n"),
+    # C20fb: a diverging first arm or element takes the first non-diverging
+    # arm's type, preserving null-beside-callback and float-after-literal.
+    "diverging_first_arm_takes_first_non_diverging_type": ("""import std.io;
+@repr(C) type CB = fn(i64) i64;
+@export pub fn cb(x: i64) i64 { ret x + 1; }
+fn pick_cb(c: i64, z: CB) CB { ret match c { 0: panic("a"), 1: 0, _: z }; }
+fn pick_f(c: i64) f64 { ret match c { 0: panic("a"), 1: 1, _: 2.5 }; }
+fn show(s: &str) void { io.println(s); }
+fn main() void {
+    const c: i64 = 2;
+    const b = match c { 0: panic("no"), _: 12345 };
+    const s = if c == 0 { panic("no") } else { String.from("ok") };
+    const z: CB = cb;
+    const p = pick_cb(1, z);
+    const q = pick_cb(2, z);
+    var qr: i64 = 0;
+    unsafe { qr = q(4); }
+    var sv1: str = "hello";
+    var uv1: str = "u";
+    var sv2: str = "world";
+    var uv2: str = "v";
+    const dv: str = "d";
+    const f = false;
+    const a1 = [&dv, &sv1!, if (f) { panic("x") } else { &uv1! }];
+    const a2 = [&sv2!, &dv, if (f) { panic("x") } else { &uv2! }];
+    io.println("{b + 1} {s} {p == 0} {qr} {pick_f(1)} {pick_f(2)} {a1[2]} {a2[0]} {a2[2]}");
+}
+""", "12346 ok true 5 1 2.5 u world v\n"),
     # C20ff: the null literal stays a callback, and callbacks compare with 0.
     # C20ff review 4: a diverging arm or element between the null `0` and
     # the callback leaves the null rule in force.

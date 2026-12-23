@@ -15145,6 +15145,58 @@ fn main() void {
             );
         }
     }
+
+    #[test]
+    fn diverging_first_arm_or_element_does_not_give_never_type() {
+        let match_fn = analyze(
+            r#"
+            fn die() ! { loop {} }
+            fn clear(s: &i64!) usize { *s = 0; ret 0; }
+            fn lend(h: fn(&i64) usize) usize { const x: i64 = 1; ret h(&x); }
+            fn main() void {
+                const c: i64 = 1;
+                const h = match c { 0: die(), _: clear };
+                const r = lend(h);
+            }
+            "#,
+        );
+        assert!(
+            match_fn.errors.iter().any(|error| error.code == "S08"),
+            "diverging first match arm hid fn type: {:?}",
+            match_fn.errors
+        );
+
+        let if_int = analyze(
+            r#"
+            fn die() ! { loop {} }
+            fn main() void {
+                const c: i64 = 1;
+                const b = if c == 0 { die() } else { 12345 };
+                const s: str = b;
+            }
+            "#,
+        );
+        assert!(
+            if_int.errors.iter().any(|error| error.code == "S01"),
+            "diverging first if branch hid int type: {:?}",
+            if_int.errors
+        );
+
+        let arr_elem = analyze(
+            r#"
+            fn die() ! { loop {} }
+            fn main() void {
+                const a = [die(), 6];
+                const s: str = a[1];
+            }
+            "#,
+        );
+        assert!(
+            arr_elem.errors.iter().any(|error| error.code == "S01"),
+            "diverging first array element hid element type: {:?}",
+            arr_elem.errors
+        );
+    }
 }
 
 /// The short name of a trait type (`Copy` for `Copy` or `prelude.Copy`).
