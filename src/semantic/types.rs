@@ -323,6 +323,11 @@ pub struct ExprAnnotation {
     /// `&a` of a fixed array `[T; N]` passed where `[T]` is expected (plan
     /// C15): codegen pairs the array's address with this length `N`.
     pub slice_coercion: Option<u64>,
+    /// A `&X!` lent where `&X` is expected, with an `X` whose `&X` may be
+    /// a `str` view (`str`, `&str`, a type parameter): where this
+    /// specialization's `&X` is one, codegen loads the view out of the
+    /// variable `&X!` points to (C20ey, D-030).
+    pub exclusive_view_lend: bool,
     /// Generic arguments inferred for a call written without explicit ones
     /// (`id(5)` for `fn id[T](x: T) T`); codegen selects that specialization.
     pub inferred_type_args: Vec<TypeKind>,

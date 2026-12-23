@@ -106,7 +106,7 @@ pub fn runtime_layout_info(ty: &TypeKind) -> LayoutInfo {
 
 /// `str` or a chain of shared references to it: all share the `{ptr, len}`
 /// view representation (D-030).
-fn is_shared_str_view(ty: &TypeKind) -> bool {
+pub fn is_shared_str_view(ty: &TypeKind) -> bool {
     match ty {
         TypeKind::Str => true,
         TypeKind::Ref { inner } => is_shared_str_view(&inner.node),

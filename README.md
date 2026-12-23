@@ -67,10 +67,10 @@ counts come from the current plan of borrow-checker and soundness fixes.
 
 | Measure | Status |
 | --- | --- |
-| Tasks | **180 done, 37 open, 217 total** in the current plan (open: 18 memory-safety holes, 12 smaller defects, 6 false rejections, the full borrow-checker audit) |
+| Tasks | **181 done, 50 open, 231 total** in the current plan (open: 25 memory-safety holes, 1 miscompile, 16 smaller defects, 7 false rejections, the full borrow-checker audit) |
 | Implementation | Original compiler checklist complete except the borrow checker plan item ([D-038](docs/decisions/borrow-checker-completion.md)): 52/54 D-038 items closed (open: 11 full audit, 53 remaining "not yet" diagnostics) |
-| Verification | Every closed task has positive and negative regressions and passes the full suite: `cargo test` 1253, 88 `scripts/check_*.py`, std tests 111 (also under valgrind), borrow audit 383 unsafe programs rejected and 114 safe ones exact; native Windows (tiny11 VM) and NetBSD runs of the std suite. The independent borrow-checker audit (D-038 item 11) is in progress; its rounds and reviews are logged in [docs/STATUS.md](docs/STATUS.md#borrow-checker-audit-log) |
-| Production-readiness blockers | Borrow checker not fully audited (D-038 item 11); 18 confirmed memory-safety holes open (C20ed, C20ei, C20ej, C20ek, C20eq, C20er, C20es, C20et, C20eu, C20ew, C20ey, C20ez, C20fb, C20fc, C20fe, C20fg, C20fk, C20fl: unsafe programs accepted) |
+| Verification | Every closed task has positive and negative regressions and passes the full suite: `cargo test` 1254, 88 `scripts/check_*.py`, std tests 111 (also under valgrind), borrow audit 390 unsafe programs rejected and 118 safe ones exact; native Windows (tiny11 VM) and NetBSD runs of the std suite. The independent borrow-checker audit (D-038 item 11) is in progress; its rounds and reviews are logged in [docs/STATUS.md](docs/STATUS.md#borrow-checker-audit-log) |
+| Production-readiness blockers | Borrow checker not fully audited (D-038 item 11); 25 confirmed memory-safety holes open (C20ed, C20ei, C20ej, C20ek, C20eq, C20er, C20es, C20et, C20eu, C20ew, C20ez, C20fb, C20fc, C20fe, C20fg, C20fk, C20fl, C20fn, C20fo, C20fp, C20fs, C20ft, C20fw, C20fx, C20ga: unsafe programs accepted); the C20fq miscompile (integer literals in float slots) |
 
 Detailed notes and port reports: [docs/STATUS.md](docs/STATUS.md).
 

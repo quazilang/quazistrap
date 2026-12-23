@@ -257,6 +257,16 @@ fn abi_type_from_layout(
 
 // ── Public entry point ────────────────────────────────────────────────────────
 
+/// How codegen treats an expression that semantic analysis marked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AutoDeref {
+    /// Load the value the reference points to.
+    Load,
+    /// A `&X!` lent as `&X`: load the view when this specialization's `&X`
+    /// is a `str` view (`exclusive_view_lend`).
+    ExclusiveViewLend,
+}
+
 pub struct Codegen<'a> {
     report: &'a SemanticReport,
     /// Position of the latest annotation of each span in
@@ -279,7 +289,7 @@ pub struct Codegen<'a> {
     const_map: HashMap<(usize, usize), ConstValue>,
     type_map: HashMap<(usize, usize), TypeKind>,
     /// Spans marked for auto-deref by semantic analysis.
-    autoderef_map: HashMap<(usize, usize), bool>,
+    autoderef_map: HashMap<(usize, usize), AutoDeref>,
     import_names: HashSet<String>,
     /// Maps variadic function name → number of fixed (non-variadic) params.
     variadic_fn_info: HashMap<String, usize>,
@@ -401,7 +411,9 @@ impl<'a> Codegen<'a> {
                 type_map.insert(key, ty.clone());
             }
             if ann.auto_deref {
-                autoderef_map.insert(key, true);
+                autoderef_map.insert(key, AutoDeref::Load);
+            } else if ann.exclusive_view_lend {
+                autoderef_map.entry(key).or_insert(AutoDeref::ExclusiveViewLend);
             }
         }
         let mut import_names = HashSet::new();
@@ -3395,12 +3407,16 @@ struct FnCompiler<'a> {
     /// pad code grows with the number of owners, not of states.
     pad_nodes: Vec<(Option<usize>, PadEntry)>,
     pad_node_keys: HashMap<PadNodeKey, usize>,
+    /// Lent views (`exclusive_view_lend`) whose expression is being
+    /// compiled: inside it the expression keeps its `&X!` type; only the
+    /// value loaded afterwards is the `&X`.
+    view_lends_in_progress: HashSet<(usize, usize)>,
     fn_index: &'a HashMap<String, u16>,
     contiguous_element_containers: &'a HashMap<String, ContiguousElementContainer>,
     const_map: &'a HashMap<(usize, usize), ConstValue>,
     type_map: &'a HashMap<(usize, usize), TypeKind>,
     /// Spans marked for auto-deref by semantic analysis.
-    autoderef_map: &'a HashMap<(usize, usize), bool>,
+    autoderef_map: &'a HashMap<(usize, usize), AutoDeref>,
     import_names: &'a HashSet<String>,
     struct_defs: &'a HashMap<String, Vec<(String, TypeKind)>>,
     struct_sizes: &'a HashMap<String, usize>,
@@ -3742,7 +3758,7 @@ impl<'a> FnCompiler<'a> {
         contiguous_element_containers: &'a HashMap<String, ContiguousElementContainer>,
         const_map: &'a HashMap<(usize, usize), ConstValue>,
         type_map: &'a HashMap<(usize, usize), TypeKind>,
-        autoderef_map: &'a HashMap<(usize, usize), bool>,
+        autoderef_map: &'a HashMap<(usize, usize), AutoDeref>,
         import_names: &'a HashSet<String>,
         struct_defs: &'a HashMap<String, Vec<(String, TypeKind)>>,
         struct_sizes: &'a HashMap<String, usize>,
@@ -3804,6 +3820,7 @@ impl<'a> FnCompiler<'a> {
             drop_scopes: Vec::new(),
             pad_nodes: Vec::new(),
             pad_node_keys: HashMap::new(),
+            view_lends_in_progress: HashSet::new(),
             fn_index,
             contiguous_element_containers,
             const_map,
@@ -3971,7 +3988,31 @@ impl<'a> FnCompiler<'a> {
     /// Look up the type for a span from the type_map, resolving generic params through
     /// the monomorphization substitution map.
     fn type_of_span(&self, key: (usize, usize)) -> Option<TypeKind> {
+        if let Some(view) = self.exclusive_view_lend(key) {
+            return Some(view);
+        }
         self.type_map.get(&key).map(|ty| self.resolve_type(ty))
+    }
+
+    /// The `&X` view a `&X!` lent as `&X` becomes in this specialization,
+    /// when `&X` is a `str` view rather than a pointer (`X` = `str`,
+    /// `&str`, or a type parameter bound to one): the expression then loads
+    /// the view out of the variable it points to (C20ey).
+    fn exclusive_view_lend(&self, key: (usize, usize)) -> Option<TypeKind> {
+        if self.autoderef_map.get(&key) != Some(&AutoDeref::ExclusiveViewLend)
+            || self.view_lends_in_progress.contains(&key)
+        {
+            return None;
+        }
+        let TypeKind::MutRef { inner } = self.resolve_type(self.type_map.get(&key)?) else {
+            return None;
+        };
+        // `&X` of a `str` chain is `X`'s value (`&str` the view, `&(&str!)`
+        // the `&str!`), while `&X!` is the address of the variable.
+        let pointee = self.resolve_type(&inner.node);
+        crate::evaluation::is_string_view_type(&pointee).then(|| TypeKind::Ref {
+            inner: Box::new(Type::new(pointee, inner.span)),
+        })
     }
 
     /// Resolve an aggregate receiver for field layout lookup. Explicit method
@@ -3989,6 +4030,10 @@ impl<'a> FnCompiler<'a> {
 
     fn type_of_expr(&self, expr: &Expr) -> Option<TypeKind> {
         if let ExprKind::Group(inner) = &expr.node {
+            // A loaded `(r)` has the loaded type, not `r`'s (C20ey).
+            if self.should_autoderef(expr.span) {
+                return self.type_of_span((expr.span.start, expr.span.end));
+            }
             return self.type_of_expr(inner);
         }
         if let ExprKind::Cast { ty, .. } = &expr.node {
@@ -4297,10 +4342,13 @@ impl<'a> FnCompiler<'a> {
 
     /// True if semantic analysis marked this expression span for auto-deref.
     fn should_autoderef(&self, span: crate::parser::ast::Span) -> bool {
-        self.autoderef_map
-            .get(&(span.start, span.end))
-            .copied()
-            .unwrap_or(false)
+        match self.autoderef_map.get(&(span.start, span.end)) {
+            Some(AutoDeref::Load) => true,
+            Some(AutoDeref::ExclusiveViewLend) => {
+                self.exclusive_view_lend((span.start, span.end)).is_some()
+            }
+            None => false,
+        }
     }
 
     /// If `span` is marked auto-deref, load the value at the pointer in `ptr_reg`
@@ -12221,7 +12269,15 @@ impl<'a> FnCompiler<'a> {
             self.begin_expression_temporaries(expr);
         }
         self.expression_depth += 1;
+        let key = (expr.span.start, expr.span.end);
+        let lends_view = self.exclusive_view_lend(key).is_some();
+        if lends_view {
+            self.view_lends_in_progress.insert(key);
+        }
         let reg = self.compile_expr_inner(expr);
+        if lends_view {
+            self.view_lends_in_progress.remove(&key);
+        }
         let mut reg = self.emit_autoderef_load(expr.span, reg);
         // `__ptr_read` leaves the element in place, so a `Copy` aggregate
         // read out of a container gets its own storage shell. `Array.index`

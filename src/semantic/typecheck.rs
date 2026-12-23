@@ -1858,6 +1858,49 @@ impl Analyzer {
                 == crate::runtime_layout::runtime_value_layout(&exclusive)
     }
 
+    /// Whether `&X` for this `X` is, or in some specialization may be, the
+    /// value of `X` rather than a pointer to it: a `str` view (`str`,
+    /// `&str`, D-030), a reference chain ending in `str` (`&(&str!)` is the
+    /// `&str!` itself), or a reference chain ending in a type parameter.
+    fn pointee_may_be_str_view(&self, pointee: &TypeKind) -> bool {
+        let pointee = self.resolve_type_aliases(pointee);
+        crate::evaluation::is_string_view_type(&pointee)
+            || self.reference_chain_reaches_type_parameter(&pointee)
+    }
+
+    /// Mark the latest annotation of `expr` as a `&X!` lent as `&X` that
+    /// may need the view loaded (see `exclusive_view_lend`).
+    fn mark_exclusive_view_lend(&mut self, expr: &Expr) {
+        let lent = expr.span;
+        if let Some(annotation) = self
+            .annotated_exprs
+            .iter_mut()
+            .rev()
+            .find(|annotation| annotation.span == lent)
+        {
+            annotation.exclusive_view_lend = true;
+        }
+    }
+
+    /// Whether elements typed `current` (`&X!`) become `shared` (`&X`, the
+    /// same `X`): each element then lends as an argument does.
+    fn exclusive_elements_lend_as(&self, current: &TypeKind, shared: &TypeKind) -> bool {
+        match (self.resolve_type_aliases(current), self.resolve_type_aliases(shared)) {
+            (TypeKind::MutRef { inner: exclusive }, TypeKind::Ref { inner: shared }) => {
+                self.types_have_same_exact_runtime_shape(&shared.node, &exclusive.node)
+            }
+            _ => false,
+        }
+    }
+
+    /// The expression inside parentheses.
+    fn view_lend_target(expr: &Expr) -> &Expr {
+        match &expr.node {
+            ExprKind::Group(inner) => Self::view_lend_target(inner),
+            _ => expr,
+        }
+    }
+
     /// Whether the references of `ty` end in a type parameter (`&T`,
     /// `&&T!`): the part of a reference type that decides its layout.
     fn reference_chain_reaches_type_parameter(&self, ty: &TypeKind) -> bool {
@@ -5602,11 +5645,18 @@ impl Analyzer {
                                 // A field type already known (from the enum or the
                                 // expected type) guides the payload, as an argument's
                                 // parameter type does (`E.A(Array.new())`).
+                                // Only parameters still unknown count: after
+                                // substitution `T` may be the function's own.
+                                let unknown: Vec<String> = enum_params
+                                    .iter()
+                                    .filter(|param| !substitution.contains_key(*param))
+                                    .cloned()
+                                    .collect();
                                 let known_field = declared_fields
                                     .get(index)
                                     .filter(|_| variant_arity.is_some())
-                                    .map(|field| substitute_type_kind(field, &substitution))
-                                    .filter(|field| !type_mentions_any(field, &enum_params));
+                                    .filter(|field| !type_mentions_any(field, &unknown))
+                                    .map(|field| substitute_type_kind(field, &substitution));
                                 let arg_eval = match &known_field {
                                     Some(field) => self.type_check_expr_expected(arg, reachable, Some(field)),
                                     None => self.type_check_expr(arg, reachable),
@@ -5647,12 +5697,54 @@ impl Analyzer {
                                 let Some(field_ty) = declared_fields.get(index) else {
                                     continue;
                                 };
-                                let field_ty = substitute_type_kind(field_ty, &substitution);
                                 // `Array.new()` is still `Array[T]` here; its
                                 // parameter comes from the field, as for arguments.
-                                if type_mentions_any(&field_ty, &enum_params)
-                                    || self.mentions_unresolved_type_parameter(&payload_ty)
-                                {
+                                // Only parameters still unknown count: after
+                                // substitution `T` may be the function's own
+                                // `T` (`Option.Some(r)` in `fn f[T]`).
+                                let unknown: Vec<String> = enum_params
+                                    .iter()
+                                    .filter(|param| !substitution.contains_key(*param))
+                                    .cloned()
+                                    .collect();
+                                if type_mentions_any(field_ty, &unknown) {
+                                    continue;
+                                }
+                                let field_ty = substitute_type_kind(field_ty, &substitution);
+                                if self.mentions_unresolved_type_parameter(&payload_ty) {
+                                    // A reference payload (also inside fixed
+                                    // arrays) is checked whatever `T` is: `&T` is
+                                    // never an `&T!` payload, and `E.A(r)` of
+                                    // `r: &T!` for `&T` (or `E.A([r])` for
+                                    // `[&T; N]`) loads the view where `T` is `str`
+                                    // (C20ey).
+                                    let strip_arrays = |mut ty: TypeKind| {
+                                        while let TypeKind::Array { elem_ty, .. } = ty {
+                                            ty = self.resolve_type_aliases(&elem_ty.node);
+                                        }
+                                        ty
+                                    };
+                                    let reference_payload = matches!(
+                                        (
+                                            strip_arrays(self.resolve_type_aliases(&field_ty)),
+                                            strip_arrays(self.resolve_type_aliases(&payload_ty)),
+                                        ),
+                                        (
+                                            TypeKind::Ref { .. } | TypeKind::MutRef { .. },
+                                            TypeKind::Ref { .. } | TypeKind::MutRef { .. }
+                                        )
+                                    );
+                                    if reference_payload
+                                        && !self.check_expr_compat(&args[index], &field_ty, &payload_ty)
+                                    {
+                                        self.push_error(
+                                            args[index].span,
+                                            "S08",
+                                            format!(
+                                                "{enum_name}.{method} payload: expected {field_ty}, got {payload_ty}"
+                                            ),
+                                        );
+                                    }
                                     continue;
                                 }
                                 if !self.check_expr_compat(&args[index], &field_ty, &payload_ty) {
@@ -6776,9 +6868,9 @@ impl Analyzer {
                 // arguments from the declared type before field inference.
                 if !generic_params.is_empty()
                     && let Some(TypeKind::Named { name: expected_name, type_args }) = self
-                        .contextual_expected_types
-                        .last()
-                        .map(|expected| self.resolve_type_aliases(expected))
+                                    .contextual_expected_types
+                                    .last()
+                                    .map(|expected| self.resolve_type_aliases(expected))
                     && expected_name == *name
                     && type_args.len() == generic_params.len()
                 {
@@ -7226,7 +7318,19 @@ impl Analyzer {
                             result_ty = Some(arm_ty.clone());
                         }
                         if let Some(current) = &result_ty {
-                            if !self.types_compatible(current, &arm_ty) {
+                            // An `&X!` arm of an `&X` result lends like an
+                            // argument (the view is loaded where `&X` is one).
+                            let lends = matches!(
+                                (self.resolve_type_aliases(current), self.resolve_type_aliases(&arm_ty)),
+                                (TypeKind::Ref { .. }, TypeKind::MutRef { .. })
+                            );
+                            let current = current.clone();
+                            let compatible = if lends {
+                                self.check_expr_compat(&arm.expr, &current, &arm_ty)
+                            } else {
+                                self.types_compatible(&current, &arm_ty)
+                            };
+                            if !compatible {
                                 self.push_error(
                                     arm.span,
                                     "S01",
@@ -7397,6 +7501,12 @@ impl Analyzer {
                 // While every element so far is a null constant (and gave
                 // the element type), a later pointer element replaces it.
                 let mut null_elements: Option<Vec<&Expr>> = None;
+                // `&X!` elements typed before an `&X` element make the
+                // elements `&X`: each then lends. A diverging element blocks
+                // it: its value may be an unlent `&X!` (C20fb).
+                let mut exclusive_elements: Vec<(&Expr, TypeKind)> = Vec::new();
+                let mut lent_exclusive: Option<(Span, TypeKind)> = None;
+                let mut diverging = false;
                 // A bare `None` (`[Some(&s), None]`) takes its payload type
                 // from the other elements: it is checked after them.
                 let bare_none = |elem: &Expr| match &elem.node {
@@ -7439,8 +7549,44 @@ impl Analyzer {
                             null_elements = None;
                         }
                     }
+                    diverging |= got
+                        .as_ref()
+                        .is_some_and(|got| matches!(self.resolve_type_aliases(got), TypeKind::Never));
+                    if let (Some(current), Some(got)) = (&elem_ty, &got)
+                        && self.exclusive_elements_lend_as(current, got)
+                    {
+                        lent_exclusive = Some((elem.span, current.clone()));
+                        let shared = got.clone();
+                        for (earlier, earlier_ty) in std::mem::take(&mut exclusive_elements) {
+                            self.check_expr_compat(earlier, &shared, &earlier_ty);
+                        }
+                        elem_ty = Some(shared);
+                    }
+                    if let (Some(current), Some(got)) = (&elem_ty, &got)
+                        && matches!(
+                            (self.resolve_type_aliases(current), self.resolve_type_aliases(got)),
+                            (TypeKind::MutRef { .. }, TypeKind::MutRef { .. })
+                        )
+                    {
+                        exclusive_elements.push((elem, got.clone()));
+                    }
                     if let (Some(expected), Some(got)) = (&elem_ty, &got) {
-                        if !self.types_compatible(expected, got) {
+                        // An `&X!` element beside `&X` elements lends like an
+                        // argument (the view is loaded where `&X` is one).
+                        let lends = matches!(
+                            (self.resolve_type_aliases(expected), self.resolve_type_aliases(got)),
+                            (TypeKind::Ref { .. }, TypeKind::MutRef { .. })
+                        );
+                        let (expected, got) = (expected.clone(), got.clone());
+                        if lends {
+                            lent_exclusive = Some((elem.span, got.clone()));
+                        }
+                        let compatible = if lends {
+                            self.check_expr_compat(elem, &expected, &got)
+                        } else {
+                            self.types_compatible(&expected, &got)
+                        };
+                        if !compatible {
                             self.push_error(
                                 elem.span,
                                 "S01",
@@ -7454,8 +7600,23 @@ impl Analyzer {
                         if Self::is_null_constant(elem) {
                             null_elements = Some(vec![elem]);
                         }
+                        if got
+                            .as_ref()
+                            .is_some_and(|ty| matches!(self.resolve_type_aliases(ty), TypeKind::MutRef { .. }))
+                        {
+                            exclusive_elements.push((elem, got.clone().unwrap()));
+                        }
                         elem_ty = got;
                     }
+                }
+                if let (Some((span, exclusive)), true, Some(shared)) = (&lent_exclusive, diverging, &elem_ty) {
+                    self.push_error(
+                        *span,
+                        "S01",
+                        format!(
+                            "array element type mismatch: expected {shared}, got {exclusive} (a diverging element keeps the elements apart)"
+                        ),
+                    );
                 }
                 let len = elems.len() as u64;
                 // References and views in elements are tracked like struct
@@ -9990,6 +10151,7 @@ impl Analyzer {
             c_abi_function: false,
             dyn_coercion: None,
             slice_coercion: None,
+            exclusive_view_lend: false,
             inferred_type_args: Vec::new(),
         });
 
@@ -10031,6 +10193,7 @@ impl Analyzer {
             c_abi_function: false,
             dyn_coercion: None,
             slice_coercion: None,
+            exclusive_view_lend: false,
             inferred_type_args: Vec::new(),
         });
     }
@@ -11443,8 +11606,17 @@ impl Analyzer {
         // Only the argument itself converts, not values nested inside it.
         let call_argument = std::mem::replace(&mut self.checking_call_argument, false);
         // The last check of an expression decides whether it is lent on
-        // shared (a speculative earlier check does not).
+        // shared, and whether a view is loaded out of it (a speculative
+        // earlier check does not).
         self.shared_reference_arguments.remove(&(expr.span.start, expr.span.end));
+        if let Some(annotation) = self
+            .annotated_exprs
+            .iter_mut()
+            .rev()
+            .find(|annotation| annotation.span == expr.span)
+        {
+            annotation.exclusive_view_lend = false;
+        }
         let expected_resolved = self.resolve_type_aliases(expected);
         let actual_resolved = self.resolve_type_aliases(actual);
         // The null pointer constant (`0`; `[0, 0]` for `[CB; 2]`).
@@ -11573,6 +11745,45 @@ impl Analyzer {
             }
             return false;
         }
+        // `[r]` of `&X!` elements passed for `[&X; N]`: each element lends
+        // as an argument does, and the literal is built as `[&X; N]` (C20ey).
+        if let (
+            TypeKind::Array { elem_ty: expected_elem, len: expected_len },
+            TypeKind::Array { elem_ty: actual_elem, len: actual_len },
+        ) = (&expected_resolved, &actual_resolved)
+            && expected_len == actual_len
+            && let ExprKind::ArrayLit(elems) = &Self::view_lend_target(expr).node
+            && self.exclusive_elements_lend_as(&actual_elem.node, &expected_elem.node)
+        {
+            let shared = expected_elem.node.clone();
+            // Each element lends by its own type: a diverging one (`!`, whose
+            // value may be an unlent `&X!`: C20fb) or another type rejects.
+            let element_types: Vec<Option<TypeKind>> = elems
+                .iter()
+                .map(|elem| {
+                    self.annotated_exprs
+                        .iter()
+                        .rev()
+                        .find(|annotation| annotation.span == elem.span)
+                        .and_then(|annotation| annotation.ty.clone())
+                })
+                .collect();
+            let compatible = elems.iter().zip(&element_types).all(|(elem, own)| {
+                own.as_ref().is_some_and(|own| {
+                    self.exclusive_elements_lend_as(own, &shared)
+                        && self.check_expr_compat(elem, &shared, own)
+                })
+            });
+            if compatible {
+                let literal = Self::view_lend_target(expr).span;
+                for annotation in self.annotated_exprs.iter_mut().rev() {
+                    if annotation.span == literal || annotation.span == expr.span {
+                        annotation.ty = Some(expected_resolved.clone());
+                    }
+                }
+            }
+            return compatible;
+        }
         match (&expected_resolved, &actual_resolved) {
             // `&Concrete` passed for `&dyn Trait`: codegen builds a trait
             // object that borrows the value for the call (В34).
@@ -11676,12 +11887,23 @@ impl Analyzer {
                     inner: actual_inner,
                 },
             ) => {
-                // `&r!` lent on shared: the callee cannot write through it.
-                if matches!(actual_resolved, TypeKind::MutRef { .. }) {
-                    self.shared_reference_arguments.insert((expr.span.start, expr.span.end));
+                if !self.types_have_same_exact_runtime_shape(&expected_inner.node, &actual_inner.node) {
+                    return false;
                 }
-                return self
-                    .types_have_same_exact_runtime_shape(&expected_inner.node, &actual_inner.node);
+                if matches!(actual_resolved, TypeKind::MutRef { .. }) {
+                    // `&r!` lent on shared: the callee cannot write through it.
+                    self.shared_reference_arguments.insert((expr.span.start, expr.span.end));
+                    // `&X` of a `str` view chain is the view itself, not a
+                    // pointer to it: codegen loads it (C20ey). A spread
+                    // forwards its slice whole, with nothing to load.
+                    if self.pointee_may_be_str_view(&actual_inner.node) {
+                        if matches!(Self::view_lend_target(expr).node, ExprKind::Spread(_)) {
+                            return false;
+                        }
+                        self.mark_exclusive_view_lend(expr);
+                    }
+                }
+                return true;
             }
             (
                 TypeKind::MutRef {
@@ -12243,6 +12465,7 @@ impl Analyzer {
                             c_abi_function: false,
                             dyn_coercion: None,
                             slice_coercion: None,
+                            exclusive_view_lend: false,
                             inferred_type_args: Vec::new(),
                         });
                     }
@@ -13021,9 +13244,16 @@ impl Analyzer {
             // `fn(&String) usize` slot must not receive a `fn(&String!)`,
             // and `&Channel[F]` is written through the shared reference.
             (TypeKind::Ref { inner: a }, TypeKind::Ref { inner: b })
-            | (TypeKind::MutRef { inner: a }, TypeKind::MutRef { inner: b })
-            | (TypeKind::Ref { inner: a }, TypeKind::MutRef { inner: b }) => {
+            | (TypeKind::MutRef { inner: a }, TypeKind::MutRef { inner: b }) => {
                 self.types_have_same_exact_runtime_shape(&a.node, &b.node)
+            }
+            // Without an expression to load the view out of (an element, a
+            // payload), `&X!` stands for `&X` only where both are pointers
+            // (C20ey: `[&str!; 1]` for `[&str; 1]` would read the pointer as
+            // a view).
+            (TypeKind::Ref { inner: a }, TypeKind::MutRef { inner: b }) => {
+                self.types_have_same_exact_runtime_shape(&a.node, &b.node)
+                    && !self.pointee_may_be_str_view(&b.node)
             }
             // Raw pointers convert between pointee types (C `void*`
             // semantics); a writable `*T!` is accepted where `*T` is

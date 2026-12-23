@@ -23,6 +23,44 @@ from pathlib import Path
 LONG = '"a long string that is definitely more than 32 bytes long"'
 
 REJECTED = {
+    # C20ey review 4: the diverging-element rule holds in every element
+    # order, and a generic qualified constructor checks a reference payload
+    # (`Option.Some(b)` of `b: &T` for `Option[&T!]` wrote through `&T`).
+    "exclusive_str_view_array_with_a_diverging_element_after_a_view": ("""import std.io;
+fn show(s: &str) void { io.println(s); }
+fn main() void {
+    var s: str = "hello";
+    var u: str = "u";
+    const d: str = "d";
+    const c = false;
+    const a = [&d, &s!, if (c) { panic("x") } else { &u! }];
+    show(a[2]);
+}
+""", "a diverging element keeps the elements apart", "S01"),
+    # C20ey review 5: a scrutinee constructor typed by the enclosing result
+    # type writes through a shared reference (the stale context, plan C20ga,
+    # still rejects the valid forms too).
+    "scrutinee_constructor_typed_by_the_result_type": ("""import std.io;
+fn f[T](r: &T, m: &T!) Option[&T!] { ret match Option.Some(r) { Some(v): Option.Some(v), None: Option.None }; }
+fn main() void { const a: i64 = 1; var b: i64 = 2; *f(&a, &b!).unwrap() = 3; io.println("{a}"); }
+""", "Option.Some payload: expected &T!, got &T", "S08"),
+    "generic_qualified_constructor_makes_a_shared_reference_exclusive": ("""import std.io;
+fn mk[T](b: &T) Option[&T!] { ret Option.Some(b); }
+fn main() void { const k: i64 = 2; *mk(&k).unwrap() = 99; io.println("{k}"); }
+""", "Option.Some payload: expected &T!, got &T", "S08"),
+    # C20ey review 3: a diverging element (typed `!`, C20fb) may hold an
+    # unlent `&str!`, so `&str!` and `&str` elements do not unify beside it.
+    "exclusive_str_view_array_with_a_diverging_element": ("""import std.io;
+fn show(s: &str) void { io.println(s); }
+fn main() void {
+    var s: str = "hello";
+    var u: str = "u";
+    const d: str = "d";
+    const c = false;
+    const a = [&s!, &d, if (c) { panic("x") } else { &u! }];
+    show(a[0]);
+}
+""", "a diverging element keeps the elements apart", "S01"),
     # Round-2 review of plan C20dj: widening a live field loan to another
     # field kept only the new holders, ending the first view's loan.
     "widened_field_loan_keeps_element_view": (f"""import std.io;
@@ -580,6 +618,26 @@ fn main() i32 {{
 }
 
 VALID = {
+    # C20ey review 3: a nested literal keeps its own type (it took an
+    # outer binding's `[&str; 1]`), and a qualified generic constructor
+    # lends an array payload (`F.A([r])` with the enum's `T` named like
+    # the function's).
+    "exclusive_str_view_nested_literals_and_array_payloads": ("""import std.io;
+enum F[T] { A(T), B }
+fn show(s: &str) void { io.println(s); }
+fn wr[T](a: [&T!; 1], v: T) bool { *a[0] = v; ret true; }
+fn wrap[T](r: &T!) F[[&T; 1]] { ret F.A([r]); }
+fn some[T](r: &T!) Option[[&T; 1]] { ret Option.Some([r]); }
+fn main() void {
+    var s: str = "hello";
+    const t: str = "t";
+    match wrap(&s!) { A(v): show(v[0]), B: show("b") };
+    show(some(&s!).unwrap()[0]);
+    const a: [&str; 1] = if (wr([&s!], "changed")) { [&t] } else { [&t] };
+    show(a[0]);
+    show(s);
+}
+""", "hello\nhello\nt\nchanged\n"),
     # C20ff: the null literal stays a callback, and callbacks compare with 0.
     # C20ff review 4: a diverging arm or element between the null `0` and
     # the callback leaves the null rule in force.
@@ -629,6 +687,98 @@ fn main() void {
 fn is_null(c: CB) bool { ret c == 0; }
 fn main() void { const z: CB = 0; const c: CB = cb; io.println("{is_null(z)} {is_null(c)} {c != 0}"); }
 """, "true false true\n"),
+    # C20ey: `&str!` lends as `&str` by loading the view out of the
+    # variable (it passed the variable's address as the view).
+    # C20ey review 1: parentheses, qualified generic constructors, arms,
+    # elements, `&(&str!)` and dyn results lend the loaded view too.
+    "exclusive_str_view_lends_through_every_form": ("""import std.io;
+type R = &str!;
+enum E[U] { A(U), B }
+trait Tr { fn m(self: &Self, r: &str!) &str!; }
+struct K { n: i64 }
+impl Tr for K { fn m(self: &K, r: &str!) &str! { ret r; } }
+fn show(s: &str) void { io.println(s); }
+fn show_rr(x: &R) void { io.println(*x); }
+fn some[T](r: &T!) Option[&T] { ret Option.Some(r); }
+fn ok[T](r: &T!) Result[&T, i64] { ret Result.Ok(r); }
+fn wrap[T](r: &T!) E[&T] { ret E.A(r); }
+fn pick[T](b: bool, r: &T!, d: &T) &T { ret match b { true: r, false: d }; }
+fn sh[T](x: &T) &T { ret x; }
+fn main() void {
+    var s: str = "hello";
+    const t: str = "t";
+    const x: &str = (&s!);
+    io.println(x);
+    io.println(some(&s!).unwrap());
+    io.println(ok(&s!).unwrap());
+    match wrap(&s!) { A(v): io.println(v), B: io.println("b") };
+    io.println(pick(true, &s!, &t));
+    const b = true;
+    var u: str = "u";
+    io.println(sh(match b { true: &s!, false: &u! }));
+    var r: R = &s!;
+    show_rr(&r!);
+    const k = K { n: 1 };
+    const d: dyn Tr = k;
+    show(d.m(&s!));
+    var n: i64 = 5;
+    const m: i64 = 7;
+    io.println("{*pick(true, &n!, &m)}");
+}
+""", "hello\nhello\nhello\nhello\nhello\nhello\nhello\nhello\n5\n"),
+    # C20ey review 2: array literals of `&X!` elements built where
+    # `[&X; N]` is expected (a binding, argument, result or field) lend
+    # each element, also in generic code.
+    "exclusive_str_view_array_literals_lend": ("""import std.io;
+struct H { v: [&str; 1] }
+fn shw[T: Display](v: &T) void { io.println("{v}"); }
+fn both[T: Display](r: &T!, q: &T!) void { const a: [&T; 2] = [r, q]; shw(a[0]); shw(a[1]); }
+fn take(a: [&str; 2]) void { io.println(a[0]); io.println(a[1]); }
+fn mk(s: &str!) [&str; 1] { ret [s]; }
+fn main() void {
+    var s: str = "hello";
+    var t: str = "t";
+    var s2: str = "hello";
+    var t2: str = "t";
+    both(&s2!, &t2!);
+    take([&s!, &t!]);
+    io.println(mk(&s!)[0]);
+    const h = H { v: [&s!] };
+    io.println(h.v[0]);
+    var n: i64 = 5;
+    var m: i64 = 6;
+    both(&n!, &m!);
+}
+""", "hello\nt\nhello\nt\nhello\nhello\n5\n6\n"),
+    "exclusive_str_view_lends_as_a_view": ("""import std.io;
+type V = &str;
+struct H { v: &str }
+struct K { n: i64 }
+impl K { fn show(self: &K, s: &str) void { io.println(s); } }
+fn get(s: &str!) &str { ret s; }
+fn show(s: &str) void { io.println(s); }
+fn alias(p: &V) void { io.println(*p); }
+fn ex[T](r: &T!) &T { ret r; }
+fn main() void {
+    var s: str = "hello";
+    const a: &str = get(&s!);
+    io.println(a);
+    const r: &str! = &s!;
+    show(r);
+    const k = K { n: 1 };
+    k.show(&s!);
+    const h = H { v: &s! };
+    io.println(h.v);
+    const o: Option[&str] = Some(&s!);
+    io.println(o.unwrap());
+    var v: V = "alias";
+    alias(&v!);
+    var t = String.from("owned");
+    const b: &String = ex(&t!);
+    const c: &str = ex(&s!);
+    io.println("{b} {c}");
+}
+""", "hello\nhello\nhello\nhello\nhello\nalias\nowned hello\n"),
     # C20ev review 4: a cast from an alias-typed value resolves the alias
     # (an identity cast, or dropping `!` from a function result).
     "alias_typed_identity_casts": ("""import std.io;
@@ -6050,6 +6200,26 @@ fn main() void { const c: CB = cb; const o: Option[CB] = Some(c); io.println("{r
 fn plus(x: i64) i64 { ret x + 1; }
 fn main() void { const f: fn(i64) i64 = plus; const o: Option[fn(i64) i64] = Some(f); const p: Option[CB] = o; }
 """, "type mismatch", "S01"),
+    # C20ey: a value holding `&str!` is not one holding `&str` (no
+    # expression to load the views out of).
+    "exclusive_str_view_spread_forwarded_as_views": ("""import std.io;
+fn vs(...xs: &str) void { for x : xs { io.println(x); } }
+fn vm(...xs: &str!) void { vs(...xs); }
+fn main() void { var s: str = "hello"; vm(&s!); }
+""", "expected &str, got &str!", "S08"),
+    "exclusive_str_view_array_read_as_views": ("""import std.io;
+fn main() void { var s: str = "hello"; const a: [&str!; 1] = [&s!]; const b: [&str; 1] = a; io.println(b[0]); }
+""", "type mismatch", "S01"),
+    "view_lent_from_an_exclusive_reference_outlives_its_string": ("""import std.io;
+fn ex[T](r: &T!) &T { ret r; }
+fn main() void {
+    var t = String.from("hello world, this is long enough to heap");
+    var s: str = t.as_str();
+    const v: &str = ex(&s!);
+    t = String.from("other text that is also long enough");
+    io.println(v);
+}
+""", "while it is shared-borrowed", "S10"),
     # C20ef review 10: `(&w!).x = 5` of a captured parameter changes the
     # closure's copy; a shared `*(&n) = 5` keeps its own error.
     "closure_assigns_a_field_of_a_borrowed_captured_parameter": (f"""import std.io;

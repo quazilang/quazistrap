@@ -13131,6 +13131,25 @@ fn compare(value: dyn Compare) void { value.compare(value); }
     }
 
     #[test]
+    fn exclusive_str_views_lend_as_loaded_views() {
+        let lent = analyze(
+            r#"fn show(s: &str) void {} fn ex[T](r: &T!) &T { ret r; } fn main() void { var s: str = "x"; const r: &str! = &s!; show(r); var n: i64 = 1; const m: &i64 = ex(&n!); }"#,
+        );
+        assert!(lent.errors.is_empty(), "{:?}", lent.errors);
+        let marked = lent
+            .annotated_exprs
+            .iter()
+            .filter(|annotation| annotation.exclusive_view_lend)
+            .count();
+        // `show(r)` (a `str` view) and `ret r` (a type parameter); not `&n!`.
+        assert_eq!(marked, 2, "{:?}", lent.annotated_exprs);
+        let array = analyze(
+            r#"fn main() void { var s: str = "x"; const a: [&str!; 1] = [&s!]; const b: [&str; 1] = a; }"#,
+        );
+        assert!(array.errors.iter().any(|error| error.code == "S01"), "{:?}", array.errors);
+    }
+
+    #[test]
     fn function_values_keep_reference_mutability() {
         for source in [
             r#"fn clear(s: &i64!) i64 { ret 0; } fn main() void { const h: fn(&i64) i64 = clear; }"#,

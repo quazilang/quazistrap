@@ -57,6 +57,11 @@ embedded `\0` is ordinary text (`"a\0b"` has three bytes and differs from
 `"a"`). To hand text to C, use `std.ffi.CString` (or a `@api` parameter of
 type `str`, see [FFI](../FFI.md)). A shared `&str` has the same
 representation as `str`; an exclusive `&str!` points at a `str` variable.
+An `&str!` still lends as `&str`: where `&str` is expected (an argument, a
+result, a binding, a field, a payload) the view is loaded out of the
+variable, also for `&V!` with `type V = &str` and for `&T!` in generic code
+where `T` is `str`. A value holding `&str!` does not convert to one holding
+`&str` (`[&str!; 1]` for `[&str; 1]` is S01): only an expression loads.
 
 ### `String`
 
