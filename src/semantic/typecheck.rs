@@ -12966,20 +12966,25 @@ impl Analyzer {
                     len: b_len,
                 },
             ) => a_len == b_len && self.generic_type_args_compatible(&a.node, &b.node),
+            // A C function pointer is not an owning `fn` value (C20fa):
+            // `Option[CB]` for `Option[fn(i64) i64]` would call it as a
+            // closure environment.
             (
                 TypeKind::Fn {
-                    params: a_params,
-                    return_ty: a_ret,
-                }
-                | TypeKind::CFn {
                     params: a_params,
                     return_ty: a_ret,
                 },
                 TypeKind::Fn {
                     params: b_params,
                     return_ty: b_ret,
-                }
-                | TypeKind::CFn {
+                },
+            )
+            | (
+                TypeKind::CFn {
+                    params: a_params,
+                    return_ty: a_ret,
+                },
+                TypeKind::CFn {
                     params: b_params,
                     return_ty: b_ret,
                 },

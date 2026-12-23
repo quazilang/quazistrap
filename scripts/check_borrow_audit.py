@@ -5951,6 +5951,19 @@ fn go(q: &P!) void {
 }
 fn main() void { var p = P { a: String.from("hello world, this is long enough to heap") }; go(&p!); }
 """, "references do not cast", "S06"),
+    # C20fa: a C function pointer in a type argument is not an owning `fn`
+    # value (a safe call jumped to an invalid address).
+    "c_function_pointer_in_a_type_argument_as_a_fn_value": ("""import std.io;
+@repr(C) type CB = fn(i64) i64;
+@export pub fn cb(x: i64) i64 { ret x + 1; }
+fn run(o: Option[fn(i64) i64]) i64 { ret o.unwrap()(4); }
+fn main() void { const c: CB = cb; const o: Option[CB] = Some(c); io.println("{run(o)}"); }
+""", "expected Option[fn(i64) i64], got Option[CB]", "S08"),
+    "fn_value_in_a_type_argument_as_a_c_function_pointer": ("""import std.io;
+@repr(C) type CB = fn(i64) i64;
+fn plus(x: i64) i64 { ret x + 1; }
+fn main() void { const f: fn(i64) i64 = plus; const o: Option[fn(i64) i64] = Some(f); const p: Option[CB] = o; }
+""", "type mismatch", "S01"),
     # C20ef review 10: `(&w!).x = 5` of a captured parameter changes the
     # closure's copy; a shared `*(&n) = 5` keeps its own error.
     "closure_assigns_a_field_of_a_borrowed_captured_parameter": (f"""import std.io;

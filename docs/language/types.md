@@ -399,6 +399,8 @@ exclusive reference is never loaded out of a shared one (`&&String!` for
 
 `@repr(C) type Callback = fn(T, U) V` — a non-owning raw C function pointer.
 Only `@export` functions coerce to callback values; invocation is unsafe.
+A callback is never a Quazi `fn` value, also inside a type argument or an
+array (`Option[CB]` is not an `Option[fn(T, U) V]`, S01/S08).
 
 ## Trait objects
 

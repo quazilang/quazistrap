@@ -13076,6 +13076,25 @@ fn compare(value: dyn Compare) void { value.compare(value); }
     }
 
     #[test]
+    fn c_function_pointers_stay_apart_from_fn_values_in_type_arguments() {
+        for source in [
+            r#"@repr(C) type CB = fn(i64) i64; fn run(o: Option[fn(i64) i64]) i64 { ret 0; } fn take(o: Option[CB]) i64 { ret run(o); }"#,
+            r#"@repr(C) type CB = fn(i64) i64; fn take(o: Option[fn(i64) i64]) void { const p: Option[CB] = o; }"#,
+        ] {
+            let result = analyze(source);
+            assert!(
+                result.errors.iter().any(|error| error.code == "S01" || error.code == "S08"),
+                "{source}: {:?}",
+                result.errors
+            );
+        }
+        let matching = analyze(
+            r#"@repr(C) type CB = fn(i64) i64; fn run(o: Option[CB]) i64 { ret 0; } fn take(o: Option[CB]) i64 { ret run(o); }"#,
+        );
+        assert!(matching.errors.is_empty(), "{:?}", matching.errors);
+    }
+
+    #[test]
     fn function_values_keep_reference_mutability() {
         for source in [
             r#"fn clear(s: &i64!) i64 { ret 0; } fn main() void { const h: fn(&i64) i64 = clear; }"#,

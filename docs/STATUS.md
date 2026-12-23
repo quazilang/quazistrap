@@ -1,8 +1,8 @@
 # Compiler status and history
 
 Audience: maintainers and contributors. The [README](../README.md) keeps the
-current plan percentages; this page keeps the detailed status notes and the
-port reports that used to live there.
+current task counts and readiness measures; this page keeps the detailed
+status notes, the borrow-checker audit log and the port reports.
 
 ## Current status (2026-12-14)
 
@@ -95,6 +95,33 @@ review found that `match a[0]` and `a[0]?` freed the element twice, and
 that an arm ending in `place?` leaked the place of the arm not taken
 (also for fields, older); both are fixed with regressions
 (`scripts/check_element_moves.py`).
+
+## Borrow-checker audit log
+
+The verification notes the README carried until 2026-12-23, kept whole
+(newest items at the end):
+
+- Every closed item has positive and negative regressions and passed the full suite (`cargo test`, `scripts/check_*.py`, std tests and valgrind)
+- The independent borrow-checker audit (item 11) is in progress: round 1 done (seven unsafe programs found and fixed), round 2 done (twenty-five unsafe or leaking programs found and fixed, nine of them by the review of the round's fixes; some false positives open), round 3 done (five unsafe or leaking program families found and fixed; its independent review found three more, fixed; false positives open)
+- `ref` pattern bindings (D-047) reviewed independently, three unsafe forms found and fixed
+- Fixed-array element moves (D-048) reviewed independently, two unsafe forms found and fixed
+- Focused audit of item 8 (nested aggregates, generics, closures, `dyn`, indirect calls) found two unsafe families, fixed, re-audit pending
+- The review of per-specialization result retention found two older unsafe forms (overloaded `Index` results, generic parameters named like types), fixed
+- Full verification of the inert-call precision change (C20f) exposed one older unsafe form (a `ref` binding of a reference parameter stored into another parameter), fixed
+- User `@intrinsic` declarations must be `unsafe fn` and an `unsafe fn` is no longer a safe `fn` value (two ways to free live memory from safe code, reviewed)
+- False-positive fixes of 2026-12-22 (reference-slot precision, `*pp` writes, generic wrappers, format calls) were each reviewed independently, and the reviews found three unsafe forms in them (slices of `&&T`, slot writes in loops, slot writes through a merged pointer), fixed before commit
+- The C18 re-audit of item 8 (seven rounds) found two unsafe families (stores through `&r!` into a reference variable's own slot; values rebound later in a loop body, pre-existing), fixed, last round clean
+- A fresh independent re-audit found one more pre-existing unsafe family (loans ended before a `break`/`continue` edge), fixed, its follow-up round clean
+- A second fresh re-audit (~100 programs) found no hole, closing item 8
+- Evaluating `qo` arguments in the spawning context (C20h) was reviewed in four rounds, which found and got fixed a writable hidden argument name (a D-036 bypass), borrows lost through a bound closure (use after free) and a leak
+- Testing it exposed an older unsafe form (closures sharing a captured `Copy` match binding), fixed separately
+- `void` assignment match arms (C20bi) were reviewed in two rounds, which found no unsafe program it accepts and exposed an older unsafe form (`void` call arguments, C20ea)
+- C20ea (`void` arguments and zero-sized elements, QZI format 21) was reviewed in two rounds, which found and got fixed four more zero-sized storage paths and exposed an older double free through `dyn` calls (C20eb, fixed and reviewed by a three-lens workflow that found no unsafe program)
+- Evaluating call arguments in written order, named ones included (C20dz), was reviewed in two rounds: round 1 found the variadic, named-tail and format-method paths still in declared order (use after free), fixed
+- Round 2 found no defect in it and exposed two older unsafe format forms (C20ed open)
+- C20ec (format values run in written order, and values no `{}` takes are evaluated) was reviewed by a cloud review that found two regressions, fixed: `void` arguments of format methods and forwarded tails without a `{}`
+- Testing C20ec exposed two older unsafe format forms (C20ef: a closure placeholder changing a copy of a capture; a `Display` value shown after a later argument changed or freed it), fixed and reviewed in fourteen rounds (the last found nothing caused by the fix), which found false rejections, a register-budget regression, a leak on an isolated panic and older copy-changing closure forms, all fixed, and older defects (C20eg, C20eh, C20ei, C20ej, C20ek, C20el, C20em, C20eo, C20ep, C20eq, C20er, C20es, C20et, C20eu, C20ew, C20ex open; C20ev fixed: a function value keeps every reference of its signature and references do not cast, reviewed in seven rounds, which found reference and aggregate casts that added `!`, reinterpreted values or hid loans, `str`-view and type-parameter layouts and alias-typed C function pointer casts, all fixed, and older holes C20ez, C20fa, C20fb, C20fc and the for-each defect C20fd, open; C20en fixed: a trait implementation must keep every `&T`/`&T!` of the trait exactly, reviewed in three rounds, which found function-typed parameters, both-way type arguments and `&str!` results, all fixed, and the older `&str!` to `&str` conversion C20ey, open)
+- C20fa (2026-12-23): a C function pointer inside a type argument no longer converts to a Quazi `fn` value (`Option[CB]` for `Option[fn(i64) i64]` made a safe call jump to an invalid address); fixed, independent review in progress
 
 ## History (checkpoint notes, oldest last)
 
