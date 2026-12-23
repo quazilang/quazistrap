@@ -13076,6 +13076,42 @@ fn compare(value: dyn Compare) void { value.compare(value); }
     }
 
     #[test]
+    fn integers_do_not_convert_to_c_callbacks() {
+        for source in [
+            r#"@repr(C) type CB = fn(i64) i64; fn take(c: CB) void {} fn main() void { const n: u64 = 99; take(n); }"#,
+            r#"@repr(C) type CB = fn(i64) i64; fn main() void { const c: CB = 77; }"#,
+            r#"@repr(C) type CB = fn(i64) i64; fn main() void { const c: CB = 0; const n: u64 = c; }"#,
+        ] {
+            let result = analyze(source);
+            assert!(
+                result.errors.iter().any(|error| error.code == "S01" || error.code == "S08"),
+                "{source}: {:?}",
+                result.errors
+            );
+        }
+        let null = analyze(
+            r#"@repr(C) type CB = fn(i64) i64; fn is_null(c: CB) bool { ret c == 0 || 0 == c; } fn pick(b: bool, c: CB) CB { ret if b { 0 } else { c }; } fn main() void { const c: CB = 0; const b = is_null(c); const a = [c, 0]; const d = [0, c]; }"#,
+        );
+        assert!(null.errors.is_empty(), "{:?}", null.errors);
+        let address = analyze(
+            r#"@repr(C) type CB = fn(i64) i64; fn same(c: CB, i: u64) bool { ret c == i; }"#,
+        );
+        assert!(address.errors.iter().any(|error| error.code == "S06"), "{:?}", address.errors);
+        let tables = analyze(
+            r#"@repr(C) type CB = fn(i64) i64; fn main() void { const a: [CB; 2] = [0, 0]; const b: [[CB; 1]; 1] = [[0]]; }"#,
+        );
+        assert!(tables.errors.is_empty(), "{:?}", tables.errors);
+        for source in [
+            r#"@repr(C) type CB = fn(i64) i64; fn f(z: CB, k: i64) void { const u = match k { 1: 0, 2: 5, _: z }; }"#,
+            r#"@repr(C) type CB = fn(i64) i64; fn f(z: CB, n: i32) void { const a = [0, n, z]; }"#,
+            r#"@repr(C) type CB = fn(i64) i64; fn f() void { const a: [CB; 3] = [0, 0]; }"#,
+        ] {
+            let result = analyze(source);
+            assert!(result.errors.iter().any(|error| error.code == "S01"), "{source}: {:?}", result.errors);
+        }
+    }
+
+    #[test]
     fn c_function_pointers_stay_apart_from_fn_values_in_type_arguments() {
         for source in [
             r#"@repr(C) type CB = fn(i64) i64; fn run(o: Option[fn(i64) i64]) i64 { ret 0; } fn take(o: Option[CB]) i64 { ret run(o); }"#,

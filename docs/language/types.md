@@ -400,7 +400,12 @@ exclusive reference is never loaded out of a shared one (`&&String!` for
 `@repr(C) type Callback = fn(T, U) V` — a non-owning raw C function pointer.
 Only `@export` functions coerce to callback values; invocation is unsafe.
 A callback is never a Quazi `fn` value, also inside a type argument or an
-array (`Option[CB]` is not an `Option[fn(T, U) V]`, S01/S08).
+array (`Option[CB]` is not an `Option[fn(T, U) V]`, S01/S08). An integer
+is not a callback either: only the literal `0` (the null constant; not a
+folded expression such as `1 - 1`) converts implicitly, also as an
+`if`/`match` arm or an array element beside a callback and as `[0, 0]` for
+`[CB; 2]`; a callback compares only with a callback or `0` (`c == i` is S06,
+also through references), and `n as CB` needs `unsafe` (S11).
 
 ## Trait objects
 

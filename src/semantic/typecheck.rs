@@ -4481,6 +4481,9 @@ impl Analyzer {
                     self.mark_arithmetic_operand_autoderef(right, right_eval.ty.as_ref());
                     self.check_power_expression(expr.span, left, right, &left_eval, &right_eval)
                 } else {
+                    if matches!(op, BinOpKind::EqEq | BinOpKind::NotEq) {
+                        self.check_callback_comparison(expr.span, left, &left_eval, right, &right_eval);
+                    }
                     let ty = self.infer_binary_type(expr.span, op, &left_eval.ty, &right_eval.ty);
                     let width_operand = crate::evaluation::integer_width_operand(op, left, right);
                     // `1 + x` has the type of `x`: integer literals are `i32`
@@ -7010,6 +7013,9 @@ impl Analyzer {
                 // In context each arm is checked against the expected type,
                 // which also types an arm such as `None`.
                 let mut result_ty: Option<TypeKind> = arm_expected.clone();
+                // While every arm so far is a null constant (and gave the
+                // result type), a later pointer arm replaces it.
+                let mut null_result_arms: Option<Vec<&Expr>> = None;
 
                 if arms.is_empty() {
                     self.push_error(expr.span, "S09", "match expression has no arms".to_string());
@@ -7187,6 +7193,28 @@ impl Analyzer {
                     initialization_match.finish_arm(&coverage, guard_condition.falsy, output);
 
                     if let Some(arm_ty) = arm_eval.ty {
+                        // A null `0` arm beside a pointer arm (or a pointer
+                        // expected) is that pointer, in either order.
+                        let arm_ty = self.null_constant_beside_pointer(
+                            &arm.expr,
+                            &arm_ty,
+                            result_ty.as_ref().or(arm_expected.as_ref()),
+                        );
+                        // Every arm before a pointer arm was a null constant
+                        // of it: the result is that pointer.
+                        if let Some(earlier) = &mut null_result_arms {
+                            if self.is_nullable_pointer(&arm_ty)
+                                && earlier.iter().all(|earlier| self.null_constant_fits(earlier, &arm_ty))
+                            {
+                                result_ty = Some(arm_ty.clone());
+                                null_result_arms = None;
+                            } else if Self::is_null_constant(&arm.expr) {
+                                earlier.push(&arm.expr);
+                            } else if !matches!(self.resolve_type_aliases(&arm_ty), TypeKind::Never) {
+                                // A diverging arm (`panic(..)`) gives no value.
+                                null_result_arms = None;
+                            }
+                        }
                         // Arms of `*T!` and `*T` give a `*T` (the weaker access),
                         // in either order.
                         if let (
@@ -7209,6 +7237,9 @@ impl Analyzer {
                                 );
                             }
                         } else {
+                            if Self::is_null_constant(&arm.expr) {
+                                null_result_arms = Some(vec![&arm.expr]);
+                            }
                             result_ty = Some(arm_ty);
                         }
                     }
@@ -7363,6 +7394,9 @@ impl Analyzer {
             }
             ExprKind::ArrayLit(elems) => {
                 let mut elem_ty: Option<TypeKind> = None;
+                // While every element so far is a null constant (and gave
+                // the element type), a later pointer element replaces it.
+                let mut null_elements: Option<Vec<&Expr>> = None;
                 // A bare `None` (`[Some(&s), None]`) takes its payload type
                 // from the other elements: it is checked after them.
                 let bare_none = |elem: &Expr| match &elem.node {
@@ -7384,7 +7418,28 @@ impl Analyzer {
                     } else {
                         self.type_check_expr(elem, reachable)
                     };
-                    if let (Some(expected), Some(got)) = (&elem_ty, &eval.ty) {
+                    // A null `0` element beside a pointer element is that
+                    // pointer, in either order.
+                    let got = eval.ty.as_ref().map(|got| self.null_constant_beside_pointer(elem, got, elem_ty.as_ref()));
+                    if let Some(earlier) = &mut null_elements
+                        && elem_ty.is_some()
+                    {
+                        if let Some(got) = got.as_ref().filter(|got| self.is_nullable_pointer(got))
+                            && earlier.iter().all(|earlier| self.null_constant_fits(earlier, got))
+                        {
+                            elem_ty = Some(got.clone());
+                            null_elements = None;
+                        } else if Self::is_null_constant(elem) {
+                            earlier.push(elem);
+                        } else if !got
+                            .as_ref()
+                            .is_some_and(|got| matches!(self.resolve_type_aliases(got), TypeKind::Never))
+                        {
+                            // A diverging element (`panic(..)`) gives no value.
+                            null_elements = None;
+                        }
+                    }
+                    if let (Some(expected), Some(got)) = (&elem_ty, &got) {
                         if !self.types_compatible(expected, got) {
                             self.push_error(
                                 elem.span,
@@ -7396,7 +7451,10 @@ impl Analyzer {
                             );
                         }
                     } else if elem_ty.is_none() {
-                        elem_ty = eval.ty;
+                        if Self::is_null_constant(elem) {
+                            null_elements = Some(vec![elem]);
+                        }
+                        elem_ty = got;
                     }
                 }
                 let len = elems.len() as u64;
@@ -9432,6 +9490,120 @@ impl Analyzer {
         }
     }
 
+    /// A C callback compares with another callback or with the null
+    /// constant `0`, not with any integer: `c == i` over all `i` would read
+    /// the code address in safe code (C20ff).
+    fn check_callback_comparison(
+        &mut self,
+        span: Span,
+        left: &Expr,
+        left_eval: &ExprEval,
+        right: &Expr,
+        right_eval: &ExprEval,
+    ) {
+        // Through a reference too (`r == n` with `r: &CB`).
+        let is_callback = |checker: &Self, ty: &Option<TypeKind>| {
+            ty.as_ref().is_some_and(|ty| {
+                let ty = match checker.resolve_type_aliases(ty) {
+                    TypeKind::Ref { inner } | TypeKind::MutRef { inner } => checker.resolve_type_aliases(&inner.node),
+                    ty => ty,
+                };
+                matches!(ty, TypeKind::CFn { .. })
+            })
+        };
+        // An integer through a reference too (`c == i` with `i: &u64`).
+        let is_integer = |checker: &Self, ty: &Option<TypeKind>| {
+            ty.as_ref().is_some_and(|ty| {
+                let ty = match checker.resolve_type_aliases(ty) {
+                    TypeKind::Ref { inner } | TypeKind::MutRef { inner } => checker.resolve_type_aliases(&inner.node),
+                    ty => ty,
+                };
+                Self::is_integer(&ty)
+            })
+        };
+        for (callback, other, other_eval) in [(left_eval, right, right_eval), (right_eval, left, left_eval)] {
+            if is_callback(self, &callback.ty)
+                && is_integer(self, &other_eval.ty)
+                && !Self::is_zero_literal(other)
+            {
+                self.push_error(
+                    span,
+                    "S06",
+                    "a C callback compares only with another callback or the null constant `0`"
+                        .to_string(),
+                );
+                return;
+            }
+        }
+    }
+
+    /// A `*T`, a C callback, or a fixed array of them: the types a null
+    /// constant converts to.
+    fn is_nullable_pointer(&self, ty: &TypeKind) -> bool {
+        match self.resolve_type_aliases(ty) {
+            TypeKind::RawPtr { .. } | TypeKind::CFn { .. } => true,
+            TypeKind::Array { elem_ty, .. } => self.is_nullable_pointer(&elem_ty.node),
+            _ => false,
+        }
+    }
+
+    /// Whether `expr` is a null constant (`0`, or an array literal of them)
+    /// for some pointer type.
+    fn is_null_constant(expr: &Expr) -> bool {
+        match &expr.node {
+            ExprKind::ArrayLit(elems) => !elems.is_empty() && elems.iter().all(Self::is_null_constant),
+            ExprKind::Group(inner) => Self::is_null_constant(inner),
+            // `if b { 0 } else { 0 }`: every arm is one.
+            ExprKind::Match { arms, .. } => {
+                !arms.is_empty() && arms.iter().all(|arm| Self::is_null_constant(&arm.expr))
+            }
+            _ => Self::is_zero_literal(expr),
+        }
+    }
+
+    /// The literal `0` (also `(0)`, `-0`): the null constant. Folded
+    /// expressions are not, since `((1 << 63) >> 62) >> 2` is `0` in
+    /// unbounded arithmetic and `-1` at run time.
+    fn is_zero_literal(expr: &Expr) -> bool {
+        match &expr.node {
+            ExprKind::Literal(Literal::Int(value)) => *value == 0,
+            ExprKind::Group(inner) | ExprKind::Unary { op: UnaryOpKind::Neg, expr: inner } => {
+                Self::is_zero_literal(inner)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `expr` is the null constant of `ty`: `0` for a `*T` or a C
+    /// callback, an array literal of as many null constants for an array.
+    fn null_constant_fits(&self, expr: &Expr, ty: &TypeKind) -> bool {
+        match (self.resolve_type_aliases(ty), &expr.node) {
+            (_, ExprKind::Group(inner)) => self.null_constant_fits(inner, ty),
+            (_, ExprKind::Match { arms, .. }) => {
+                !arms.is_empty() && arms.iter().all(|arm| self.null_constant_fits(&arm.expr, ty))
+            }
+            (TypeKind::RawPtr { .. } | TypeKind::CFn { .. }, _) => Self::is_zero_literal(expr),
+            (TypeKind::Array { elem_ty, len }, ExprKind::ArrayLit(elems)) => {
+                u64::try_from(elems.len()).is_ok_and(|count| count == len)
+                    && elems.iter().all(|elem| self.null_constant_fits(elem, &elem_ty.node))
+            }
+            _ => false,
+        }
+    }
+
+    /// The type a null constant takes beside a pointer: an arm or an array
+    /// element `0` (or `[0, 0]`) next to a `*T`, a C callback (or an array
+    /// of them) is that pointer type.
+    fn null_constant_beside_pointer(&self, expr: &Expr, ty: &TypeKind, pointer: Option<&TypeKind>) -> TypeKind {
+        if let Some(pointer) = pointer
+            && self.is_nullable_pointer(pointer)
+            && self.null_constant_fits(expr, pointer)
+        {
+            return pointer.clone();
+        }
+        ty.clone()
+    }
+
     pub(super) fn infer_binary_type(
         &mut self,
         span: Span,
@@ -9493,13 +9665,14 @@ impl Analyzer {
                 }
             }
             // Pointers compare with pointers of either access and with
-            // integers (`p == 0`, the null constant).
+            // integers (`p == 0`, the null constant); so do C callbacks
+            // (`c == 0`), which integers do not otherwise convert to.
             BinOpKind::EqEq | BinOpKind::NotEq
                 if matches!(
                     (&left, &right),
                     (Some(TypeKind::RawPtr { .. }), Some(TypeKind::RawPtr { .. }))
-                ) || matches!((&left, &right), (Some(TypeKind::RawPtr { .. }), Some(other))
-                        | (Some(other), Some(TypeKind::RawPtr { .. })) if Self::is_integer(other)) =>
+                ) || matches!((&left, &right), (Some(TypeKind::RawPtr { .. } | TypeKind::CFn { .. }), Some(other))
+                        | (Some(other), Some(TypeKind::RawPtr { .. } | TypeKind::CFn { .. })) if Self::is_integer(other)) =>
             {
                 Some(TypeKind::Bool)
             }
@@ -11274,11 +11447,8 @@ impl Analyzer {
         self.shared_reference_arguments.remove(&(expr.span.start, expr.span.end));
         let expected_resolved = self.resolve_type_aliases(expected);
         let actual_resolved = self.resolve_type_aliases(actual);
-        // The null pointer constant.
-        if matches!(expected_resolved, TypeKind::RawPtr { .. } | TypeKind::CFn { .. })
-            && Self::is_integer(&actual_resolved)
-            && crate::evaluation::integer_literal_value(expr) == Some(0)
-        {
+        // The null pointer constant (`0`; `[0, 0]` for `[CB; 2]`).
+        if self.is_nullable_pointer(&expected_resolved) && self.null_constant_fits(expr, &expected_resolved) {
             return true;
         }
         if Self::is_integer(&expected_resolved)
@@ -11553,16 +11723,29 @@ impl Analyzer {
         };
         let dl = Self::autoderef_type(l.clone());
         let dr = Self::autoderef_type(r.clone());
-        if matches!(l, TypeKind::Ref { .. } | TypeKind::MutRef { .. })
-            && Self::is_autoderef_value(&dr)
-            && self.types_compatible(&dr, &dl)
-        {
+        // A reference to a pointer beside an integer compares the pointer
+        // with the null constant (`r == 0` with `r: &CB`), not the
+        // reference: integers do not convert to pointers (C20ff).
+        let pointer_behind_reference = |ty: &TypeKind| match self.resolve_type_aliases(ty) {
+            TypeKind::Ref { inner } | TypeKind::MutRef { inner } => matches!(
+                self.resolve_type_aliases(&inner.node),
+                TypeKind::RawPtr { .. } | TypeKind::CFn { .. }
+            ),
+            _ => false,
+        };
+        let integer = |ty: &TypeKind| Self::is_integer(&self.resolve_type_aliases(ty));
+        let load_left = (pointer_behind_reference(l) && integer(r))
+            || (matches!(l, TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+                && Self::is_autoderef_value(&dr)
+                && self.types_compatible(&dr, &dl));
+        let load_right = (pointer_behind_reference(r) && integer(l))
+            || (matches!(r, TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+                && Self::is_autoderef_value(&dl)
+                && self.types_compatible(&dl, &dr));
+        if load_left {
             self.mark_auto_deref(left);
         }
-        if matches!(r, TypeKind::Ref { .. } | TypeKind::MutRef { .. })
-            && Self::is_autoderef_value(&dl)
-            && self.types_compatible(&dl, &dr)
-        {
+        if load_right {
             self.mark_auto_deref(right);
         }
     }
@@ -12851,8 +13034,10 @@ impl Analyzer {
             ) => !*expected || *actual,
             // Only the literal 0 is a pointer (the null constant, accepted by
             // `check_expr_compat` and comparisons). Integers and pointers do
-            // not convert: pointer provenance stays analyzable.
-            (a, TypeKind::CFn { .. }) | (TypeKind::CFn { .. }, a) if Self::is_integer(a) => true,
+            // not convert: pointer provenance stays analyzable, and a safe
+            // `take(n)` must not build a callback `n as CB` would need
+            // `unsafe` for (C20ff).
+            (a, TypeKind::CFn { .. }) | (TypeKind::CFn { .. }, a) if Self::is_integer(a) => false,
             (TypeKind::RawPtr { .. }, TypeKind::Ref { .. } | TypeKind::MutRef { .. })
             | (TypeKind::Ref { .. } | TypeKind::MutRef { .. }, TypeKind::RawPtr { .. }) => false,
             // str and &str are interchangeable — both are UTF-8 string views

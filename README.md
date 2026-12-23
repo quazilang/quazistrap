@@ -67,10 +67,10 @@ counts come from the current plan of borrow-checker and soundness fixes.
 
 | Measure | Status |
 | --- | --- |
-| Tasks | **179 done, 29 open, 208 total** in the current plan (open: 14 memory-safety holes, 9 smaller defects, 5 false rejections, the full borrow-checker audit) |
+| Tasks | **180 done, 37 open, 217 total** in the current plan (open: 18 memory-safety holes, 12 smaller defects, 6 false rejections, the full borrow-checker audit) |
 | Implementation | Original compiler checklist complete except the borrow checker plan item ([D-038](docs/decisions/borrow-checker-completion.md)): 52/54 D-038 items closed (open: 11 full audit, 53 remaining "not yet" diagnostics) |
-| Verification | Every closed task has positive and negative regressions and passes the full suite: `cargo test` 1252, 88 `scripts/check_*.py`, std tests 111 (also under valgrind), borrow audit 375 unsafe programs rejected and 110 safe ones exact; native Windows (tiny11 VM) and NetBSD runs of the std suite. The independent borrow-checker audit (D-038 item 11) is in progress; its rounds and reviews are logged in [docs/STATUS.md](docs/STATUS.md#borrow-checker-audit-log) |
-| Production-readiness blockers | Borrow checker not fully audited (D-038 item 11); 14 confirmed memory-safety holes open (C20ed, C20ei, C20ej, C20ek, C20eq, C20er, C20es, C20et, C20eu, C20ew, C20ey, C20ez, C20fb, C20fc: unsafe programs accepted) |
+| Verification | Every closed task has positive and negative regressions and passes the full suite: `cargo test` 1253, 88 `scripts/check_*.py`, std tests 111 (also under valgrind), borrow audit 383 unsafe programs rejected and 114 safe ones exact; native Windows (tiny11 VM) and NetBSD runs of the std suite. The independent borrow-checker audit (D-038 item 11) is in progress; its rounds and reviews are logged in [docs/STATUS.md](docs/STATUS.md#borrow-checker-audit-log) |
+| Production-readiness blockers | Borrow checker not fully audited (D-038 item 11); 18 confirmed memory-safety holes open (C20ed, C20ei, C20ej, C20ek, C20eq, C20er, C20es, C20et, C20eu, C20ew, C20ey, C20ez, C20fb, C20fc, C20fe, C20fg, C20fk, C20fl: unsafe programs accepted) |
 
 Detailed notes and port reports: [docs/STATUS.md](docs/STATUS.md).
 

@@ -580,6 +580,55 @@ fn main() i32 {{
 }
 
 VALID = {
+    # C20ff: the null literal stays a callback, and callbacks compare with 0.
+    # C20ff review 4: a diverging arm or element between the null `0` and
+    # the callback leaves the null rule in force.
+    "c_callback_null_beside_a_diverging_arm": ("""import std.io;
+@repr(C) type CB = fn(i64) i64;
+@export pub fn cb(x: i64) i64 { ret x + 1; }
+fn call(c: CB) i64 { var r: i64 = 0; if c == 0 { ret -1; } unsafe { r = c(4); } ret r; }
+fn f(c: CB, k: i64) i64 { const u = match k { 1: 0, 2: panic("x"), _: c }; ret call(u); }
+fn g(c: CB, k: i64) i64 { if k == 2 { const a = [0, panic("x"), c]; ret call(a[2]); } ret 0; }
+fn main() void { const z: CB = cb; io.println("{f(z, 1)} {f(z, 3)} {g(z, 1)}"); }
+""", "-1 5 0\n"),
+    "c_callback_null_tables_and_reference_null_checks": ("""import std.io;
+@repr(C) type CB = fn(i64) i64;
+@export pub fn cb(x: i64) i64 { ret x + 1; }
+fn call(c: CB) i64 { var r: i64 = 0; if c == 0 { ret -1; } unsafe { r = c(4); } ret r; }
+fn is_null(r: &CB) bool { ret r == 0; }
+fn non_null(r: &CB) bool { ret 0 != r; }
+struct T { fs: [CB; 2] }
+fn mk() [CB; 2] { ret [0, 0]; }
+fn main() void {
+    const z: CB = cb;
+    const n: CB = 0;
+    const a: [CB; 2] = [0, 0];
+    const t = T { fs: [0, 0] };
+    const d: [[CB; 1]; 2] = [[0], [z]];
+    io.println("{call(a[1])} {call(t.fs[0])} {call(mk()[1])} {call(d[1][0])} {is_null(&n)} {is_null(&z)} {non_null(&n)}");
+}
+""", "-1 -1 -1 5 true false false\n"),
+    "c_callback_null_arms_and_elements": ("""import std.io;
+@repr(C) type CB = fn(i64) i64;
+@export pub fn cb(x: i64) i64 { ret x + 1; }
+fn call(c: CB) i64 { var r: i64 = 0; if c == 0 { ret -1; } unsafe { r = c(4); } ret r; }
+fn pick(b: bool, z: CB) CB { ret if b { 0 } else { z }; }
+fn main() void {
+    const z: CB = cb;
+    const a: [CB; 2] = [z, 0];
+    const k = 1;
+    const m: CB = match k { 1: 0, _: z };
+    const b = z != 0;
+    const u = if b { 0 } else { z };
+    io.println("{call(a[0])} {call(a[1])} {call(pick(true, z))} {call(m)} {call(u)} {call([0, z][1])}");
+}
+""", "5 -1 -1 -1 -1 5\n"),
+    "c_callback_null_literal_and_comparison": ("""import std.io;
+@repr(C) type CB = fn(i64) i64;
+@export pub fn cb(x: i64) i64 { ret x + 1; }
+fn is_null(c: CB) bool { ret c == 0; }
+fn main() void { const z: CB = 0; const c: CB = cb; io.println("{is_null(z)} {is_null(c)} {c != 0}"); }
+""", "true false true\n"),
     # C20ev review 4: a cast from an alias-typed value resolves the alias
     # (an identity cast, or dropping `!` from a function result).
     "alias_typed_identity_casts": ("""import std.io;
@@ -5951,6 +6000,43 @@ fn go(q: &P!) void {
 }
 fn main() void { var p = P { a: String.from("hello world, this is long enough to heap") }; go(&p!); }
 """, "references do not cast", "S06"),
+    # C20ff: an integer is not a C callback outside `unsafe` (`n as CB` is
+    # S11; the implicit form built one in safe code).
+    "integer_converts_implicitly_to_a_c_callback": ("""import std.io;
+@repr(C) type CB = fn(i64) i64;
+fn take(c: CB) i64 { var r: i64 = 0; unsafe { r = c(4); } ret r; }
+fn main() void { const n: u64 = 99; io.println("{take(n)}"); }
+""", "expected C fn(i64) i64, got u64", "S08"),
+    "c_callback_compared_with_any_integer": ("""import std.io;
+@repr(C) type CB = fn(i64) i64;
+@export pub fn cb(x: i64) i64 { ret x + 1; }
+fn main() void { const c: CB = cb; const i: u64 = 5; io.println("{c == i}"); }
+""", "compares only with another callback or the null constant", "S06"),
+    # C20ff review 2: only arms or elements that are all null constants
+    # become the pointer beside them (a middle `5` became a callback).
+    "non_null_arm_between_null_and_callback": ("""@repr(C) type CB = fn(i64) i64;
+@export pub fn cb(x: i64) i64 { ret x + 1; }
+fn main() void { const z: CB = cb; const k = 2; const u = match k { 1: 0, 2: 5, _: z }; }
+""", "match arm type mismatch", "S01"),
+    "non_null_element_between_null_and_raw_pointer": ("""fn main() void { var x: i64 = 3; const p: *i64 = &x; const n: i32 = 77; const a = [0, n, p]; }
+""", "array element type mismatch", "S01"),
+    "c_callback_reference_compared_with_any_integer": ("""@repr(C) type CB = fn(i64) i64;
+fn same(r: &CB, n: u64) bool { ret r == n; }
+""", "compares only with another callback or the null constant", "S06"),
+    # C20ff review 3: only the literal `0` is null (`((1 << 63) >> 62) >> 2`
+    # folds to 0 unbounded and is -1 at run time), and an integer behind a
+    # reference is an integer.
+    "folded_integer_expression_as_a_null_callback": ("""import std.io;
+@repr(C) type CB = fn(i64) i64;
+fn call(c: CB) i64 { var r: i64 = 0; if c == 0 { ret -1; } unsafe { r = c(4); } ret r; }
+fn main() void { io.println("{call(((1 << 63) >> 62) >> 2)}"); }
+""", "expected C fn(i64) i64, got i32", "S08"),
+    "c_callback_compared_with_an_integer_reference": ("""@repr(C) type CB = fn(i64) i64;
+fn same(c: CB, i: &u64) bool { ret c == i; }
+""", "compares only with another callback or the null constant", "S06"),
+    "integer_array_converts_to_c_callbacks": ("""@repr(C) type CB = fn(i64) i64;
+fn main() void { const xs: [i64; 1] = [77]; const a: [CB; 1] = xs; }
+""", "type mismatch", "S01"),
     # C20fa: a C function pointer in a type argument is not an owning `fn`
     # value (a safe call jumped to an invalid address).
     "c_function_pointer_in_a_type_argument_as_a_fn_value": ("""import std.io;
