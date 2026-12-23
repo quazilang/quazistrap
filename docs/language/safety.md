@@ -259,8 +259,10 @@ fn example() void {
 
 ### `free()` methods
 
-`free(self: T)` is a consuming destructor on resource-owning types. Normal
-application code should rely on scope cleanup. Inside a `free` hook the
+`free(self: T)` is a consuming destructor on resource-owning types. It runs
+for every value of the type, so a generic type declares it for all its
+instances (`impl W[T]`); one in an impl for some type arguments (`impl
+W[String]`) is S14. Normal application code should rely on scope cleanup. Inside a `free` hook the
 whole `self` cannot move on (passed by value, bound to another variable or
 captured by a closure): its new owner would destroy it and run the hook
 again. The hook may still move fields out of `self` (D-028), and may hand

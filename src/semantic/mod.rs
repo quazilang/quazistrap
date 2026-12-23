@@ -427,6 +427,10 @@ pub struct Analyzer {
     pub(super) fn_value_layouts: HashMap<String, crate::runtime_layout::FnValueLayout>,
     specialization_identities: HashMap<String, OwnershipCallableId>,
     impl_generic_params: HashMap<String, Vec<String>>,
+    /// The impl target (`P[f64, V]`) of each inherent or trait method, by
+    /// mangled name: a specialization's type arguments are the target's,
+    /// then the method's own.
+    pub(super) method_impl_targets: HashMap<String, TypeKind>,
     /// Expected expression types supplied by surrounding annotations/returns.
     /// The innermost entry provides generic constructor context such as
     /// `var values: Array[i32] = Array.new()`.
@@ -3011,6 +3015,7 @@ impl Analyzer {
             fn_value_layouts: HashMap::new(),
             specialization_identities: HashMap::new(),
             impl_generic_params: HashMap::new(),
+            method_impl_targets: HashMap::new(),
             contextual_expected_types: Vec::new(),
             match_expected_types: HashMap::new(),
             qo_argument_spans: HashMap::new(),

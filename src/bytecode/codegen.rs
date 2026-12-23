@@ -4039,8 +4039,11 @@ impl<'a> FnCompiler<'a> {
         if let ExprKind::Cast { ty, .. } = &expr.node {
             return Some(self.resolve_type(&ty.node));
         }
+        // A variadic parameter's local type is its element type; the
+        // parameter itself is a slice (`...xs: CB`, plan C20fg).
         if let ExprKind::Ident(name) = &expr.node
             && let Some(ty) = self.local_types.get(name)
+            && !self.regs.contains_key(&format!("__len_{name}"))
         {
             let local = self.resolve_type(ty);
             if matches!(local, TypeKind::CFn { .. }) {

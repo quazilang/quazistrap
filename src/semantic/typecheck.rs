@@ -906,6 +906,46 @@ impl Analyzer {
                                 "a consuming `free(self)` destructor must return void; use another method name for ownership transfer or fallible cleanup".to_string(),
                             );
                         }
+                        // A destructor runs for every value of its type, found
+                        // by the type's name: one declared for some type
+                        // arguments (`impl W[String]`) ran for a `W[i64]` too
+                        // (plan C20gd).
+                        if name == "free"
+                            && params.first().is_some_and(|param| {
+                                param.name == "self"
+                                    && !matches!(
+                                        param.ty.node,
+                                        TypeKind::Ref { .. } | TypeKind::MutRef { .. }
+                                    )
+                            })
+                            && let TypeKind::Named { name: target, type_args } = self.resolve_type_aliases(&for_ty.node)
+                            && !type_args.is_empty()
+                        {
+                            let binders = self.current_generic_params.last().cloned().unwrap_or_default();
+                            let mut seen = HashSet::new();
+                            // Through an alias (`impl WS` of `type WS =
+                            // W[String]`) the target has no binders.
+                            let aliased = !matches!(&for_ty.node, TypeKind::Named { type_args, .. } if !type_args.is_empty());
+                            let covers_every_instance = !aliased && type_args.iter().all(|argument| {
+                                matches!(&argument.node, TypeKind::Named { name, type_args }
+                                    if type_args.is_empty() && binders.contains(name) && seen.insert(name.clone()))
+                            });
+                            if !covers_every_instance {
+                                let declared = self
+                                    .declared_type_parameters(&target)
+                                    .filter(|params| params.len() == type_args.len())
+                                    .map_or_else(|| vec!["T".to_string(); type_args.len()], Clone::clone)
+                                    .join(", ");
+                                self.push_error(
+                                    method.span,
+                                    "S14",
+                                    format!(
+                                        "a consuming `free(self)` destructor runs for every `{target}` value, so it must be declared for all of them (`impl {target}[{declared}]`), not for `{}`",
+                                        self.resolve_type_aliases(&for_ty.node)
+                                    ),
+                                );
+                            }
+                        }
                         let replacement_attrs = attributes
                             .iter()
                             .filter(|attribute| attribute.name == "contiguous_element_replace")
@@ -2949,13 +2989,26 @@ impl Analyzer {
                                         iterator_item.expect("iterator item")
                                     }
                                     Some(t) => {
+                                        // An iterator protocol declared for
+                                        // other type arguments (plan C20ge).
+                                        let hint = match self.resolve_type_aliases(&t) {
+                                            TypeKind::Named { name, type_args } if !type_args.is_empty() => self
+                                                .resolve_symbol(&format!("{name}.has_next"))
+                                                .and_then(|symbol| symbol.params.first().cloned())
+                                                .map(|receiver| match receiver {
+                                                    TypeKind::Ref { inner } | TypeKind::MutRef { inner } => inner.node,
+                                                    other => other,
+                                                })
+                                                .map(|receiver| format!("; `has_next` and `next` are declared for `{receiver}`, which does not cover it")),
+                                            _ => None,
+                                        };
                                         self.push_error(
                                             expr.span,
                                             "S01",
-                                            format!(
-                                                "cannot iterate over type '{}'; expected array or slice",
-                                                t
-                                            ),
+                                            match hint {
+                                                Some(hint) => format!("cannot iterate over type '{t}'{hint}"),
+                                                None => format!("cannot iterate over type '{t}'; expected array or slice"),
+                                            },
                                         );
                                         TypeKind::Error
                                     }
@@ -4530,6 +4583,30 @@ impl Analyzer {
                 } else {
                     if matches!(op, BinOpKind::EqEq | BinOpKind::NotEq) {
                         self.check_callback_comparison(expr.span, left, &left_eval, right, &right_eval);
+                        // `x == 1` and `x == y` of `x: T`, `y: i64` compare
+                        // slot bits: per specialization, a literal is an
+                        // integer `T` (or the null `0`), and numbers compare
+                        // only within their family (plan C20gf).
+                        for (param_side, param_eval, other, other_eval) in [(left, &left_eval, right, &right_eval), (right, &right_eval, left, &left_eval)] {
+                            let _ = param_side;
+                            let (Some(param_ty), Some(other_ty)) = (&param_eval.ty, &other_eval.ty) else {
+                                continue;
+                            };
+                            if !self.is_bare_type_parameter(param_ty) || self.is_bare_type_parameter(other_ty) {
+                                continue;
+                            }
+                            let other_resolved = self.resolve_type_aliases(other_ty);
+                            if crate::evaluation::integer_literal_value(other).is_some() {
+                                self.defer_integer_literals_for_type_parameter(other, param_ty);
+                            } else if Self::is_integer(&other_resolved) || Self::is_float(&other_resolved) {
+                                self.check_arithmetic_op(
+                                    expr.span,
+                                    ArithmeticOp::Ordering(op.clone()),
+                                    param_eval.ty.as_ref(),
+                                    other_eval.ty.as_ref(),
+                                );
+                            }
+                        }
                     }
                     // `1.5 + 2`, `2 * x` and `x < 2` of `x: f64` take the
                     // literal as the other operand's float; `x + n` of
@@ -7695,6 +7772,11 @@ impl Analyzer {
                 // A bare reference result is tracked when every arm yields a
                 // payload bound from a place scrutinee or a lexical reference
                 // (D-038 item 7).
+                if let Some(result) = result_ty.clone() {
+                    for arm in arms {
+                        self.defer_integer_literals_for_type_parameter(&arm.expr, &result);
+                    }
+                }
                 // Integer literal arms of a float result are that float (C20fq).
                 if let Some(float_ty) = result_ty
                     .as_ref()
@@ -7974,6 +8056,16 @@ impl Analyzer {
                     }
                     if !(diverges || self.is_integer_literal_value(elem)) {
                         integer_literal_elements_only = false;
+                    }
+                }
+                // The element type is the first element's, so a literal
+                // before a `T` element (`[1, x]`) is deferred too.
+                let parameter_element = elem_ty.clone().into_iter().chain(elems.iter().filter_map(|elem| {
+                    self.latest_annotation(elem.span).and_then(|annotation| annotation.ty.clone())
+                })).find(|ty| self.is_bare_type_parameter(ty));
+                if let Some(element) = parameter_element {
+                    for elem in elems {
+                        self.defer_integer_literals_for_type_parameter(elem, &element);
                     }
                 }
                 // Integer literal elements of a float array are that float.
@@ -9240,12 +9332,47 @@ impl Analyzer {
         if type_args.is_empty() {
             return Some(item);
         }
-        let parameters = self.generic_params_for_function(&format!("{name}.next"));
-        let substitution: std::collections::HashMap<String, TypeKind> = parameters
-            .into_iter()
-            .zip(type_args.iter().map(|arg| arg.node.clone()))
-            .collect();
+        // The protocol is found by the type's name, so an impl for other
+        // type arguments (`impl Cnt[[i64; 4]]` over a `Cnt[i64]`) does not
+        // drive this loop, as it does not take an ordinary call (plan C20ge).
+        let concrete = TypeKind::Named { name: name.clone(), type_args: type_args.clone() };
+        if !["has_next", "next"].iter().all(|method| self.method_receiver_covers(&format!("{name}.{method}"), &concrete)) {
+            return None;
+        }
+        // The item's parameters are the impl's binders, bound by the
+        // receiver (`B` of `impl It[i64, B]` over `It[i64, f64]` is f64).
+        let mangled = format!("{name}.next");
+        let mut substitution = std::collections::HashMap::new();
+        if let Some(receiver) = self.resolve_symbol(&mangled).and_then(|symbol| symbol.params.first().cloned()) {
+            let receiver = match receiver {
+                TypeKind::Ref { inner } | TypeKind::MutRef { inner } => inner.node,
+                other => other,
+            };
+            let impl_params = self.impl_generic_params.get(&mangled).cloned().unwrap_or_default();
+            infer_type_subst(&receiver, &concrete, &impl_params, &mut substitution);
+        }
         Some(substitute_type_kind(&item, &substitution))
+    }
+
+    /// Whether the impl that declares the method `mangled` covers the
+    /// receiver value type `receiver` (an impl for `W[i64]` does not cover a
+    /// `W[String]`), as an ordinary method call checks.
+    fn method_receiver_covers(&self, mangled: &str, receiver: &TypeKind) -> bool {
+        let Some(sym) = self.resolve_symbol(mangled) else {
+            return false;
+        };
+        let Some(expected) = sym.params.first() else {
+            return true;
+        };
+        let expected = match expected {
+            TypeKind::Ref { inner } | TypeKind::MutRef { inner } => &inner.node,
+            other => other,
+        };
+        let impl_params = self.impl_generic_params.get(mangled).cloned().unwrap_or_default();
+        let mut subst = std::collections::HashMap::new();
+        infer_type_subst(expected, receiver, &impl_params, &mut subst);
+        let expected = self.resolve_type_aliases(&substitute_type_kind(expected, &subst));
+        self.types_compatible(&expected, receiver)
     }
 
     /// Whether a type-qualified call supplies as many arguments (positional
@@ -12134,6 +12261,41 @@ impl Analyzer {
     /// Types an integer literal expression (`2`, `-3`, `(1 + 2)`) taken as a
     /// float, also as the arms of a `match`/`if` value, as that float
     /// (plan C20fq).
+    /// Defers each integer literal value of `expr` (through groups and
+    /// `if`/`match` arms) taken as the bare type parameter `expected` to the
+    /// specializations, where only an integer `T` is that integer (plan
+    /// C20gf: `[x, 1]` of `x: T` with `T = f64` held integer bits).
+    fn is_bare_type_parameter(&self, ty: &TypeKind) -> bool {
+        matches!(self.resolve_type_aliases(ty), TypeKind::Named { name, type_args }
+            if type_args.is_empty() && self.current_generic_params.iter().any(|params| params.contains(&name)))
+    }
+
+    fn defer_integer_literals_for_type_parameter(&mut self, expr: &Expr, expected: &TypeKind) {
+        let TypeKind::Named { name, type_args } = self.resolve_type_aliases(expected) else {
+            return;
+        };
+        if !type_args.is_empty() || !self.current_generic_params.iter().any(|params| params.contains(&name)) {
+            return;
+        }
+        self.defer_integer_literals_as(expr, &name);
+    }
+
+    fn defer_integer_literals_as(&mut self, expr: &Expr, parameter: &str) {
+        match &expr.node {
+            ExprKind::Group(inner) => self.defer_integer_literals_as(inner, parameter),
+            ExprKind::Match { arms, .. } => {
+                for arm in arms {
+                    self.defer_integer_literals_as(&arm.expr, parameter);
+                }
+            }
+            _ => {
+                if let Some(value) = crate::evaluation::integer_literal_value(expr) {
+                    self.defer_integer_literal(expr.span, parameter, value);
+                }
+            }
+        }
+    }
+
     fn retype_float_literals(&mut self, expr: &Expr, float_ty: &TypeKind) {
         match &expr.node {
             ExprKind::Match { arms, .. } => {
@@ -12666,6 +12828,9 @@ impl Analyzer {
         // (`const y: f64 = 2`): codegen emits the float constant (C20fq).
         if Self::is_float(&expected_resolved) && Self::is_integer(&actual_resolved) {
             self.retype_float_literals(expr, &expected_resolved);
+        }
+        if Self::is_integer(&actual_resolved) {
+            self.defer_integer_literals_for_type_parameter(expr, &expected_resolved);
         }
         // A literal array of numbers checks each element as a number
         // (`[1, 2]` for `[f64; 2]` takes the floats; `[n]` of `n: i64` is

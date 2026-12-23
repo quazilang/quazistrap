@@ -18,6 +18,11 @@ pub(super) enum ArithmeticOp {
     Binary(BinOpKind),
     Ordering(BinOpKind),
     Compound(CompoundAssignOp),
+    /// An integer literal (its value) taken as a value of a bare type
+    /// parameter (`[x, 1]`, `if c { x } else { 7 }` of `x: T`): only an
+    /// integer `T` it fits is that integer, and `0` is the null pointer or
+    /// callback (plan C20gf).
+    IntegerLiteral(i128),
 }
 
 impl ArithmeticOp {
@@ -39,12 +44,15 @@ impl ArithmeticOp {
             Self::Ordering(BinOpKind::LtEq) => "<=",
             Self::Ordering(BinOpKind::Gt) => ">",
             Self::Ordering(BinOpKind::GtEq) => ">=",
+            Self::Ordering(BinOpKind::EqEq) => "==",
+            Self::Ordering(BinOpKind::NotEq) => "!=",
             Self::Binary(_) | Self::Ordering(_) => unreachable!("unsupported operator"),
             Self::Compound(CompoundAssignOp::Add) => "+=",
             Self::Compound(CompoundAssignOp::Sub) => "-=",
             Self::Compound(CompoundAssignOp::Mul) => "*=",
             Self::Compound(CompoundAssignOp::Div) => "/=",
             Self::Compound(CompoundAssignOp::Mod) => "%=",
+            Self::IntegerLiteral(_) => "an integer literal",
         }
     }
 
@@ -67,7 +75,8 @@ impl ArithmeticOp {
     fn permits_float(&self) -> bool {
         !matches!(
             self,
-            Self::Binary(
+            Self::IntegerLiteral(_)
+                | Self::Binary(
                 BinOpKind::BitAnd
                     | BinOpKind::BitOr
                     | BinOpKind::BitXor
@@ -80,7 +89,9 @@ impl ArithmeticOp {
         matches!(self, Self::Ordering(_))
     }
     fn requirements(&self) -> &'static str {
-        if self.is_ordering() {
+        if matches!(self, Self::IntegerLiteral(_)) {
+            "integer type arguments (write a value of the parameter's type instead)"
+        } else if self.is_ordering() {
             "integer pairs, float pairs or supported strings"
         } else if self.permits_bool() {
             "integer pairs or bool pairs"
@@ -212,7 +223,8 @@ impl Analyzer {
                 .current_generic_params
                 .iter()
                 .any(|scope| scope.contains(name))
-            && let Some(slot) = parameters.iter().rposition(|parameter| parameter == name)
+            && parameters.iter().any(|parameter| parameter == name)
+            && let Some(slot) = self.specialization_argument_index(name)
         {
             return Some(Operand::Parameter(slot));
         }
@@ -314,6 +326,39 @@ impl Analyzer {
             // Existing inference checks concrete numeric compatibility.
             return;
         }
+        self.record_arithmetic_site(span, kind, target, value);
+    }
+
+    /// Defers the integer literal `value` at `span`, taken as a value of
+    /// the bare type parameter `parameter`, to every specialization.
+    pub(super) fn defer_integer_literal(&mut self, span: Span, parameter: &str, value: i128) {
+        let Some(slot) = self.specialization_argument_index(parameter) else {
+            return;
+        };
+        self.record_arithmetic_site(span, ArithmeticOp::IntegerLiteral(value), Operand::Parameter(slot), None);
+    }
+
+    /// The index, among a specialization's type arguments, of the current
+    /// callable's type parameter `parameter`. A method's specialization
+    /// takes its impl target's arguments, then its own: `V` of `impl P[f64,
+    /// V]` is the second (`P.m<f64,i64>`), as codegen substitutes it.
+    fn specialization_argument_index(&self, parameter: &str) -> Option<usize> {
+        let callable = self.current_function.last()?;
+        if let Some(TypeKind::Named { type_args, .. }) = self.method_impl_targets.get(callable)
+            && !type_args.is_empty()
+        {
+            if let Some(index) = type_args.iter().position(|argument| {
+                matches!(&argument.node, TypeKind::Named { name, type_args } if type_args.is_empty() && name == parameter)
+            }) {
+                return Some(index);
+            }
+            let own = self.resolve_symbol(callable).map(|symbol| symbol.generic_params.clone()).unwrap_or_default();
+            return own.iter().position(|name| name == parameter).map(|index| type_args.len() + index);
+        }
+        self.generic_params_for_function(callable).iter().rposition(|name| name == parameter)
+    }
+
+    fn record_arithmetic_site(&mut self, span: Span, kind: ArithmeticOp, target: Operand, value: Option<Operand>) {
         let Some(callable) = self.current_function.last() else {
             self.push_error(
                 span,
@@ -384,6 +429,33 @@ impl Analyzer {
                     break 'specializations;
                 }
                 work -= 1;
+                if let (ArithmeticOp::IntegerLiteral(value), Operand::Parameter(slot)) = (&site.kind, &site.target) {
+                    // The template already rejected this literal (`var t: T
+                    // = 0`, `ret 1`).
+                    if self.errors.iter().any(|error| error.span.start <= site.span.start && site.span.end <= error.span.end) {
+                        continue;
+                    }
+                    let Some(actual) = mono.type_args.get(*slot).map(|actual| self.resolve_type_aliases(actual)) else {
+                        continue;
+                    };
+                    if Self::is_integer(&actual) {
+                        if let Some((min, max)) = Self::integer_range(&actual)
+                            && (*value < min || *value > max)
+                            && rejected.insert((site.span.start, site.span.end))
+                        {
+                            diagnostics.push(SemanticError { span: site.span, code: "S06", message: format!("specialization `{}`: integer literal {value} does not fit in `{actual}` (range {min}..={max})", mono.mangled_name) });
+                        }
+                        continue;
+                    }
+                    // `0` is the null pointer or callback.
+                    if *value == 0 && matches!(actual, TypeKind::RawPtr { .. } | TypeKind::CFn { .. }) {
+                        continue;
+                    }
+                    if rejected.insert((site.span.start, site.span.end)) {
+                        diagnostics.push(SemanticError { span: site.span, code: "S01", message: format!("specialization `{}`: an integer literal is not a `{actual}`; it is taken as the type parameter here, so only integer type arguments may be used (write a value of the parameter's type instead)", mono.mangled_name) });
+                    }
+                    continue;
+                }
                 let resolved = |operand: &Operand| -> Result<Operand, (&'static str, String)> {
                     match operand {
                         Operand::Parameter(slot) => {
@@ -438,11 +510,14 @@ impl Analyzer {
                     ) => site.kind.permits_string_views(),
                     (Ok(Operand::Bool), Ok(Some(Operand::Bool))) => site.kind.permits_bool(),
                     (Ok(Operand::Number(left)), Ok(Some(Operand::Number(right)))) => {
+                        // An integer and a float never combine: the integer
+                        // would be added as float bits (`y * x` of `y: f64`
+                        // with `T = i64`, plan C20gm).
                         if site.kind.is_ordering() {
                             (Self::is_integer(left) && Self::is_integer(right))
                                 || (Self::is_float(left) && Self::is_float(right))
                         } else {
-                            self.types_compatible(left, right)
+                            self.types_compatible(left, right) && Self::is_float(left) == Self::is_float(right)
                         }
                     }
                     (Ok(Operand::Pointer), Ok(Some(Operand::Number(right)))) => {

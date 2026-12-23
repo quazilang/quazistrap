@@ -67,10 +67,10 @@ counts come from the current plan of borrow-checker and soundness fixes.
 
 | Measure | Status |
 | --- | --- |
-| Tasks | **189 done, 56 open, 245 total** in the current plan (open: 23 memory-safety holes, 2 miscompiles, 20 smaller defects, 10 false rejections, the full borrow-checker audit) |
+| Tasks | **194 done, 57 open, 251 total** in the current plan (open: 20 memory-safety holes, 1 miscompile, 24 smaller defects, 11 false rejections, the full borrow-checker audit) |
 | Implementation | Original compiler checklist complete except the borrow checker plan item ([D-038](docs/decisions/borrow-checker-completion.md)): 52/54 D-038 items closed (open: 11 full audit, 53 remaining "not yet" diagnostics) |
-| Verification | Every closed task has positive and negative regressions and passes the full suite: `cargo test` 1261, 88 `scripts/check_*.py`, std tests 111 (also under valgrind), borrow audit 444 unsafe programs rejected and 143 safe ones exact; native Windows (tiny11 VM) and NetBSD runs of the std suite. The independent borrow-checker audit (D-038 item 11) is in progress; its rounds and reviews are logged in [docs/STATUS.md](docs/STATUS.md#borrow-checker-audit-log) |
-| Production-readiness blockers | Borrow checker not fully audited (D-038 item 11); 23 confirmed memory-safety holes open (C20ed, C20ei, C20ej, C20ek, C20eq, C20es, C20et, C20eu, C20ez, C20fg, C20fn, C20fo, C20fp, C20fs, C20ft, C20fw, C20fx, C20ga, C20gd, C20ge, C20gi, C20gj, C20gk: unsafe programs accepted); the C20gf and C20gm miscompiles (integer values in generic float specializations) |
+| Verification | Every closed task has positive and negative regressions and passes the full suite: `cargo test` 1262, 88 `scripts/check_*.py`, std tests 111 (also under valgrind), borrow audit 455 unsafe programs rejected and 145 safe ones exact; native Windows (tiny11 VM) and NetBSD runs of the std suite. The independent borrow-checker audit (D-038 item 11) is in progress; its rounds and reviews are logged in [docs/STATUS.md](docs/STATUS.md#borrow-checker-audit-log) |
+| Production-readiness blockers | Borrow checker not fully audited (D-038 item 11); 20 confirmed memory-safety holes open (C20ed, C20ei, C20ej, C20ek, C20eq, C20es, C20et, C20eu, C20ez, C20fn, C20fo, C20fp, C20fs, C20ft, C20fw, C20fx, C20ga, C20gi, C20gj, C20gk: unsafe programs accepted); the C20gp miscompile (`x ** y` of an integer `T` with a float exponent) |
 
 Detailed notes and port reports: [docs/STATUS.md](docs/STATUS.md).
 

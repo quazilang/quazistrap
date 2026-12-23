@@ -761,6 +761,7 @@ impl Analyzer {
                             mangled.clone(),
                             super::impl_generic_parameters(&for_ty.node),
                         );
+                        self.method_impl_targets.insert(mangled.clone(), for_ty.node.clone());
                         if body.is_some() {
                             self.source_function_symbols.insert(mangled.clone());
                         }

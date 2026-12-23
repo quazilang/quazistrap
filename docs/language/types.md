@@ -575,6 +575,15 @@ float too: `if c { 1 } else { 2.5 }` is an `f64` and `[1, 2.5]` an
 has exactly its length at every level: `[1, 2]` is not a `[i64; 4]`
 (S01, or S08 as an argument or field).
 
+In a generic body an integer literal next to or in place of a bare type
+parameter (`x + 1`, `[x, 1]`, `[1, x]`, `if c { x } else { 7 }`, `y = 5`
+of `y: T`, `x == 1`) is checked per specialization: it is that integer for
+an integer `T` it fits (`300` for `u8` is S06), the null constant `0` for a
+pointer or C callback `T`, and a compile error (S01) for any other `T`
+(`f64`, `String`). An integer and a float never combine either: `y * x` and
+`x == y` of `y: f64` with an integer `T` are errors. Write a value of the
+parameter's type instead (pass it in).
+
 An integer literal must fit the integer type it initializes, is passed as or
 returned as: `var y: u8 = 300;` and `const z: u8 = -1;` are S06 errors. This
 also applies to expressions made only of literals (`9223372036854775807 + 1`

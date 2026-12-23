@@ -23,6 +23,68 @@ from pathlib import Path
 LONG = '"a long string that is definitely more than 32 bytes long"'
 
 REJECTED = {
+    # Batch 3 review: a literal before a `T` element, `==` of a `T` and a
+    # literal or a number of the other family, a literal out of an integer
+    # `T`'s range, and a hook declared through an alias.
+    "generic_integer_literal_before_a_string_element": ("""import std.io;
+fn arr[T](x: T) [T; 2] { ret [1, x]; }
+fn main() void { const s = String.from("abc"); const a = arr(s); io.println("{a[1]}"); }
+""", "specialization `arr<String>`: an integer literal is not a `String`", "S01"),
+    "generic_equality_of_a_float_type_argument_and_an_integer": ("""import std.io;
+fn f[T](x: T, y: i64) bool { ret x == y; }
+fn main() void { io.println("{f(1.0, 1)}"); }
+""", "specialization `f<f64>`: == not valid for f64 and i64", "S06"),
+    "generic_integer_literal_out_of_an_integer_type_argument": ("""import std.io;
+fn f[T](c: bool, x: T) T { ret if c { 300 } else { x }; }
+fn main() void { const v = f(true, 3 as u8); io.println("{v}"); }
+""", "specialization `f<u8>`: integer literal 300 does not fit in `u8`", "S06"),
+    "free_hook_through_an_alias_for_some_type_arguments": ("""import std.io;
+struct W[T] { v: T }
+type WS = W[String];
+impl WS { fn free(self: WS) void { io.println("hook"); } }
+fn main() void { const s = String.from("abc"); const a: WS = W { v: s }; io.println("{a.v}"); }
+""", "a consuming `free(self)` destructor runs for every `W` value", "S14"),
+    # C20gd: a `free` hook declared for some type arguments ran for every
+    # instance of the type (`String_as_str` of a `W[i64]`'s integer).
+    "free_hook_for_some_type_arguments": ("""import std.io;
+struct W[T] { v: T }
+impl W[String] { fn free(self: W[String]) void { io.println(self.v.as_str()); } }
+fn main() void { const a = W { v: 5 }; io.println("{a.v}"); }
+""", "a consuming `free(self)` destructor runs for every `W` value", "S14"),
+    # C20ge: `for` took `has_next`/`next` from an impl for other type
+    # arguments (`impl Cnt[[i64; 4]]` over a `Cnt[i64]` read out of bounds).
+    "for_protocol_from_an_impl_for_other_type_arguments": ("""import std.io;
+struct Cnt[T] { n: i64, v: T }
+impl Cnt[[i64; 4]] {
+    fn has_next(self: &Cnt[[i64; 4]]!) bool { ret self.n < 3; }
+    fn next(self: &Cnt[[i64; 4]]!) Option[i64] { self.n = self.n + 1; ret Some(self.v[3]); }
+}
+fn main() void { var c: Cnt[i64] = Cnt { n: 0, v: 7 }; for x : &c! { io.println("{x}"); } }
+""", "cannot iterate over type 'Cnt[i64]'", "S01"),
+    # C20gm: an integer type argument beside a float operand was multiplied
+    # as float bits (`y * x` of `y: f64`, `T = i64`).
+    "generic_float_operand_beside_an_integer_type_argument": ("""import std.io;
+fn f[T](x: T, y: f64) f64 { ret y * x; }
+fn main() void { io.println("{f(3 as i64, 1.5)}"); }
+""", "specialization `f<i64>`: * not valid for f64 and i64", "S01"),
+    # C20gf: an integer literal beside or as a `T` that is a float (or any
+    # non-integer) was integer bits in that specialization.
+    "generic_integer_literal_beside_a_float_type_argument": ("""import std.io;
+fn add1[T](x: T) T { ret x + 1; }
+fn main() void { io.println("{add1(2.5)}"); }
+""", "specialization `add1<f64>`: + not valid for f64 and i32", "S01"),
+    "generic_integer_literal_as_a_float_type_argument": ("""import std.io;
+fn pick[T](c: bool, x: T) T { ret if c { 7 } else { x }; }
+fn main() void { io.println("{pick(true, 1.5)}"); }
+""", "specialization `pick<f64>`: an integer literal is not a `f64`", "S01"),
+    "generic_integer_literal_element_as_a_string_type_argument": ("""import std.io;
+fn arr[T](x: T) [T; 2] { ret [x, 1]; }
+fn main() void { const a = arr(String.from("s")); io.println("{a[0]}"); }
+""", "specialization `arr<String>`: an integer literal is not a `String`", "S01"),
+    "generic_integer_literal_assigned_as_a_float_type_argument": ("""import std.io;
+fn f[T](x: T) T { var y = x; y = 5; ret y; }
+fn main() void { io.println("{f(1.5)}"); }
+""", "specialization `f<f64>`: an integer literal is not a `f64`", "S01"),
     # C20fc: an array of concrete values taken as an array of trait objects
     # read its elements as trait objects (out of bounds).
     "trait_object_element_after_a_concrete_element": ("""import std.io;
@@ -947,6 +1009,71 @@ fn main() i32 {{
 }
 
 VALID = {
+    # Batch 3 review: a method of a partly concrete impl checks its own
+    # binder (`V` of `impl P[f64, V]`), `0` is a null pointer or callback
+    # `T`, and a partly concrete iterator types its item by its binder.
+    "partly_concrete_impls_null_type_arguments_and_iterator_items": ("""import std.io;
+@repr(C) type CB = fn(i64) i64;
+struct P[K: Copy, V: Copy] { k: K, v: V }
+impl P[f64, V] {
+    fn m(self: &P[f64, V]) V { ret if true { 1 } else { self.v }; }
+    fn d(self: &P[f64, V]) V { ret self.v * 2; }
+    fn c(self: &P[f64, V]) V { var x = self.v; x += 1; ret x; }
+}
+struct It[A: Copy, B: Copy] { n: i64, a: A, b: B }
+impl It[i64, B] {
+    fn has_next(self: &It[i64, B]!) bool { ret self.n < 2; }
+    fn next(self: &It[i64, B]!) Option[B] { self.n = self.n + 1; ret Some(self.b); }
+}
+fn or_null[T](o: Option[T]) T { ret match o { Some(p): p, None: 0 }; }
+fn isnull[T](x: T) bool { ret x == 0; }
+fn arr[T](x: T) [T; 2] { ret [1, x]; }
+fn main() void {
+    const p = P { k: 1.5, v: 3 as i64 };
+    var c: It[i64, f64] = It { n: 0, a: 5, b: 2.5 };
+    var t = 0.0;
+    for x : &c! { t += x; }
+    var v: i64 = 5;
+    const q: *i64 = &v;
+    const none: Option[*i64] = None;
+    const nocb: Option[CB] = None;
+    const a = arr(5 as i64);
+    io.println("{p.m()} {p.d()} {p.c()} {t} {or_null(Some(q)) == q} {isnull(or_null(none))} {isnull(or_null(nocb))} {a[0]} {a[1]}");
+}
+""", "1 6 4 5 true true true 1 5\n"),
+    # Batch 3: a `free` hook and a `for` protocol for every instance, a
+    # variadic of C callbacks indexed and counted, and integer literals as
+    # an integer `T` (plans C20gd, C20ge, C20fg, C20gf).
+    "generic_hooks_protocols_callback_variadics_and_integer_literals": ("""import std.io;
+@repr(C) type CB = fn(i64) i64;
+@export pub fn inc(x: i64) i64 { ret x + 1; }
+@export pub fn dbl(x: i64) i64 { ret x * 2; }
+struct W[T] { v: T }
+impl W[T] { fn free(self: W[T]) void { io.println("freed"); } }
+struct Cnt[T] { n: i64, v: T }
+impl Cnt[T] {
+    fn has_next(self: &Cnt[T]!) bool { ret self.n < 2; }
+    fn next(self: &Cnt[T]!) Option[i64] { self.n = self.n + 1; ret Some(self.n); }
+}
+fn many(...xs: CB) i64 { var t: i64 = 0; for i : 0..xs.len() { const f: CB = xs[i]; var r: i64 = 0; unsafe { r = f(10); } t += r; } ret t + xs.len() as i64; }
+fn nul(...xs: CB) bool { ret xs[0] == 0; }
+fn pick[T](c: bool, x: T) T { ret match c { true: x, false: 7 }; }
+fn arr[T](x: T) [T; 2] { ret [x, 1]; }
+fn f[T](x: T) T { var y = x; y = 5; ret y + 1; }
+fn id[U](u: U) U { ret u; }
+fn g[T](x: T) T { const k = id(1); ret x; }
+fn main() void {
+    const a: CB = inc;
+    const b: CB = dbl;
+    const z: CB = 0;
+    var c = Cnt { n: 0, v: String.from("x") };
+    var t: i64 = 0;
+    for x : &c! { t += x; }
+    const r = arr(3 as i64);
+    io.println("{many(a, b)} {many()} {nul(z)} {nul(a)} {t} {pick(false, 3 as i64)} {r[1]} {f(2 as i64)} {g(1.5)}");
+    const w = W { v: String.from("s") };
+}
+""", "33 0 true false 3 7 1 6 1.5\nfreed\n"),
     # Batch 1 review: a bare `Copy` binding is the place itself: a field or
     # the whole binding read in a use that does not take it (`(match w { e:
     # e.a }).x`) and a reference out of it (`holder = e.av()`) stay valid.
