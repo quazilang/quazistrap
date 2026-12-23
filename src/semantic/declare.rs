@@ -708,18 +708,33 @@ impl Analyzer {
                             "`Transfer` is inferred from a type's contents (D-036); it cannot be implemented by hand".to_string(),
                         );
                     }
+                    // The binders are resolved once every type is declared
+                    // (`resolve_trait_impl_binders`).
+                    let target = super::ImplTarget {
+                        ty: for_ty.node.clone(),
+                        binders: Vec::new(),
+                    };
                     let implemented = self.trait_impls.entry(type_name.clone()).or_default();
                     // `impl stream.Reader for File` satisfies a `Reader` bound too.
                     if let Some((_, short)) = trait_name.rsplit_once('.') {
                         implemented.insert(short.to_string());
+                        self.trait_impl_targets
+                            .entry((type_name.clone(), short.to_string()))
+                            .or_default()
+                            .push(target.clone());
                     }
+                    self.trait_impl_targets
+                        .entry((type_name.clone(), trait_name.clone()))
+                        .or_default()
+                        .push(target.clone());
+                    let implemented = self.trait_impls.entry(type_name.clone()).or_default();
                     implemented.insert(trait_name);
                     // A generic trait impl (`impl AsRef[Array[T]] for Array[T]`)
                     // is matched structurally against instantiated bounds.
                     if let TypeKind::Named { type_args, .. } = &t.node
                         && !type_args.is_empty()
                     {
-                        self.generic_trait_impls.push((type_name.clone(), for_ty.node.clone(), t.node.clone()));
+                        self.generic_trait_impls.push((type_name.clone(), target, t.node.clone()));
                     }
                 }
                 for method in methods {

@@ -2462,14 +2462,14 @@ impl Analyzer {
                             self.push_error(
                                 stmt.span,
                                 "S01",
-                                format!("type mismatch: declared {}, got {}", ann, val),
+                                format!("type mismatch: declared {}, got {}{}", ann, val, self.dyn_impl_target_note(ann, val)),
                             );
                         }
                     } else if !self.types_compatible(ann, val) {
                         self.push_error(
                             stmt.span,
                             "S01",
-                            format!("type mismatch: declared {}, got {}", ann, val),
+                            format!("type mismatch: declared {}, got {}{}", ann, val, self.dyn_impl_target_note(ann, val)),
                         );
                     }
                 }
@@ -2557,7 +2557,7 @@ impl Analyzer {
                     self.push_error(
                         stmt.span,
                         "S01",
-                        format!("type mismatch: declared {}, got {}", ann, val),
+                        format!("type mismatch: declared {}, got {}{}", ann, val, self.dyn_impl_target_note(ann, val)),
                     );
                 }
 
@@ -2615,8 +2615,10 @@ impl Analyzer {
                                 stmt.span,
                                 "S01",
                                 format!(
-                                    "return type mismatch: expected {}, got {}",
-                                    expected, actual
+                                    "return type mismatch: expected {}, got {}{}",
+                                    expected,
+                                    actual,
+                                    self.dyn_impl_target_note(expected, &actual)
                                 ),
                             );
                         }
@@ -5009,10 +5011,11 @@ impl Analyzer {
                                     self.written_argument_span(arg),
                                     "S08",
                                     format!(
-                                        "arg {}: expected {}, got {}",
+                                        "arg {}: expected {}, got {}{}",
                                         index + 1,
                                         param.node,
-                                        actual
+                                        actual,
+                                        self.dyn_impl_target_note(&param.node, actual)
                                     ),
                                 );
                             }
@@ -5082,10 +5085,11 @@ impl Analyzer {
                                         self.written_argument_span(arg),
                                         "S08",
                                         format!(
-                                            "arg {}: expected {}, got {}",
+                                            "arg {}: expected {}, got {}{}",
                                             index + 1,
                                             param.node,
-                                            actual
+                                            actual,
+                                            self.dyn_impl_target_note(&param.node, actual)
                                         ),
                                     );
                                 }
@@ -6335,10 +6339,11 @@ impl Analyzer {
                                                 self.written_argument_span(arg_expr),
                                                 "S08",
                                                 format!(
-                                                    "arg {}: expected {}, got {}",
+                                                    "arg {}: expected {}, got {}{}",
                                                     i + 1,
                                                     param_ty,
-                                                    arg_ty
+                                                    arg_ty,
+                                                    self.dyn_impl_target_note(param_ty, arg_ty)
                                                 ),
                                             );
                                         }
@@ -6582,10 +6587,11 @@ impl Analyzer {
                                                 self.written_argument_span(arg),
                                                 "S08",
                                                 format!(
-                                                    "arg {}: expected {}, got {}",
+                                                    "arg {}: expected {}, got {}{}",
                                                     index + 1,
                                                     expected,
-                                                    actual
+                                                    actual,
+                                                    self.dyn_impl_target_note(expected, actual)
                                                 ),
                                             );
                                         }
@@ -7103,8 +7109,11 @@ impl Analyzer {
                                         fval.span,
                                         "S08",
                                         format!(
-                                            "field '{}': expected {}, got {}",
-                                            fname, concrete_expected, got_ty
+                                            "field '{}': expected {}, got {}{}",
+                                            fname,
+                                            concrete_expected,
+                                            got_ty,
+                                            self.dyn_impl_target_note(&concrete_expected, got_ty)
                                         ),
                                     );
                                 }
@@ -9083,7 +9092,7 @@ impl Analyzer {
                 self.push_error(
                     self.written_argument_span(arg),
                     "S08",
-                    format!("arg {}: expected {}, got {}", index + 1, expected, actual),
+                    format!("arg {}: expected {}, got {}{}", index + 1, expected, actual, self.dyn_impl_target_note(expected, actual)),
                 );
             }
         }
@@ -9715,7 +9724,7 @@ impl Analyzer {
                     self.push_error(
                         self.written_argument_span(arg_expr),
                         "S08",
-                        format!("arg {}: expected {}, got {}", i + 1, param_ty, arg_ty),
+                        format!("arg {}: expected {}, got {}{}", i + 1, param_ty, arg_ty, self.dyn_impl_target_note(param_ty, arg_ty)),
                     );
                 }
             }
@@ -9843,7 +9852,7 @@ impl Analyzer {
                     self.push_error(
                         self.written_argument_span(arg_expr),
                         "S08",
-                        format!("arg {}: expected {}, got {}", i + 1, param_ty, at),
+                        format!("arg {}: expected {}, got {}{}", i + 1, param_ty, at, self.dyn_impl_target_note(param_ty, at)),
                     );
                 }
             }
@@ -10816,7 +10825,7 @@ impl Analyzer {
                 self.push_error(
                     self.written_argument_span(argument),
                     "S08",
-                    format!("arg {}: expected {expected}, got {actual}", index + 1),
+                    format!("arg {}: expected {expected}, got {actual}{}", index + 1, self.dyn_impl_target_note(expected, actual)),
                 );
             }
         }
@@ -10994,7 +11003,9 @@ impl Analyzer {
                     continue;
                 }
                 let base = format!("{}.{method}", super::declare::type_kind_base_name(&argument));
-                let target = match &argument {
+                // `T = &W[i64]` calls `W.run` on the referenced instance, so
+                // that instance's specialization is needed (as `base` names it).
+                let target = match without_references(&argument) {
                     TypeKind::Named { type_args, .. }
                         if !type_args.is_empty()
                             && !self.generic_params_for_function(&base).is_empty() =>
@@ -11150,11 +11161,15 @@ impl Analyzer {
         let (base, bound_args) = self.bound_parts(bound);
         let base = base.rsplit('.').next().unwrap_or(&base).to_string();
         let type_name = super::declare::type_kind_base_name(argument);
+        // The impl is found by the referenced type's name (`&K` with
+        // `impl Conv[i64] for K`), so its target is matched against that
+        // type too.
+        let argument = without_references(argument);
         let rendered: Vec<String> = bound_args
             .iter()
             .map(|argument| self.resolve_type_aliases(argument).to_string())
             .collect();
-        self.generic_trait_impls.iter().any(|(implemented, for_ty, trait_ty)| {
+        self.generic_trait_impls.iter().any(|(implemented, target, trait_ty)| {
             if *implemented != type_name {
                 return false;
             }
@@ -11164,14 +11179,14 @@ impl Analyzer {
             if name.rsplit('.').next() != Some(base.as_str()) || type_args.len() != rendered.len() {
                 return false;
             }
-            // The impl's own parameters: bare names that are not types.
-            let mut params = Vec::new();
-            collect_bare_names(for_ty, &mut params);
-            params.retain(|name| {
-                !self.resolve_symbol(name).is_some_and(|symbol| symbol.kind == SymbolKind::TypeName)
-            });
             let mut substitution = std::collections::HashMap::new();
-            infer_type_subst(for_ty, argument, &params, &mut substitution);
+            infer_type_subst(&target.ty, argument, &target.binders, &mut substitution);
+            // `impl Conv[i64] for P[A, fn(i64) i64]` does not cover
+            // `P[i64, i64]` (C20fe review 2).
+            let covered = self.resolve_type_aliases(&substitute_type_kind(&target.ty, &substitution));
+            if !self.types_compatible(&covered, argument) {
+                return false;
+            }
             type_args.iter().zip(&rendered).all(|(implemented, wanted)| {
                 let concrete = substitute_type_kind(&implemented.node, &substitution);
                 self.resolve_type_aliases(&concrete).to_string() == *wanted
@@ -11581,6 +11596,15 @@ impl Analyzer {
                 "S04",
                 format!("`{type_name}` does not implement `{bound}`, required by `{param}` of `{owner}`"),
             );
+        } else if let Some(note) = self
+            .impl_target_note(trait_name, &argument)
+            .or_else(|| self.impl_target_note(bound, &argument))
+        {
+            self.push_error(
+                span,
+                "S04",
+                format!("`{argument}` does not implement `{bound}` ({note}), required by `{param}` of `{owner}`"),
+            );
         }
     }
 
@@ -11681,6 +11705,89 @@ impl Analyzer {
                 _ => {}
             }
         }
+    }
+
+    /// The trait's impl for `concrete`'s type name targets `concrete`'s type
+    /// arguments too: `impl Run for W[i64]` gives no `dyn Run` for
+    /// `W[String]`, whose vtable would call that impl, and `W[String]` does
+    /// not satisfy `T: Run` (plan C20fe).
+    fn impl_target_matches(&self, trait_name: &str, concrete: &TypeKind) -> bool {
+        // A bound argument `&P[i64, i64]` finds the impl by the referenced
+        // type's name, so the referenced type must be covered too.
+        let concrete = without_references(concrete);
+        let TypeKind::Named { type_args, .. } = concrete else {
+            return true;
+        };
+        if type_args.is_empty() {
+            return true;
+        }
+        let type_name = super::declare::type_kind_base_name(concrete);
+        let Some(targets) = self.trait_impl_targets.get(&(type_name, trait_name.to_string())) else {
+            return true;
+        };
+        targets.iter().any(|target| self.impl_target_covers(target, concrete))
+    }
+
+    /// Whether an impl declared for `target` (`W[T]`, `W[i64]`) covers
+    /// `concrete`, binding only the impl's own binders.
+    fn impl_target_covers(&self, target: &super::ImplTarget, concrete: &TypeKind) -> bool {
+        let mut substitution = std::collections::HashMap::new();
+        infer_type_subst(&target.ty, concrete, &target.binders, &mut substitution);
+        let covered = self.resolve_type_aliases(&substitute_type_kind(&target.ty, &substitution));
+        self.types_compatible(&covered, concrete)
+    }
+
+    /// Why the impls of `trait_name` for `concrete`'s type do not cover
+    /// `concrete`'s type arguments; `None` when they do or when there is no
+    /// such impl at all.
+    fn impl_target_note(&self, trait_name: &str, concrete: &TypeKind) -> Option<String> {
+        if self.impl_target_matches(trait_name, concrete) {
+            return None;
+        }
+        let type_name = super::declare::type_kind_base_name(concrete);
+        let targets = self.trait_impl_targets.get(&(type_name.clone(), trait_name.to_string()))?;
+        let short = trait_name.rsplit('.').next().unwrap_or(trait_name);
+        if targets
+            .iter()
+            .all(|target| matches!(&target.ty, TypeKind::Named { type_args, .. } if type_args.is_empty()))
+        {
+            return Some(format!(
+                "its `{type_name}` impl of `{short}` names no type arguments; write `impl {short} for {type_name}[..]`"
+            ));
+        }
+        let shown: Vec<String> = targets.iter().map(|target| format!("`{}`", target.ty)).collect();
+        Some(format!(
+            "its `{type_name}` impl of `{short}` targets other type arguments: {}",
+            shown.join(", ")
+        ))
+    }
+
+    /// A note for a rejected conversion of `actual` to `expected` when a
+    /// trait object in `expected` (`dyn Run`, `&dyn Run`, `Box[dyn Run]`)
+    /// meets a type that implements the trait only for other type
+    /// arguments; empty otherwise.
+    pub(super) fn dyn_impl_target_note(&self, expected: &TypeKind, actual: &TypeKind) -> String {
+        fn find(analyzer: &Analyzer, expected: &TypeKind, actual: &TypeKind) -> Option<String> {
+            match (expected, actual) {
+                (TypeKind::Dyn { trait_name }, TypeKind::Named { .. }) => analyzer.impl_target_note(trait_name, actual),
+                (
+                    TypeKind::Ref { inner: expected } | TypeKind::MutRef { inner: expected },
+                    TypeKind::Ref { inner: actual } | TypeKind::MutRef { inner: actual },
+                ) => find(analyzer, &expected.node, &actual.node),
+                (TypeKind::Array { elem_ty: expected, .. }, TypeKind::Array { elem_ty: actual, .. })
+                | (TypeKind::Slice { elem_ty: expected }, TypeKind::Slice { elem_ty: actual }) => {
+                    find(analyzer, &expected.node, &actual.node)
+                }
+                (TypeKind::Named { type_args: expected, .. }, TypeKind::Named { type_args: actual, .. }) => expected
+                    .iter()
+                    .zip(actual)
+                    .find_map(|(expected, actual)| find(analyzer, &expected.node, &actual.node)),
+                _ => None,
+            }
+        }
+        find(self, &self.resolve_type_aliases(expected), &self.resolve_type_aliases(actual))
+            .map(|note| format!(" ({note})"))
+            .unwrap_or_default()
     }
 
     /// A generic value coerced to `dyn Trait` dispatches to its specialized
@@ -13696,13 +13803,15 @@ impl Analyzer {
             (TypeKind::Error, _) | (_, TypeKind::Error) => true,
             // Never (!) is compatible with any type — diverging arms unify with anything
             (TypeKind::Never, _) | (_, TypeKind::Never) => true,
-            // A concrete type converts to `dyn Trait`: specific check before
-            // the broad Named fallback.
-            (TypeKind::Dyn { trait_name }, TypeKind::Named { name, .. }) => self
-                .trait_impls
-                .get(name.as_str())
-                .map(|ts| ts.contains(trait_name.as_str()))
-                .unwrap_or(false),
+            // A concrete type converts to `dyn Trait` when an impl of the
+            // trait targets its type arguments: specific check before the
+            // broad Named fallback.
+            (TypeKind::Dyn { trait_name }, TypeKind::Named { name, .. }) => {
+                self.trait_impls
+                    .get(name.as_str())
+                    .is_some_and(|ts| ts.contains(trait_name.as_str()))
+                    && self.impl_target_matches(trait_name, &b)
+            }
             // A trait object never converts back to a concrete type (C20fc:
             // `[K { .. }, x]` of `x: dyn Val` read the trait object as a `K`).
             (TypeKind::Named { .. }, TypeKind::Dyn { .. }) => false,
@@ -15504,19 +15613,15 @@ pub(crate) fn mangle_monomorphized(name: &str, type_args: &[TypeKind]) -> String
     format!("{}<{}>", name, type_suffix.join(","))
 }
 
-/// Every bare (argument-free) type name inside `ty`.
-fn collect_bare_names(ty: &TypeKind, names: &mut Vec<String>) {
+/// The type behind any references and raw pointers: the type whose name
+/// `type_kind_base_name` reports, so trait impls found by that name are
+/// checked against it.
+fn without_references(ty: &TypeKind) -> &TypeKind {
     match ty {
-        TypeKind::Named { name, type_args } if type_args.is_empty() => names.push(name.clone()),
-        TypeKind::Named { type_args, .. } => {
-            for argument in type_args {
-                collect_bare_names(&argument.node, names);
-            }
-        }
         TypeKind::Ref { inner } | TypeKind::MutRef { inner } | TypeKind::RawPtr { inner, .. } => {
-            collect_bare_names(&inner.node, names)
+            without_references(&inner.node)
         }
-        _ => {}
+        other => other,
     }
 }
 

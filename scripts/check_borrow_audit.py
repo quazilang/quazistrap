@@ -174,6 +174,102 @@ fn main() void { const m = HashMap.new(); io.println("{m.len()}"); }
 fn sz[T]() usize { ret size_of[T](); }
 fn main() void { io.println("{sz()}"); }
 """, "cannot infer type argument `T` of `sz`", "S08"),
+    # C20fe: a generic instance converted to `dyn Trait` through an impl
+    # for other type arguments, whose vtable then read a `String` handle as
+    # an `i64` (or called a C pointer as a closure).
+    "dyn_conversion_through_an_impl_for_other_type_arguments": ("""import std.io;
+trait Run { fn run(self: &Self) i64; }
+struct W[T] { v: T }
+impl Run for W[i64] { fn run(self: &W[i64]) i64 { ret self.v; } }
+fn main() void { const w: W[String] = W { v: String.from("x") }; const d: dyn Run = w; io.println("{d.run()}"); }
+""", "declared dyn Run, got W[String]", "S01"),
+    # C20fe review 2: the impl's declared target decides, also for a trait of
+    # associated functions only and for a generic trait bound.
+    "associated_trait_bound_through_an_impl_for_other_type_arguments": ("""import std.io;
+trait Make { @associated fn make(n: i64) Self; }
+struct W[T] { v: T }
+impl Make for W[i64] { fn make(n: i64) W[i64] { ret W { v: n }; } }
+fn build[T: Make](n: i64) T { ret T.make(n); }
+fn main() void { const p: W[String] = build[W[String]](123456); io.println(p.v.as_str()); }
+""", "its `W` impl of `Make` targets other type arguments: `W[i64]`", "S04"),
+    "generic_trait_bound_through_an_impl_for_other_type_arguments": ("""import std.io;
+trait Conv[T] { fn conv(self: &Self) T; }
+struct P[A, B] { a: A, b: B }
+impl Conv[i64] for P[A, fn(i64) i64] { fn conv(self: &P[A, fn(i64) i64]) i64 { ret (self.b)(1); } }
+fn go[C: Conv[i64]](c: &C) i64 { ret c.conv(); }
+fn main() void { const q: P[i64, i64] = P { a: 1, b: 6 }; io.println("{go(&q)}"); }
+""", "does not implement `Conv[i64]`", "S04"),
+    "bound_satisfied_through_an_impl_for_other_type_arguments": ("""import std.io;
+trait Run { fn run(self: &Self) i64; }
+struct P[A, B] { a: A, b: B }
+impl Run for P[A, fn(i64) i64] { fn run(self: &P[A, fn(i64) i64]) i64 { ret (self.b)(1); } }
+fn g[T: Run](x: T) dyn Run { ret x; }
+fn main() void { const q: P[i64, i64] = P { a: 1, b: 6 }; const d: dyn Run = g(q); io.println("{d.run()}"); }
+""", "does not implement `Run` (its `P` impl of `Run` targets other type arguments: `P[A, fn(i64) i64]`)", "S04"),
+    "borrowed_dyn_argument_through_an_impl_for_other_type_arguments": ("""import std.io;
+trait Run { fn run(self: &Self) i64; }
+struct W[T] { v: T }
+impl Run for W[String] { fn run(self: &W[String]) i64 { ret self.v.bytes_len() as i64; } }
+fn go(d: &dyn Run) i64 { ret d.run(); }
+fn main() void { const w: W[i64] = W { v: 5 }; io.println("{go(&w)}"); }
+""", "expected &dyn Run, got &W[i64]", "S08"),
+    # C20fe review 3: an impl's binders follow its declaration, never the
+    # scope of the conversion: a qualified argument (`stream.ByteSink`) and
+    # a concrete argument shadowed by a local or a parameter stay concrete,
+    # so the impl does not cover `V[i64]` / `W[i64]` (it read an `i64` as a
+    # `ByteSink` or `String`).
+    "qualified_impl_target_argument_is_not_a_binder": ("""import std.io;
+import std.stream;
+trait Go { fn go(self: &Self) i64; }
+struct V[T] { v: T }
+impl Go for V[stream.ByteSink] { fn go(self: &V[stream.ByteSink]) i64 { ret self.v.contents().len() as i64; } }
+fn main() void { const w: V[i64] = V { v: 123456 }; const d: dyn Go = w; io.println("{d.go()}"); }
+""", "declared dyn Go, got V[i64] (its `V` impl of `Go` targets other type arguments: `V[stream.ByteSink]`)", "S01"),
+    "local_named_like_an_impl_target_argument": ("""import std.io;
+trait Run { fn run(self: &Self) i64; }
+struct W[T] { v: T }
+struct K { s: String }
+impl Run for W[K] { fn run(self: &W[K]) i64 { ret self.v.s.bytes_len() as i64; } }
+fn main() void { const K: i64 = 1; const w: W[i64] = W { v: 123456 }; const d: dyn Run = w; io.println("{d.run()} {K}"); }
+""", "declared dyn Run, got W[i64]", "S01"),
+    "parameter_named_like_an_impl_target_argument": ("""import std.io;
+trait Run { fn run(self: &Self) i64; }
+struct W[T] { v: T }
+struct cell { s: String }
+impl Run for W[cell] { fn run(self: &W[cell]) i64 { ret self.v.s.bytes_len() as i64; } }
+fn conv(cell: W[i64]) dyn Run { ret cell; }
+fn main() void { const d: dyn Run = conv(W { v: 123456 }); io.println("{d.run()}"); }
+""", "return type mismatch: expected dyn Run, got W[i64]", "S01"),
+    # C20fe review 3: a bound argument `&P[i64, i64]` finds the impl by the
+    # referenced type, so that type's arguments are checked too.
+    "reference_bound_argument_through_an_impl_for_other_type_arguments": ("""import std.io;
+trait Run { fn run(self: &Self) i64; }
+struct P[A, B] { a: A, b: B }
+impl Run for P[A, String] { fn run(self: &P[A, String]) i64 { ret self.b.bytes_len() as i64; } }
+fn f[T: Run](x: T) i64 { ret x.run(); }
+fn main() void { const p: P[i64, i64] = P { a: 1, b: 123456 }; io.println("{f(&p)}"); }
+""", "`&P[i64, i64]` does not implement `Run` (its `P` impl of `Run` targets other type arguments: `P[A, String]`)", "S04"),
+    "reference_generic_trait_bound_argument_through_an_impl_for_other_type_arguments": ("""import std.io;
+trait Conv[T] { fn conv(self: &Self) T; }
+struct P[A, B] { a: A, b: B }
+impl Conv[i64] for P[A, String] { fn conv(self: &P[A, String]) i64 { ret self.b.bytes_len() as i64; } }
+fn go[C: Conv[i64]](c: C) i64 { ret c.conv(); }
+fn main() void { const p: P[i64, i64] = P { a: 1, b: 123456 }; io.println("{go(&p)}"); }
+""", "does not implement `Conv[i64]`", "S04"),
+    # C20fe review 3: a rejected conversion to `dyn Trait` names the impl's
+    # targets, as the bound check does.
+    "dyn_conversion_through_a_bare_impl_of_a_generic_type": ("""import std.io;
+trait Run { fn run(self: &Self) i64; }
+struct W[T] { v: T }
+impl Run for W { fn run(self: &W) i64 { ret 1; } }
+fn main() void { const w: W[i64] = W { v: 5 }; const d: dyn Run = w; io.println("{d.run()}"); }
+""", "declared dyn Run, got W[i64] (its `W` impl of `Run` names no type arguments; write `impl Run for W[..]`)", "S01"),
+    "dyn_conversion_of_a_defaulted_literal_names_the_impl_target": ("""import std.io;
+trait Run { fn run(self: &Self) i64; }
+struct W[T] { v: T }
+impl Run for W[i64] { fn run(self: &W[i64]) i64 { ret self.v; } }
+fn main() void { const d: dyn Run = W { v: -1 }; io.println("{d.run()}"); }
+""", "declared dyn Run, got W[i32] (its `W` impl of `Run` targets other type arguments: `W[i64]`)", "S01"),
     # Round-2 review of plan C20dj: widening a live field loan to another
     # field kept only the new holders, ending the first view's loan.
     "widened_field_loan_keeps_element_view": (f"""import std.io;
@@ -960,6 +1056,108 @@ fn main() void {
     io.println("{first(x)}");
 }
 """, "4 1\na b\n4 1\nx y\n7\n"),
+    # C20fe: an impl for the type arguments, or for every `W[T]`, converts.
+    "generic_trait_bound_through_an_impl_for_the_type_arguments": ("""import std.io;
+trait Conv[T] { fn conv(self: &Self) T; }
+struct P[A, B] { a: A, b: B }
+fn inc(x: i64) i64 { ret x + 1; }
+impl Conv[i64] for P[A, fn(i64) i64] { fn conv(self: &P[A, fn(i64) i64]) i64 { ret (self.b)(1); } }
+fn go[C: Conv[i64]](c: &C) i64 { ret c.conv(); }
+fn main() void { const q: P[bool, fn(i64) i64] = P { a: true, b: inc }; io.println("{go(&q)}"); }
+""", "2\n"),
+    "dyn_conversion_through_an_impl_for_the_type_arguments": ("""import std.io;
+trait Run { fn run(self: &Self) i64; }
+struct W[T] { v: T }
+struct P[A, B] { a: A, b: B }
+impl Run for W[i64] { fn run(self: &W[i64]) i64 { ret self.v; } }
+impl Run for P[A, i64] { fn run(self: &P[A, i64]) i64 { ret self.b; } }
+fn go(d: &dyn Run) i64 { ret d.run(); }
+fn main() void {
+    const w: W[i64] = W { v: 5 };
+    const u: W[i64] = W { v: 6 };
+    const d: dyn Run = w;
+    const p: P[String, i64] = P { a: String.from("x"), b: 3 };
+    const e: dyn Run = p;
+    io.println("{d.run()} {go(&u)} {e.run()}");
+}
+""", "5 6 3\n"),
+    # C20fe review 3: a bare target argument repeating the struct's formal
+    # parameter is a binder even beside a type or alias of that name, so a
+    # user `struct T`, `struct A`, `struct R` or `type W` keeps user and std
+    # generic impls generic (std `BufReader[R]` / `BufWriter[W]`, `Array[T]`).
+    "impl_binders_named_like_user_types": ("""import std.io;
+trait Run { fn run(self: &Self) i64; }
+trait Conv[T] { fn conv(self: &Self) T; }
+struct T { x: i64 }
+struct A { x: i64 }
+struct W[T] { v: T }
+struct P[A, B] { a: A, b: B }
+fn inc(x: i64) i64 { ret x + 1; }
+impl Run for W[T] { fn run(self: &W[T]) i64 { ret 7; } }
+impl Run for P[A, i64] { fn run(self: &P[A, i64]) i64 { ret self.b; } }
+impl Conv[i64] for P[A, fn(i64) i64] { fn conv(self: &P[A, fn(i64) i64]) i64 { ret (self.b)(1); } }
+fn f[X: Run](x: &X) i64 { ret x.run(); }
+fn go[C: Conv[i64]](c: &C) i64 { ret c.conv(); }
+fn at[C: Index[usize, i64]](c: &C) i64 { ret c[1]; }
+fn show[S: AsRef[Array[i64]]](s: &S) usize { ret s.as_ref().len(); }
+fn main() void {
+    const w: W[i64] = W { v: 5 };
+    const u: W[String] = W { v: String.from("u") };
+    const d: dyn Run = w;
+    const p: P[String, i64] = P { a: String.from("x"), b: 3 };
+    const e: dyn Run = p;
+    const q: P[bool, i64] = P { a: true, b: 4 };
+    const r: P[bool, fn(i64) i64] = P { a: true, b: inc };
+    var a: Array[i64] = Array.new(); a.push(4); a.push(5);
+    io.println("{d.run()} {f(&u)} {e.run()} {f(&q)} {go(&r)} {at(&a)} {show(&a)}");
+}
+""", "7 7 3 4 2 5 2\n"),
+    "std_buffered_streams_beside_user_types_named_like_their_binders": ("""import std.io;
+import std.stream;
+struct R { x: i64 }
+type W = i64;
+fn fl[X: stream.Writer](x: &X!) void { x.flush().unwrap(); }
+fn main() void {
+    var data: Array[u8] = Array.new(); data.push(104); data.push(105);
+    var br: stream.BufReader[stream.ByteSource] = stream.BufReader.new(stream.ByteSource.new(data));
+    var bw: stream.BufWriter[stream.ByteSink] = stream.BufWriter.new(stream.ByteSink.new());
+    const n = stream.copy(&br!, &bw!).unwrap();
+    fl(&bw!);
+    io.println("{n} {bw.get_ref().contents().len()}");
+}
+""", "2 2\n"),
+    "qualified_impl_target_argument_covers_its_own_type": ("""import std.io;
+import std.stream;
+trait Go { fn go(self: &Self) i64; }
+struct V[T] { v: T }
+impl Go for V[stream.ByteSink] { fn go(self: &V[stream.ByteSink]) i64 { ret self.v.contents().len() as i64; } }
+fn main() void { const w: V[stream.ByteSink] = V { v: stream.ByteSink.new() }; const d: dyn Go = w; io.println("{d.go()}"); }
+""", "0\n"),
+    # C20fe review 3: a bound argument behind a reference (`S = &String`,
+    # `C = &K`, `X = &W[i64]`) is matched, and specialized, by the
+    # referenced type.
+    "bound_arguments_behind_references": ("""import std.io;
+trait Conv[T] { fn conv(self: &Self) T; }
+trait Bump { fn bump(self: &Self!) i64; }
+struct K { x: i64 }
+struct W[T] { v: T, n: i64 }
+impl Conv[i64] for K { fn conv(self: &K) i64 { ret self.x; } }
+impl Conv[i64] for W[T] { fn conv(self: &W[T]) i64 { ret self.n; } }
+impl Bump for W[T] { fn bump(self: &W[T]!) i64 { self.n = self.n + 1; ret self.n; } }
+fn show[S: AsRef[String]](s: S) usize { ret s.as_ref().bytes_len(); }
+fn go[C: Conv[i64]](c: C) i64 { ret c.conv(); }
+fn at[C: Index[isize, Rune]](c: C) Rune { ret c[0]; }
+fn bump[X: Bump](x: X) i64 { ret x.bump(); }
+fn len[S: AsRef[Array[i64]]](s: S) usize { ret s.as_ref().len(); }
+fn main() void {
+    const s = String.from("abc");
+    const k = K { x: 7 };
+    var w: W[String] = W { v: String.from("w"), n: 1 };
+    var a: Array[i64] = Array.new(); a.push(4);
+    const b = bump(&w!);
+    io.println("{show(&s)} {go(&k)} {at(&s) as u32} {b} {go(&w)} {len(&a)} {w.v}");
+}
+""", "3 7 97 2 2 1 w\n"),
     # C20ff: the null literal stays a callback, and callbacks compare with 0.
     # C20ff review 4: a diverging arm or element between the null `0` and
     # the callback leaves the null rule in force.

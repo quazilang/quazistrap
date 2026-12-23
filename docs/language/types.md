@@ -374,7 +374,8 @@ impl Holder[T] {
 
 Each specialization calls the concrete implementation (`i64.hash_code`),
 including through nested bounded calls and nested bounded types
-(`Wrap[Wrap[P]]`). Bounds are checked when the type parameter is
+(`Wrap[Wrap[P]]`); a reference argument (`T = &W[i64]` for `x: T`) calls the
+referenced type's implementation (`W.hash_code<i64>`). Bounds are checked when the type parameter is
 instantiated, for functions and for every use of a bounded struct or enum
 type: using `code[bool]` without `impl Hashed for bool` is S04. A bound must
 name a trait (`T: Hashed` or `T: codec.Serialize`). Calling a method that no
@@ -444,8 +445,23 @@ also through references), and `n as CB` needs `unsafe` (S11).
 a type implementing `Trait` converts to `dyn Trait` wherever `dyn Trait` is
 expected (a declaration, an argument, a returned value, a field, a generic
 argument such as `Array[dyn Trait]` or `Box[dyn Trait]`), and calling a trait
-method dispatches through the vtable. The conversion is one way: a
-`dyn Trait` is not accepted where a concrete type is expected (S01). A fixed array of trait
+method dispatches through the vtable. For a generic type the impl must
+target its type arguments: with only `impl Run for W[i64]`, a `W[String]`
+(or `W[CB]` beside `impl Run for W[fn(i64) i64]`) does not convert to
+`dyn Run` (S01), as `w.run()` is S08, and does not satisfy a bound
+`T: Run` (S04), also for a trait of `@associated` functions only
+(`T.make(n)`) and a generic trait (`impl Conv[i64] for P[A, fn(i64) i64]`
+does not satisfy `C: Conv[i64]` for `P[i64, i64]`); `impl Run for W[T]`
+covers every `W`. The impl's binders follow the impl-target rule of
+[declarations](declarations.md#inherent-implementations): `T` in
+`impl Run for W[T]` stays a binder beside a `struct T` or `type T`, while a
+qualified argument (`W[stream.ByteSink]`) and a declared type shadowed by a
+local or a parameter (`W[K]` beside `const K`) stay concrete. The error
+names the impl's targets. A bound argument behind a reference
+(`f(&p)` for `f[T: Run](x: T)`) is checked against the referenced type
+(`&P[i64, i64]` is S04 with only `impl Run for P[A, String]`). The
+conversion is one way: a `dyn Trait` is not accepted where a concrete type
+is expected (S01). A fixed array of trait
 objects takes a literal of concrete elements (`const d: [dyn Val; 1] = [K
 { a: 5 }]`): each element becomes its own trait object. An array value of a
 concrete type (`= a` of `a: [K; 1]`) keeps that layout and does not convert

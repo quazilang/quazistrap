@@ -139,6 +139,18 @@ pub(super) struct MatchCandidate {
     pub(super) arms: Vec<MatchArmInfo>,
 }
 
+/// A trait impl's declared target and the binders it introduces
+/// (`impl Run for W[T]`: `T`; `impl Run for W[i64]`: none). The binders
+/// follow the impl declaration rule (`impl_parameters_for_target`) and are
+/// fixed once every type is declared: the scope of a site that asks whether
+/// the impl covers a type (a local `const K`, a user `struct R`) must not
+/// turn a concrete argument into a binder or a binder into a concrete type.
+#[derive(Debug, Clone)]
+pub(super) struct ImplTarget {
+    pub(super) ty: TypeKind,
+    pub(super) binders: Vec<String>,
+}
+
 pub struct Analyzer {
     pub(super) scopes: Vec<HashMap<String, Symbol>>,
     checked_string_abi: Option<CheckedStringAbi>,
@@ -344,7 +356,10 @@ pub struct Analyzer {
     /// Trait implementations: type name → set of trait names explicitly implemented via `impl Trait for Type`.
     pub(super) trait_impls: HashMap<String, std::collections::HashSet<String>>,
     /// Impls of generic traits: (type name, impl target, trait type).
-    pub(super) generic_trait_impls: Vec<(String, TypeKind, TypeKind)>,
+    pub(super) generic_trait_impls: Vec<(String, ImplTarget, TypeKind)>,
+    /// Each trait impl's target by (type base name, trait name; the short
+    /// name too): `impl Run for W[i64]` covers only `W[i64]` (C20fe).
+    pub(super) trait_impl_targets: HashMap<(String, String), Vec<ImplTarget>>,
     /// Trait bounds of generic parameters (`fn f[K: Hash]`, `struct Map[K: Eq]`):
     /// function or struct name -> (parameter, trait).
     pub(super) generic_bounds: HashMap<String, Vec<(String, String)>>,
@@ -2971,6 +2986,7 @@ impl Analyzer {
             serialization_derives: HashMap::new(),
             trait_impls: HashMap::new(),
             generic_trait_impls: Vec::new(),
+            trait_impl_targets: HashMap::new(),
             generic_bounds: HashMap::new(),
             checking_call_argument: false,
             borrowed_dyn_arguments: Vec::new(),
@@ -3507,6 +3523,7 @@ impl Analyzer {
                 )
             })
             .collect();
+        self.resolve_trait_impl_binders();
         self.canonicalize_declaration_types(program, checkpoint)?;
         self.validate_source_type_visibility(program, checkpoint)?;
         // Validate declaration types before any layout or ownership consumer.
@@ -4097,6 +4114,7 @@ impl Analyzer {
         self.serialization_derives.clear();
         self.trait_impls.clear();
         self.generic_trait_impls.clear();
+        self.trait_impl_targets.clear();
         self.generic_bounds.clear();
         self.generic_dyn_vtables.clear();
         self.address_taken_functions.clear();
@@ -4558,6 +4576,21 @@ impl Analyzer {
             _ => return Vec::new(),
         };
         self.impl_parameters_for_target(target, &impl_generic_parameters(ty))
+    }
+
+    /// Fix the binders of every trait impl target by the declaration rule,
+    /// once all forward declarations are known (as for impl methods above).
+    fn resolve_trait_impl_binders(&mut self) {
+        let mut targets = std::mem::take(&mut self.trait_impl_targets);
+        for target in targets.values_mut().flatten() {
+            target.binders = self.resolved_impl_generic_parameters(&target.ty);
+        }
+        self.trait_impl_targets = targets;
+        let mut generic_impls = std::mem::take(&mut self.generic_trait_impls);
+        for (_, target, _) in &mut generic_impls {
+            target.binders = self.resolved_impl_generic_parameters(&target.ty);
+        }
+        self.generic_trait_impls = generic_impls;
     }
 
     fn record_specialization_layout(
