@@ -61,6 +61,68 @@ fn main() void {
     show(a[0]);
 }
 """, "a diverging element keeps the elements apart", "S01"),
+    # C20fk review 3: a user `[]` through two references passed `&&W`
+    # where `index` takes `&W` (garbage reads).
+    "user_index_through_a_reference_to_a_reference": ("""import std.io;
+fn second(a: &&Array[i64]) i64 { ret a[1]; }
+fn main() void { var a: Array[i64] = Array.new(); a.push(7); a.push(8); const r = &a; io.println("{second(&r)}"); }
+""", "through a reference to a reference is not supported", "S04"),
+    # C20fk review 2: a narrower integer `index` parameter takes its own
+    # type (an `i64` reached a `u8` parameter whose range `index` relied on).
+    "user_index_operand_narrows_into_a_u8_parameter": ("""import std.io;
+struct G { t: Array[i64] }
+impl Index[u8, i64] for G {
+    fn index(self: &G, i: u8) i64 {
+        var r: i64 = 0;
+        unsafe { const p = self.t.as_ptr(); const q = p + (i as usize) * 8; r = *q; }
+        ret r;
+    }
+}
+fn main() void {
+    var t: Array[i64] = Array.new();
+    for k : 0..256 { t.push(k as i64); }
+    const g = G { t: t };
+    const n: i64 = 1000000;
+    io.println("{g[n]}");
+}
+""", "expected `u8`, found `i64`", "S01"),
+    # C20fk: the operands of `g[x]` for a user `Index` are `index`'s
+    # arguments (unchecked, an integer became a callback, a callback an
+    # integer, an integer a `String`, and extra operands were dropped).
+    "user_index_operand_converts_an_integer_to_a_callback": ("""import std.io;
+@repr(C) type CB = fn(i64) i64;
+@export pub fn cb(x: i64) i64 { ret x + 1; }
+fn call(c: CB) i64 { var r: i64 = 0; if c == 0 { ret -1; } unsafe { r = c(4); } ret r; }
+struct G { v: i64 }
+impl Index[CB, i64] for G { fn index(self: &G, i: CB) i64 { ret call(i); } }
+fn main() void { const g = G { v: 1 }; io.println("{g[99]}"); }
+""", "index 1: expected C fn(i64) i64, got i32", "S08"),
+    "user_index_operand_reads_a_callback_as_an_integer": ("""import std.io;
+@repr(C) type CB = fn(i64) i64;
+@export pub fn cb(x: i64) i64 { ret x + 1; }
+fn call(c: CB) i64 { var r: i64 = 0; if c == 0 { ret -1; } unsafe { r = c(4); } ret r; }
+struct G { v: i64 }
+impl Index[u64, u64] for G { fn index(self: &G, i: u64) u64 { ret i; } }
+fn main() void { const g = G { v: 1 }; const z: CB = cb; io.println("{g[z] != 0}"); }
+""", "index 1: expected u64, got CB", "S08"),
+    "user_index_operand_reads_an_integer_as_a_string": ("""import std.io;
+struct G { v: i64 }
+impl Index[String, i64] for G { fn index(self: &G, i: String) i64 { ret i.bytes_len() as i64; } }
+fn main() void { const g = G { v: 1 }; const n: u64 = 99; io.println("{g[n]}"); }
+""", "index 1: expected String, got u64", "S08"),
+    # C20fk review 1: a concrete type named like the receiver's type
+    # parameter (`struct T`, `W[T]`) is still checked.
+    "user_index_operand_of_a_type_named_like_a_parameter": ("""import std.io;
+struct T { s: String }
+struct W[T] { v: i64 }
+impl Index[T, i64] for W[T] { fn index(self: &W[T], i: T) i64 { ret 9; } }
+fn main() void { const w: W[T] = W { v: 1 }; const n: u64 = 99; const a = w[n]; io.println("{a}"); }
+""", "index 1: expected T, got u64", "S08"),
+    "user_index_takes_its_index_count": ("""import std.io;
+struct G { v: i64 }
+impl Index[i64, i64] for G { fn index(self: &G, i: i64) i64 { ret i + self.v; } }
+fn main() void { const g = G { v: 1 }; io.println("{g[1, 2]}"); }
+""", "takes 1 index(es), got 2", "S08"),
     # Round-2 review of plan C20dj: widening a live field loan to another
     # field kept only the new holders, ending the first view's loan.
     "widened_field_loan_keeps_element_view": (f"""import std.io;
@@ -638,6 +700,56 @@ fn main() void {
     show(s);
 }
 """, "hello\nhello\nt\nchanged\n"),
+    # C20fk: operands of `index`'s parameter types (the null `0` for a
+    # callback, a literal for `usize`, a view for `&str`, a generic type).
+    # C20fk review 1: any integer indexes an integer parameter (prelude
+    # `Array`, `String`, `str`), operands take the parameter type
+    # (`g[Some(5)]`), and an impl may rename the type's parameter.
+    "user_index_operands_take_the_parameter_type": ("""import std.io;
+struct G { v: i64 }
+struct W[T] { v: T }
+impl Index[Option[i64], i64] for G { fn index(self: &G, i: Option[i64]) i64 { ret match i { Some(x): x, None: -1 }; } }
+impl Index[U, i64] for W[U] { fn index(self: &W[U], i: U) i64 { ret 9; } }
+fn main() void {
+    const text: str = "Hi";
+    var t: i64 = 0;
+    for i : 0..text.len() { t += text[i] as i64; }
+    var a: Array[i64] = Array.new();
+    a.push(7);
+    a.push(8);
+    var j = 0;
+    const k: i64 = 1;
+    a[k] = 5;
+    const g = G { v: 1 };
+    const w: W[i64] = W { v: 3 };
+    const n: i64 = 5;
+    io.println("{t} {a[j]} {a[1]} {g[Some(5)]} {g[None]} {w[n]}");
+}
+""", "177 7 5 5 -1 9\n"),
+    "user_index_operands_of_the_parameter_type": ("""import std.io;
+@repr(C) type CB = fn(i64) i64;
+@export pub fn cb(x: i64) i64 { ret x + 1; }
+fn call(c: CB) i64 { var r: i64 = 0; if c == 0 { ret -1; } unsafe { r = c(4); } ret r; }
+struct G { v: i64 }
+struct K { v: i64 }
+struct S { v: i64 }
+struct W[T] { v: T }
+impl Index[CB, i64] for G { fn index(self: &G, i: CB) i64 { ret call(i); } }
+impl Index[usize, i64] for K { fn index(self: &K, i: usize) i64 { ret i as i64 + self.v; } }
+impl Index[&str, i64] for S { fn index(self: &S, k: &str) i64 { ret k.bytes_len() as i64; } }
+impl Index[T, i64] for W[T] { fn index(self: &W[T], i: T) i64 { ret 9; } }
+fn main() void {
+    const g = G { v: 1 };
+    const z: CB = cb;
+    const k = K { v: 1 };
+    const s = S { v: 0 };
+    const t = String.from("abcd");
+    const w: W[i64] = W { v: 3 };
+    const n: i64 = 5;
+    const ab = s["ab"];
+    io.println("{g[0]} {g[z]} {k[7]} {ab} {s[t.as_str()]} {w[n]}");
+}
+""", "-1 5 8 2 4 9\n"),
     # C20ff: the null literal stays a callback, and callbacks compare with 0.
     # C20ff review 4: a diverging arm or element between the null `0` and
     # the callback leaves the null rule in force.

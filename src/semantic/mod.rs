@@ -9831,9 +9831,17 @@ fn main() void {}
             "indexing must not duplicate an owned element, even for observation or projected roots: {:?}",
             report.errors
         );
+        // `items[0] = value` of a user container is S07: indexed assignment
+        // lowers only for fixed arrays, slices and `Array` (plan C20fk).
+        let assignments = report
+            .errors
+            .iter()
+            .filter(|error| error.code == "S07" && error.message.contains("cannot assign to an element of `Buffer`"))
+            .count();
+        assert_eq!(assignments, 1, "{:?}", report.errors);
         assert_eq!(
             report.errors.len(),
-            6,
+            7,
             "Plain indexing should remain usable: {:?}",
             report.errors
         );

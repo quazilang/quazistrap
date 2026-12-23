@@ -7654,11 +7654,6 @@ impl Analyzer {
                         }
                         other => other,
                     });
-                let idx_evals: Vec<ExprEval> = indices
-                    .iter()
-                    .map(|i| self.type_check_expr(i, reachable))
-                    .collect();
-
                 // Named type that explicitly implements the Index trait → dispatch to Type.index.
                 // Checks trait_impls registry so accidental `fn index` methods don't trigger [].
                 let maybe_index_mangled = if let Some(object_ty) = &object_value_ty {
@@ -7681,6 +7676,53 @@ impl Analyzer {
                 } else {
                     None
                 };
+                // `index` takes its receiver through one reference: `rr[i]` of
+                // `rr: &&W` passed `&&W` where `&W` is expected (C20fk review 3).
+                if maybe_index_mangled.is_some()
+                    && matches!(object_value_ty, Some(TypeKind::Ref { .. } | TypeKind::MutRef { .. }))
+                {
+                    self.push_error(
+                        object.span,
+                        "S04",
+                        "`[]` through a reference to a reference is not supported; dereference it first (`(*r)[i]`)"
+                            .to_string(),
+                    );
+                    for index in indices {
+                        self.type_check_expr(index, reachable);
+                    }
+                    return ExprEval::default();
+                }
+                // The operands are `index`'s arguments: each is typed with
+                // its parameter as expected type, as in `g.index(i)` (C20fk).
+                let index_params: Vec<Option<TypeKind>> = maybe_index_mangled
+                    .as_ref()
+                    .and_then(|mangled| self.resolve_symbol(mangled).map(|sym| (mangled, sym)))
+                    .map(|(mangled, sym)| {
+                        let (generic_params, substitution) =
+                            self.index_receiver_substitution(mangled, &sym, object_value_ty.as_ref());
+                        let unbound: Vec<String> = generic_params
+                            .iter()
+                            .filter(|param| !substitution.contains_key(*param))
+                            .cloned()
+                            .collect();
+                        sym.params
+                            .iter()
+                            .skip(1)
+                            .map(|param| {
+                                (!type_mentions_any(param, &unbound))
+                                    .then(|| substitute_type_kind(param, &substitution))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let idx_evals: Vec<ExprEval> = indices
+                    .iter()
+                    .enumerate()
+                    .map(|(position, index)| match index_params.get(position).cloned().flatten() {
+                        Some(param) => self.type_check_expr_expected(index, reachable, Some(&param)),
+                        None => self.type_check_expr(index, reachable),
+                    })
+                    .collect();
 
                 let index_reads_value =
                     self.place_write_target_span != Some((expr.span.start, expr.span.end));
@@ -7707,37 +7749,54 @@ impl Analyzer {
                                 ),
                             );
                         }
-                        let (generic_params, substitution) = match object_value_ty.as_ref() {
-                            Some(object_ty @ TypeKind::Named { name, .. }) => {
-                                let generic_params = self
-                                    .struct_generic_params
-                                    .get(name.as_str())
-                                    .cloned()
-                                    .unwrap_or_default();
-                                let mut substitution = std::collections::HashMap::new();
-                                if let Some(receiver_ty) = sym.params.first() {
-                                    let receiver_ty = match receiver_ty {
-                                        TypeKind::Ref { inner } | TypeKind::MutRef { inner } => {
-                                            &inner.node
-                                        }
-                                        other => other,
-                                    };
-                                    infer_type_subst(
-                                        receiver_ty,
-                                        object_ty,
-                                        &generic_params,
-                                        &mut substitution,
-                                    );
-                                }
-                                (generic_params, substitution)
-                            }
-                            _ => (Vec::new(), std::collections::HashMap::new()),
-                        };
+                        let (generic_params, substitution) =
+                            self.index_receiver_substitution(&mangled, &sym, object_value_ty.as_ref());
                         let substituted_params: Vec<TypeKind> = sym
                             .params
                             .iter()
                             .map(|param| substitute_type_kind(param, &substitution))
                             .collect();
+                        // The operands are `index`'s arguments: they are
+                        // checked as in `g.index(i)` (plan C20fk), except that
+                        // any integer indexes a 64-bit integer parameter, as
+                        // built-in indexing does (`a[i]` of `i: i32`): the
+                        // full value reaches `index`. A narrower parameter
+                        // takes its own type, since `index` may rely on its
+                        // range.
+                        if indices.len() != index_params.len() {
+                            self.push_error(
+                                expr.span,
+                                "S08",
+                                format!(
+                                    "`[]` on `{}` takes {} index(es), got {}",
+                                    object_value_ty.as_ref().map(|ty| ty.to_string()).unwrap_or_default(),
+                                    index_params.len(),
+                                    indices.len()
+                                ),
+                            );
+                        }
+                        for (position, (index, eval)) in indices.iter().zip(&idx_evals).enumerate() {
+                            let (Some(Some(param)), Some(actual)) = (index_params.get(position), &eval.ty)
+                            else {
+                                continue;
+                            };
+                            if matches!(
+                                self.resolve_type_aliases(param),
+                                TypeKind::Int64 | TypeKind::Uint64 | TypeKind::Isize | TypeKind::Usize
+                            ) && Self::is_integer(&self.resolve_type_aliases(actual))
+                                && crate::evaluation::integer_literal_value(index).is_none()
+                            {
+                                continue;
+                            }
+                            self.complete_sum_argument(index, actual, param);
+                            if !self.check_argument_compat(index, param, actual) {
+                                self.push_error(
+                                    index.span,
+                                    "S08",
+                                    format!("index {}: expected {}, got {}", position + 1, param, actual),
+                                );
+                            }
+                        }
                         let return_ty = sym
                             .ty
                             .as_ref()
@@ -11576,6 +11635,32 @@ impl Analyzer {
     }
 
     /// `check_expr_compat` for a call argument (see `checking_call_argument`).
+    /// The type parameters of a user `index` (the impl's own names, as in
+    /// `impl Index[U, E] for W[U]`) and what the receiver binds them to.
+    fn index_receiver_substitution(
+        &self,
+        mangled: &str,
+        sym: &Symbol,
+        object_ty: Option<&TypeKind>,
+    ) -> (Vec<String>, std::collections::HashMap<String, TypeKind>) {
+        let mut substitution = std::collections::HashMap::new();
+        let Some(object_ty @ TypeKind::Named { name, .. }) = object_ty else {
+            return (Vec::new(), substitution);
+        };
+        let mut generic_params = self.generic_params_for_function(mangled);
+        if generic_params.is_empty() {
+            generic_params = self.struct_generic_params.get(name.as_str()).cloned().unwrap_or_default();
+        }
+        if let Some(receiver_ty) = sym.params.first() {
+            let receiver_ty = match receiver_ty {
+                TypeKind::Ref { inner } | TypeKind::MutRef { inner } => &inner.node,
+                other => other,
+            };
+            infer_type_subst(receiver_ty, object_ty, &generic_params, &mut substitution);
+        }
+        (generic_params, substitution)
+    }
+
     fn check_argument_compat(&mut self, expr: &Expr, expected: &TypeKind, actual: &TypeKind) -> bool {
         // A rejected `qo` argument binds an error value; its error is
         // reported where it is bound (`check_qo_argument`).
@@ -12941,12 +13026,24 @@ impl Analyzer {
                 if matches!(&object_value_ty, Some(TypeKind::Bytes)) {
                     self.push_error(target.span, "S07", "byte strings are immutable".to_string());
                 }
+                // `s[0] = r` of a `str` has no lowering (C20fk review 3); a
+                // `[]` through two references is S04 where it is read.
+                let mut innermost = object_value_ty.clone();
+                while let Some(TypeKind::Ref { inner } | TypeKind::MutRef { inner }) = &innermost {
+                    innermost = Some(self.resolve_type_aliases(&inner.node));
+                }
+                if matches!(innermost, Some(TypeKind::Str)) {
+                    self.push_error(
+                        target.span,
+                        "S07",
+                        "cannot assign to an element of a `str`: text views are immutable".to_string(),
+                    );
+                }
                 // An overloaded `index` only reads (plan C20du): there is no
-                // assignable element behind `e[k]` of a user type without a
-                // `set` method.
+                // assignable element behind `e[k]` of a user type, whatever
+                // methods it has (a `set` method is not an indexed setter).
                 if let Some(TypeKind::Named { name, .. } | TypeKind::Dyn { trait_name: name, .. }) = &object_value_ty
                     && name != "Array"
-                    && self.resolve_symbol(&format!("{name}.set")).is_none()
                 {
                     self.push_error(
                         target.span,

@@ -254,7 +254,19 @@ const first: i32 = items[0];
 items[0] = 42;
 ```
 
-Index assignment is supported through the `Index` trait.
+A user type indexes through the `Index` trait: `g[i]` calls its `index`,
+and each operand is typed and checked against `index`'s parameters as a
+method argument is (`g[99]` for `impl Index[CB, i64]` is S08, as
+`g.index(99)` is; `g[Some(5)]` for `Option[i64]` takes the parameter type;
+`g[1, 2]` for a one-index `index` is S08). As in built-in indexing, any
+integer indexes a 64-bit integer parameter (`i64`, `u64`, `isize`,
+`usize`), which receives the full value (`a[i]` of `Array[T]` with
+`i: i32`, `text[i]` with `i: usize`); a narrower parameter takes its own
+type (`g[n]` of `n: i64` for `index(self, i: u8)` is S01), and an integer
+literal must fit the parameter. Indexed assignment supports fixed arrays,
+slices and `Array`; an `Index` implementation only reads, even beside a
+`set` method. A user `[]` takes its receiver through at most one reference:
+`rr[i]` of `rr: &&W` is S04 (write `(*rr)[i]`).
 
 ## Field access
 
