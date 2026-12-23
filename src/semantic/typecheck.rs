@@ -5563,6 +5563,14 @@ impl Analyzer {
                                     Some(&method_full),
                                 );
                                 let arg_evals = &all_evals[..args.len()];
+                                if !named_args.is_empty() {
+                                    self.validate_named_args(
+                                        expr.span,
+                                        &method_full,
+                                        named_args,
+                                        args.len(),
+                                    );
+                                }
                                 // Named arguments infer through their declared slots.
                                 let slot_evals = self.slot_ordered_evals(
                                     &method_full,
@@ -5725,6 +5733,13 @@ impl Analyzer {
                                         args,
                                         arg_evals,
                                         named_args.len(),
+                                    );
+                                    self.check_associated_named_arguments(
+                                        &sym,
+                                        &params,
+                                        &param_names,
+                                        named_args,
+                                        &all_evals[args.len()..],
                                     );
                                 }
                                 let eval = ExprEval {
@@ -8989,10 +9004,15 @@ impl Analyzer {
                 .and_then(|(params, _)| params.get(index).or_else(|| params.last()));
             result.push(self.type_check_expr_expected(arg, reachable, expected));
         }
+        let receiver_offset = signature
+            .map_or(0, |(params, names)| params.len().saturating_sub(names.len()));
         for (name, arg) in named_args {
             let slot = signature
-                .and_then(|(_, names)| names.iter().position(|parameter| parameter == name));
-            let expected = slot.and_then(|slot| signature?.0.get(slot));
+                .and_then(|(_, names)| names.iter().position(|parameter| parameter == name))
+                .map(|position| position + receiver_offset);
+            let expected = slot
+                .filter(|slot| format_tail.is_none_or(|tail| *slot < tail))
+                .and_then(|slot| signature?.0.get(slot));
             result.push(self.type_check_expr_expected(arg, reachable, expected));
         }
         result
@@ -9078,6 +9098,9 @@ impl Analyzer {
             .get(fn_name)
             .cloned()
             .unwrap_or_default();
+        let receiver_offset = self
+            .resolve_symbol(fn_name)
+            .map_or(0, |sym| sym.params.len().saturating_sub(param_names.len()));
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
         for (arg_name, arg_expr) in named_args {
             if !seen.insert(arg_name.clone()) {
@@ -9099,14 +9122,14 @@ impl Analyzer {
                 );
                 continue;
             };
-            if pos < positional_count {
+            if pos + receiver_offset < positional_count {
                 self.push_error(
                     arg_expr.span,
                     "S09",
                     format!(
                         "named argument `{}` conflicts with positional argument at position {}",
                         arg_name,
-                        pos + 1
+                        pos + receiver_offset + 1
                     ),
                 );
                 continue;
@@ -9215,10 +9238,11 @@ impl Analyzer {
         true
     }
 
-    /// Arity and argument types of a type-qualified call `Type.function(...)`,
-    /// checked like a free function call. Named arguments count towards the
-    /// arity; their types were checked against their declared slots already.
-    /// Display-converted format tails are left to the format rules.
+    /// Arity and positional argument types of a type-qualified call
+    /// `Type.function(...)`, checked like a free function call. Named
+    /// arguments are validated by `validate_named_args` and type-checked by
+    /// `check_associated_named_arguments`. Display-converted format tails are
+    /// left to the format rules.
     fn check_associated_call_arguments(
         &mut self,
         span: Span,
@@ -9251,6 +9275,44 @@ impl Analyzer {
                     self.written_argument_span(arg),
                     "S08",
                     format!("arg {}: expected {}, got {}{}", index + 1, expected, actual, self.dyn_impl_target_note(expected, actual)),
+                );
+            }
+        }
+    }
+
+    /// Check each named argument of a type-qualified call against its
+    /// parameter (C20ew: `W.clr(b=1, a=&s)` passed a shared `&String` to
+    /// `a: &String!` unchecked), as `check_function_call` does.
+    fn check_associated_named_arguments(
+        &mut self,
+        sym: &Symbol,
+        params: &[TypeKind],
+        param_names: &[String],
+        named_args: &[(String, Expr)],
+        named_evals: &[ExprEval],
+    ) {
+        let receiver_offset = params.len().saturating_sub(param_names.len());
+        let fixed = if sym.variadic { params.len().saturating_sub(1) } else { params.len() };
+        let format_tail = sym.attributes.iter().any(|attribute| attribute == "str_variadic");
+        for ((argument_name, argument), eval) in named_args.iter().zip(named_evals) {
+            let Some(parameter_index) = param_names.iter().position(|parameter| parameter == argument_name) else {
+                continue;
+            };
+            let slot = parameter_index + receiver_offset;
+            if format_tail && slot >= fixed {
+                continue;
+            }
+            let (Some(param_ty), Some(actual_ty)) = (params.get(slot), &eval.ty) else {
+                continue;
+            };
+            if !self.check_argument_compat(argument, param_ty, actual_ty) {
+                self.push_error(
+                    self.written_argument_span(argument),
+                    "S08",
+                    format!(
+                        "named argument `{argument_name}`: expected {param_ty}, got {actual_ty}{}",
+                        self.dyn_impl_target_note(param_ty, actual_ty)
+                    ),
                 );
             }
         }

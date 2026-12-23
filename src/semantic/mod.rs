@@ -15197,6 +15197,81 @@ fn main() void {
             arr_elem.errors
         );
     }
+
+    #[test]
+    fn associated_calls_validate_and_type_check_named_arguments() {
+        let shared_to_mut = analyze(
+            r#"
+            struct W { n: i64 }
+            impl W { fn add(a: &i64!, b: i64) i64 { *a = *a + b; ret *a; } }
+            fn main() void { const k: i64 = 5; const r = W.add(b=2, a=&k); }
+            "#,
+        );
+        assert!(
+            shared_to_mut.errors.iter().any(|error| error.code == "S08"),
+            "associated named arg passed &i64 to &i64!: {:?}",
+            shared_to_mut.errors
+        );
+
+        let unknown = analyze(
+            r#"
+            struct W { n: i64 }
+            impl W { fn add(a: i64, b: i64) i64 { ret a + b; } }
+            fn main() void { const r = W.add(c=1, a=2); }
+            "#,
+        );
+        assert!(
+            unknown.errors.iter().any(|error| error.code == "S09" && error.message.contains("unknown parameter name")),
+            "associated unknown named arg was accepted: {:?}",
+            unknown.errors
+        );
+
+        let duplicate = analyze(
+            r#"
+            struct W { n: i64 }
+            impl W { fn add(a: i64, b: i64) i64 { ret a + b; } }
+            fn main() void { const r = W.add(a=1, a=2); }
+            "#,
+        );
+        assert!(
+            duplicate.errors.iter().any(|error| error.code == "S09" && error.message.contains("duplicate named argument")),
+            "associated duplicate named arg was accepted: {:?}",
+            duplicate.errors
+        );
+
+        let conflict = analyze(
+            r#"
+            struct W { n: i64 }
+            impl W { fn m(self: &W, a: i64, b: i64) i64 { ret self.n + a + b; } }
+            fn main() void { const w = W { n: 1 }; const r = W.m(&w, 2, a=3); }
+            "#,
+        );
+        assert!(
+            conflict.errors.iter().any(|error| error.code == "S09" && error.message.contains("conflicts with positional argument")),
+            "associated positional/named conflict was accepted: {:?}",
+            conflict.errors
+        );
+
+        let valid_receiver = analyze(
+            r#"
+            struct W { n: i64 }
+            impl W {
+                fn m(self: &W, a: i64, b: Option[i64]) i64 { ret self.n + a + match b { Some(v): v, None: 0 }; }
+                fn apply(self: &W, a: i64, f: fn(i64) i64) i64 { ret f(self.n + a); }
+            }
+            fn main() void {
+                const w = W { n: 1 };
+                const r = W.m(&w, b=None, a=2);
+                const q = W.apply(&w, f=|x| x + 10, a=3);
+            }
+            "#,
+        );
+        assert!(
+            valid_receiver.errors.is_empty(),
+            "valid receiver-qualified named call was rejected: {:?}",
+            valid_receiver.errors
+        );
+    }
 }
 
 /// The short name of a trait type (`Copy` for `Copy` or `prelude.Copy`).

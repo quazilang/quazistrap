@@ -300,6 +300,23 @@ fn main() void { const c: i64 = 1; const b = if c == 0 { panic("no") } else { 12
     "diverging_first_array_element_hides_element_type": ("""import std.io;
 fn main() void { const a = [panic("no"), 6]; const s: String = a[1]; io.println("{s}"); }
 """, "declared String, got i32", "S01"),
+    # C20ew: named arguments of type-qualified calls (`W.clr(b=1, a=&s)`) were
+    # neither validated nor type-checked (writing through a shared `&String`).
+    "associated_named_arg_passes_shared_string_to_exclusive": ("""import std.io;
+struct W { n: i64 }
+impl W { fn clr(a: &String!, b: i64) usize { a.clear(); ret b as usize; } }
+fn main() void { const s = String.from("abc"); const r = W.clr(b=1, a=&s); io.println("{r} {s}"); }
+""", "named argument `a`: expected &String!, got &String", "S08"),
+    "associated_named_arg_mutates_const_int": ("""import std.io;
+struct W { n: i64 }
+impl W { fn add(a: &i64!, b: i64) i64 { *a = *a + b; ret 0; } }
+fn main() void { const k: i64 = 5; W.add(b=2, a=&k); io.println("{k}"); }
+""", "named argument `a`: expected &i64!, got &i64", "S08"),
+    "associated_named_arg_unknown_name": ("""import std.io;
+struct W { n: i64 }
+impl W { fn add(a: i64, b: i64) i64 { ret a + b; } }
+fn main() void { io.println("{W.add(c=1, a=2)}"); }
+""", "unknown parameter name `c`", "S09"),
     # C20fq review 1: the numeric array literal check skipped the lengths,
     # so the declared layout read slots the literal never wrote.
     "short_numeric_array_literal_declared": ("""import std.io;
@@ -1347,6 +1364,25 @@ fn main() void {
     io.println("{b + 1} {s} {p == 0} {qr} {pick_f(1)} {pick_f(2)} {a1[2]} {a2[0]} {a2[2]}");
 }
 """, "12346 ok true 5 1 2.5 u world v\n"),
+    # C20ew: valid type-qualified calls with named arguments (including explicit receiver).
+    "associated_named_args_valid": ("""import std.io;
+struct W { n: i64 }
+impl W {
+    fn clr(a: &String!, b: i64) usize { a.clear(); ret b as usize; }
+    fn m(self: &W, a: i64, b: Option[i64]) i64 { ret self.n * 100 + a * 10 + b.unwrap_or(2); }
+    fn apply(self: &W, a: i64, f: fn(i64) i64) i64 { ret f(self.n + a); }
+}
+fn main() void {
+    var s = String.from("abc");
+    const r1 = W.clr(b=1, a=&s!);
+    var t = String.from("def");
+    const r2 = W.clr(&t!, b=3);
+    const w = W { n: 4 };
+    const r3 = W.m(&w, b=None, a=7);
+    const r4 = W.apply(&w, f=|x| x + 10, a=5);
+    io.println("{r1} [{s}] {r2} [{t}] {r3} {r4}");
+}
+""", "1 [] 3 [] 472 19\n"),
     # C20ff: the null literal stays a callback, and callbacks compare with 0.
     # C20ff review 4: a diverging arm or element between the null `0` and
     # the callback leaves the null rule in force.
