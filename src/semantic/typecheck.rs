@@ -12150,9 +12150,22 @@ impl Analyzer {
                 }
                 return;
             }
-            // Codegen reads a group's type from the expression inside it
-            // (`type_of_expr`), so `(2)` and `(1 + 2)` retype that too.
-            ExprKind::Group(inner) => self.retype_float_literals(inner, float_ty),
+            // `(2)`, `(1 + 2)` and `(if c { 1 } else { 4 })` retype the
+            // expression inside and the group itself: an operator reads its
+            // operand's own span (C20fq review: `(if c { 1 } else { 4 }) *
+            // 0.25` multiplied integers).
+            ExprKind::Group(inner) => {
+                self.retype_float_literals(inner, float_ty);
+                let value = crate::evaluation::integer_literal_value(expr);
+                if let Some(annotation) =
+                    self.annotated_exprs.iter_mut().rev().find(|annotation| annotation.span == expr.span)
+                    && annotation.ty.as_ref().is_some_and(Self::is_integer)
+                {
+                    annotation.ty = Some(float_ty.clone());
+                    annotation.const_value = value.map(|value| ConstValue::Float(value as f64));
+                }
+                return;
+            }
             _ => {}
         }
         let Some(value) = crate::evaluation::integer_literal_value(expr) else {

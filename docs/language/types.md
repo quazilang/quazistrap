@@ -459,8 +459,10 @@ qualified argument (`W[stream.ByteSink]`) and a declared type shadowed by a
 local or a parameter (`W[K]` beside `const K`) stay concrete. The error
 names the impl's targets. A bound argument behind a reference
 (`f(&p)` for `f[T: Run](x: T)`) is checked against the referenced type
-(`&P[i64, i64]` is S04 with only `impl Run for P[A, String]`). The
-conversion is one way: a `dyn Trait` is not accepted where a concrete type
+(`&P[i64, i64]` is S04 with only `impl Run for P[A, String]`). Such a
+reference type argument does not become an owned trait object (`ret a` of
+`a: T` for `dyn Run` with `T = &K` is a compile error): pass the value, or
+take the parameter by reference. The conversion is one way: a `dyn Trait` is not accepted where a concrete type
 is expected (S01). A fixed array of trait
 objects takes a literal of concrete elements (`const d: [dyn Val; 1] = [K
 { a: 5 }]`): each element becomes its own trait object. An array value of a

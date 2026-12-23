@@ -269,6 +269,21 @@ fn main() i32 {
 # field argument is an ordinary field move and a computed copy of a view
 # is taken before the owner changes.
 SPAWN_CONTEXT = [
+    # Plan C20ei: a `Copy` aggregate argument is copied before a later
+    # argument replaces its place (`seth` frees the old `h.v`).
+    (r"""import std.io;
+@derive(Copy)
+struct V { x: i64, y: i64 }
+struct H { v: V }
+fn seth(h: &H!) i64 { h.v = V { x: 9, y: 9 }; const junk = V { x: 1234, y: 5678 }; ret junk.x * 0; }
+fn w2(v: V, z: i64) i64 { ret v.x + v.y + z; }
+fn main() void {
+    var h = H { v: V { x: 1, y: 2 } };
+    const q = qo w2(h.v, seth(&h!));
+    const r: i64 = q.join().unwrap();
+    io.println("{r} {h.v.x}");
+}
+""", "3 9\n"),
     (r"""import std.io;
 struct J { id: i64, s: String }
 fn work(s: String, n: i64) i64 { io.println(s.as_str()); ret n; }

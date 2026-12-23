@@ -4222,6 +4222,26 @@ impl<'a> FnCompiler<'a> {
                 trait_name,
                 false,
             )),
+            // A type parameter `T: Trait` specialized with a reference
+            // (`T = &K`) would become an owned trait object around the
+            // reference: no impl targets `&K`, and the `&dyn` layout built
+            // for a borrowed argument is not a `dyn` value (C20es; batch 1
+            // review: `[x, a]` of `a: T` crashed).
+            (Some(trait_name), Some(TypeKind::Ref { .. } | TypeKind::MutRef { .. }))
+                if self.type_map.get(&key).is_some_and(|written| {
+                    matches!(written, TypeKind::Named { name, type_args }
+                        if type_args.is_empty() && self.type_subst.contains_key(name))
+                }) =>
+            {
+                let concrete = self.type_of_span(key).expect("matched above");
+                self.codegen_error.get_or_insert_with(|| {
+                    format!(
+                        "a type parameter specialized with the reference `{concrete}` cannot become `dyn {trait_name}`: a trait object owns its value; pass the value, or take the parameter by reference (`x: &T`)"
+                    )
+                });
+                self.dyn_coercions_in_progress.remove(&key);
+                None
+            }
             (Some(trait_name), Some(TypeKind::Ref { inner }))
                 if let TypeKind::Named { name, type_args } = self.resolve_type(&inner.node) =>
             {
@@ -12413,48 +12433,6 @@ impl<'a> FnCompiler<'a> {
     }
 
     /// Whether `ty` is a struct or enum with an `impl Copy` (`@derive(Copy)`).
-    /// Whether a value of `ty` may hold a borrow (a reference, a view, a
-    /// slice, a trait object, or a type holding one). Conservative: an
-    /// unknown or deeply nested type may. Raw pointers (a `Qoroutine`
-    /// handle) and functions (closures copy a `Copy` capture) do not.
-    fn type_may_hold_borrow(&self, ty: &TypeKind, depth: usize) -> bool {
-        if depth > 8 {
-            return true;
-        }
-        match self.resolve_type(ty) {
-            TypeKind::Array { elem_ty, .. } => self.type_may_hold_borrow(&elem_ty.node, depth + 1),
-            TypeKind::Named { name, type_args } => {
-                type_args.iter().any(|argument| self.type_may_hold_borrow(&argument.node, depth + 1))
-                    || self.struct_defs.get(name.as_str()).is_some_and(|fields| {
-                        fields.iter().any(|(_, field)| self.type_may_hold_borrow(field, depth + 1))
-                    })
-                    || self.enum_payloads.get(name.as_str()).is_some_and(|(_, variants)| {
-                        variants.iter().flatten().any(|payload| self.type_may_hold_borrow(payload, depth + 1))
-                    })
-            }
-            TypeKind::Int8
-            | TypeKind::Int16
-            | TypeKind::Int32
-            | TypeKind::Int64
-            | TypeKind::Uint8
-            | TypeKind::Uint16
-            | TypeKind::Uint32
-            | TypeKind::Uint64
-            | TypeKind::Isize
-            | TypeKind::Usize
-            | TypeKind::Float16
-            | TypeKind::Float32
-            | TypeKind::Float64
-            | TypeKind::Bool
-            | TypeKind::Void
-            | TypeKind::Never
-            | TypeKind::RawPtr { .. }
-            | TypeKind::Fn { .. }
-            | TypeKind::CFn { .. } => false,
-            _ => true,
-        }
-    }
-
     /// Whether a `match` scrutinee names existing storage (a local, a
     /// field, an element, a dereference, a reference) rather than a fresh
     /// value.
@@ -14748,20 +14726,19 @@ impl<'a> FnCompiler<'a> {
                     }
                     self.compile_pattern_match(&arm.pattern, scr, scrutinee_ty.as_ref(), &mut skip_patches);
                     self.exclusive_ref_bindings = outer_exclusive;
-                    // A bare binding of a `Copy` aggregate place gets its own
-                    // storage shell, like `const e = v`: sharing the place's
-                    // shell let the arm read what replacing the place freed
-                    // (`match h.v { e: seth(&h!) + e.x }`, plan C20ei). The arm
-                    // scope frees the copy unless the arm moves it out. A
-                    // result that may hold a borrow keeps the shared shell:
-                    // analysis takes a reference out of the binding (`e:
-                    // e.av()`) for one into the place.
+                    // A hidden `qo` argument bound from a `Copy` aggregate
+                    // place gets its own shell: the spawn call takes it, while
+                    // the later arguments may replace the place (`qo w2(h.v,
+                    // seth(&h!))`, plan C20ei). Any other bare binding of a
+                    // place still shares the place's shell (plan C20ei: a copy
+                    // freed at the arm's end left a yielded part or a
+                    // reference out of it dangling).
                     let bare_copy = if consumed_ty.is_none()
                         && let PatternKind::Bind(name) = &arm.pattern.node
+                        && crate::parser::ast::is_qo_argument_name(name)
                         && let Some(ty) = scrutinee_ty.clone()
                         && self.is_copy_aggregate(&ty)
                         && self.is_place_scrutinee(scrutinee)
-                        && !self.type_of_expr(expr).is_none_or(|result| self.type_may_hold_borrow(&result, 0))
                         && let Some(action) = self.drop_action_for_type(&ty)
                         && let Some(&bound) = self.regs.get(name)
                     {
@@ -14814,19 +14791,9 @@ impl<'a> FnCompiler<'a> {
                     }
                     let val = self.compile_expr(&arm.expr);
                     if consumed_ty.is_some() || bare_copy {
-                        // Reading a field or element of a `Copy` aggregate
-                        // (`e: e.a`, `e: h.v`) makes a copy: it moves nothing
-                        // out of the binding or of another local.
-                        let mut yielded = &arm.expr;
-                        while let ExprKind::Group(inner) = &yielded.node {
-                            yielded = inner;
-                        }
-                        let copied_part = !matches!(yielded.node, ExprKind::Ident(_))
-                            && self.type_of_expr(expr).is_some_and(|ty| self.is_copy_aggregate(&ty));
-                        if !copied_part
-                            && self
-                                .type_of_expr(expr)
-                                .is_some_and(|ty| self.drop_action_for_type(&ty).is_some())
+                        if self
+                            .type_of_expr(expr)
+                            .is_some_and(|ty| self.drop_action_for_type(&ty).is_some())
                         {
                             self.mark_consumed_binding(&arm.expr, val);
                         }
@@ -17305,6 +17272,38 @@ fn main() i32 {
             main.code
                 .iter()
                 .any(|instr| { instr.opcode == Opcode::CallIdx as u8 && instr.flags == 3 })
+        );
+    }
+
+    #[test]
+    fn reference_type_argument_does_not_become_an_owned_trait_object() {
+        // Batch 1 review: `[x, a]` of `a: T` with `T = &K` built the `&dyn`
+        // layout of a borrowed argument as an owned trait object (SIGILL).
+        let source = r#"
+trait Run { fn run(self: &Self) i64; }
+struct K { a: i64 }
+impl Run for K { fn run(self: &K) i64 { ret self.a; } }
+fn both[T: Run](a: T, x: dyn Run) [dyn Run; 2] { ret [x, a]; }
+fn one[T: Run](a: T) dyn Run { ret a; }
+fn main() i32 {
+    const k = K { a: 32 };
+    const x: dyn Run = K { a: 1 };
+    const d = both(&k, x);
+    const e = one(&k);
+    ret 0;
+}
+"#;
+        let program = Parser::new(Lexer::new(source).tokenize())
+            .parse()
+            .expect("parse failed");
+        let report = Analyzer::new().analyze_program(&program);
+        assert!(report.errors.is_empty(), "semantic errors: {:?}", report.errors);
+        let error = Codegen::new(&report)
+            .compile_program(&program, &[])
+            .expect_err("a reference type argument must not become an owned trait object");
+        assert!(
+            error.contains("specialized with the reference `&K` cannot become `dyn Run`"),
+            "unexpected codegen error: {error}"
         );
     }
 

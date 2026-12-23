@@ -555,10 +555,12 @@ const label: str = match message {
 Match supports:
 
 - Literal patterns: integers, floats, strings, booleans.
-- Binding patterns: `name` captures the matched value. A `Copy` value
-  (a `@derive(Copy)` struct, `Option[i64]`, an array of them) bound from a
-  place is a copy, like `const e = v`: `match v { e: reset(&v!) + e.x }`
-  reads the old `e.x` after `reset` replaced `v`.
+- Binding patterns: `name` captures the matched value. Known gap (plan
+  C20ei): a bare binding of a `Copy` aggregate (a `@derive(Copy)` struct,
+  `Option[i64]`) bound from a place reads that place, so replacing the place
+  in the arm (`match h.v { e: seth(&h!) + e.x }`) is accepted and reads
+  freed storage; bind a copy first (`const c = h.v; match c { .. }`). A
+  `qo` argument is copied before the later arguments run.
 - Wildcard: `_` matches anything without binding.
 - Enum variant patterns: `Variant(payload)`, `EnumName.Variant(payload)`.
 - Nested payload patterns.
