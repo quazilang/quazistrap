@@ -558,7 +558,20 @@ fn main() i32 {
 ```
 
 Literals take the type their context needs (`const x: u8 = 200;`,
-`const half: f32 = 0.5;`) as long as the value fits.
+`const half: f32 = 0.5;`) as long as the value fits. An integer literal
+expression (also parenthesized: `(2)`, `(1 + 2)`) in a float slot is that
+float: `const y: f64 = 2`, `f(-3)` for an `f64` parameter, `x += 2` of
+`x: f64`, an operand beside a float or a float reference (`1.5 + 2`,
+`2 * x`, `x < 2`, `r + 1` of `r: &f64`), the integer literal arms of a
+float `match`/`if` and the elements of `[1, 2]` for `[f64; 2]` hold 2.0,
+-3.0, 3.5 and so on; so does the constant `a` of `const a: f64 = 3` in
+`a - 1`. Integer literal arms or elements before a float one take that
+float too: `if c { 1 } else { 2.5 }` is an `f64` and `[1, 2.5]` an
+`[f64; 2]`. An integer value is not a float (S01): `[n]` of `n: i64` for
+`[f64; 1]`, `[x, n]`, `if c { 2.5 } else { n }`, `x + n`, `x == n` and
+`x += n` of `x: f64` need `n as f64`. An array literal for a fixed array
+has exactly its length at every level: `[1, 2]` is not a `[i64; 4]`
+(S01, or S08 as an argument or field).
 
 An integer literal must fit the integer type it initializes, is passed as or
 returned as: `var y: u8 = 300;` and `const z: u8 = -1;` are S06 errors. This

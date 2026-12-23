@@ -270,6 +270,78 @@ struct W[T] { v: T }
 impl Run for W[i64] { fn run(self: &W[i64]) i64 { ret self.v; } }
 fn main() void { const d: dyn Run = W { v: -1 }; io.println("{d.run()}"); }
 """, "declared dyn Run, got W[i32] (its `W` impl of `Run` targets other type arguments: `W[i64]`)", "S01"),
+    # C20fq: an integer value passed as a float through a numeric array
+    # element or a float `match` arm (its bits were read as an `f64`).
+    "integer_value_as_a_float_array_element": ("""import std.io;
+fn main() void { const n: i64 = 1; const a: [f64; 1] = [n]; io.println("{a[0]}"); }
+""", "expected `f64`, found `i64`", "S01"),
+    "integer_value_as_a_float_match_arm": ("""import std.io;
+fn g(c: bool, n: i64) f64 { ret if c { 2.5 } else { n }; }
+fn main() void { io.println("{g(false, 3)}"); }
+""", "match arm type mismatch: expected f64, got i64", "S01"),
+    # C20fq review 2: non-literal integer arrays and closure bodies returning
+    # non-literal integers do not convert to floats or float arrays.
+    "integer_array_value_assigned_to_float_array": ("""import std.io;
+fn main() void { const b: [i32; 2] = [1, 2]; const a: [f64; 2] = b; io.println("{a[0]} {a[1]}"); }
+""", "declared [f64; 2], got [i32; 2]", "S01"),
+    "nested_integer_array_value_in_float_array": ("""import std.io;
+fn main() void { const b: [i32; 2] = [1, 2]; const a: [[f64; 2]; 2] = [b, [3, 4]]; io.println("{a[0][0]} {a[1][1]}"); }
+""", "declared [[f64; 2]; 2], got [[i32; 2]; 2]", "S01"),
+    "closure_returning_integer_value_for_float": ("""import std.io;
+fn main() void { const n: i64 = 2; const f: fn() f64 = || n; io.println("{f()}"); }
+""", "closure return type mismatch: expected f64, got i64", "S01"),
+    # C20fq review 1: the numeric array literal check skipped the lengths,
+    # so the declared layout read slots the literal never wrote.
+    "short_numeric_array_literal_declared": ("""import std.io;
+fn main() void { const a: [i64; 4] = [1, 2]; io.println("{a[3]}"); }
+""", "declared [i64; 4], got [i32; 2]", "S01"),
+    "short_numeric_array_literal_argument": ("""import std.io;
+fn f(a: [i64; 3]) i64 { ret a[2]; }
+fn main() void { io.println("{f([1])}"); }
+""", "arg 1: expected [i64; 3], got [i32; 1]", "S08"),
+    "short_float_array_literal_returned": ("""import std.io;
+fn mk() [f64; 4] { ret [1, 2]; }
+fn main() void { io.println("{mk()[3]}"); }
+""", "return type mismatch", "S01"),
+    "short_numeric_array_literal_field": ("""import std.io;
+struct S { v: [i64; 3] }
+fn main() void { const s = S { v: [1] }; io.println("{s.v[2]}"); }
+""", "field 'v': expected [i64; 3], got [i32; 1]", "S08"),
+    "short_numeric_array_literal_pushed": ("""import std.io;
+fn main() void { var b: Array[[i64; 3]] = Array.new(); b.push([1]); io.println("{b[0][2]}"); }
+""", "arg 1: expected [i64; 3], got [i32; 1]", "S08"),
+    "short_nested_numeric_array_literal": ("""import std.io;
+fn main() void { const a: [[i64; 3]; 1] = [[1]]; io.println("{a[0][2]}"); }
+""", "declared [[i64; 3]; 1], got [[i32; 1]; 1]", "S01"),
+    "short_bool_array_literal": ("""import std.io;
+fn main() void { const a: [bool; 3] = [true]; io.println("{a[2]}"); }
+""", "declared [bool; 3], got [bool; 1]", "S01"),
+    "long_numeric_array_literal": ("""import std.io;
+fn main() void { const a: [i64; 1] = [1, 2, 3, 4]; io.println("{a[0]}"); }
+""", "declared [i64; 1], got [i32; 4]", "S01"),
+    # C20fq review 1: an integer value beside a float operand (also behind
+    # a reference, in `==` and in a compound assignment) or as an element of
+    # an untyped float array literal had its bits read as a float.
+    "integer_value_as_a_float_operand": ("""import std.io;
+fn f(x: f64, n: i64) f64 { ret x + n; }
+fn main() void { io.println("{f(0.5, 2)}"); }
+""", "type mismatch in binary op: f64 vs i64; an integer value is not a float", "S01"),
+    "integer_value_compared_with_a_float": ("""import std.io;
+fn t(x: f64, n: i64) bool { ret x == n; }
+fn main() void { io.println("{t(2.0, 2)}"); }
+""", "type mismatch in binary op: f64 vs i64", "S01"),
+    "integer_value_beside_a_float_reference": ("""import std.io;
+fn t(r: &f64, n: i64) f64 { ret r + n; }
+fn main() void { const x: f64 = 1.5; io.println("{t(&x, 1)}"); }
+""", "type mismatch in binary op: &f64 vs i64", "S01"),
+    "integer_value_added_to_a_float": ("""import std.io;
+fn g(x: f64, n: i64) f64 { var y: f64 = x; y += n; ret y; }
+fn main() void { const k: i32 = 2; var z: f64 = 0.5; z *= k; io.println("{g(0.5, 2)} {z}"); }
+""", "expected `f64`, found `i64`; an integer value is not a float", "S01"),
+    "integer_value_in_an_untyped_float_array": ("""import std.io;
+fn g(x: f64, n: i64) f64 { const b = [x, n]; ret b[1]; }
+fn main() void { io.println("{g(0.5, 2)}"); }
+""", "array element type mismatch: expected f64, got i64", "S01"),
     # Round-2 review of plan C20dj: widening a live field loan to another
     # field kept only the new holders, ending the first view's loan.
     "widened_field_loan_keeps_element_view": (f"""import std.io;
@@ -1158,6 +1230,85 @@ fn main() void {
     io.println("{show(&s)} {go(&k)} {at(&s) as u32} {b} {go(&w)} {len(&a)} {w.v}");
 }
 """, "3 7 97 2 2 1 w\n"),
+    # C20fq: integer literals in float slots are those floats.
+    "integer_literals_in_float_slots": ("""import std.io;
+struct P { x: f64 }
+fn h() f64 { ret 2; }
+fn f(x: f64) f64 { ret x; }
+fn g(c: bool) f64 { ret if c { 1 } else { 2.5 }; }
+fn main() void {
+    const y: f64 = 2;
+    var z: f64 = 0.5;
+    z += 2;
+    const w: f32 = 4;
+    const a: [f64; 2] = [1, -2];
+    const p = P { x: 7 };
+    io.println("{y} {h()} {f(-3)} {z} {w} {1.5 + 2} {g(true)} {a[0]} {a[1]} {p.x}");
+}
+""", "2 2 -3 2.5 4 3.5 1 1 -2 7\n"),
+    # C20fq review 1: the routes that still lowered integer bits as floats:
+    # parenthesized literals, a literal beside a float reference, constant
+    # folds of `const a: f64 = 3` and of `x == 2`, literal-first `if`/
+    # `match` values, literal-left operators and untyped float arrays.
+    "parenthesized_integer_literals_in_float_slots": ("""import std.io;
+struct P { x: f64 }
+fn f(x: f64) f64 { ret x; }
+fn m(x: f64) f64 { ret x * (2 + 1); }
+fn g(c: bool) f64 { ret if c { (1) } else { 2.5 }; }
+fn main() void {
+    const y: f64 = (2);
+    const b: f64 = (1 + 2);
+    var z: f64 = 0.5;
+    z += (2);
+    const a: [f64; 2] = [(1), 2];
+    const p = P { x: (7) };
+    io.println("{y} {b} {f((-3))} {z} {m(1.5)} {g(true)} {a[0]} {p.x} {1.5 * (3)} {0.5 + (1 + 2)}");
+}
+""", "2 3 -3 2.5 4.5 1 1 7 4.5 3.5\n"),
+    "integer_literals_beside_float_references": ("""import std.io;
+fn f(r: &f64) f64 { ret r + 1; }
+fn g(r: &f64) f64 { ret r * 2; }
+fn h(r: &f64) bool { ret r < 2; }
+fn main() void { const x: f64 = 1.5; io.println("{f(&x)} {g(&x)} {h(&x)}"); }
+""", "2.5 3 true\n"),
+    "integer_constants_retyped_as_floats_fold_as_floats": ("""import std.io;
+const K: f64 = 2;
+fn sq(x: f64) f64 { ret x * x; }
+fn main() void {
+    const a: f64 = 3;
+    const b: f64 = a - 1;
+    const c: f64 = a * 2;
+    const n: f64 = -a;
+    const x: f64 = 2.0;
+    const p: f32 = 4;
+    const q: f32 = 4.0;
+    const big: f64 = 9007199254740993;
+    const big_float: f64 = 9007199254740993.0;
+    io.println("{b} {c} {n} {sq(a + a)} {a == 3.0} {x == 2} {p == q} {big == big_float} {K == 2} {K - 1}");
+}
+""", "2 6 -3 36 true true true true true 1\n"),
+    "integer_literals_beside_a_later_float": ("""import std.io;
+fn d(x: f64) f64 { ret 2 * x; }
+fn m(n: i64) f64 { const v = match n { 0: 4, 1: panic("x"), 2: 1, _: 0.5 }; ret v; }
+fn main() void {
+    const c = true;
+    const v = if c { 1 } else { 2.5 };
+    const e = if false { 2.5 } else if c { 1 } else { 2 };
+    const arr = [1, 2.5];
+    const x: f64 = 0.5;
+    io.println("{v} {e} {m(0)} {m(2)} {m(3)} {2 + 0.5} {d(1.25)} {x < 2} {2 < x} {arr[0]} {arr[1]}");
+}
+""", "1 1 4 1 0.5 2.5 2.5 true false 1 2.5\n"),
+    "float_arrays_convert_integer_literals": ("""import std.io;
+fn main() void {
+    const c = true;
+    const nested = [[2.5, 3.5], [1, 2]];
+    const a: [f64; 2] = if c { [1, 2] } else { [3, 4] };
+    const o: Option[[f64; 2]] = Some([3, 4]);
+    const h = o.unwrap();
+    io.println("{nested[0][0]} {nested[1][1]} {a[0]} {a[1]} {h[0]} {h[1]}");
+}
+""", "2.5 2 1 2 3 4\n"),
     # C20ff: the null literal stays a callback, and callbacks compare with 0.
     # C20ff review 4: a diverging arm or element between the null `0` and
     # the callback leaves the null rule in force.

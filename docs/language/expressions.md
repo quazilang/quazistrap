@@ -89,8 +89,12 @@ on the left; pointer differences are unsupported.
 
 Floating `%` uses a quotient truncated toward zero, preserves the dividend's
 zero sign, yields NaN for infinite dividends or zero divisors, and returns a
-finite dividend unchanged for infinite divisors. Mixed integer/float coercion,
-narrow-result normalization and `**` lowering remain incomplete;
+finite dividend unchanged for infinite divisors. An integer literal beside a
+float operand is that float (`1.5 + 2`, `2 * x`); an integer value beside one
+is S01 (`x + n` needs `n as f64`, see [conversions](types.md#conversions)).
+Integer literals of a generic body specialized to a float (`x + 1` of `x: T`
+with `T = f64`), narrow-result normalization and `**` lowering remain
+incomplete;
 these checks do not establish general numeric correctness. See
 [upgrade guidance](../migrations/arithmetic.md).
 
@@ -117,7 +121,8 @@ count--;
 `==`, `!=`, `<`, `<=`, `>`, `>=` compare values. String comparisons compare
 contents lexicographically, not addresses. Signedness affects integer
 comparisons. Ordering accepts integer pairs, float pairs or recognized strings,
-including through generic helpers; mixed integer/float ordering is rejected.
+including through generic helpers; mixed integer/float ordering is rejected,
+except that an integer literal beside a float is that float (`x < 2`).
 Use explicit comparison methods for other structured values. Struct and enum
 values (including `Option` and `Result`) are heap handles, so `==` and `!=` on
 them are rejected with `S06`; test a variant with `match`

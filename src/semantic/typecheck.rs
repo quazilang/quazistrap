@@ -163,12 +163,7 @@ impl Analyzer {
                 }
                 continue;
             };
-            let constant = match (constant, &declared) {
-                (ConstValue::Int(raw), TypeKind::Float32 | TypeKind::Float64) => {
-                    ConstValue::Float(raw as f64)
-                }
-                (other, _) => other,
-            };
+            let constant = self.float_slot_constant(constant, value, &declared);
             self.set_symbol_const_value(&register_name, Some(constant));
         }
     }
@@ -2561,6 +2556,11 @@ impl Analyzer {
                     );
                 }
 
+                // `const a: f64 = 3` holds the float 3.0 (C20fq).
+                let const_value = match (value_eval.const_value, &declared_ty) {
+                    (Some(constant), Some(declared)) => Some(self.float_slot_constant(constant, value, declared)),
+                    (constant, _) => constant,
+                };
                 self.declare(
                     name.clone(),
                     Symbol {
@@ -2572,7 +2572,7 @@ impl Analyzer {
                         initialized: true,
                         is_import: false,
                         import_path: None,
-                        const_value: value_eval.const_value,
+                        const_value,
                         variadic: false,
                         attributes: extract_attribute_names(attributes),
                         public: false,
@@ -4531,7 +4531,58 @@ impl Analyzer {
                     if matches!(op, BinOpKind::EqEq | BinOpKind::NotEq) {
                         self.check_callback_comparison(expr.span, left, &left_eval, right, &right_eval);
                     }
-                    let ty = self.infer_binary_type(expr.span, op, &left_eval.ty, &right_eval.ty);
+                    // `1.5 + 2`, `2 * x` and `x < 2` of `x: f64` take the
+                    // literal as the other operand's float; `x + n` of
+                    // `n: i64` is S01 (C20fq).
+                    let mut left_eval = left_eval;
+                    let mut right_eval = right_eval;
+                    let mut integer_value_beside_float = None;
+                    if matches!(
+                        op,
+                        BinOpKind::Add
+                            | BinOpKind::Sub
+                            | BinOpKind::Mul
+                            | BinOpKind::Div
+                            | BinOpKind::Mod
+                            | BinOpKind::EqEq
+                            | BinOpKind::NotEq
+                            | BinOpKind::Lt
+                            | BinOpKind::LtEq
+                            | BinOpKind::Gt
+                            | BinOpKind::GtEq
+                    ) {
+                        let right_ty = right_eval.ty.clone();
+                        let left_ty = left_eval.ty.clone();
+                        integer_value_beside_float = self
+                            .integer_operand_as_float(left, &mut left_eval, right_ty.as_ref())
+                            .and_then(|()| self.integer_operand_as_float(right, &mut right_eval, left_ty.as_ref()))
+                            .err();
+                    }
+                    let ty = if let Some(float_ty) = integer_value_beside_float {
+                        let (left_ty, right_ty) = (
+                            left_eval.ty.as_ref().map_or("?".to_string(), ToString::to_string),
+                            right_eval.ty.as_ref().map_or("?".to_string(), ToString::to_string),
+                        );
+                        self.push_error(
+                            expr.span,
+                            "S01",
+                            format!(
+                                "type mismatch in binary op: {left_ty} vs {right_ty}; an integer value is not a float, convert it explicitly with `as {float_ty}`"
+                            ),
+                        );
+                        matches!(
+                            op,
+                            BinOpKind::EqEq
+                                | BinOpKind::NotEq
+                                | BinOpKind::Lt
+                                | BinOpKind::LtEq
+                                | BinOpKind::Gt
+                                | BinOpKind::GtEq
+                        )
+                        .then_some(TypeKind::Bool)
+                    } else {
+                        self.infer_binary_type(expr.span, op, &left_eval.ty, &right_eval.ty)
+                    };
                     let width_operand = crate::evaluation::integer_width_operand(op, left, right);
                     // `1 + x` has the type of `x`: integer literals are `i32`
                     // only for want of a typed operand.
@@ -7272,6 +7323,9 @@ impl Analyzer {
                 // While every arm so far is a null constant (and gave the
                 // result type), a later pointer arm replaces it.
                 let mut null_result_arms: Option<Vec<&Expr>> = None;
+                // While every arm so far is an integer literal (or diverges),
+                // a float arm makes the result that float (C20fq).
+                let mut integer_literal_arms_only = true;
 
                 if arms.is_empty() {
                     self.push_error(expr.span, "S09", "match expression has no arms".to_string());
@@ -7448,6 +7502,10 @@ impl Analyzer {
                     self.initialization_reachable = previous_reachable;
                     initialization_match.finish_arm(&coverage, guard_condition.falsy, output);
 
+                    let arm_diverges = arm_eval
+                        .ty
+                        .as_ref()
+                        .is_some_and(|ty| matches!(self.resolve_type_aliases(ty), TypeKind::Never));
                     if let Some(arm_ty) = arm_eval.ty {
                         // A null `0` arm beside a pointer arm (or a pointer
                         // expected) is that pointer, in either order.
@@ -7482,26 +7540,46 @@ impl Analyzer {
                             result_ty = Some(arm_ty.clone());
                         }
                         if let Some(current) = &result_ty {
+                            let (current_resolved, arm_resolved) =
+                                (self.resolve_type_aliases(current), self.resolve_type_aliases(&arm_ty));
                             // An `&X!` arm of an `&X` result lends like an
                             // argument (the view is loaded where `&X` is one).
                             let lends = matches!(
-                                (self.resolve_type_aliases(current), self.resolve_type_aliases(&arm_ty)),
+                                (&current_resolved, &arm_resolved),
                                 (TypeKind::Ref { .. }, TypeKind::MutRef { .. })
                             );
                             // A concrete arm of a trait-object result becomes
                             // one (`if c { x } else { K { .. } }` of `x: dyn Val`
-                            // read the `K` as a trait object: C20fc).
+                            // read the `K` as a trait object: C20fc), and an
+                            // integer-literal array arm converts to a float array
+                            // while a non-literal integer array is S01 (C20fq).
                             let converts = matches!(
-                                (self.resolve_type_aliases(current), self.resolve_type_aliases(&arm_ty)),
+                                (&current_resolved, &arm_resolved),
                                 (TypeKind::Dyn { .. }, TypeKind::Named { .. })
-                            ) || (self.array_holds_dyn(current) && !self.array_holds_dyn(&arm_ty));
+                            ) || (self.array_holds_dyn(current) && !self.array_holds_dyn(&arm_ty))
+                                || (self.array_holds_float(current) && !self.array_holds_float(&arm_ty));
                             let current = current.clone();
-                            let compatible = if lends || converts {
+                            // Integer literal arms so far, then a float arm
+                            // (`if c { 1 } else { 2.5 }` with no expected
+                            // type): the result is that float, and the
+                            // literal arms are retyped below (C20fq).
+                            if arm_expected.is_none()
+                                && integer_literal_arms_only
+                                && Self::is_integer(&current_resolved)
+                                && Self::is_float(&arm_resolved)
+                            {
+                                result_ty = Some(arm_ty.clone());
+                            } else if !(if lends || converts {
                                 self.check_expr_compat(&arm.expr, &current, &arm_ty)
                             } else {
                                 self.types_compatible(&current, &arm_ty)
-                            };
-                            if !compatible {
+                            })
+                                // An integer value is not a float arm's float: only
+                                // an integer literal arm takes the float (C20fq).
+                                || (Self::is_float(&current_resolved)
+                                    && Self::is_integer(&arm_resolved)
+                                    && !self.is_integer_literal_value(&arm.expr))
+                            {
                                 self.push_error(
                                     arm.span,
                                     "S01",
@@ -7519,6 +7597,9 @@ impl Analyzer {
                         }
                     }
 
+                    if !(arm_diverges || self.is_integer_literal_value(&arm.expr)) {
+                        integer_literal_arms_only = false;
+                    }
                     arm_infos.push(arm_info);
                 }
 
@@ -7563,6 +7644,16 @@ impl Analyzer {
                 // A bare reference result is tracked when every arm yields a
                 // payload bound from a place scrutinee or a lexical reference
                 // (D-038 item 7).
+                // Integer literal arms of a float result are that float (C20fq).
+                if let Some(float_ty) = result_ty
+                    .as_ref()
+                    .map(|ty| self.resolve_type_aliases(ty))
+                    .filter(|ty| Self::is_float(ty))
+                {
+                    for arm in arms {
+                        self.retype_float_literals(&arm.expr, &float_ty);
+                    }
+                }
                 let discarded = self.discarded_match_span == Some((expr.span.start, expr.span.end));
                 if !discarded && result_ty.as_ref().is_some_and(|ty| match ty {
                     TypeKind::Ref { .. } | TypeKind::MutRef { .. } => {
@@ -7636,8 +7727,23 @@ impl Analyzer {
                     target_eval.ty.as_ref(),
                     value_eval.ty.as_ref(),
                 );
-                let ty =
-                    self.infer_binary_type(expr.span, &bin_op, &target_eval.ty, &value_eval.ty);
+                // `x += 2` of `x: f64` adds the float 2; `x += n` of `n: i64`
+                // is S01 (C20fq).
+                let mut value_eval = value_eval;
+                let ty = match self.integer_operand_as_float(value, &mut value_eval, target_eval.ty.as_ref()) {
+                    Ok(()) => self.infer_binary_type(expr.span, &bin_op, &target_eval.ty, &value_eval.ty),
+                    Err(float_ty) => {
+                        let value_ty = value_eval.ty.as_ref().map_or("?".to_string(), ToString::to_string);
+                        self.push_error(
+                            value.span,
+                            "S01",
+                            format!(
+                                "expected `{float_ty}`, found `{value_ty}`; an integer value is not a float, convert it explicitly with `as {float_ty}`"
+                            ),
+                        );
+                        None
+                    }
+                };
                 self.mark_arithmetic_operand_autoderef(value, value_eval.ty.as_ref());
                 self.mark_binary_autoderef(target, &target_eval.ty, value, &value_eval.ty);
                 ExprEval {
@@ -7692,6 +7798,10 @@ impl Analyzer {
                     .filter(|elem| !bare_none(elem))
                     .chain(elems.iter().filter(|elem| bare_none(elem)))
                     .collect();
+                // While every element so far is an integer literal (or
+                // diverges), a float element makes the element type that
+                // float (`[1, 2.5]`); the literals are retyped below (C20fq).
+                let mut integer_literal_elements_only = true;
                 for elem in ordered {
                     let eval = if bare_none(elem) && elem_ty.is_some() {
                         let expected = elem_ty.clone();
@@ -7720,9 +7830,10 @@ impl Analyzer {
                             null_elements = None;
                         }
                     }
-                    diverging |= got
+                    let diverges = got
                         .as_ref()
                         .is_some_and(|got| matches!(self.resolve_type_aliases(got), TypeKind::Never));
+                    diverging |= diverges;
                     if let (Some(current), Some(got)) = (&elem_ty, &got)
                         && self.exclusive_elements_lend_as(current, got)
                     {
@@ -7742,10 +7853,12 @@ impl Analyzer {
                         exclusive_elements.push((elem, got.clone()));
                     }
                     if let (Some(expected), Some(got)) = (&elem_ty, &got) {
+                        let (expected_resolved, got_resolved) =
+                            (self.resolve_type_aliases(expected), self.resolve_type_aliases(got));
                         // An `&X!` element beside `&X` elements lends like an
                         // argument (the view is loaded where `&X` is one).
                         let lends = matches!(
-                            (self.resolve_type_aliases(expected), self.resolve_type_aliases(got)),
+                            (&expected_resolved, &got_resolved),
                             (TypeKind::Ref { .. }, TypeKind::MutRef { .. })
                         );
                         let (expected, got) = (expected.clone(), got.clone());
@@ -7753,17 +7866,31 @@ impl Analyzer {
                             lent_exclusive = Some((elem.span, got.clone()));
                         }
                         // A concrete element beside trait objects (`[x, K { .. }]`
-                        // of `x: dyn Val`) becomes one too (C20fc).
+                        // of `x: dyn Val`) becomes one too (C20fc), and a nested
+                        // integer-literal array beside a float array converts per
+                        // element while a non-literal integer array is S01 (C20fq).
                         let converts = matches!(
-                            (self.resolve_type_aliases(&expected), self.resolve_type_aliases(&got)),
+                            (&expected_resolved, &got_resolved),
                             (TypeKind::Dyn { .. }, TypeKind::Named { .. })
-                        ) || (self.array_holds_dyn(&expected) && !self.array_holds_dyn(&got));
-                        let compatible = if lends || converts {
+                        ) || (self.array_holds_dyn(&expected) && !self.array_holds_dyn(&got))
+                            || (self.array_holds_float(&expected) && !self.array_holds_float(&got));
+                        if integer_literal_elements_only
+                            && Self::is_integer(&expected_resolved)
+                            && Self::is_float(&got_resolved)
+                        {
+                            elem_ty = Some(got.clone());
+                        } else if !(if lends || converts {
                             self.check_expr_compat(elem, &expected, &got)
                         } else {
                             self.types_compatible(&expected, &got)
-                        };
-                        if !compatible {
+                        })
+                            // An integer value is not a float element
+                            // (`[x, n]` of `n: i64`): its bits would be read
+                            // as the float (C20fq).
+                            || (Self::is_float(&expected_resolved)
+                                && Self::is_integer(&got_resolved)
+                                && !self.is_integer_literal_value(elem))
+                        {
                             self.push_error(
                                 elem.span,
                                 "S01",
@@ -7784,6 +7911,17 @@ impl Analyzer {
                             exclusive_elements.push((elem, got.clone().unwrap()));
                         }
                         elem_ty = got;
+                    }
+                    if !(diverges || self.is_integer_literal_value(elem)) {
+                        integer_literal_elements_only = false;
+                    }
+                }
+                // Integer literal elements of a float array are that float.
+                if let Some(float_ty) =
+                    elem_ty.as_ref().map(|ty| self.resolve_type_aliases(ty)).filter(Self::is_float)
+                {
+                    for elem in elems {
+                        self.retype_float_literals(elem, &float_ty);
                     }
                 }
                 if let (Some((span, exclusive)), true, Some(shared)) = (&lent_exclusive, diverging, &elem_ty) {
@@ -11886,6 +12024,140 @@ impl Analyzer {
         })
     }
 
+    /// Types an integer literal expression (`2`, `-3`, `(1 + 2)`) taken as a
+    /// float, also as the arms of a `match`/`if` value, as that float
+    /// (plan C20fq).
+    fn retype_float_literals(&mut self, expr: &Expr, float_ty: &TypeKind) {
+        match &expr.node {
+            ExprKind::Match { arms, .. } => {
+                for arm in arms {
+                    self.retype_float_literals(&arm.expr, float_ty);
+                }
+                // A value of literal arms only (`if b { 1 } else { 2 }` as
+                // an arm or operand of a float) is that float as well.
+                if let Some(annotation) =
+                    self.annotated_exprs.iter_mut().rev().find(|annotation| annotation.span == expr.span)
+                    && annotation.ty.as_ref().is_some_and(Self::is_integer)
+                {
+                    annotation.ty = Some(float_ty.clone());
+                }
+                return;
+            }
+            // Codegen reads a group's type from the expression inside it
+            // (`type_of_expr`), so `(2)` and `(1 + 2)` retype that too.
+            ExprKind::Group(inner) => self.retype_float_literals(inner, float_ty),
+            _ => {}
+        }
+        let Some(value) = crate::evaluation::integer_literal_value(expr) else {
+            return;
+        };
+        if let Some(annotation) = self
+            .annotated_exprs
+            .iter_mut()
+            .rev()
+            .find(|annotation| annotation.span == expr.span)
+        {
+            annotation.ty = Some(float_ty.clone());
+            annotation.const_value = Some(ConstValue::Float(value as f64));
+        }
+    }
+
+    /// The constant an integer literal expression holds in a float slot:
+    /// `const a: f64 = 3` folds `a - 1` as the float 2.0, not the integer 2
+    /// (C20fq). The literal's exact value is used, so `18446744073709551615`
+    /// is not read back from its wrapped `i64` constant.
+    fn float_slot_constant(&self, value: ConstValue, expr: &Expr, slot: &TypeKind) -> ConstValue {
+        match value {
+            ConstValue::Int(raw) if Self::is_float(&self.resolve_type_aliases(slot)) => ConstValue::Float(
+                crate::evaluation::integer_literal_value(expr).map_or(raw as f64, |exact| exact as f64),
+            ),
+            other => other,
+        }
+    }
+
+    /// An integer literal expression, or a `match`/`if` value whose every
+    /// arm is one or diverges (`if b { 1 } else { 2 }`): it takes the float
+    /// a float arm or operand beside it needs (C20fq). An integer value does
+    /// not.
+    fn is_integer_literal_value(&self, expr: &Expr) -> bool {
+        match &expr.node {
+            _ if crate::evaluation::integer_literal_value(expr).is_some() => true,
+            ExprKind::Group(inner) => self.is_integer_literal_value(inner),
+            ExprKind::Match { arms, .. } => arms.iter().all(|arm| {
+                self.is_integer_literal_value(&arm.expr)
+                    || self
+                        .latest_annotation(arm.expr.span)
+                        .and_then(|annotation| annotation.ty.as_ref())
+                        .is_some_and(|ty| matches!(self.resolve_type_aliases(ty), TypeKind::Never))
+            }),
+            _ => false,
+        }
+    }
+
+    /// The float type of an arithmetic or comparison operand: `f64`, an
+    /// alias of it, or a reference to one, which the operation loads
+    /// (`mark_binary_autoderef`).
+    fn float_operand_type(&self, ty: Option<&TypeKind>) -> Option<TypeKind> {
+        let ty = match self.resolve_type_aliases(ty?) {
+            TypeKind::Ref { inner } | TypeKind::MutRef { inner } => self.resolve_type_aliases(&inner.node),
+            other => other,
+        };
+        Self::is_float(&ty).then_some(ty)
+    }
+
+    /// Whether an operand is an integer (or a reference to one) that its
+    /// float peer would read as float bits.
+    fn integer_operand(&self, ty: Option<&TypeKind>) -> bool {
+        ty.map(|ty| match self.resolve_type_aliases(ty) {
+            TypeKind::Ref { inner } | TypeKind::MutRef { inner } => self.resolve_type_aliases(&inner.node),
+            other => other,
+        })
+        .is_some_and(|ty| Self::is_integer(&ty))
+    }
+
+    /// An integer operand beside a float one (`1.5 + 2`, `2 * x`, `x < 2`,
+    /// `r * 2` of `r: &f64`, `z += 2`): an integer literal expression is that
+    /// float, so it is retyped and its evaluation becomes the float's (the
+    /// constant fold then sees 2.0). Returns the float type when the operand
+    /// is an integer value instead: it is not a float (S01, C20fq), and an
+    /// implicit conversion would read its bits as one.
+    fn integer_operand_as_float(
+        &mut self,
+        operand: &Expr,
+        eval: &mut ExprEval,
+        peer: Option<&TypeKind>,
+    ) -> Result<(), TypeKind> {
+        let Some(float_ty) = self.float_operand_type(peer) else {
+            return Ok(());
+        };
+        if !self.integer_operand(eval.ty.as_ref()) {
+            return Ok(());
+        }
+        if !self.is_integer_literal_value(operand) {
+            return Err(float_ty);
+        }
+        self.retype_float_literals(operand, &float_ty);
+        eval.ty = Some(float_ty);
+        eval.const_value =
+            crate::evaluation::integer_literal_value(operand).map(|value| ConstValue::Float(value as f64));
+        Ok(())
+    }
+
+    /// Whether two array types have the same length at every nesting level
+    /// (`[[i64; 3]; 1]` and `[[i32; 1]; 1]` do not), whatever their elements.
+    fn array_lengths_match(&self, expected: &TypeKind, actual: &TypeKind) -> bool {
+        match (self.resolve_type_aliases(expected), self.resolve_type_aliases(actual)) {
+            (
+                TypeKind::Array { elem_ty: expected_elem, len: expected_len },
+                TypeKind::Array { elem_ty: actual_elem, len: actual_len },
+            ) => expected_len == actual_len && self.array_lengths_match(&expected_elem.node, &actual_elem.node),
+            // An element type that is already an error is reported once.
+            (TypeKind::Error, _) | (_, TypeKind::Error) => true,
+            (TypeKind::Array { .. }, _) | (_, TypeKind::Array { .. }) => false,
+            _ => true,
+        }
+    }
+
     /// An integer literal (or literal-only expression) must fit the integer
     /// type it initializes: `var y: u8 = 300;` is an error, not a wrap.
     /// `if c { 29 } else { 28 }` and similar: every branch is a literal that
@@ -12174,6 +12446,18 @@ impl Analyzer {
         matches!(ty, TypeKind::Dyn { .. })
     }
 
+    /// Whether a fixed array's innermost element is a float (`[f64; N]`,
+    /// `[[f32; 2]; 2]`).
+    fn array_holds_float(&self, ty: &TypeKind) -> bool {
+        let mut ty = self.resolve_type_aliases(ty);
+        let mut is_array = false;
+        while let TypeKind::Array { elem_ty, .. } = ty {
+            is_array = true;
+            ty = self.resolve_type_aliases(&elem_ty.node);
+        }
+        is_array && Self::is_float(&ty)
+    }
+
     fn check_expr_compat(&mut self, expr: &Expr, expected: &TypeKind, actual: &TypeKind) -> bool {
         // Only the argument itself converts, not values nested inside it.
         let call_argument = std::mem::replace(&mut self.checking_call_argument, false);
@@ -12258,6 +12542,99 @@ impl Analyzer {
                 None
             }
         };
+        // An integer literal expression taken as a float is that float
+        // (`const y: f64 = 2`): codegen emits the float constant (C20fq).
+        if Self::is_float(&expected_resolved) && Self::is_integer(&actual_resolved) {
+            self.retype_float_literals(expr, &expected_resolved);
+        }
+        // A literal array of numbers checks each element as a number
+        // (`[1, 2]` for `[f64; 2]` takes the floats; `[n]` of `n: i64` is
+        // S01): array types compare their numeric elements loosely (C20fq).
+        // The lengths still match exactly at every level, or the declared
+        // layout would read slots the literal never wrote (`[i64; 4]` from
+        // `[1, 2]`, `[[i64; 3]; 1]` from `[[1]]`).
+        if let (TypeKind::Array { elem_ty: expected_elem, len: expected_len }, TypeKind::Array { .. }) =
+            (&expected_resolved, &actual_resolved)
+            && let ExprKind::ArrayLit(elems) = &{
+                let mut inner = expr;
+                while let ExprKind::Group(group) = &inner.node {
+                    inner = group;
+                }
+                inner
+            }
+            .node
+            && {
+                let mut innermost = self.resolve_type_aliases(&expected_elem.node);
+                while let TypeKind::Array { elem_ty, .. } = innermost {
+                    innermost = self.resolve_type_aliases(&elem_ty.node);
+                }
+                Self::is_integer(&innermost) || Self::is_float(&innermost) || matches!(innermost, TypeKind::Bool)
+            }
+            // An element the checker did not type is left to the exact
+            // comparison below.
+            && let Some(element_types) = elems
+                .iter()
+                .map(|elem| self.latest_annotation(elem.span).and_then(|annotation| annotation.ty.clone()))
+                .collect::<Option<Vec<_>>>()
+        {
+            if u64::try_from(elems.len()).ok() != Some(*expected_len)
+                || !self.array_lengths_match(&expected_resolved, &actual_resolved)
+            {
+                return false;
+            }
+            let expected_elem = expected_elem.node.clone();
+            let mut compatible = true;
+            for (elem, own) in elems.iter().zip(&element_types) {
+                compatible &= self.check_expr_compat(elem, &expected_elem, own);
+            }
+            if compatible
+                && let Some(annotation) =
+                    self.annotated_exprs.iter_mut().rev().find(|annotation| annotation.span == expr.span)
+            {
+                annotation.ty = Some(expected_resolved.clone());
+            }
+            return compatible;
+        }
+        // A non-literal integer array (`b: [i32; 2]`) does not convert to a
+        // float array (`[f64; 2]`): its element bits would be read as floats
+        // (C20fq). A `match`/`if` yielding float arrays checks each arm.
+        if let (TypeKind::Array { .. }, TypeKind::Array { .. }) = (&expected_resolved, &actual_resolved)
+            && self.array_holds_float(&expected_resolved)
+            && !self.array_holds_float(&actual_resolved)
+        {
+            let mut inner = expr;
+            while let ExprKind::Group(group) = &inner.node {
+                inner = group;
+            }
+            if let ExprKind::Match { arms, .. } = &inner.node {
+                if !self.array_lengths_match(&expected_resolved, &actual_resolved) {
+                    return false;
+                }
+                let mut compatible = true;
+                for arm in arms {
+                    let Some(arm_ty) = self
+                        .latest_annotation(arm.expr.span)
+                        .and_then(|annotation| annotation.ty.clone())
+                    else {
+                        compatible = false;
+                        continue;
+                    };
+                    if matches!(self.resolve_type_aliases(&arm_ty), TypeKind::Never) {
+                        continue;
+                    }
+                    compatible &= self.check_expr_compat(&arm.expr, &expected_resolved, &arm_ty);
+                }
+                if compatible {
+                    for annotation in self.annotated_exprs.iter_mut().rev() {
+                        if annotation.span == inner.span || annotation.span == expr.span {
+                            annotation.ty = Some(expected_resolved.clone());
+                        }
+                    }
+                }
+                return compatible;
+            }
+            return false;
+        }
         if let (Some(expected_kind), Some(actual_kind)) =
             (numeric_kind(&expected_resolved), numeric_kind(&actual_resolved))
             && expected_kind != actual_kind

@@ -12674,6 +12674,17 @@ impl<'a> FnCompiler<'a> {
     }
 
     fn compile_expr_inner(&mut self, expr: &Expr) -> u8 {
+        // An integer literal expression in a float slot (`const y: f64 = 2`,
+        // `1.5 + 2`, `-3` for an `f64` parameter) is that float, not the
+        // integer's bits (plan C20fq): the checker types it as the float.
+        if let Some(value) = crate::evaluation::integer_literal_value(expr)
+            && matches!(
+                self.type_of_expr(expr).map(|ty| self.resolve_type(&ty)),
+                Some(TypeKind::Float16 | TypeKind::Float32 | TypeKind::Float64)
+            )
+        {
+            return self.emit_literal(&Literal::Float(value as f64));
+        }
         // Const-fold: if the semantic pass computed a known value for a non-trivial
         // expression, emit it directly instead of computing it at runtime.
         // Skip Ident (value already in a register) and Literal (emits directly below).
