@@ -5493,6 +5493,144 @@ fn main() void {{
     io.println("{{k(&a, &b)}}");
 }}
 """, "only a `var` can be mutated by a closure", "S07"),
+    # C20en: a trait impl cannot take exclusively what the trait lends
+    # shared: `g[0]` through `Index.index(self: &G!)` freed a `String` a
+    # live view read, `p.poke(w)` through `dyn` changed a `const`.
+    "trait_impl_takes_a_shared_receiver_exclusively": ("""import std.io;
+struct G { s: String }
+impl Index[usize, i64] for G {
+    fn index(self: &G!, i: usize) i64 { self.s = String.from("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"); ret 1; }
+}
+fn main() void {
+    const g = G { s: String.from("hello world, this is long enough") };
+    const v = g.s.as_str();
+    const x = g[0];
+    io.println("{v} {x}");
+}
+""", "must match it exactly", "S14"),
+    "trait_impl_takes_a_shared_parameter_exclusively": ("""import std.io;
+@derive(Copy)
+struct W { x: i64 }
+trait Poke { fn poke(self: &Self, w: &W) i64; }
+struct P { n: i64 }
+impl Poke for P { fn poke(self: &P, w: &W!) i64 { w.x += 100; ret w.x; } }
+fn via(p: &dyn Poke, w: &W) i64 { ret p.poke(w); }
+fn main() void {
+    const c = W { x: 1 };
+    const p = P { n: 0 };
+    const z = via(&p, &c);
+    io.println("{c.x}");
+}
+""", "must match it exactly", "S14"),
+    # C20en review: inside a function-typed parameter the direction flips
+    # at each parameter list (`g: fn(&String) &String!` for `fn(&String)
+    # &String`, `h: fn(fn(&String!) i64) i64` for `fn(fn(&String) i64)
+    # i64`), and a returned function cannot take `&W!` for `&W`.
+    "trait_impl_widens_a_function_parameter_result": ("""import std.io;
+fn same(s: &String) &String { ret s; }
+trait Poke { fn poke(self: &Self, s: &String, g: fn(&String) &String) i64; }
+struct P { n: i64 }
+impl Poke for P {
+    fn poke(self: &P, s: &String, g: fn(&String) &String!) i64 {
+        const r = g(s);
+        *r = String.from("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz");
+        ret 1;
+    }
+}
+fn via[T: Poke](p: &T, s: &String) i64 { ret p.poke(s, same); }
+fn main() void {
+    const s = String.from("hello world, this is long enough");
+    const v = s.as_str();
+    const p = P { n: 0 };
+    const z = via(&p, &s);
+    io.println("{v} {z}");
+}
+""", "must match it exactly", "S14"),
+    "trait_impl_widens_a_callback_of_a_callback": ("""import std.io;
+fn clobber(s: &String!) i64 { *s = String.from("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"); ret 1; }
+fn lend(cb: fn(&String) i64) i64 {
+    const s = String.from("hello world, this is long enough");
+    const v = s.as_str();
+    const r = cb(&s);
+    io.println("{v}");
+    ret r;
+}
+trait Run { fn run(self: &Self, h: fn(fn(&String) i64) i64) i64; }
+struct P { n: i64 }
+impl Run for P { fn run(self: &P, h: fn(fn(&String!) i64) i64) i64 { ret h(clobber); } }
+fn via(p: &dyn Run) i64 { ret p.run(lend); }
+fn main() void {
+    const p = P { n: 0 };
+    io.println("{via(&p)}");
+}
+""", "must match it exactly", "S14"),
+    "trait_impl_returns_a_function_taking_exclusively": ("""import std.io;
+@derive(Copy)
+struct W { x: i64 }
+fn bumpw(w: &W!) i64 { w.x += 1; ret w.x; }
+trait Mk { fn mk(self: &Self) fn(&W) i64; }
+struct P { n: i64 }
+impl Mk for P { fn mk(self: &P) fn(&W!) i64 { ret bumpw; } }
+fn main() void {
+    const w = W { x: 1 };
+    const p = P { n: 0 };
+    const f = p.mk();
+    io.println("{f(&w)} {w.x}");
+}
+""", "must match the trait exactly", "S14"),
+    # C20en review 2: a value behind `&T!` and a type argument flow both
+    # ways (`*f = clobber` into the caller's `fn(&String)` slot, `c.send`
+    # through a shared `&Channel[T]`), so references match exactly.
+    "trait_impl_writes_a_widened_function_into_the_callers_slot": ("""import std.io;
+fn peek(s: &String) usize { ret s.len(); }
+fn clobber(s: &String!) usize { *s = String.from("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"); ret 1; }
+type F = fn(&String) usize;
+type G = fn(&String!) usize;
+trait Swap { fn swap(self: &Self, f: &F!) i64; }
+struct P { n: i64 }
+impl Swap for P { fn swap(self: &P, f: &G!) i64 { *f = clobber; ret 0; } }
+fn swap_it(p: &dyn Swap, f: &F!) void { const z = p.swap(f); }
+fn main() void {
+    const p = P { n: 0 };
+    const s = String.from("hello world, this is long enough");
+    const v = s.as_str();
+    var f: F = peek;
+    swap_it(&p, &f!);
+    const r = f(&s);
+    io.println("{v} {r}");
+}
+""", "must match it exactly", "S14"),
+    "trait_impl_sends_a_widened_function_through_a_shared_channel": ("""import std.io;
+fn clobber(s: &String!) usize { *s = String.from("zz"); ret 1; }
+type F = fn(&String) usize;
+type G = fn(&String!) usize;
+trait Feed { fn feed(self: &Self, c: &Channel[F]) i64; }
+struct P { n: i64 }
+impl Feed for P { fn feed(self: &P, c: &Channel[G]) i64 { c.send(clobber); ret 0; } }
+fn main() void { const p = P { n: 0 }; }
+""", "must match it exactly", "S14"),
+    "trait_impl_takes_a_str_variable_for_a_str_view": ("""import std.io;
+fn show(s: &str) usize { io.println("[{s}]"); ret s.bytes_len(); }
+trait Run { fn run(self: &Self, g: fn(&str) usize) usize; }
+struct P { n: i64 }
+impl Run for P { fn run(self: &P, g: fn(&str!) usize) usize { var s: str = "hello world"; ret g(&s!); } }
+fn via(p: &dyn Run) usize { ret p.run(show); }
+fn main() void { const p = P { n: 0 }; io.println("{via(&p)}"); }
+""", "must match it exactly", "S14"),
+    # C20en review 3: a returned `&str!` is the address of a `str`
+    # variable, not the trait's `&str` view.
+    "trait_impl_returns_a_str_variable_for_a_str_view": ("""import std.io;
+trait Get { fn get(self: &Self, s: &str!) &str; }
+struct P { n: i64 }
+impl Get for P { fn get(self: &P, s: &str!) &str! { ret s; } }
+fn via(p: &dyn Get, s: &str!) &str { ret p.get(s); }
+fn main() void {
+    var s: str = "hello world";
+    const p = P { n: 0 };
+    const r = via(&p, &s!);
+    io.println("[{r}]");
+}
+""", "must match the trait exactly", "S14"),
     # C20ef review 10: `(&w!).x = 5` of a captured parameter changes the
     # closure's copy; a shared `*(&n) = 5` keeps its own error.
     "closure_assigns_a_field_of_a_borrowed_captured_parameter": (f"""import std.io;

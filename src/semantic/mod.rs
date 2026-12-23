@@ -13076,6 +13076,44 @@ fn compare(value: dyn Compare) void { value.compare(value); }
     }
 
     #[test]
+    fn trait_implementations_keep_shared_reference_parameters_shared() {
+        // Plan C20en: calls through the trait (`g[0]`, `Display`, bounds,
+        // `dyn`) lend what the trait declares, so an implementation cannot
+        // take a shared `&T` (the receiver too) exclusively.
+        let lends_shared = |source: &str| {
+            analyze(source)
+                .errors
+                .into_iter()
+                .any(|error| error.code == "S14" && error.message.contains("must match it exactly"))
+        };
+        for source in [
+            r#"trait At { fn at(self: &Self, i: usize) i64; } struct G { n: i64 } impl At for G { fn at(self: &G!, i: usize) i64 { ret self.n; } }"#,
+            r#"trait P { fn poke(self: &Self, w: &i64) i64; } struct S { n: i64 } impl P for S { fn poke(self: &S, w: &i64!) i64 { ret *w; } }"#,
+            r#"trait P { fn t(self: &Self, o: Option[&i64]) i64; } struct S { n: i64 } impl P for S { fn t(self: &S, o: Option[&i64!]) i64 { ret 0; } }"#,
+            r#"trait P { fn t(self: &Self, g: fn(&i64) &i64) i64; } struct S { n: i64 } impl P for S { fn t(self: &S, g: fn(&i64) &i64!) i64 { ret 0; } }"#,
+            r#"trait P { fn t(self: &Self, h: fn(fn(&i64) i64) i64) i64; } struct S { n: i64 } impl P for S { fn t(self: &S, h: fn(fn(&i64!) i64) i64) i64 { ret 0; } }"#,
+            r#"trait P { fn t(self: &Self, g: fn(&i64) i64) i64; } struct S { n: i64 } impl P for S { fn t(self: &S, g: fn(&i64!) i64) i64 { ret 0; } }"#,
+        ] {
+            assert!(lends_shared(source), "{source}: {:?}", analyze(source).errors);
+        }
+        // A returned function cannot take exclusively what callers lend shared.
+        let returned = analyze(
+            r#"trait M { fn mk(self: &Self) fn(&i64) i64; } struct S { n: i64 } impl M for S { fn mk(self: &S) fn(&i64!) i64 { ret 0; } }"#,
+        );
+        assert!(
+            returned.errors.iter().any(|error| error.code == "S14" && error.message.contains("must match the trait exactly")),
+            "{:?}",
+            returned.errors
+        );
+        // Matching mutability is accepted, and so is a returned `&T!` for
+        // the trait's `&T`.
+        let matching = analyze(
+            r#"trait P { fn peek(self: &Self) i64; fn bump(self: &Self!) i64; fn t(self: &Self, g: fn(&i64) i64) i64; fn get(self: &Self!) &i64; } struct S { n: i64 } impl P for S { fn peek(self: &S) i64 { ret self.n; } fn bump(self: &S!) i64 { ret self.n; } fn t(self: &S, g: fn(&i64) i64) i64 { ret 0; } fn get(self: &S!) &i64! { ret &self.n!; } }"#,
+        );
+        assert!(matching.errors.is_empty(), "{:?}", matching.errors);
+    }
+
+    #[test]
     fn trait_implementations_must_match_declared_runtime_signatures() {
         let report = analyze(
             r#"

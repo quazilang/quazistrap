@@ -232,6 +232,18 @@ impl Area for Rectangle {
 }
 ```
 
+An implementation's parameters (the receiver too) and result must match the
+trait's declaration (S14). Calls through the trait (`g[i]` through `Index`,
+format values through `Display`, bounded generics, `dyn`) lend references as
+the trait declares them, and a value behind a reference, inside a type
+argument (`Channel[T]` is written through `&`) or in a function type can
+flow both ways, so every `&T` and `&T!` must match the trait exactly, at any
+depth: `self: &G!` for `self: &Self`, `w: &W!` for `w: &W`, `Option[&W!]`
+for `Option[&W]` and `g: fn(&W!) i64` for `fn(&W) i64` are S14 (`&str!` also
+has another layout than the `&str` view). Only a returned reference may be
+exclusive where the trait returns it shared (`&W!` for `&W`), and not a
+`str` or slice view (`&str!` for `&str` is S14).
+
 ## Type aliases
 
 ```quazi

@@ -1426,14 +1426,36 @@ impl Analyzer {
                 for (index, (expected, actual)) in
                     expected_params.iter().zip(&actual_params).enumerate()
                 {
-                    if !self.types_have_same_runtime_shape(expected, actual) {
+                    // Calls through the trait (`g[0]`, `Display`, bounds,
+                    // `dyn`) lend what the trait declares: an implementation
+                    // cannot demand `&T!` where the trait passes `&T`.
+                    let mismatch = self
+                        .types_have_same_runtime_shape(expected, actual)
+                        .then(|| self.reference_mutability_mismatch(expected, actual))
+                        .flatten();
+                    let what = if params[index].name == "self" {
+                        "receiver `self`".to_string()
+                    } else {
+                        format!("parameter {}", index + 1)
+                    };
+                    if let Some((declared, implemented)) = mismatch {
+                        let detail = if declared.to_string() == expected.to_string() {
+                            String::new()
+                        } else {
+                            format!(" (the trait has `{declared}` where the implementation has `{implemented}`)")
+                        };
                         self.push_error(
                             params[index].ty.span,
                             "S14",
                             format!(
-                                "method `{trait_name}.{method_name}` parameter {} must be `{expected}`, got `{actual}`",
-                                index + 1
+                                "method `{trait_name}.{method_name}` {what} must be `{expected}`, got `{actual}`{detail}: calls through the trait lend references as the trait declares them, so `&T` and `&T!` must match it exactly"
                             ),
+                        );
+                    } else if !self.types_have_same_runtime_shape(expected, actual) {
+                        self.push_error(
+                            params[index].ty.span,
+                            "S14",
+                            format!("method `{trait_name}.{method_name}` {what} must be `{expected}`, got `{actual}`"),
                         );
                     }
                 }
@@ -1454,8 +1476,76 @@ impl Analyzer {
                         return_ty.node
                     ),
                 );
+            } else if let Some((declared, implemented)) = match (
+                self.resolve_type_aliases(&expected_return),
+                self.resolve_type_aliases(&actual_return),
+            ) {
+                // A returned `&T!` is usable as the trait's `&T`; what it
+                // points to must still match. Not for a `str` or slice view:
+                // `&str` is the view itself, `&str!` the address of a `str`
+                // variable (D-030).
+                (TypeKind::Ref { inner: expected }, TypeKind::MutRef { inner: actual })
+                    if !matches!(
+                        self.resolve_type_aliases(&actual.node),
+                        TypeKind::Str | TypeKind::Slice { .. }
+                    ) =>
+                {
+                    self.reference_mutability_mismatch(&expected.node, &actual.node)
+                }
+                _ => self.reference_mutability_mismatch(&expected_return, &actual_return),
+            } {
+                self.push_error(
+                    return_ty.span,
+                    "S14",
+                    format!(
+                        "method `{trait_name}.{method_name}` must return `{expected_return}`, got `{}` (the trait has `{declared}` where the implementation has `{implemented}`): references inside the result must match the trait exactly",
+                        return_ty.node
+                    ),
+                );
             }
             self.current_generic_params.pop();
+        }
+    }
+
+    /// The first reference whose mutability differs between the trait's
+    /// `expected` and the implementation's `actual` type (`(&W, &W!)`), at
+    /// any depth. Calls through the trait (`g[i]`, `Display`, bounds, `dyn`)
+    /// lend what the trait declares, and a value behind a reference, a
+    /// type argument (`Channel[T]` is written through `&`) or a function
+    /// type can flow both ways, so references must match exactly; `&str!`
+    /// also has another layout than `&str` (D-030).
+    fn reference_mutability_mismatch(&self, expected: &TypeKind, actual: &TypeKind) -> Option<(TypeKind, TypeKind)> {
+        let expected = self.resolve_type_aliases(expected);
+        let actual = self.resolve_type_aliases(actual);
+        match (&expected, &actual) {
+            (TypeKind::Ref { .. }, TypeKind::MutRef { .. }) | (TypeKind::MutRef { .. }, TypeKind::Ref { .. }) => {
+                Some((expected.clone(), actual.clone()))
+            }
+            (TypeKind::Ref { inner: expected }, TypeKind::Ref { inner: actual })
+            | (TypeKind::MutRef { inner: expected }, TypeKind::MutRef { inner: actual })
+            | (TypeKind::Array { elem_ty: expected, .. }, TypeKind::Array { elem_ty: actual, .. })
+            | (TypeKind::Slice { elem_ty: expected }, TypeKind::Slice { elem_ty: actual })
+            | (TypeKind::FlexibleArray { elem_ty: expected }, TypeKind::FlexibleArray { elem_ty: actual }) => {
+                self.reference_mutability_mismatch(&expected.node, &actual.node)
+            }
+            (
+                TypeKind::Named { type_args: expected_args, .. },
+                TypeKind::Named { type_args: actual_args, .. },
+            ) => expected_args
+                .iter()
+                .zip(actual_args)
+                .find_map(|(expected, actual)| self.reference_mutability_mismatch(&expected.node, &actual.node)),
+            (
+                TypeKind::Fn { params: expected_params, return_ty: expected_return }
+                | TypeKind::CFn { params: expected_params, return_ty: expected_return },
+                TypeKind::Fn { params: actual_params, return_ty: actual_return }
+                | TypeKind::CFn { params: actual_params, return_ty: actual_return },
+            ) => expected_params
+                .iter()
+                .zip(actual_params)
+                .chain(std::iter::once((expected_return.as_ref(), actual_return.as_ref())))
+                .find_map(|(expected, actual)| self.reference_mutability_mismatch(&expected.node, &actual.node)),
+            _ => None,
         }
     }
 
