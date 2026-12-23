@@ -3682,8 +3682,10 @@ impl Analyzer {
         self.initialization_condition = None;
 
         // A `dyn Trait` result converts a concrete body (`|n| Tok { id: n }`
-        // for `fn(i32) dyn Get`), like a function's `ret`.
-        let converts_to_dyn = matches!(self.resolve_type_aliases(&expected_return), TypeKind::Dyn { .. })
+        // for `fn(i32) dyn Get`), like a function's `ret`; so does a fixed
+        // array of trait objects (`|| [K { a: 3 }]` for `fn() [dyn Val; 1]`).
+        let converts_to_dyn = (matches!(self.resolve_type_aliases(&expected_return), TypeKind::Dyn { .. })
+            || self.array_holds_dyn(&expected_return))
             && body_eval
                 .ty
                 .clone()
@@ -7324,8 +7326,15 @@ impl Analyzer {
                                 (self.resolve_type_aliases(current), self.resolve_type_aliases(&arm_ty)),
                                 (TypeKind::Ref { .. }, TypeKind::MutRef { .. })
                             );
+                            // A concrete arm of a trait-object result becomes
+                            // one (`if c { x } else { K { .. } }` of `x: dyn Val`
+                            // read the `K` as a trait object: C20fc).
+                            let converts = matches!(
+                                (self.resolve_type_aliases(current), self.resolve_type_aliases(&arm_ty)),
+                                (TypeKind::Dyn { .. }, TypeKind::Named { .. })
+                            ) || (self.array_holds_dyn(current) && !self.array_holds_dyn(&arm_ty));
                             let current = current.clone();
-                            let compatible = if lends {
+                            let compatible = if lends || converts {
                                 self.check_expr_compat(&arm.expr, &current, &arm_ty)
                             } else {
                                 self.types_compatible(&current, &arm_ty)
@@ -7581,7 +7590,13 @@ impl Analyzer {
                         if lends {
                             lent_exclusive = Some((elem.span, got.clone()));
                         }
-                        let compatible = if lends {
+                        // A concrete element beside trait objects (`[x, K { .. }]`
+                        // of `x: dyn Val`) becomes one too (C20fc).
+                        let converts = matches!(
+                            (self.resolve_type_aliases(&expected), self.resolve_type_aliases(&got)),
+                            (TypeKind::Dyn { .. }, TypeKind::Named { .. })
+                        ) || (self.array_holds_dyn(&expected) && !self.array_holds_dyn(&got));
+                        let compatible = if lends || converts {
                             self.check_expr_compat(elem, &expected, &got)
                         } else {
                             self.types_compatible(&expected, &got)
@@ -11687,6 +11702,15 @@ impl Analyzer {
         compatible
     }
 
+    /// Whether a fixed array's innermost element is a trait object.
+    fn array_holds_dyn(&self, ty: &TypeKind) -> bool {
+        let mut ty = self.resolve_type_aliases(ty);
+        while let TypeKind::Array { elem_ty, .. } = ty {
+            ty = self.resolve_type_aliases(&elem_ty.node);
+        }
+        matches!(ty, TypeKind::Dyn { .. })
+    }
+
     fn check_expr_compat(&mut self, expr: &Expr, expected: &TypeKind, actual: &TypeKind) -> bool {
         // Only the argument itself converts, not values nested inside it.
         let call_argument = std::mem::replace(&mut self.checking_call_argument, false);
@@ -11707,6 +11731,53 @@ impl Analyzer {
         // The null pointer constant (`0`; `[0, 0]` for `[CB; 2]`).
         if self.is_nullable_pointer(&expected_resolved) && self.null_constant_fits(expr, &expected_resolved) {
             return true;
+        }
+        // `[K { .. }]` for `[dyn Val; 1]`: each element converts to its own
+        // trait object. An array value of concrete elements (`= a` of `a: [K;
+        // 1]`) keeps the concrete layout, so it does not convert (C20fc: the
+        // trait object reads went out of bounds).
+        if let (
+            TypeKind::Array { elem_ty: expected_elem, len: expected_len },
+            TypeKind::Array { len: actual_len, .. },
+        ) = (&expected_resolved, &actual_resolved)
+            && self.array_holds_dyn(&expected_resolved)
+            && !self.array_holds_dyn(&actual_resolved)
+        {
+            let mut literal = expr;
+            while let ExprKind::Group(inner) = &literal.node {
+                literal = inner;
+            }
+            let ExprKind::ArrayLit(elems) = &literal.node else {
+                return false;
+            };
+            if expected_len != actual_len {
+                return false;
+            }
+            // An element already reported (`[K { .. }, Array.new()]`) does
+            // not report the whole literal again.
+            if self
+                .errors
+                .iter()
+                .any(|error| error.span.start >= literal.span.start && error.span.end <= literal.span.end)
+            {
+                return true;
+            }
+            let expected_elem = expected_elem.node.clone();
+            let mut compatible = true;
+            for elem in elems {
+                let Some(own) = self.latest_annotation(elem.span).and_then(|annotation| annotation.ty.clone()) else {
+                    continue;
+                };
+                compatible &= self.check_expr_compat(elem, &expected_elem, &own);
+            }
+            if compatible {
+                for annotation in self.annotated_exprs.iter_mut().rev() {
+                    if annotation.span == literal.span || annotation.span == expr.span {
+                        annotation.ty = Some(expected_resolved.clone());
+                    }
+                }
+            }
+            return compatible;
         }
         if Self::is_integer(&expected_resolved)
             && Self::is_integer(&actual_resolved)
@@ -13269,13 +13340,16 @@ impl Analyzer {
             (TypeKind::Error, _) | (_, TypeKind::Error) => true,
             // Never (!) is compatible with any type — diverging arms unify with anything
             (TypeKind::Never, _) | (_, TypeKind::Never) => true,
-            // Named type ↔ dyn Trait: specific check before the broad Named fallback.
-            (TypeKind::Named { name, .. }, TypeKind::Dyn { trait_name })
-            | (TypeKind::Dyn { trait_name }, TypeKind::Named { name, .. }) => self
+            // A concrete type converts to `dyn Trait`: specific check before
+            // the broad Named fallback.
+            (TypeKind::Dyn { trait_name }, TypeKind::Named { name, .. }) => self
                 .trait_impls
                 .get(name.as_str())
                 .map(|ts| ts.contains(trait_name.as_str()))
                 .unwrap_or(false),
+            // A trait object never converts back to a concrete type (C20fc:
+            // `[K { .. }, x]` of `x: dyn Val` read the trait object as a `K`).
+            (TypeKind::Named { .. }, TypeKind::Dyn { .. }) => false,
             (
                 TypeKind::Named {
                     name: a_name,

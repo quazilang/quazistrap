@@ -419,7 +419,17 @@ a type implementing `Trait` converts to `dyn Trait` wherever `dyn Trait` is
 expected (a declaration, an argument, a returned value, a field, a generic
 argument such as `Array[dyn Trait]` or `Box[dyn Trait]`), and calling a trait
 method dispatches through the vtable. The conversion is one way: a
-`dyn Trait` is not accepted where a concrete type is expected (S01).
+`dyn Trait` is not accepted where a concrete type is expected (S01). A fixed array of trait
+objects takes a literal of concrete elements (`const d: [dyn Val; 1] = [K
+{ a: 5 }]`): each element becomes its own trait object. An array value of a
+concrete type (`= a` of `a: [K; 1]`) keeps that layout and does not convert
+(S01). A concrete element or `match`/`if` arm beside trait objects converts
+too (`[x, K { a: 2 }]`, `if c { x } else { K { a: 1 } }` of `x: dyn Val`),
+while a trait object never becomes a concrete type. The element type of a
+literal comes from its first element, even with a declared `[dyn Val; 2]`:
+`[K { a: 2 }, x]` and `[K { a: 2 }, M { .. }]` are S01; put a trait object
+first (`[x, K { a: 2 }, M { .. }]`). A closure returning `[dyn Val; N]`
+converts a literal body the same way (`|| [K { a: 3 }]`).
 
 ```quazi
 trait Readable { fn read(self: &Self) i32; }

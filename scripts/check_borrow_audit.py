@@ -23,6 +23,20 @@ from pathlib import Path
 LONG = '"a long string that is definitely more than 32 bytes long"'
 
 REJECTED = {
+    # C20fc: an array of concrete values taken as an array of trait objects
+    # read its elements as trait objects (out of bounds).
+    "trait_object_element_after_a_concrete_element": ("""import std.io;
+trait Val { fn get(self: &Self) i64; }
+struct K { a: i64 }
+impl Val for K { fn get(self: &K) i64 { ret self.a; } }
+fn main() void { const x: dyn Val = K { a: 1 }; const d = [K { a: 2 }, x]; io.println("{d[1].a}"); }
+""", "array element type mismatch: expected K, got dyn Val", "S01"),
+    "concrete_array_value_as_a_dyn_array": ("""import std.io;
+trait Val { fn get(self: &Self) i64; }
+struct K { a: i64 }
+impl Val for K { fn get(self: &K) i64 { ret self.a; } }
+fn main() void { const a: [K; 1] = [K { a: 5 }]; const d: [dyn Val; 1] = a; io.println("{d[0].get()}"); }
+""", "declared [dyn Val; 1], got [K; 1]", "S01"),
     # C20ey review 4: the diverging-element rule holds in every element
     # order, and a generic qualified constructor checks a reference payload
     # (`Option.Some(b)` of `b: &T` for `Option[&T!]` wrote through `&T`).
@@ -680,6 +694,51 @@ fn main() i32 {{
 }
 
 VALID = {
+    # C20fc review: a closure returning a fixed array of trait objects
+    # converts a literal body of concrete elements, like `ret`.
+    "closure_returning_a_trait_object_array": ("""import std.io;
+trait Val { fn get(self: &Self) i64; }
+struct K { a: i64 }
+impl Val for K { fn get(self: &K) i64 { ret self.a; } }
+struct M { s: String }
+impl Val for M { fn get(self: &M) i64 { ret self.s.len() as i64; } }
+fn main() void {
+    const f: fn() [dyn Val; 1] = || [M { s: String.from("LONG_TEXT") }];
+    const g: fn() [dyn Val; 1] = || [K { a: 3 }];
+    const a = f();
+    const b = f();
+    const c = g();
+    io.println("{a[0].get()} {b[0].get()} {c[0].get()}");
+}
+""".replace("LONG_TEXT", "x" * 40), "40 40 3\n"),
+    # C20fc: each element of a literal becomes its own trait object.
+    "concrete_values_beside_trait_objects": ("""import std.io;
+trait Val { fn get(self: &Self) i64; }
+struct K { a: i64 }
+impl Val for K { fn get(self: &K) i64 { ret self.a; } }
+fn f(c: bool, x: dyn Val) dyn Val { ret if c { x } else { K { a: 1 } }; }
+fn main() void {
+    const x: dyn Val = K { a: 4 };
+    const y: dyn Val = K { a: 3 };
+    const d = [y, K { a: 2 }];
+    io.println("{f(true, x).get()} {f(false, K { a: 5 }).get()} {d[0].get()} {d[1].get()}");
+}
+""", "4 1 3 2\n"),
+    "dyn_array_literal_of_concrete_elements": ("""import std.io;
+trait Val { fn get(self: &Self) i64; }
+struct K { a: i64 }
+struct M { s: String }
+impl Val for K { fn get(self: &K) i64 { ret self.a; } }
+impl Val for M { fn get(self: &M) i64 { ret self.s.len() as i64; } }
+fn f(d: [dyn Val; 1]) i64 { ret d[0].get(); }
+fn mk() [dyn Val; 1] { ret [M { s: String.from(LONG_TEXT) }]; }
+fn main() void {
+    const d: [dyn Val; 2] = [K { a: 5 }, K { a: 6 }];
+    const n: [[dyn Val; 1]; 1] = [[K { a: 9 }]];
+    const m = mk();
+    io.println("{d[0].get()} {d[1].get()} {f([K { a: 7 }])} {n[0][0].get()} {m[0].get()}");
+}
+""".replace("LONG_TEXT", LONG), "5 6 7 9 56\n"),
     # C20ey review 3: a nested literal keeps its own type (it took an
     # outer binding's `[&str; 1]`), and a qualified generic constructor
     # lends an array payload (`F.A([r])` with the enum's `T` named like

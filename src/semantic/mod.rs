@@ -8558,6 +8558,24 @@ fn main() void {
     }
 
     #[test]
+    fn a_bad_element_of_a_trait_object_array_is_reported_once() {
+        // C20fc review: the declaration reported the whole literal again
+        // (`declared [dyn Val; 2], got [K; 2]`) after its bad element.
+        let report = analyze(
+            r#"
+trait Val { fn get(self: &Self) i64; }
+struct K { a: i64 }
+impl Val for K { fn get(self: &K) i64 { ret self.a; } }
+fn main() void {
+    const d: [dyn Val; 2] = [K { a: 1 }, true];
+}
+"#,
+        );
+        assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
+        assert_eq!(report.errors[0].message, "array element type mismatch: expected K, got bool");
+    }
+
+    #[test]
     fn postfix_increment_is_valid() {
         let report = analyze(
             r#"
