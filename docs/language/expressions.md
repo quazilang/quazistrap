@@ -179,6 +179,18 @@ differently signed type keep the low bits (`300 as u8` is 44, `(-1) as u32` is
 4294967295). `as` binds tighter than unary minus: `-1 as u16` is
 `-(1 as u16)`; write `(-1) as u16`. `f16` has no cross-family conversion.
 
+References do not cast (S06): `p as &T!` of a shared `p` would write
+through a shared borrow, `p as &G!` of `p: &F!` (with `F = fn(&String)
+usize`, `G = fn(&String!) usize`) would store a `fn(&String!)` in a
+`fn(&String)` slot, and an identity cast changes nothing. Pass the
+reference itself: `&T!` lends as `&T` where `&T` is expected. A cast between
+function types accepts what the implicit conversion does. A struct, enum, array, slice or trait object casts only to
+the same type (aliases aside), since a cast converts no element (`[G; 1] as
+[F; 1]`, a cast between unrelated structs, `[d] as [K; 1]` of a `dyn`
+element or `[5, 0] as [bool; 2]` is S06); a value whose type arguments are
+not inferred yet (`Array.new()`) needs an annotated binding (`var out:
+Array[u8] = Array.new()`).
+
 ## Function calls
 
 ```quazi

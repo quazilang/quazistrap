@@ -13076,6 +13076,27 @@ fn compare(value: dyn Compare) void { value.compare(value); }
     }
 
     #[test]
+    fn function_values_keep_reference_mutability() {
+        for source in [
+            r#"fn clear(s: &i64!) i64 { ret 0; } fn main() void { const h: fn(&i64) i64 = clear; }"#,
+            r#"fn clear(s: &i64!) i64 { ret 0; } fn lend(cb: fn(&i64) i64) i64 { ret 0; } fn main() void { const z = lend(clear); }"#,
+            r#"fn clear(s: &i64!) i64 { ret 0; } fn pick() fn(&i64) i64 { ret clear; }"#,
+            r#"type F = fn(&i64) i64; type G = fn(&i64!) i64; fn clear(s: &i64!) i64 { ret 0; } fn put(f: &F!) void { } fn main() void { var g: G = clear; put(&g!); }"#,
+        ] {
+            let result = analyze(source);
+            assert!(
+                result.errors.iter().any(|error| error.code == "S01" || error.code == "S08"),
+                "{source}: {:?}",
+                result.errors
+            );
+        }
+        let matching = analyze(
+            r#"fn peek(s: &i64) i64 { ret *s; } fn bump(s: &i64!) i64 { ret *s; } fn lend(cb: fn(&i64) i64) i64 { ret 0; } fn main() void { const h: fn(&i64) i64 = peek; const g: fn(&i64!) i64 = bump; const z = lend(peek); }"#,
+        );
+        assert!(matching.errors.is_empty(), "{:?}", matching.errors);
+    }
+
+    #[test]
     fn trait_implementations_keep_shared_reference_parameters_shared() {
         // Plan C20en: calls through the trait (`g[0]`, `Display`, bounds,
         // `dyn`) lend what the trait declares, so an implementation cannot

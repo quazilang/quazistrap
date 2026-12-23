@@ -5982,6 +5982,9 @@ impl Analyzer {
                     ExprKind::Group(inner) => place = inner,
                     ExprKind::Field { object, .. } => place = object,
                     ExprKind::Unary { op: UnaryOpKind::Ref | UnaryOpKind::RefMut, expr: inner } => place = inner,
+                    // `first((&a) as &Array[String])`: the cast keeps the
+                    // operand's loan (C20ev review 6).
+                    ExprKind::Cast { expr: inner, .. } => place = inner,
                     _ => break,
                 }
             }
@@ -6018,7 +6021,9 @@ impl Analyzer {
             _ => {}
         }
         match &argument.node {
-            ExprKind::Group(inner) => self.bc_collect_argument_references(inner, borrowed),
+            ExprKind::Group(inner) | ExprKind::Cast { expr: inner, .. } => {
+                self.bc_collect_argument_references(inner, borrowed)
+            }
             ExprKind::Unary { op: UnaryOpKind::Ref, .. } => borrowed.push((argument, false)),
             ExprKind::Unary { op: UnaryOpKind::RefMut, .. } => borrowed.push((argument, true)),
             ExprKind::StructInit { fields, .. } => {

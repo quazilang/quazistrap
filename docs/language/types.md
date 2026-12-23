@@ -381,6 +381,22 @@ payloads, generic type arguments (`Option[fn() i32]`, `G[fn() i32]`),
 closure and destroys its captures once
 ([closures](expressions.md#closures)).
 
+A function value keeps every reference of its signature exactly: `clear`
+taking `s: &String!` is not a `fn(&String) usize` (S01, S08), since its
+callers would lend it shared references it writes through. The same holds
+inside a reference or type argument (`&F!` of a `fn(&String) usize` slot,
+`&Channel[fn(&String) usize]`) and for a closure body's value. Only a
+top-level `&T!` lends as `&T`: an argument, a closure body's result, and a
+function value's result (`ex(r: &W!) &W!` is a `fn(&W!) &W`; results also
+lend in array elements and in a nested function's result), but not a
+`str` view (`&str!` is the address of a `str` variable and, with `type V =
+&str`, `&V!` the address of a `V` variable, while `&str` and `&&str` are
+views) and not a reference to a type parameter (`&T!` for `&T` in a
+generic body: `T` may be `str`; also when the parameter shares its name
+with a visible type, `fn d[T]` beside a `struct T`). An
+exclusive reference is never loaded out of a shared one (`&&String!` for
+`&String!` is S08).
+
 `@repr(C) type Callback = fn(T, U) V` — a non-owning raw C function pointer.
 Only `@export` functions coerce to callback values; invocation is unsafe.
 

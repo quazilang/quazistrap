@@ -1481,14 +1481,11 @@ impl Analyzer {
                 self.resolve_type_aliases(&actual_return),
             ) {
                 // A returned `&T!` is usable as the trait's `&T`; what it
-                // points to must still match. Not for a `str` or slice view:
-                // `&str` is the view itself, `&str!` the address of a `str`
-                // variable (D-030).
+                // points to must still match. Not where the layouts differ:
+                // `&str` (also `&&str`) is the view itself, `&str!` the
+                // address of a `str` variable (D-030).
                 (TypeKind::Ref { inner: expected }, TypeKind::MutRef { inner: actual })
-                    if !matches!(
-                        self.resolve_type_aliases(&actual.node),
-                        TypeKind::Str | TypeKind::Slice { .. }
-                    ) =>
+                    if self.exclusive_lends_as_shared(&expected_return, &actual_return) =>
                 {
                     self.reference_mutability_mismatch(&expected.node, &actual.node)
                 }
@@ -1844,6 +1841,80 @@ impl Analyzer {
             }
             _ => None,
         }
+    }
+
+    /// Whether an exclusive reference type (`&T!`) can stand for a shared
+    /// one (`&T`) without a conversion: their runtime layouts agree. A
+    /// shared `str` view (`&str`, also `&&str`) is two slots `{ptr, len}`,
+    /// while `&str!` is the address of a `str` variable (D-030).
+    /// A reference to a type parameter has no known layout (`&T` is a view
+    /// for `T = str`): generic bodies are checked once, so it never lends.
+    fn exclusive_lends_as_shared(&self, shared: &TypeKind, exclusive: &TypeKind) -> bool {
+        let shared = self.resolve_type_aliases(shared);
+        let exclusive = self.resolve_type_aliases(exclusive);
+        !self.reference_chain_reaches_type_parameter(&shared)
+            && !self.reference_chain_reaches_type_parameter(&exclusive)
+            && crate::runtime_layout::runtime_value_layout(&shared)
+                == crate::runtime_layout::runtime_value_layout(&exclusive)
+    }
+
+    /// Whether the references of `ty` end in a type parameter (`&T`,
+    /// `&&T!`): the part of a reference type that decides its layout.
+    fn reference_chain_reaches_type_parameter(&self, ty: &TypeKind) -> bool {
+        match ty {
+            TypeKind::Ref { inner } | TypeKind::MutRef { inner } => {
+                self.reference_chain_reaches_type_parameter(&self.resolve_type_aliases(&inner.node))
+            }
+            // A scoped parameter first: `fn d[T]` beside a `struct T` (or
+            // `fn d[String]`) names the parameter, not the visible type.
+            TypeKind::Named { name, type_args }
+                if type_args.is_empty()
+                    && self.current_generic_params.iter().any(|params| params.contains(name)) =>
+            {
+                true
+            }
+            other => self.is_unresolved_type_parameter(other),
+        }
+    }
+
+    /// A result value for a declared result (a function value's, a
+    /// closure body's). Results flow out, so a `&T!` lends as `&T` (when
+    /// the layouts agree, see `exclusive_lends_as_shared`) at the top, in
+    /// array elements and in the result of a function type; function
+    /// parameters, pointees and type arguments match exactly (C20ev: `||
+    /// clear` for `fn() fn(&String) usize`).
+    fn result_lends_as(&self, expected: &TypeKind, actual: &TypeKind) -> bool {
+        let expected = self.resolve_type_aliases(expected);
+        let actual = self.resolve_type_aliases(actual);
+        match (&expected, &actual) {
+            (TypeKind::Ref { inner: shared }, TypeKind::MutRef { inner: exclusive }) => {
+                self.exclusive_lends_as_shared(&expected, &actual)
+                    && self.types_have_same_exact_runtime_shape(&shared.node, &exclusive.node)
+            }
+            (
+                TypeKind::Array { elem_ty: expected_elem, len: expected_len },
+                TypeKind::Array { elem_ty: actual_elem, len: actual_len },
+            ) => expected_len == actual_len && self.result_lends_as(&expected_elem.node, &actual_elem.node),
+            (
+                TypeKind::Fn { params: expected_params, return_ty: expected_return },
+                TypeKind::Fn { params: actual_params, return_ty: actual_return },
+            ) => {
+                expected_params.len() == actual_params.len()
+                    && expected_params
+                        .iter()
+                        .zip(actual_params)
+                        .all(|(expected, actual)| self.types_have_same_exact_runtime_shape(&expected.node, &actual.node))
+                    && self.result_lends_as(&expected_return.node, &actual_return.node)
+            }
+            _ => self.types_have_same_exact_runtime_shape(&expected, &actual),
+        }
+    }
+
+    /// `types_have_same_runtime_shape` with every `&T`/`&T!` matching
+    /// exactly, at any depth.
+    fn types_have_same_exact_runtime_shape(&self, expected: &TypeKind, actual: &TypeKind) -> bool {
+        self.types_have_same_runtime_shape(expected, actual)
+            && self.reference_mutability_mismatch(expected, actual).is_none()
     }
 
     fn types_have_same_runtime_shape(&self, expected: &TypeKind, actual: &TypeKind) -> bool {
@@ -3596,7 +3667,7 @@ impl Analyzer {
             && !converts_to_dyn
             && !assignment_body
             && !literal_body
-            && !self.types_have_same_runtime_shape(&expected_return, actual)
+            && !self.result_lends_as(&expected_return, actual)
         {
             self.push_error(
                 body.span,
@@ -4210,7 +4281,10 @@ impl Analyzer {
                     initialization_condition =
                         Some(self.take_initialization_condition(inner, &inner_eval));
                 }
-                let allowed = match inner_eval.ty.as_ref() {
+                // Match on the source with aliases resolved, as the target:
+                // `g as fn(&W!) &W!` of `g: FW` is an identity cast.
+                let source_ty = inner_eval.ty.as_ref().map(|ty| self.resolve_type_aliases(ty));
+                let allowed = match source_ty.as_ref() {
                     Some(src) if Self::is_integer(src) && Self::is_integer(&target_ty) => true,
                     Some(src) if Self::is_float(src) && Self::is_float(&target_ty) => true,
                     // Cross-family casts round (to float) or truncate and
@@ -4235,27 +4309,46 @@ impl Analyzer {
                     {
                         true
                     }
-                    Some(src @ (TypeKind::Ref { .. } | TypeKind::MutRef { .. }))
+                    // No reference casts (C20ev): adding `!` writes through a
+                    // shared borrow, dropping it or changing what the
+                    // reference points to (`p as &G!` of `p: &F!` stores a
+                    // `fn(&String!)` in a `fn(&String)` slot) breaks the
+                    // types, and an identity cast changes nothing but hid
+                    // the operand's loans from the borrow checker.
+                    Some(TypeKind::Ref { .. } | TypeKind::MutRef { .. })
                         if matches!(target_ty, TypeKind::Ref { .. } | TypeKind::MutRef { .. }) =>
                     {
-                        self.types_have_same_runtime_shape(
-                            &self.resolve_type_aliases(src),
-                            &target_ty,
-                        )
+                        false
                     }
+                    // As the implicit conversion: parameters exact, the
+                    // result may lend `&T!` as `&T`.
                     Some(src @ TypeKind::Fn { .. }) if matches!(target_ty, TypeKind::Fn { .. }) => {
-                        self.types_have_same_runtime_shape(
-                            &self.resolve_type_aliases(src),
-                            &target_ty,
-                        )
+                        self.result_lends_as(&target_ty, &self.resolve_type_aliases(src))
                     }
                     Some(src @ TypeKind::CFn { .. })
                         if matches!(target_ty, TypeKind::CFn { .. }) =>
                     {
-                        self.types_have_same_runtime_shape(
+                        self.types_have_same_exact_runtime_shape(
                             &self.resolve_type_aliases(src),
                             &target_ty,
                         )
+                    }
+                    // Aggregates and trait objects cast only to the same
+                    // representation: a cast emits no conversion, so `[G; 1]
+                    // as [F; 1]`, `Option[G] as Option[F]`, `a as B` of
+                    // unrelated structs, `[d] as [K; 1]` of a `dyn` element or
+                    // `[5, 0] as [bool; 2]` would reinterpret the value.
+                    Some(
+                        src @ (TypeKind::Named { .. }
+                        | TypeKind::Array { .. }
+                        | TypeKind::Slice { .. }
+                        | TypeKind::FlexibleArray { .. }
+                        | TypeKind::Dyn { .. }),
+                    ) if std::mem::discriminant(src) == std::mem::discriminant(&target_ty) => {
+                        // An operand already in error was reported once.
+                        type_contains_error(src)
+                            || type_contains_error(&target_ty)
+                            || self.types_have_same_exact_runtime_shape(&target_ty, src)
                     }
                     Some(src)
                         if !matches!(
@@ -4277,14 +4370,21 @@ impl Analyzer {
                         .as_ref()
                         .map(|t| format!("{}", t))
                         .unwrap_or_else(|| "<unknown>".to_string());
+                    let hint = if matches!(source_ty, Some(TypeKind::Ref { .. } | TypeKind::MutRef { .. }))
+                        && matches!(target_ty, TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+                    {
+                        ": references do not cast; pass the reference itself (`&T!` lends as `&T`)"
+                    } else {
+                        ""
+                    };
                     self.push_error(
                         expr.span,
                         "S06",
-                        format!("invalid cast from {} to {}", src_name, target_ty),
+                        format!("invalid cast from {} to {}{hint}", src_name, target_ty),
                     );
                 }
                 if (matches!(&target_ty, TypeKind::CFn { .. })
-                    || matches!(inner_eval.ty.as_ref(), Some(TypeKind::CFn { .. })))
+                    || matches!(source_ty.as_ref(), Some(TypeKind::CFn { .. })))
                     && self.unsafe_depth == 0
                 {
                     self.push_error(
@@ -11276,9 +11376,9 @@ impl Analyzer {
                     .iter()
                     .zip(actual_params)
                     .all(|(expected, actual)| {
-                        self.types_have_same_runtime_shape(&expected.node, &actual.node)
+                        self.types_have_same_exact_runtime_shape(&expected.node, &actual.node)
                     })
-                && self.types_have_same_runtime_shape(&expected_return.node, &actual_return.node);
+                && self.types_have_same_exact_runtime_shape(&expected_return.node, &actual_return.node);
             let resolved_function = self
                 .latest_annotation(expr.span)
                 .and_then(|annotation| annotation.resolved_fn.clone())
@@ -11384,7 +11484,12 @@ impl Analyzer {
                 TypeKind::Ref { .. } | TypeKind::RawPtr { .. }
             )
             && Self::is_autoderef_value(&expected_resolved)
-            && self.types_have_same_runtime_shape(&expected_resolved, &inner.node)
+            // An exclusive reference is never loaded out of a shared one
+            // (`&&String!` for `&String!`): two shared copies would give two
+            // aliasing `&String!`.
+            && !(matches!(expected_resolved, TypeKind::MutRef { .. })
+                && matches!(actual_resolved, TypeKind::Ref { .. }))
+            && self.types_have_same_exact_runtime_shape(&expected_resolved, &inner.node)
         {
             self.mark_auto_deref(expr);
             return true;
@@ -11406,7 +11511,7 @@ impl Analyzer {
                     self.shared_reference_arguments.insert((expr.span.start, expr.span.end));
                 }
                 return self
-                    .types_have_same_runtime_shape(&expected_inner.node, &actual_inner.node);
+                    .types_have_same_exact_runtime_shape(&expected_inner.node, &actual_inner.node);
             }
             (
                 TypeKind::MutRef {
@@ -11417,7 +11522,7 @@ impl Analyzer {
                 },
             ) => {
                 return self
-                    .types_have_same_runtime_shape(&expected_inner.node, &actual_inner.node);
+                    .types_have_same_exact_runtime_shape(&expected_inner.node, &actual_inner.node);
             }
             _ => {}
         }
@@ -12728,10 +12833,14 @@ impl Analyzer {
                 let _ = (elem_ty, s_e);
                 false
             }
+            // An exclusive reference lends as a shared one at the top; what
+            // it points to keeps its references exactly (C20ev): `&F!` of a
+            // `fn(&String) usize` slot must not receive a `fn(&String!)`,
+            // and `&Channel[F]` is written through the shared reference.
             (TypeKind::Ref { inner: a }, TypeKind::Ref { inner: b })
             | (TypeKind::MutRef { inner: a }, TypeKind::MutRef { inner: b })
             | (TypeKind::Ref { inner: a }, TypeKind::MutRef { inner: b }) => {
-                self.types_have_same_runtime_shape(&a.node, &b.node)
+                self.types_have_same_exact_runtime_shape(&a.node, &b.node)
             }
             // Raw pointers convert between pointee types (C `void*`
             // semantics); a writable `*T!` is accepted where `*T` is
@@ -12762,12 +12871,15 @@ impl Analyzer {
                     return_ty: b_ret,
                 },
             ) => {
+                // A function value keeps every reference of its signature
+                // (C20ev): `clear(s: &String!)` as `fn(&String) usize` would
+                // be called with shared references it writes through.
                 a_params.len() == b_params.len()
                     && a_params
                         .iter()
                         .zip(b_params.iter())
-                        .all(|(ap, bp)| self.types_have_same_runtime_shape(&ap.node, &bp.node))
-                    && self.types_have_same_runtime_shape(&a_ret.node, &b_ret.node)
+                        .all(|(ap, bp)| self.types_have_same_exact_runtime_shape(&ap.node, &bp.node))
+                    && self.result_lends_as(&a_ret.node, &b_ret.node)
             }
             (
                 TypeKind::CFn {
@@ -12779,12 +12891,15 @@ impl Analyzer {
                     return_ty: b_ret,
                 },
             ) => {
+                // A function value keeps every reference of its signature
+                // (C20ev): `clear(s: &String!)` as `fn(&String) usize` would
+                // be called with shared references it writes through.
                 a_params.len() == b_params.len()
                     && a_params
                         .iter()
                         .zip(b_params.iter())
-                        .all(|(ap, bp)| self.types_have_same_runtime_shape(&ap.node, &bp.node))
-                    && self.types_have_same_runtime_shape(&a_ret.node, &b_ret.node)
+                        .all(|(ap, bp)| self.types_have_same_exact_runtime_shape(&ap.node, &bp.node))
+                    && self.types_have_same_exact_runtime_shape(&a_ret.node, &b_ret.node)
             }
             // dyn A ↔ dyn A
             (TypeKind::Dyn { trait_name: a }, TypeKind::Dyn { trait_name: b }) => a == b,

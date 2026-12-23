@@ -580,6 +580,61 @@ fn main() i32 {{
 }
 
 VALID = {
+    # C20ev review 4: a cast from an alias-typed value resolves the alias
+    # (an identity cast, or dropping `!` from a function result).
+    "alias_typed_identity_casts": ("""import std.io;
+@derive(Copy)
+struct W { x: i64 }
+fn ex(r: &W!) &W! { ret r; }
+type FW = fn(&W!) &W!;
+type AW = [i64; 2];
+fn main() void {
+    var w = W { x: 3 };
+    const g: FW = ex;
+    const h = g as fn(&W!) &W!;
+    const g2: FW = ex;
+    const k = g2 as fn(&W!) &W;
+    const a: AW = [1, 2];
+    const b = a as [i64; 2];
+    io.println("{h(&w!).x} {k(&w!).x} {b[1]}");
+}
+""", "3 3 2\n"),
+    # C20ev review 2: results lend `&T!` as `&T` in array elements and in
+    # nested function results; `Array.new() as Array[u8]` fills type
+    # arguments.
+    "nested_results_lend_exclusive_as_shared": ("""import std.io;
+@derive(Copy)
+struct W { x: i64 }
+fn ex(r: &W!) &W! { ret r; }
+fn wrap(r: &W!) [&W!; 1] { ret [r]; }
+fn mk() fn(&W!) &W! { ret ex; }
+fn main() void {
+    var w = W { x: 3 };
+    const mkc: fn() fn(&W!) &W = || ex;
+    const f = mkc();
+    const a = f(&w!).x;
+    const g: fn(&W!) [&W; 1] = wrap;
+    const m: fn() fn(&W!) &W = mk;
+    const c = g(&w!)[0].x;
+    var out: Array[u8] = Array.new() as Array[u8];
+    out.push(7);
+    io.println("{a} {c} {out.len()}");
+}
+""", "3 3 1\n"),
+    # C20ev review: a function value may return `&T!` where `&T` is
+    # declared, and an exclusive reference lends as a shared argument.
+    "fn_value_result_lends_exclusive_as_shared": ("""import std.io;
+struct W { x: i64 }
+fn ex(r: &W!) &W! { ret r; }
+fn peek(p: &i64) i64 { ret *p; }
+fn dropx(p: &i64!) i64 { ret peek(p); }
+fn main() void {
+    var w = W { x: 3 };
+    const f: fn(&W!) &W = ex;
+    var n: i64 = 5;
+    io.println("{f(&w!).x} {dropx(&n!)}");
+}
+""", "3 5\n"),
     # Plan C20dj: through `&b!`, a view of one owning field leaves the other
     # fields writable; an auto-referenced receiver field lends only itself.
     "reference_root_field_view_other_field_write": (f"""import std.io;
@@ -5631,6 +5686,271 @@ fn main() void {
     io.println("[{r}]");
 }
 """, "must match the trait exactly", "S14"),
+    # C20ev: a function value keeps its references exactly: a `fn(&T!)`
+    # is not a `fn(&T)` (a value, an argument, a result, a closure body),
+    # also behind a reference or type argument.
+    "fn_value_taking_exclusive_as_shared": ("""import std.io;
+fn clear(s: &String!) usize { *s = String.from("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"); ret 1; }
+fn main() void {
+    const s = String.from("hello world, this is long enough");
+    const v = s.as_str();
+    const h: fn(&String) usize = clear;
+    const r = h(&s);
+    io.println("{v} {r}");
+}
+""", "type mismatch", "S01"),
+    "fn_argument_taking_exclusive_as_shared": ("""import std.io;
+fn clear(s: &String!) usize { *s = String.from("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"); ret 1; }
+fn lend(cb: fn(&String) usize) usize {
+    const s = String.from("hello world, this is long enough");
+    const v = s.as_str();
+    const r = cb(&s);
+    io.println("{v}");
+    ret r;
+}
+fn main() void { io.println("{lend(clear)}"); }
+""", "expected fn(&String) usize", "S08"),
+    "closure_body_returning_exclusive_fn_as_shared": ("""import std.io;
+fn clear(s: &String!) usize { *s = String.from("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"); ret 1; }
+fn main() void {
+    const s = String.from("hello world, this is long enough");
+    const v = s.as_str();
+    const mk: fn() fn(&String) usize = || clear;
+    const h = mk();
+    const r = h(&s);
+    io.println("{v} {r}");
+}
+""", "closure return type mismatch", "S01"),
+    "fn_slot_through_reference_widened": ("""import std.io;
+fn clear(s: &String!) usize { *s = String.from("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"); ret 1; }
+type F = fn(&String) usize;
+type G = fn(&String!) usize;
+fn peek(s: &String) usize { ret s.len(); }
+fn put(f: &F!) void { *f = peek; }
+fn main() void { var g: G = clear; put(&g!); }
+""", "expected &fn(&String) usize!", "S08"),
+    "shared_channel_of_exclusive_fns_as_shared": ("""import std.io;
+fn clear(s: &String!) usize { *s = String.from("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"); ret 1; }
+type F = fn(&String) usize;
+type G = fn(&String!) usize;
+fn feed(c: &Channel[F]) void { }
+fn main() void { const c: Channel[G] = Channel.new(4); feed(&c); }
+""", "expected &Channel[fn(&String) usize]", "S08"),
+    # C20ev review: a reference cast never adds `!` and keeps what it
+    # points to exactly; an exclusive reference is never loaded out of a
+    # shared one.
+    "reference_cast_adds_exclusive_access": ("""import std.io;
+fn wr(q: &String!) void { *q = String.from("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"); }
+fn main() void {
+    const s = String.from("hello world, this is long enough");
+    const p = &s;
+    const v = s.as_str();
+    wr(p as &String!);
+    io.println("{v}");
+}
+""", "invalid cast from &String to &String!", "S06"),
+    "reference_cast_widens_a_function_slot": ("""import std.io;
+fn clear(s: &String!) usize { *s = String.from("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"); ret 1; }
+fn peek(s: &String) usize { ret s.len(); }
+type F = fn(&String) usize;
+type G = fn(&String!) usize;
+fn lend(h: F) usize {
+    const s = String.from("hello world, this is long enough");
+    const v = s.as_str();
+    const r = h(&s);
+    io.println("{v} {r}");
+    ret r;
+}
+fn put(q: &G!) void { *q = clear; }
+fn conv(p: &F!) void { put(p as &G!); }
+fn main() void { var f: F = peek; conv(&f!); io.println("{lend(f)}"); }
+""", "invalid cast", "S06"),
+    "exclusive_reference_loaded_out_of_a_shared_one": ("""import std.io;
+fn clr(b: &String!) void { *b = String.from("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"); }
+fn via(p: &&String!) void { clr(p); }
+fn main() void {
+    var s = String.from("hello world, this is long enough");
+    const r = &s!;
+    const v = r.as_str();
+    via(&r);
+    io.println("{v}");
+}
+""", "expected &String!, got &&String!", "S08"),
+    # C20ev review 2: `&T!` stands for `&T` only where the layouts agree
+    # (`&str!` is a pointer, `&str`/`&&str` a view), and an aggregate cast
+    # needs a compatible type (it used to reinterpret any same-kind value).
+    "reference_cast_drops_exclusive_access_of_a_str_view": ("""import std.io;
+fn show(t: &str) void { io.println("[{t}]"); }
+fn main() void {
+    var s: str = "hello";
+    const p = &s!;
+    show(p as &str);
+}
+""", "invalid cast from &str! to &str", "S06"),
+    "function_value_returns_a_nested_str_variable_for_a_view": ("""import std.io;
+type V = &str;
+fn ex(r: &V!) &V! { ret r; }
+fn main() void {
+    var s: V = "hello";
+    const f: fn(&V!) &V = ex;
+    const q = f(&s!);
+    io.println("[{*q}]");
+}
+""", "type mismatch", "S01"),
+    "array_cast_widens_function_elements": ("""import std.io;
+fn clear(s: &String!) usize { *s = String.from("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"); ret 1; }
+type F = fn(&String) usize;
+type G = fn(&String!) usize;
+fn main() void {
+    const a: [G; 1] = [clear];
+    const b = a as [F; 1];
+    const h = b[0];
+    const s = String.from("hello world, this is long enough");
+    const v = s.as_str();
+    const r = h(&s);
+    io.println("{v} {r}");
+}
+""", "invalid cast from [G; 1]", "S06"),
+    "struct_cast_reinterprets_an_unrelated_struct": ("""import std.io;
+struct A { x: i64, y: i64, z: i64 }
+struct B { s: String }
+fn main() void {
+    const a = A { x: 12345, y: 2, z: 3 };
+    io.println("{(a as B).s.len()}");
+}
+""", "invalid cast from A to B", "S06"),
+    "array_cast_adds_exclusive_access_to_elements": ("""import std.io;
+fn wr(q: &String!) void { *q = String.from("zz"); }
+fn go(a: [&String; 1]) void { const b = a as [&String!; 1]; wr(b[0]); }
+fn main() void { const s = String.from("x"); go([&s]); }
+""", "invalid cast from [&String; 1] to [&String!; 1]", "S06"),
+    # C20ev review 3: a reference to a type parameter has no known layout
+    # (`&T` is a view for `T = str`), so `&T!` never lends as `&T` there.
+    "generic_reference_cast_drops_exclusive_access": ("""import std.io;
+fn sh[T: Display](q: &T) void { io.println("[{q}]"); }
+fn d[T: Display](p: &T!) void { sh(p as &T); }
+fn main() void { var s: str = "hello"; d(&s!); }
+""", "invalid cast from &T! to &T", "S06"),
+    "generic_closure_returns_exclusive_reference_as_shared": ("""import std.io;
+fn mk[T]() fn(&T!) &T { ret |r| r; }
+fn pr(x: &str) void { io.println("[{x}]"); }
+fn main() void { var s: str = "hello"; const g = mk[str](); pr(g(&s!)); }
+""", "closure return type mismatch", "S01"),
+    "generic_trait_impl_returns_exclusive_reference_as_shared": ("""import std.io;
+trait Get[T] { fn get(self: &Self, r: &T!) &T; }
+struct W[T] { n: i64 }
+impl Get[T] for W[T] { fn get(self: &W[T], r: &T!) &T! { ret r; } }
+fn use[G: Get[str]](g: &G, r: &str!) void { const q = g.get(r); io.println("[{q}]"); }
+fn main() void { var s: str = "hello"; const w: W[str] = W { n: 1 }; use(&w, &s!); }
+""", "must match the trait exactly", "S14"),
+    # C20ev review 4: a type parameter named like a visible type (`struct
+    # T`, `String`) is still a parameter of unknown layout.
+    "shadowing_type_parameter_cast_drops_exclusive_access": ("""import std.io;
+struct T { x: i64 }
+fn sh(q: &str) void { io.println("[{q}]"); }
+fn d[T](p: &T!, f: fn(&T) void) void { f(p as &T); }
+fn main() void { var s: str = "hello"; d(&s!, sh); }
+""", "invalid cast from &T! to &T", "S06"),
+    "shadowing_type_parameter_closure_returns_exclusive_as_shared": ("""import std.io;
+fn mk[String]() fn(&String!) &String { ret |r| r; }
+fn pr(x: &str) void { io.println("[{x}]"); }
+fn main() void { var s: str = "hello"; const g = mk[str](); pr(g(&s!)); }
+""", "closure return type mismatch", "S01"),
+    "shadowing_type_parameter_trait_result": ("""import std.io;
+struct T { x: i64 }
+trait Pk[X] { fn pk(self: &Self, r: &X!) &X; }
+struct Wr[T] { n: i64 }
+impl Pk[T] for Wr[T] { fn pk(self: &Wr[T], r: &T!) &T! { ret r; } }
+fn main() void {
+    var s: str = "hello";
+    const w: Wr[str] = Wr { n: 1 };
+    const q = w.pk(&s!);
+    const u: &str = q;
+    io.println("[{u}]");
+}
+""", "must match the trait exactly", "S14"),
+    # C20ev review 5: a cast needs the same representation (no element
+    # conversion is emitted), and a C function pointer cast needs `unsafe`
+    # also when its local is declared with the alias.
+    "array_cast_reinterprets_a_dyn_element": ("""import std.io;
+trait Val { fn val(self: &Self) i64; }
+struct K { a: i64 }
+impl Val for K { fn val(self: &K) i64 { ret self.a; } }
+fn main() void {
+    var d: dyn Val = K { a: 5 };
+    const a = [d];
+    const b = a as [K; 1];
+    io.println("{b[0].a}");
+}
+""", "invalid cast from [dyn Val; 1] to [K; 1]", "S06"),
+    "array_cast_turns_integers_into_c_function_pointers": ("""import std.io;
+@repr(C) type CB = fn(i64) i64;
+fn main() void { const x: [i64; 1] = [1234]; const y = x as [CB; 1]; }
+""", "invalid cast from [i64; 1]", "S06"),
+    "alias_typed_c_function_pointer_cast_outside_unsafe": ("""import std.io;
+@repr(C) type CB = fn(i64) i64;
+@export pub fn twice(x: i64) i64 { ret x * 2; }
+fn main() void { const c: CB = twice; const n = c as usize; io.println("{n > 0}"); }
+""", "casting a raw C function pointer requires unsafe context", "S11"),
+    # C20ev review 6: a reference cast keeps `!`, and a cast operand keeps
+    # its loan in a call result.
+    "reference_cast_drops_exclusive_access_and_hides_the_loan": ("""import std.io;
+fn first(a: &Array[String]) &String { ret a.get_ref(0); }
+fn go(p: &Array[String]!) void {
+    const q = first(p as &Array[String]);
+    for i : 0..64 { p.push(String.from("x")); }
+    io.println("{q}");
+}
+fn main() void {
+    var a: Array[String] = Array.new();
+    a.push(String.from("hello world, this is long enough"));
+    go(&a!);
+}
+""", "invalid cast from &Array[String]! to &Array[String]", "S06"),
+    "identity_reference_cast_keeps_the_call_result_loan": ("""import std.io;
+fn first(a: &Array[String]) &String { ret a.get_ref(0); }
+fn main() void {
+    var a: Array[String] = Array.new();
+    a.push(String.from("hello world, this is long enough"));
+    const q = first((&a) as &Array[String]);
+    for i : 0..64 { a.push(String.from("x")); }
+    io.println("{q}");
+}
+""", "references do not cast", "S06"),
+    "identity_aggregate_cast_keeps_the_call_result_loan": ("""import std.io;
+struct H { r: &String }
+fn pick(h: H) &String { ret h.r; }
+fn main() void {
+    var s = String.from("hello world, this is long enough");
+    const q = pick(H { r: &s } as H);
+    s = String.from("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz");
+    io.println("{q}");
+}
+""", "while it is shared-borrowed", "S10"),
+    # C20ev review 7: an identity reference cast hid the operand from
+    # stores and exclusive-capability checks; references do not cast.
+    "identity_reference_cast_hides_a_stored_view": ("""import std.io;
+fn fill(items: &Array[&String]!) void {
+    const s = String.from("hello world, this is long enough to heap");
+    items.push((&s) as &String);
+}
+fn main() void {
+    var items: Array[&String] = Array.new();
+    fill(&items!);
+    const q = items.get(0);
+    io.println("{q}");
+}
+""", "references do not cast", "S06"),
+    "identity_exclusive_reference_cast_skips_the_reborrow_check": ("""import std.io;
+struct P { a: String }
+fn wr(p: &P!) void { p.a = String.from("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"); }
+fn go(q: &P!) void {
+    const v = q.a.as_str();
+    wr(q as &P!);
+    io.println(v);
+}
+fn main() void { var p = P { a: String.from("hello world, this is long enough to heap") }; go(&p!); }
+""", "references do not cast", "S06"),
     # C20ef review 10: `(&w!).x = 5` of a captured parameter changes the
     # closure's copy; a shared `*(&n) = 5` keeps its own error.
     "closure_assigns_a_field_of_a_borrowed_captured_parameter": (f"""import std.io;
