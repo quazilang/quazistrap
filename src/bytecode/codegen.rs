@@ -12413,6 +12413,74 @@ impl<'a> FnCompiler<'a> {
     }
 
     /// Whether `ty` is a struct or enum with an `impl Copy` (`@derive(Copy)`).
+    /// Whether a value of `ty` may hold a borrow (a reference, a view, a
+    /// slice, a trait object, or a type holding one). Conservative: an
+    /// unknown or deeply nested type may. Raw pointers (a `Qoroutine`
+    /// handle) and functions (closures copy a `Copy` capture) do not.
+    fn type_may_hold_borrow(&self, ty: &TypeKind, depth: usize) -> bool {
+        if depth > 8 {
+            return true;
+        }
+        match self.resolve_type(ty) {
+            TypeKind::Array { elem_ty, .. } => self.type_may_hold_borrow(&elem_ty.node, depth + 1),
+            TypeKind::Named { name, type_args } => {
+                type_args.iter().any(|argument| self.type_may_hold_borrow(&argument.node, depth + 1))
+                    || self.struct_defs.get(name.as_str()).is_some_and(|fields| {
+                        fields.iter().any(|(_, field)| self.type_may_hold_borrow(field, depth + 1))
+                    })
+                    || self.enum_payloads.get(name.as_str()).is_some_and(|(_, variants)| {
+                        variants.iter().flatten().any(|payload| self.type_may_hold_borrow(payload, depth + 1))
+                    })
+            }
+            TypeKind::Int8
+            | TypeKind::Int16
+            | TypeKind::Int32
+            | TypeKind::Int64
+            | TypeKind::Uint8
+            | TypeKind::Uint16
+            | TypeKind::Uint32
+            | TypeKind::Uint64
+            | TypeKind::Isize
+            | TypeKind::Usize
+            | TypeKind::Float16
+            | TypeKind::Float32
+            | TypeKind::Float64
+            | TypeKind::Bool
+            | TypeKind::Void
+            | TypeKind::Never
+            | TypeKind::RawPtr { .. }
+            | TypeKind::Fn { .. }
+            | TypeKind::CFn { .. } => false,
+            _ => true,
+        }
+    }
+
+    /// Whether a `match` scrutinee names existing storage (a local, a
+    /// field, an element, a dereference, a reference) rather than a fresh
+    /// value.
+    fn is_place_scrutinee(&self, scrutinee: &Expr) -> bool {
+        let mut place = scrutinee;
+        while let ExprKind::Group(inner) = &place.node {
+            place = inner;
+        }
+        // `match &v`, `match pick(&h)`: the binding copies the referent.
+        if self
+            .type_of_expr(place)
+            .is_some_and(|ty| matches!(self.resolve_type(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. }))
+        {
+            return true;
+        }
+        match &place.node {
+            ExprKind::Ident(name) => self.regs.contains_key(name),
+            // `Enum.Variant` is a constructor, not a field.
+            ExprKind::Field { object, name } => !matches!(&object.node, ExprKind::Ident(enum_name)
+                if !self.regs.contains_key(enum_name)
+                    && self.enum_defs.get(enum_name).is_some_and(|variants| variants.contains_key(name))),
+            ExprKind::Index { .. } | ExprKind::Unary { op: UnaryOpKind::Deref, .. } => true,
+            _ => false,
+        }
+    }
+
     fn is_copy_aggregate(&self, ty: &TypeKind) -> bool {
         self.is_copy_aggregate_at(ty, 0)
     }
@@ -14668,6 +14736,31 @@ impl<'a> FnCompiler<'a> {
                     }
                     self.compile_pattern_match(&arm.pattern, scr, scrutinee_ty.as_ref(), &mut skip_patches);
                     self.exclusive_ref_bindings = outer_exclusive;
+                    // A bare binding of a `Copy` aggregate place gets its own
+                    // storage shell, like `const e = v`: sharing the place's
+                    // shell let the arm read what replacing the place freed
+                    // (`match h.v { e: seth(&h!) + e.x }`, plan C20ei). The arm
+                    // scope frees the copy unless the arm moves it out. A
+                    // result that may hold a borrow keeps the shared shell:
+                    // analysis takes a reference out of the binding (`e:
+                    // e.av()`) for one into the place.
+                    let bare_copy = if consumed_ty.is_none()
+                        && let PatternKind::Bind(name) = &arm.pattern.node
+                        && let Some(ty) = scrutinee_ty.clone()
+                        && self.is_copy_aggregate(&ty)
+                        && self.is_place_scrutinee(scrutinee)
+                        && !self.type_of_expr(expr).is_none_or(|result| self.type_may_hold_borrow(&result, 0))
+                        && let Some(action) = self.drop_action_for_type(&ty)
+                        && let Some(&bound) = self.regs.get(name)
+                    {
+                        let copy = self.emit_struct_copy(bound, &ty);
+                        self.regs.insert(name.clone(), copy);
+                        self.drop_scopes.push(Vec::new());
+                        self.register_drop_action(name, copy, action, true);
+                        true
+                    } else {
+                        false
+                    };
 
                     // Optional guard: failed guard → try next arm.
                     if let Some(guard) = &arm.guard {
@@ -14689,7 +14782,15 @@ impl<'a> FnCompiler<'a> {
                         let zero = self.alloc_reg();
                         self.chunk.emit(ri16(Opcode::MovI, zero, 0));
                         self.chunk.emit(rrr(Opcode::Cmp, 0, guard_val, zero));
-                        guard_fail_jumps.push(self.chunk.emit(ri16(Opcode::Je, 0, 0)));
+                        if bare_copy {
+                            // A failed guard frees the binding's copy first.
+                            let pass = self.chunk.emit(ri16(Opcode::Jne, 0, 0));
+                            self.emit_scope_cleanup();
+                            guard_fail_jumps.push(self.chunk.emit(ri16(Opcode::Jmp, 0, 0)));
+                            self.chunk.patch_jump(pass, self.chunk.len() as u16);
+                        } else {
+                            guard_fail_jumps.push(self.chunk.emit(ri16(Opcode::Je, 0, 0)));
+                        }
                     }
 
                     // Arm body. A consumed scrutinee hands its parts to the
@@ -14700,10 +14801,20 @@ impl<'a> FnCompiler<'a> {
                         self.consume_pattern(&arm.pattern, scr, ty);
                     }
                     let val = self.compile_expr(&arm.expr);
-                    if consumed_ty.is_some() {
-                        if self
-                            .type_of_expr(expr)
-                            .is_some_and(|ty| self.drop_action_for_type(&ty).is_some())
+                    if consumed_ty.is_some() || bare_copy {
+                        // Reading a field or element of a `Copy` aggregate
+                        // (`e: e.a`, `e: h.v`) makes a copy: it moves nothing
+                        // out of the binding or of another local.
+                        let mut yielded = &arm.expr;
+                        while let ExprKind::Group(inner) = &yielded.node {
+                            yielded = inner;
+                        }
+                        let copied_part = !matches!(yielded.node, ExprKind::Ident(_))
+                            && self.type_of_expr(expr).is_some_and(|ty| self.is_copy_aggregate(&ty));
+                        if !copied_part
+                            && self
+                                .type_of_expr(expr)
+                                .is_some_and(|ty| self.drop_action_for_type(&ty).is_some())
                         {
                             self.mark_consumed_binding(&arm.expr, val);
                         }

@@ -739,6 +739,60 @@ fn main() void {
     io.println("{d[0].get()} {d[1].get()} {f([K { a: 7 }])} {n[0][0].get()} {m[0].get()}");
 }
 """.replace("LONG_TEXT", LONG), "5 6 7 9 56\n"),
+    # C20ei review 1: a part of a bare `Copy` binding (`e: e.a`) or of
+    # another local (`e: h.v`) is a copy, so nothing is moved out; a result
+    # that may hold a borrow (`e: e.av()`) keeps the place's shell; a
+    # reference scrutinee (`match &v`, `match pick(&h)`) copies the referent.
+    "bare_copy_binding_results": ("""import std.io;
+@derive(Copy)
+struct V { x: i64, y: i64 }
+@derive(Copy)
+struct W { a: V, b: i64 }
+struct H { v: V }
+impl W { fn av(self: &W) &V { ret &self.a; } }
+fn seth(h: &H!) i64 { h.v = V { x: 9, y: 9 }; ret 0; }
+fn reset(v: &V!) i64 { *v = V { x: 7, y: 7 }; ret 0; }
+fn pick(h: &H) &V { ret &h.v; }
+fn main() void {
+    var w = W { a: V { x: 1, y: 2 }, b: 3 };
+    const p1 = match w { e: e.a };
+    var a: [V; 2] = [V { x: 4, y: 4 }, V { x: 5, y: 5 }];
+    const p2 = match a { e: e[1] };
+    var h = H { v: V { x: 6, y: 6 } };
+    const p3 = match w { e: h.v };
+    const p4 = match w { e: e.av() };
+    var v = V { x: 1, y: 2 };
+    const p5 = match &v { e: reset(&v!) + e.x };
+    const p6 = match pick(&h) { e: seth(&h!) + e.x };
+    io.println("{p1.x} {p2.x} {p3.x} {h.v.x} {p4.x} {p5} {v.x} {p6}");
+}
+""", "1 5 6 9 1 1 7 6\n"),
+    # C20ei: a bare `match` binding of a `Copy` place is a copy; it shared
+    # the place's storage shell, which replacing the place freed.
+    "bare_copy_bindings_of_places_are_copies": ("""import std.io;
+@derive(Copy)
+struct V { x: i64, y: i64 }
+struct H { v: V }
+fn seth(h: &H!) i64 { h.v = V { x: 9, y: 9 }; ret 0; }
+fn setfirst(a: &[V; 2]!) i64 { a[0] = V { x: 8, y: 8 }; ret 0; }
+fn reset(v: &V!) i64 { *v = V { x: 7, y: 7 }; ret 0; }
+fn bumpv(v: &V!) i64 { v.x = v.x + 100; ret 0; }
+fn setn(o: &Option[i64]!) i64 { *o = Some(5); ret 0; }
+fn main() void {
+    var h = H { v: V { x: 1, y: 2 } };
+    const a1 = match h.v { e: seth(&h!) + e.x };
+    var a: [V; 2] = [V { x: 3, y: 4 }, V { x: 5, y: 6 }];
+    const a2 = match a[0] { e: setfirst(&a!) + e.x };
+    var v = V { x: 1, y: 2 };
+    const a3 = match v { e if e.x > 5: 0, e: reset(&v!) + e.x };
+    var u = V { x: 1, y: 2 };
+    const a4 = match u { b: bumpv(&u!) + b.x };
+    var o: Option[i64] = Some(1);
+    const a5 = match o { e: setn(&o!) + e.unwrap() };
+    const w = match v { e: e };
+    io.println("{a1} {a2} {a3} {a4} {a5} {h.v.x} {a[0].x} {v.x} {u.x} {w.x}");
+}
+""", "1 3 1 1 1 9 8 7 101 7\n"),
     # C20ey review 3: a nested literal keeps its own type (it took an
     # outer binding's `[&str; 1]`), and a qualified generic constructor
     # lends an array payload (`F.A([r])` with the enum's `T` named like

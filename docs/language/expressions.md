@@ -550,7 +550,10 @@ const label: str = match message {
 Match supports:
 
 - Literal patterns: integers, floats, strings, booleans.
-- Binding patterns: `name` captures the matched value.
+- Binding patterns: `name` captures the matched value. A `Copy` value
+  (a `@derive(Copy)` struct, `Option[i64]`, an array of them) bound from a
+  place is a copy, like `const e = v`: `match v { e: reset(&v!) + e.x }`
+  reads the old `e.x` after `reset` replaced `v`.
 - Wildcard: `_` matches anything without binding.
 - Enum variant patterns: `Variant(payload)`, `EnumName.Variant(payload)`.
 - Nested payload patterns.
