@@ -137,6 +137,43 @@ struct G { v: i64 }
 impl Index[i64, i64] for G { fn index(self: &G, i: i64) i64 { ret i + self.v; } }
 fn main() void { const g = G { v: 1 }; io.println("{g[1, 2]}"); }
 """, "takes 1 index(es), got 2", "S08"),
+    # C20fl review 3: the arity error is the call's error (an S08 replaced
+    # it), and explicit static type arguments win over the declared type
+    # (it overrode them silently).
+    "static_call_arity_before_unbound_type_parameter": ("""import std.io;
+struct S { n: i64, }
+impl S { fn show[T: Display](o: Option[T]) usize { ret 1; } }
+fn main() void { const a = S.show(None, 5); io.println("{a}"); }
+""", "expected 1 argument(s), got 2", "S10"),
+    "explicit_static_type_argument_against_declared_type": ("""import std.io;
+struct W[T] { v: T, }
+impl W[T] {
+    fn mk(v: T) W[T] { ret W { v: v }; }
+    fn sz(self: &W[T]) usize { ret size_of[T](); }
+}
+fn main() void {
+    const h: W[i64] = W.mk[[i64; 2]]([7, 8]);
+    io.println("{h.sz()}");
+}
+""", "declared W[i64], got W[[i64; 2]]", "S01"),
+    # C20fl review 2: a static call leaving a type parameter unbound ran the
+    # unspecialized function (`S.show(None)` called `main` recursively).
+    "static_call_with_an_unbound_type_parameter": ("""import std.io;
+struct S { v: i64, }
+impl S { fn show[T: Display](o: Option[T]) void { io.println("in"); } }
+fn main() void { S.show(None); }
+""", "cannot infer type argument `T` of `S.show`", "S08"),
+    "untyped_generic_constructor_result": ("""import std.io;
+import std.collections.HashMap;
+fn main() void { const m = HashMap.new(); io.println("{m.len()}"); }
+""", "cannot infer type argument", "S08"),
+    # C20fl: a generic call that leaves a type parameter unbound ran the
+    # unspecialized function (`[T; N]` bound `T` to the whole array, and a
+    # body whose own `T` shared the name hid the failure: invalid read).
+    "uninferred_type_argument_runs_the_template": ("""import std.io;
+fn sz[T]() usize { ret size_of[T](); }
+fn main() void { io.println("{sz()}"); }
+""", "cannot infer type argument `T` of `sz`", "S08"),
     # Round-2 review of plan C20dj: widening a live field loan to another
     # field kept only the new holders, ending the first view's loan.
     "widened_field_loan_keeps_element_view": (f"""import std.io;
@@ -863,6 +900,66 @@ fn main() void {
     io.println("{g[0]} {g[z]} {k[7]} {ab} {s[t.as_str()]} {w[n]}");
 }
 """, "-1 5 8 2 4 9\n"),
+    # C20fl review 3: a caller's type named like the callee's parameter binds
+    # it (`T { v: 1 }` was dropped as the callee's own `T`), explicit
+    # arguments type untyped constructors (`S.show[i64](None)` was "expected
+    # Option[i64], got Option[T]"), `Some(6)` sees no open `T`, and the
+    # declared result binds the impl's parameters of a function with its own.
+    "static_calls_bind_named_types_and_type_constructor_arguments": ("""import std.io;
+struct T { v: i64, }
+struct S { n: i64, }
+impl S {
+    fn take[T](x: T) i64 { ret 7; }
+    fn show[T: Display](o: Option[T]) void { match o { Some(v): io.println("{v}"), None: io.println("none") }; }
+}
+struct Bag[K] { a: Array[K], n: usize, }
+impl Bag[K] { fn conv[U](u: U) Bag[K] { ret Bag { a: Array.new(), n: size_of[U]() + size_of[K]() }; } }
+fn main() void {
+    io.println("{S.take(T { v: 1 })} {S.take[T](T { v: 2 })}");
+    S.show[i64](None);
+    S.show[i64](Option.Some(5));
+    S.show(Some(6));
+    const b: Bag[[i64; 2]] = Bag.conv[[i64; 3]]([1, 2, 3]);
+    io.println("{b.n}");
+}
+""", "7 7\nnone\n5\n6\n40\n"),
+    # C20fl review 2: raw pointers infer, a static call takes explicit type
+    # arguments, a struct literal field sees its declared type.
+    "generic_calls_infer_through_pointers_and_explicit_static_arguments": ("""import std.io;
+unsafe fn is_null[T](p: *T) bool { ret p == 0; }
+struct S { v: i64, }
+impl S { fn sz[T]() usize { ret size_of[T](); } }
+struct H[K] { a: Array[K], n: i64 }
+impl H[K] { fn mk() H[K] { ret H { a: Array.new(), n: 0 }; } }
+fn main() void {
+    const n: i64 = 5;
+    const p: *i64 = &n;
+    var h: H[i64] = H.mk();
+    h.a.push(3);
+    unsafe { io.println("{is_null(p)} {S.sz[[i64; 3]]()} {S.sz[i64]()} {h.a[0]}"); }
+}
+""", "false 24 8 3\n"),
+    # C20fl: fixed-array parameters infer from their elements, also from a
+    # generic caller whose own parameter is named `T`.
+    "fixed_array_parameters_infer_their_element_types": ("""import std.io;
+fn take[T: Display](a: [&T; 2]) void { io.println("{a[0]} {a[1]}"); }
+fn pair[T: Display](a: [T; 2]) void { io.println("{a[0]} {a[1]}"); }
+fn first[T](a: [T; 2]) T { ret a[0]; }
+fn g[T: Display](d: &T, e: &T) void { take([d, e]); }
+fn h[T: Display](d: T, e: T) void { pair([d, e]); }
+fn main() void {
+    const n: i64 = 4;
+    const m: i64 = 1;
+    g(&n, &m);
+    const s: str = "a";
+    const t: str = "b";
+    g(&s, &t);
+    h(4, 1);
+    h("x", "y");
+    const x: [i64; 2] = [7, 8];
+    io.println("{first(x)}");
+}
+""", "4 1\na b\n4 1\nx y\n7\n"),
     # C20ff: the null literal stays a callback, and callbacks compare with 0.
     # C20ff review 4: a diverging arm or element between the null `0` and
     # the callback leaves the null rule in force.

@@ -317,9 +317,35 @@ struct Pair[A, B] { left: A, right: B, }
 Calls of generic functions infer their type arguments from the positional
 argument types (`id(5 as i64)` for `fn id[T](x: T) T`). A closure argument for
 a `fn(...) T` parameter infers `T` from its body (`apply(|| square(n))`).
-Module-qualified calls (`thread.spawn(|| work(n))`) infer the same way. Write
-explicit arguments, `function[Type](...)`, when a type parameter appears only
-in the result or in named arguments.
+Module-qualified calls (`thread.spawn(|| work(n))`) infer the same way. A
+fixed-array parameter infers from the elements (`[T; 2]` from `[4, 5]` gives
+`T = i32`, `[&T; 2]` from `[&n, &m]` gives `T = i64`), and a raw-pointer
+parameter from the pointer (`*T` from a `*i64` gives `T = i64`). Write explicit
+arguments, `function[Type](...)`, when a type parameter appears only in the
+result, in named arguments or nowhere: a call that leaves one unbound is S08
+(`sz()` of `fn sz[T]() usize`), never a call of the unspecialized function.
+An argument with no type of its own binds nothing: `f(None)` of
+`fn f[T](o: Option[T])` is S08 as well (write `f[i64](None)`). The arguments
+are typed against their parameters with the explicit arguments substituted,
+so `f[i64](None)` passes an `Option[i64]`.
+
+A static call `Type.function(..)` infers the same way: `S.show(None)` is S08
+and `S.show[i64](None)` is valid. Its explicit arguments name either every
+parameter, the type's first (`W.gsz[i64, u8]()` for `impl W[T]` and
+`fn gsz[U]() usize`), or only the function's own (`S.sz[i64]()`); another
+count is S08. Parameters of the type that explicit arguments do not name
+come from the arguments or from the declared result type when the result
+names them (`const m: HashMap[str, i64] = HashMap.new()` binds `K` and `V`
+through `HashMap[K, V]`, `const b: Bag[i64] = Bag.conv[u8](x)` binds `K`
+through `Bag[K]`; `const m = HashMap.new()` is S08). A `usize` result binds
+nothing, so `W.gsz[u8]()` is S08 and needs every argument. Explicit
+arguments win over the declared type: `const g: W[[i64; 3]] = W.mk[i64](..)`
+is a mismatch, not `W.mk[[i64; 3]]`. A module-qualified call
+`util.Bag.first[..](..)` takes the type's parameters from the arguments
+only, never from the declared type, so a parameter neither written nor
+inferred is S08 (pass every argument or import `Bag`). A call that is
+already wrong (its arity, a named argument, an argument's type) reports only
+that error.
 Generic intrinsics keep their explicit form. The compiler monomorphizes each
 concrete instantiation.
 

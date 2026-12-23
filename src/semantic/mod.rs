@@ -11114,6 +11114,81 @@ fn main() void {
     }
 
     #[test]
+    fn generic_calls_infer_fixed_array_elements_or_reject_unbound_parameters() {
+        // `[T; 2]` bound `T` to the whole array, and an unbound parameter ran
+        // the unspecialized function (plan C20fl).
+        let report = analyze(
+            "fn first[T](a: [T; 2]) T { ret a[0]; } fn take[T](a: [&T; 2]) usize { ret 2; } fn g[T](d: &T, e: &T) usize { ret take([d, e]); } fn main() i32 { const x: [i64; 2] = [4, 5]; const n: i64 = first(x); const m: i64 = 1; ret (n + g(&m, &m) as i64) as i32; }",
+        );
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let report = analyze("fn f[T](x: i64) i64 { ret x; } fn main() i32 { ret f(3) as i32; }");
+        assert!(
+            report.errors.iter().any(|error| error.code == "S08"
+                && error.message.contains("cannot infer type argument `T` of `f`")),
+            "{:?}",
+            report.errors
+        );
+        let report = analyze("fn f[T](x: i64) i64 { ret x; } fn main() i32 { ret f[u8](3) as i32; }");
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        // A call that is already wrong keeps its one error; a result the
+        // S08 leaves untyped adds no mismatch either (C20fl review 1).
+        for source in [
+            "fn first[T](a: [T; 2]) T { ret a[0]; } fn main() i32 { first(); ret 0; }",
+            "fn first[T](a: [T; 2]) T { ret a[0]; } fn main() i32 { first(5); ret 0; }",
+            "fn f[T](a: i64, b: T) i64 { ret a; } fn main() i32 { ret f(1, c=2) as i32; }",
+            "fn mk[T]() Option[T] { ret None; } fn main() i32 { const o: Option[i64] = mk(); ret 0; }",
+        ] {
+            let report = analyze(source);
+            assert_eq!(report.errors.len(), 1, "{source}: {:?}", report.errors);
+        }
+        // An argument with no type (`None`) binds nothing.
+        let report = analyze(
+            "fn f[T](o: Option[T]) i64 { ret 1; } fn main() i32 { ret f(None) as i32; }",
+        );
+        assert!(
+            report.errors.iter().any(|error| error.code == "S08"
+                && error.message.contains("cannot infer type argument `T` of `f`")),
+            "{:?}",
+            report.errors
+        );
+    }
+
+    #[test]
+    fn static_calls_type_arguments_against_bound_parameters_and_keep_explicit_ones() {
+        // C20fl review 3: a caller's type named like the callee's parameter
+        // is a binding; explicit arguments type the arguments (`None` was an
+        // `Option[T]` of the callee's `T`) and win over the declared type.
+        for source in [
+            "struct T { v: i64, } struct S { n: i64, } impl S { fn take[T](x: T) i64 { ret 7; } } fn main() i32 { ret (S.take(T { v: 1 }) + S.take[T](T { v: 2 })) as i32; }",
+            "struct S { n: i64, } impl S { fn show[T](o: Option[T]) i64 { ret 1; } } fn main() i32 { ret (S.show[i64](None) + S.show[i64](Option.Some(5)) + S.show(Some(6))) as i32; }",
+            "struct W[T] { v: T, } impl W[T] { fn mk(v: T) W[T] { ret W { v: v }; } fn conv[U](u: U) W[T] { ret W { v: 0 }; } } fn main() i32 { const w: W[i64] = W.conv([1, 2]); const x: W[i64] = W.conv[u8](1); ret 0; }",
+        ] {
+            let report = analyze(source);
+            assert!(report.errors.is_empty(), "{source}: {:?}", report.errors);
+        }
+        let report = analyze(
+            "struct W[T] { v: T, } impl W[T] { fn mk(v: T) W[T] { ret W { v: v }; } } fn main() i32 { const g: W[[i64; 3]] = W.mk[i64](1); ret 0; }",
+        );
+        assert!(
+            report.errors.iter().any(|error| error.message.contains("declared W[[i64; 3]], got W[i64]")),
+            "{:?}",
+            report.errors
+        );
+        // The arity error is the call's one error; an error placeholder fails
+        // no bound later; two untyped calls are two errors.
+        for (source, count) in [
+            ("struct S { n: i64, } impl S { fn show[T](o: Option[T]) i64 { ret 1; } } fn main() i32 { ret S.show(None, 5) as i32; }", 1),
+            ("trait Key { fn key(self: &Self) i64; } struct Set[K: Key] { n: i64, } impl Set[K] { fn new() Set[K] { ret Set { n: 0 }; } fn len(self: &Set[K]) i64 { ret self.n; } } fn main() i32 { const s = Set.new(); ret s.len() as i32; }", 1),
+            ("fn sz[T]() usize { ret 8; } fn cnt[T](o: Option[T]) usize { ret 1; } fn main() i32 { const a = sz(); const b = cnt(None); ret 0; }", 2),
+        ] {
+            let report = analyze(source);
+            assert_eq!(report.errors.len(), count, "{source}: {:?}", report.errors);
+        }
+        let report = analyze("struct S { n: i64, } impl S { fn show[T](o: Option[T]) i64 { ret 1; } } fn main() i32 { ret S.show(None, 5) as i32; }");
+        assert_eq!(report.errors[0].code, "S10", "{:?}", report.errors);
+    }
+
+    #[test]
     fn generic_struct_literals_take_type_arguments_from_the_declared_type() {
         let report = analyze(
             "struct Box2[T] { item: T } fn main() i32 { const b: Box2[i64] = Box2 { item: 5 }; const c: Box2[u8] = Box2 { item: 7 }; ret (b.item as i32) + (c.item as i32); }",

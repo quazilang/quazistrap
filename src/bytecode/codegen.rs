@@ -13679,13 +13679,14 @@ impl<'a> FnCompiler<'a> {
                     }
 
                     // Monomorphized generic function: resolve to mangled name,
-                    // using the analyzer's inferred arguments when none are written.
-                    let inferred_type_args;
-                    let type_args = if type_args.is_empty() {
-                        inferred_type_args = self.inferred_type_args_for_span(expr.span);
-                        &inferred_type_args
-                    } else {
+                    // using the analyzer's arguments when it recorded them: none
+                    // are written, or only a generic type's function's own are
+                    // (`util.Bag.first[U](..)` also infers the impl's).
+                    let inferred_type_args = self.inferred_type_args_for_span(expr.span);
+                    let type_args = if inferred_type_args.is_empty() {
                         type_args
+                    } else {
+                        &inferred_type_args
                     };
                     if !type_args.is_empty() {
                         let Some(mono_name) =
@@ -16611,6 +16612,19 @@ fn main() i32 { unsafe { bump(0); } ret 0; }
     }
 
     fn compile_namespaced_module(module_src: &str, main_src: &str) -> Vec<Chunk> {
+        let (program, source_files, report) = analyze_namespaced_module(module_src, main_src);
+        assert!(
+            report.errors.is_empty(),
+            "semantic errors: {:?}",
+            report.errors
+        );
+        Codegen::new(&report)
+            .compile_program(&program, &source_files)
+            .expect("code generation should succeed")
+    }
+
+    /// `main_src` importing `module_src` as the namespaced module `helpers`.
+    fn analyze_namespaced_module(module_src: &str, main_src: &str) -> (Program, Vec<SourceFile>, SemanticReport) {
         let merged = format!("{module_src}\n{main_src}");
         let module_len = module_src.chars().count();
         let module_program = Parser::new(Lexer::new(module_src).tokenize())
@@ -16675,14 +16689,7 @@ fn main() i32 { unsafe { bump(0); } ret 0; }
         analyzer.set_source_files(source_files.clone());
         analyzer.set_namespaced_paths(std::collections::HashSet::from(["helpers.qz".to_string()]));
         let report = analyzer.analyze_program(&program);
-        assert!(
-            report.errors.is_empty(),
-            "semantic errors: {:?}",
-            report.errors
-        );
-        Codegen::new(&report)
-            .compile_program(&program, &source_files)
-            .expect("code generation should succeed")
+        (program, source_files, report)
     }
 
     const FOREIGN_DESTRUCTOR: &str = "@api(\"release_handle\") unsafe fn release_handle(handle: usize) void; struct Handle { raw: usize } impl Handle { fn free(self: Handle) void { unsafe { release_handle(self.raw); } } } struct Owner { inner: Handle } fn make() Owner { ret Owner { inner: Handle { raw: 1 } }; }";
@@ -19574,6 +19581,43 @@ fn main() i32 {
                 .any(|chunk| chunk.name == "Wrapper.value<i32>"),
             "the imported generic type's specialization must be emitted"
         );
+    }
+
+    #[test]
+    fn module_qualified_explicit_arguments_of_a_generic_types_function_name_its_own_parameters() {
+        // `helpers.Bag.gsz[[i64; 3]]()` bound the impl's `K` to `[i64; 3]`
+        // and left `U` unspecialized (C20fl review 3).
+        const BAG: &str = r#"
+pub struct Bag[K] { n: i64, }
+impl Bag[K] {
+    pub fn gsz[U]() usize { ret 1; }
+    pub fn conv[U](b: &Bag[K], u: U) usize { ret 2; }
+}
+pub fn make() Bag[[i64; 2]] { ret Bag { n: 0 }; }
+"#;
+        let chunks = compile_namespaced_module(
+            BAG,
+            r#"
+import helpers;
+
+fn main() i32 {
+    const b = helpers.make();
+    ret (helpers.Bag.gsz[u8, [i64; 3]]() + helpers.Bag.conv[u8](&b, 1 as u8)) as i32;
+}
+"#,
+        );
+        let names: Vec<&str> = chunks.iter().map(|chunk| chunk.name.as_str()).collect();
+        // The impl's `K` first: `gsz[K = u8, U = [i64; 3]]`, `conv[K = [i64; 2], U = u8]`.
+        assert!(names.contains(&"Bag.gsz<u8,_i64__3_>"), "{names:?}");
+        assert!(names.contains(&"Bag.conv<_i64__2_,u8>"), "{names:?}");
+        for main in [
+            "import helpers;\nfn main() i32 { ret helpers.Bag.gsz[[i64; 3]]() as i32; }\n",
+            "import helpers;\nfn main() i32 { ret helpers.Bag.gsz[u8, u8, u8]() as i32; }\n",
+        ] {
+            let (_, _, report) = analyze_namespaced_module(BAG, main);
+            assert_eq!(report.errors.len(), 1, "{main}: {:?}", report.errors);
+            assert_eq!(report.errors[0].code, "S08", "{:?}", report.errors);
+        }
     }
 
     #[test]

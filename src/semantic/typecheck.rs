@@ -4790,6 +4790,8 @@ impl Analyzer {
                     ExprKind::Ident(name) => self.resolve_bare_fn_name(name),
                     _ => None,
                 };
+                // Errors of the arguments make the call wrong already.
+                let errors_before_arguments = self.errors.len();
                 self.note_format_template(template_callee.as_deref(), args);
                 // A generic function called without type arguments with a
                 // closure argument (`map(|a| a + 1, 3)`): the closure is
@@ -4885,6 +4887,7 @@ impl Analyzer {
                                 args.len(),
                             );
                         }
+                        let mut uninferred = Vec::new();
                         let inferred_type_args = if type_args.is_empty() {
                             let ordered = self.slot_ordered_evals(
                                 resolved,
@@ -4893,11 +4896,15 @@ impl Analyzer {
                                 named_args,
                                 &arg_evals,
                             );
-                            self.infer_call_type_args(&sym, &ordered, expr.span)
+                            let inferred = self.infer_call_type_args(&sym, &ordered, expr.span);
+                            if inferred.is_none() {
+                                uninferred = self.uninferred_type_params(resolved, &sym, &ordered);
+                            }
+                            inferred
                         } else {
                             None
                         };
-                        let eval = self.check_function_call(
+                        let mut eval = self.check_function_call(
                             resolved,
                             callee.span,
                             expr.span,
@@ -4907,6 +4914,20 @@ impl Analyzer {
                             &sym,
                             inferred_type_args.as_deref().unwrap_or(type_args),
                         );
+                        let written = match &callee.node {
+                            ExprKind::Ident(written) => written.as_str(),
+                            _ => resolved.rsplit('.').next().unwrap_or(resolved),
+                        };
+                        if !uninferred.is_empty() {
+                            let inherited_error = Self::call_arguments(args, named_args)
+                                .zip(&arg_evals)
+                                .any(|(arg, eval)| self.argument_inherits_an_error(arg, eval));
+                            let hint = self.uninferred_type_args_hint(written, resolved, &uninferred, sym.ty.as_ref(), true);
+                            self.reject_uninferred_type_args(written, &uninferred, inherited_error, errors_before_arguments, &hint, expr.span);
+                            // Whether or not an earlier error stands for it, the
+                            // result names no type of the callee.
+                            eval.ty = eval.ty.as_ref().map(|ty| Self::unbound_result_type(ty, &uninferred));
+                        }
                         self.check_inferred_qo_arguments(
                             resolved,
                             &sym,
@@ -5169,23 +5190,22 @@ impl Analyzer {
                 if self.is_module_import_receiver(object) {
                     let module_method = self.resolve_module_method(object, method);
                     let contextual_signature = module_method.as_ref().and_then(|resolved| {
+                        // A generic type's function (`util.Bag.of(None)`) has its
+                        // impl's parameters open too: they leaked into the
+                        // arguments (`Option[K]` of the callee's `K`: C20fl review 3).
+                        let all_params = self.generic_params_for_function(resolved);
                         self.resolve_symbol(resolved).map(|symbol| {
-                            let substitution: std::collections::HashMap<String, TypeKind> = symbol
-                                .generic_params
-                                .iter()
-                                .zip(type_args.iter())
-                                .map(|(param, arg)| (param.clone(), arg.node.clone()))
-                                .collect();
+                            let substitution: std::collections::HashMap<String, TypeKind> =
+                                explicitly_named_params(&all_params, &symbol.generic_params, type_args.len())
+                                    .unwrap_or_default()
+                                    .iter()
+                                    .zip(type_args.iter())
+                                    .map(|(param, arg)| (param.clone(), arg.node.clone()))
+                                    .collect();
                             let params = symbol
                                 .params
                                 .iter()
-                                .map(|param| {
-                                    contextual_call_parameter(
-                                        param,
-                                        &symbol.generic_params,
-                                        &substitution,
-                                    )
-                                })
+                                .map(|param| contextual_call_parameter(param, &all_params, &substitution))
                                 .collect::<Vec<_>>();
                             let names = self
                                 .fn_param_names
@@ -5196,6 +5216,8 @@ impl Analyzer {
                         })
                     });
                     self.note_format_template(module_method.as_deref(), args);
+                    // Errors of the arguments make the call wrong already.
+                    let reported_before_call = self.errors.len();
                     let arg_evals = self.type_check_call_arguments(
                         args,
                         named_args,
@@ -5225,12 +5247,24 @@ impl Analyzer {
                                     .resolve_for_read(resolved)
                                     .expect("symbol should resolve");
                                 // `module.Type.function(...)` on a generic type infers the
-                                // impl's parameters too, like the unqualified `Type.function`;
-                                // explicit type arguments keep naming the function's own.
-                                let impl_params = self.generic_params_for_function(resolved);
-                                if type_args.is_empty() && impl_params.len() > sym.generic_params.len() {
-                                    sym.generic_params = impl_params;
+                                // impl's parameters too, like the unqualified `Type.function`
+                                // (but not from the declared type), unless every type
+                                // argument is written. Explicit arguments for the function's
+                                // own parameters alone bound the impl's first, so the call
+                                // ran a wrongly specialized function (C20fl review 3).
+                                let all_params = self.generic_params_for_function(resolved);
+                                let own_params = sym.generic_params.clone();
+                                // The callee as written (`util.Bag.first`), not the
+                                // type's function it resolves to (`Bag.first`).
+                                let written = Self::extract_field_chain(object).map_or_else(
+                                    || resolved.clone(),
+                                    |(base, path)| format!("{}.{method}", std::iter::once(base).chain(path).collect::<Vec<_>>().join(".")),
+                                );
+                                let impl_function = all_params.len() > own_params.len();
+                                if impl_function {
+                                    sym.generic_params = all_params.clone();
                                 }
+                                let mut uninferred = Vec::new();
                                 if !named_args.is_empty() {
                                     self.validate_named_args(
                                         expr.span,
@@ -5239,19 +5273,65 @@ impl Analyzer {
                                         args.len(),
                                     );
                                 }
+                                let ordered = self.slot_ordered_evals(
+                                    resolved,
+                                    &sym,
+                                    args.len(),
+                                    named_args,
+                                    &arg_evals,
+                                );
+                                let mut written_type_args = type_args.as_slice();
                                 let inferred = if type_args.is_empty() {
-                                    let ordered = self.slot_ordered_evals(
-                                        resolved,
-                                        &sym,
-                                        args.len(),
-                                        named_args,
-                                        &arg_evals,
-                                    );
-                                    self.infer_call_type_args(&sym, &ordered, expr.span)
+                                    let inferred = self.infer_call_type_args(&sym, &ordered, expr.span);
+                                    if inferred.is_none() {
+                                        uninferred = self.uninferred_type_params(resolved, &sym, &ordered);
+                                    }
+                                    inferred
+                                } else if impl_function && type_args.len() != all_params.len() {
+                                    written_type_args = &[];
+                                    if type_args.len() == own_params.len() {
+                                        let mut subst: std::collections::HashMap<String, TypeKind> = own_params
+                                            .iter()
+                                            .zip(type_args)
+                                            .map(|(param, argument)| (param.clone(), self.resolve_type_aliases(&argument.node)))
+                                            .collect();
+                                        for (param, eval) in sym.params.iter().zip(&ordered) {
+                                            if let Some(actual) = &eval.ty {
+                                                infer_type_subst(param, actual, &all_params, &mut subst);
+                                            }
+                                        }
+                                        uninferred = all_params
+                                            .iter()
+                                            .filter(|param| {
+                                                subst
+                                                    .get(*param)
+                                                    .is_none_or(|ty| type_contains_error(&self.resolve_type_aliases(ty)))
+                                            })
+                                            .cloned()
+                                            .collect();
+                                        if uninferred.is_empty() {
+                                            Some(
+                                                all_params
+                                                    .iter()
+                                                    .map(|param| Spanned::new(subst[param].clone(), expr.span))
+                                                    .collect(),
+                                            )
+                                        } else {
+                                            // The arguments are still checked against the
+                                            // function's own parameters.
+                                            sym.params = sym.params.iter().map(|param| substitute_type_kind(param, &subst)).collect();
+                                            sym.ty = sym.ty.as_ref().map(|ty| substitute_type_kind(ty, &subst));
+                                            None
+                                        }
+                                    } else {
+                                        self.report_type_argument_count(&written, &all_params, &own_params, type_args.len(), expr.span);
+                                        uninferred = all_params.clone();
+                                        None
+                                    }
                                 } else {
                                     None
                                 };
-                                let eval = self.check_function_call(
+                                let mut eval = self.check_function_call(
                                     resolved,
                                     expr.span,
                                     expr.span,
@@ -5259,8 +5339,16 @@ impl Analyzer {
                                     named_args,
                                     &arg_evals,
                                     &sym,
-                                    inferred.as_deref().unwrap_or(type_args),
+                                    inferred.as_deref().unwrap_or(written_type_args),
                                 );
+                                if !uninferred.is_empty() {
+                                    let inherited_error = Self::call_arguments(args, named_args)
+                                        .zip(&arg_evals)
+                                        .any(|(arg, eval)| self.argument_inherits_an_error(arg, eval));
+                                    let hint = self.uninferred_type_args_hint(&written, resolved, &uninferred, sym.ty.as_ref(), false);
+                                    self.reject_uninferred_type_args(&written, &uninferred, inherited_error, reported_before_call, &hint, expr.span);
+                                    eval.ty = eval.ty.as_ref().map(|ty| Self::unbound_result_type(ty, &uninferred));
+                                }
                                 inferred_type_args =
                                     inferred.map(|args| args.into_iter().map(|arg| arg.node).collect());
                                 resolved_method = Some(resolved.clone());
@@ -5379,11 +5467,44 @@ impl Analyzer {
                                     .get(&method_full)
                                     .cloned()
                                     .unwrap_or_default();
+                                // An argument's own error already rejects the call.
+                                let reported_before_call = self.errors.len();
+                                let struct_params = self.generic_params_for_function(&method_full);
+                                let impl_params =
+                                    self.impl_generic_params.get(&method_full).cloned().unwrap_or_default();
+                                // Bindings known before the arguments are typed: the
+                                // explicit type arguments, then the declared result type
+                                // for the impl's parameters. Explicit ones win, and a
+                                // declared type that contradicts them is the outer
+                                // check's mismatch (it overrode them: C20fl review 3).
+                                let mut subst = self.explicit_type_arguments(
+                                    &method_full,
+                                    &struct_params,
+                                    &sym.generic_params,
+                                    type_args,
+                                    expr.span,
+                                );
+                                if let (Some(expected), Some(result)) =
+                                    (self.contextual_expected_types.last().cloned(), sym.ty.as_ref())
+                                {
+                                    let expected = self.resolve_type_aliases(&expected);
+                                    let result = self.resolve_type_aliases(result);
+                                    bind_impl_params_from_result(&result, &expected, &impl_params, &mut subst);
+                                }
+                                // The arguments see their parameters with those bindings
+                                // and no open parameter: against the raw `Option[T]`,
+                                // `None` was an `Option[T]` of the callee's own `T`, and
+                                // `Some(5)` was rejected (C20fl review 3).
+                                let contextual_params: Vec<TypeKind> = sym
+                                    .params
+                                    .iter()
+                                    .map(|param| contextual_call_parameter(param, &struct_params, &subst))
+                                    .collect();
                                 let all_evals = self.type_check_call_arguments(
                                     args,
                                     named_args,
                                     reachable,
-                                    Some((&sym.params, &param_names)),
+                                    Some((&contextual_params, &param_names)),
                                     Some(&method_full),
                                 );
                                 let arg_evals = &all_evals[..args.len()];
@@ -5395,7 +5516,6 @@ impl Analyzer {
                                     named_args,
                                     &all_evals,
                                 );
-                                let struct_params = self.generic_params_for_function(&method_full);
                                 let mut inferred_static_args = None;
                                 let from = self
                                     .current_function
@@ -5410,29 +5530,7 @@ impl Analyzer {
                                 // also keeping the declaration's symbolic dependencies live.
                                 let mut dependency = method_full.clone();
                                 let ret_ty = if !struct_params.is_empty() {
-                                    let mut subst: std::collections::HashMap<String, TypeKind> =
-                                        std::collections::HashMap::new();
-                                    if let Some(expected) =
-                                        self.contextual_expected_types.last().cloned()
-                                    {
-                                        let expected = self.resolve_type_aliases(&expected);
-                                        if let TypeKind::Named {
-                                            name: expected_name,
-                                            type_args: expected_args,
-                                        } = expected
-                                            && expected_name.rsplit('.').next()
-                                                == Some(struct_name.as_str())
-                                            && expected_args.len() == struct_params.len()
-                                        {
-                                            subst.extend(
-                                                struct_params.iter().zip(expected_args).map(
-                                                    |(param, argument)| {
-                                                        (param.clone(), argument.node)
-                                                    },
-                                                ),
-                                            );
-                                        }
-                                    }
+                                    let mut from_arguments = std::collections::HashMap::new();
                                     for (param_ty, arg_eval) in
                                         sym.params.iter().zip(slot_evals.iter())
                                     {
@@ -5441,7 +5539,7 @@ impl Analyzer {
                                                 param_ty,
                                                 arg_ty,
                                                 &struct_params,
-                                                &mut subst,
+                                                &mut from_arguments,
                                             );
                                         }
                                     }
@@ -5456,57 +5554,105 @@ impl Analyzer {
                                                     param_ty,
                                                     arg_ty,
                                                     &struct_params,
-                                                    &mut subst,
+                                                    &mut from_arguments,
                                                 );
                                             }
                                         }
                                     }
-                                    if !subst.is_empty() {
+                                    // A closure argument still sees the callee's open
+                                    // parameters (`|a|` of `fn(T) T` is `fn(T) ..`), which
+                                    // name no type of the caller. A caller's own parameter
+                                    // or a declared type of that name (`Stack.of(Item {..})`
+                                    // with `struct Item`) is a real binding: C20fl review 3.
+                                    let leaked: Vec<String> = struct_params
+                                        .iter()
+                                        .filter(|param| {
+                                            !self.current_generic_params.iter().any(|scope| scope.contains(*param))
+                                                && !self.is_declared_type_name(param)
+                                        })
+                                        .cloned()
+                                        .collect();
+                                    for (param, ty) in from_arguments {
+                                        if !type_mentions_params(&ty, &leaked) {
+                                            subst.entry(param).or_insert(ty);
+                                        }
+                                    }
+                                    // Unbound parameters would call the unspecialized
+                                    // function (`S.show(None)` called `main`): C20fl.
+                                    let unbound: Vec<String> = struct_params
+                                        .iter()
+                                        .filter(|param| {
+                                            subst
+                                                .get(*param)
+                                                .is_none_or(|ty| type_contains_error(&self.resolve_type_aliases(ty)))
+                                        })
+                                        .cloned()
+                                        .collect();
+                                    let specialized = sym.ty.as_ref().map(|t| substitute_type_kind(t, &subst));
+                                    if unbound.is_empty() {
                                         let type_args: Vec<TypeKind> = struct_params
                                             .iter()
                                             .filter_map(|p| subst.get(p).cloned())
                                             .collect();
-                                        if type_args.len() == struct_params.len() {
-                                            inferred_static_args = Some(type_args.clone());
-                                            self.record_ownership_call_site(
-                                                expr.span,
-                                                Some((&method_full, &type_args)),
-                                            );
-                                            let specialized_params: Vec<TypeKind> = sym
-                                                .params
-                                                .iter()
-                                                .map(|param| substitute_type_kind(param, &subst))
-                                                .collect();
-                                            checked_params = Some(specialized_params.clone());
-                                            let specialized_return = sym
-                                                .ty
-                                                .as_ref()
-                                                .map(|ty| substitute_type_kind(ty, &subst));
-                                            self.record_fn_value_layout(
-                                                &method_full,
-                                                &type_args,
-                                                &specialized_params,
-                                                specialized_return.as_ref(),
-                                                sym.variadic,
-                                                expr.span,
-                                            );
-                                            let mono_name =
-                                                mangle_monomorphized(&method_full, &type_args);
-                                            if !self.has_monomorphization(
-                                                &method_full,
-                                                &type_args,
-                                                &mono_name,
-                                            ) {
-                                                self.monomorphizations.push(MonomorphizationInfo {
-                                                    fn_name: method_full.clone(),
-                                                    type_args,
-                                                    mangled_name: mono_name.clone(),
-                                                });
-                                            }
-                                            dependency = mono_name;
+                                        inferred_static_args = Some(type_args.clone());
+                                        self.record_ownership_call_site(
+                                            expr.span,
+                                            Some((&method_full, &type_args)),
+                                        );
+                                        let specialized_params: Vec<TypeKind> = sym
+                                            .params
+                                            .iter()
+                                            .map(|param| substitute_type_kind(param, &subst))
+                                            .collect();
+                                        checked_params = Some(specialized_params.clone());
+                                        self.record_fn_value_layout(
+                                            &method_full,
+                                            &type_args,
+                                            &specialized_params,
+                                            specialized.as_ref(),
+                                            sym.variadic,
+                                            expr.span,
+                                        );
+                                        let mono_name =
+                                            mangle_monomorphized(&method_full, &type_args);
+                                        if !self.has_monomorphization(
+                                            &method_full,
+                                            &type_args,
+                                            &mono_name,
+                                        ) {
+                                            self.monomorphizations.push(MonomorphizationInfo {
+                                                fn_name: method_full.clone(),
+                                                type_args,
+                                                mangled_name: mono_name.clone(),
+                                            });
                                         }
+                                        dependency = mono_name;
+                                        specialized
+                                    } else {
+                                        // A wrong arity is the call's one error (C20fl
+                                        // review 3: the S08 replaced it).
+                                        if self.check_associated_call_arity(expr.span, &sym, args.len() + named_args.len()) {
+                                            let inherited_error = Self::call_arguments(args, named_args)
+                                                .zip(&all_evals)
+                                                .any(|(arg, eval)| self.argument_inherits_an_error(arg, eval));
+                                            let hint = self.uninferred_type_args_hint(
+                                                &method_full,
+                                                &method_full,
+                                                &unbound,
+                                                sym.ty.as_ref(),
+                                                true,
+                                            );
+                                            self.reject_uninferred_type_args(
+                                                &method_full,
+                                                &unbound,
+                                                inherited_error,
+                                                reported_before_call,
+                                                &hint,
+                                                expr.span,
+                                            );
+                                        }
+                                        specialized.map(|ty| Self::unbound_result_type(&ty, &unbound))
                                     }
-                                    sym.ty.as_ref().map(|t| substitute_type_kind(t, &subst))
                                 } else {
                                     self.record_ownership_call_site(
                                         expr.span,
@@ -6894,11 +7040,18 @@ impl Analyzer {
                     for (fname, fval) in scheduled_fields {
                         // A field value sees its own field type as context,
                         // never the enclosing literal's (`Box2 { item: Box2 {..} }`).
+                        // Parameters the declared type bound (`ret HashMap { keys:
+                        // Array.empty() }` in `HashMap[K, V]`) leave a context.
+                        let unbound_params: Vec<String> = generic_params
+                            .iter()
+                            .filter(|param| !substitution.contains_key(*param))
+                            .cloned()
+                            .collect();
                         let field_context = field_defs
                             .iter()
                             .find(|(declared, _)| declared == fname)
                             .map(|(_, ty)| substitute_type_kind(ty, &substitution))
-                            .filter(|ty| !type_mentions_params(ty, &generic_params))
+                            .filter(|ty| !type_mentions_params(ty, &unbound_params))
                             .unwrap_or(TypeKind::Void);
                         let val_eval = if matches!(field_context, TypeKind::Void) {
                             self.contextual_expected_types.push(field_context);
@@ -8880,6 +9033,21 @@ impl Analyzer {
         Some(substitute_type_kind(&item, &substitution))
     }
 
+    /// Whether a type-qualified call supplies as many arguments (positional
+    /// and named) as `sym` takes; S10 otherwise.
+    fn check_associated_call_arity(&mut self, span: Span, sym: &Symbol, supplied: usize) -> bool {
+        let fixed = if sym.variadic { sym.params.len().saturating_sub(1) } else { sym.params.len() };
+        if (!sym.variadic && supplied != fixed) || (sym.variadic && supplied < fixed) {
+            self.push_error(
+                span,
+                "S10",
+                format!("expected {} argument(s), got {}", fixed, supplied),
+            );
+            return false;
+        }
+        true
+    }
+
     /// Arity and argument types of a type-qualified call `Type.function(...)`,
     /// checked like a free function call. Named arguments count towards the
     /// arity; their types were checked against their declared slots already.
@@ -8893,16 +9061,10 @@ impl Analyzer {
         arg_evals: &[ExprEval],
         named_count: usize,
     ) {
-        let fixed = if sym.variadic { params.len().saturating_sub(1) } else { params.len() };
-        let supplied = args.len() + named_count;
-        if (!sym.variadic && supplied != fixed) || (sym.variadic && supplied < fixed) {
-            self.push_error(
-                span,
-                "S10",
-                format!("expected {} argument(s), got {}", fixed, supplied),
-            );
+        if !self.check_associated_call_arity(span, sym, args.len() + named_count) {
             return;
         }
+        let fixed = if sym.variadic { params.len().saturating_sub(1) } else { params.len() };
         let format_tail = sym.attributes.iter().any(|attribute| attribute == "str_variadic");
         for (index, (arg, eval)) in args.iter().zip(arg_evals).enumerate() {
             let expected = if index < fixed {
@@ -9130,6 +9292,197 @@ impl Analyzer {
                     .map(|ty| Spanned::new(ty.clone(), span))
             })
             .collect()
+    }
+
+    /// The type parameters of `sym` its arguments leave unbound: with no
+    /// type arguments given, such a call would run the unspecialized
+    /// function (`sz()` of `fn sz[T]() usize`, or `take([d, e])` in a body
+    /// whose own `T` shares the name: plan C20fl). An argument with no type
+    /// (`None`) binds none.
+    fn uninferred_type_params(&self, name: &str, sym: &Symbol, arg_evals: &[ExprEval]) -> Vec<String> {
+        if sym.generic_params.is_empty()
+            || builtin_constructor_kind(name, sym).is_some()
+            || sym
+                .attributes
+                .iter()
+                .any(|attribute| matches!(attribute.as_str(), "intrinsic" | "syscall" | "api"))
+        {
+            return Vec::new();
+        }
+        let mut subst = std::collections::HashMap::new();
+        for (param, eval) in sym.params.iter().zip(arg_evals) {
+            if let Some(actual) = &eval.ty {
+                infer_type_subst(param, actual, &sym.generic_params, &mut subst);
+            }
+        }
+        sym.generic_params
+            .iter()
+            .filter(|param| {
+                subst
+                    .get(*param)
+                    .is_none_or(|ty| type_contains_error(&self.resolve_type_aliases(ty)))
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// The explicit type arguments of a call of `name`, a function of a
+    /// generic type: they name every parameter, the type's first
+    /// (`Generic.create[i32](..)`), or only the function's own (`S.sz[i64]()`,
+    /// the impl's then come from the arguments). Another count is S08, and
+    /// a function of no type parameters ignores them.
+    fn explicit_type_arguments(
+        &mut self,
+        name: &str,
+        all: &[String],
+        own: &[String],
+        type_args: &[Type],
+        span: Span,
+    ) -> std::collections::HashMap<String, TypeKind> {
+        if type_args.is_empty() || all.is_empty() {
+            return std::collections::HashMap::new();
+        }
+        let Some(named) = explicitly_named_params(all, own, type_args.len()) else {
+            self.report_type_argument_count(name, all, own, type_args.len(), span);
+            return std::collections::HashMap::new();
+        };
+        named
+            .iter()
+            .zip(type_args)
+            .map(|(param, argument)| (param.clone(), self.resolve_type_aliases(&argument.node)))
+            .collect()
+    }
+
+    /// S08 for explicit type arguments that name neither every parameter of
+    /// a generic type's function nor only the function's own.
+    fn report_type_argument_count(&mut self, name: &str, all: &[String], own: &[String], got: usize, span: Span) {
+        let accepted = if own.is_empty() || own.len() == all.len() {
+            format!("{} type argument(s) (`{}`)", all.len(), all.join("`, `"))
+        } else {
+            format!(
+                "{} type argument(s) (`{}`) or only the function's own {} (`{}`)",
+                all.len(),
+                all.join("`, `"),
+                own.len(),
+                own.join("`, `")
+            )
+        };
+        self.push_error(span, "S08", format!("`{name}` takes {accepted}, got {got}"));
+    }
+
+    /// What can bind the `unbound` type parameters of a call of `resolved`:
+    /// the declared result type only when each of them is a parameter of the
+    /// function's impl that the result type names (`HashMap[K, V]` of
+    /// `HashMap.new`) and the call takes them from it, otherwise explicit
+    /// type arguments (`W.gsz[T, U]()` of a `usize` result).
+    fn uninferred_type_args_hint(
+        &self,
+        written: &str,
+        resolved: &str,
+        unbound: &[String],
+        result: Option<&TypeKind>,
+        expected_type_applies: bool,
+    ) -> String {
+        let impl_params = self.impl_generic_params.get(resolved).cloned().unwrap_or_default();
+        let from_result = unbound.iter().all(|param| {
+            impl_params.contains(param) && result.is_some_and(|result| result_type_arguments_mention(result, param))
+        });
+        if !from_result {
+            format!("pass the type arguments explicitly (`{written}[..](..)`)")
+        } else if expected_type_applies {
+            "declare the result's type".to_string()
+        } else {
+            let type_name = resolved.rsplit('.').nth(1).unwrap_or(resolved);
+            format!(
+                "a module-qualified call does not take them from the declared type; import `{type_name}` and call it by its name"
+            )
+        }
+    }
+
+    /// S08 for a call whose type parameters stay unbound, unless the call
+    /// already has an error since `reported_before` (its arguments, arity, a
+    /// named argument, an argument type) or an argument stands for an earlier
+    /// error (`argument_inherits_an_error`): the S08 would only repeat it.
+    /// `written` is the callee as written.
+    fn reject_uninferred_type_args(
+        &mut self,
+        written: &str,
+        unbound: &[String],
+        inherited_error: bool,
+        reported_before: usize,
+        hint: &str,
+        span: Span,
+    ) -> bool {
+        if unbound.is_empty()
+            || self.errors.len() > reported_before
+            || (inherited_error && !self.errors.is_empty())
+        {
+            return false;
+        }
+        self.push_error(
+            span,
+            "S08",
+            format!(
+                "cannot infer type argument `{}` of `{written}` from the arguments; {hint}",
+                unbound.join("`, `")
+            ),
+        );
+        true
+    }
+
+    /// A call's arguments in the order `type_check_call_arguments` typed
+    /// them: the positional ones, then the named ones.
+    fn call_arguments<'a>(args: &'a [Expr], named_args: &'a [(String, Expr)]) -> impl Iterator<Item = &'a Expr> {
+        args.iter().chain(named_args.iter().map(|(_, value)| value))
+    }
+
+    /// Whether a call's argument stands for an error reported before it:
+    /// the argument has no type, or its type holds an error placeholder that
+    /// is not its own. A sum constructor without context (`None` for
+    /// `Option[T]` is `Option[<error>]`) reports nothing itself, so a call it
+    /// leaves unbound is still S08 (C20fl review 3: any earlier error in the
+    /// program suppressed it).
+    fn argument_inherits_an_error(&self, arg: &Expr, eval: &ExprEval) -> bool {
+        let Some(ty) = &eval.ty else {
+            return true;
+        };
+        let ty = self.resolve_type_aliases(ty);
+        if matches!(ty, TypeKind::Error) {
+            return true;
+        }
+        type_contains_error(&ty) && !self.is_contextless_sum_constructor(arg)
+    }
+
+    /// `None`, `Some(x)`, `Ok(x)`, `Err(e)` and their qualified forms
+    /// (`Option.None`, `Result.Ok(x)`): their type's other payload comes from
+    /// the context.
+    fn is_contextless_sum_constructor(&self, expr: &Expr) -> bool {
+        let builtin = |name: &str| {
+            self.resolve_symbol(name)
+                .is_some_and(|symbol| builtin_constructor_kind(name, &symbol).is_some())
+        };
+        let qualified = |object: &Expr, variant: &str| {
+            matches!(&object.node, ExprKind::Ident(enum_name)
+                if matches!(enum_name.as_str(), "Option" | "Result")
+                    && self.enums.get(enum_name.as_str()).is_some_and(|info| info.variants.contains_key(variant)))
+        };
+        match &expr.node {
+            ExprKind::Group(inner) => self.is_contextless_sum_constructor(inner),
+            ExprKind::Ident(name) => builtin(name),
+            ExprKind::Call { callee, .. } => matches!(&callee.node, ExprKind::Ident(name) if builtin(name)),
+            ExprKind::Field { object, name } => qualified(object, name),
+            ExprKind::MethodCall { object, method, .. } => qualified(object, method),
+            _ => false,
+        }
+    }
+
+    /// A rejected call's result: its unbound type parameters are errors
+    /// (`Option[T]` is `Option[<error>]`), a concrete result keeps its type so
+    /// later errors are still reported (C20fl review 2).
+    fn unbound_result_type(ty: &TypeKind, unbound: &[String]) -> TypeKind {
+        let errors: std::collections::HashMap<String, TypeKind> =
+            unbound.iter().map(|param| (param.clone(), TypeKind::Error)).collect();
+        substitute_type_kind(ty, &errors)
     }
 
     fn check_function_call(
@@ -11177,7 +11530,10 @@ impl Analyzer {
 
     fn check_bound(&mut self, argument: &TypeKind, param: &str, bound: &str, owner: &str, span: Span) {
         let argument = self.resolve_type_aliases(argument);
-        if self.is_unresolved_type_parameter(&argument) {
+        // An error placeholder (`HashSet[<error>]` of a rejected
+        // `HashSet.new()`) stands for a reported error: it failed `K: Hash`
+        // again at every use (C20fl review 3).
+        if self.is_unresolved_type_parameter(&argument) || type_contains_error(&argument) {
             return;
         }
         if bound.contains('[') {
@@ -13924,6 +14280,59 @@ fn substitute_self_type(ty: &TypeKind, concrete: &TypeKind) -> TypeKind {
     }
 }
 
+/// The parameters `count` explicit type arguments of a generic type's
+/// function name: every parameter (`all`, the impl's first) or only the
+/// function's own.
+fn explicitly_named_params<'a>(all: &'a [String], own: &'a [String], count: usize) -> Option<&'a [String]> {
+    if count == all.len() {
+        Some(all)
+    } else if count == own.len() {
+        Some(own)
+    } else {
+        None
+    }
+}
+
+/// Bind the impl parameters of a static call `Type.function(..)` from the
+/// declared type of its result: `Bag[K]` against `Bag[i64]` binds `K = i64`,
+/// matched per type argument (the leaf names compare, since a declared type
+/// may be module-qualified). A bare `K` result binds nothing: the declared
+/// type may be a conversion target. Existing bindings are kept.
+fn bind_impl_params_from_result(
+    result: &TypeKind,
+    expected: &TypeKind,
+    impl_params: &[String],
+    subst: &mut std::collections::HashMap<String, TypeKind>,
+) {
+    let (
+        TypeKind::Named { name, type_args },
+        TypeKind::Named {
+            name: expected_name,
+            type_args: expected_args,
+        },
+    ) = (result, expected)
+    else {
+        return;
+    };
+    if impl_params.is_empty()
+        || type_args.len() != expected_args.len()
+        || name.rsplit('.').next() != expected_name.rsplit('.').next()
+    {
+        return;
+    }
+    for (param, argument) in type_args.iter().zip(expected_args) {
+        infer_type_subst(&param.node, &argument.node, impl_params, subst);
+    }
+}
+
+/// Whether the declared result type can bind `param`
+/// (`bind_impl_params_from_result`): the result names it in a type argument.
+fn result_type_arguments_mention(result: &TypeKind, param: &str) -> bool {
+    let param = [param.to_string()];
+    matches!(result, TypeKind::Named { type_args, .. }
+        if type_args.iter().any(|argument| super::type_mentions_params(&argument.node, &param)))
+}
+
 /// Keep enough context for closures and sum constructors to infer an open
 /// callee parameter without mistaking a caller's types for callee binders.
 fn contextual_call_parameter(
@@ -15033,7 +15442,11 @@ pub(super) fn infer_type_subst(
             _ => infer_type_subst(&elem_ty.node, arg_ty, generic_params, subst),
         },
         TypeKind::Array { elem_ty, .. } => {
-            infer_type_subst(&elem_ty.node, arg_ty, generic_params, subst);
+            // `[T; N]` against a fixed array `[X; N]` binds `T = X` (it
+            // bound `T = [X; N]`, so no call inferred it: plan C20fl).
+            if let TypeKind::Array { elem_ty: arg_elem, .. } = arg_ty {
+                infer_type_subst(&elem_ty.node, &arg_elem.node, generic_params, subst);
+            }
         }
         TypeKind::Ref { inner } => {
             if let TypeKind::Ref { inner: arg_inner } | TypeKind::MutRef { inner: arg_inner } =
@@ -15047,8 +15460,26 @@ pub(super) fn infer_type_subst(
                 infer_type_subst(&inner.node, &arg_inner.node, generic_params, subst);
             }
         }
-        TypeKind::Fn { params, return_ty } => {
+        // `*T` against `*X`, `*X!` or a lent `&x` binds `T = X` (C20fl review
+        // 2: `is_null(p)` bound nothing); `*T!` takes only exclusive ones.
+        TypeKind::RawPtr { inner, exclusive } => match arg_ty {
+            TypeKind::RawPtr { inner: arg_inner, exclusive: arg_exclusive } if *arg_exclusive || !exclusive => {
+                infer_type_subst(&inner.node, &arg_inner.node, generic_params, subst);
+            }
+            TypeKind::MutRef { inner: arg_inner } => {
+                infer_type_subst(&inner.node, &arg_inner.node, generic_params, subst);
+            }
+            TypeKind::Ref { inner: arg_inner } if !exclusive => {
+                infer_type_subst(&inner.node, &arg_inner.node, generic_params, subst);
+            }
+            _ => {}
+        },
+        TypeKind::Fn { params, return_ty } | TypeKind::CFn { params, return_ty } => {
             if let TypeKind::Fn {
+                params: arg_params,
+                return_ty: arg_return,
+            }
+            | TypeKind::CFn {
                 params: arg_params,
                 return_ty: arg_return,
             } = arg_ty
