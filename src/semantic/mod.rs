@@ -15272,6 +15272,86 @@ fn main() void {
             valid_receiver.errors
         );
     }
+
+    #[test]
+    fn bare_match_binding_behind_reference_requires_copy() {
+        let non_copy_struct = analyze(
+            r#"
+            struct S { x: i64 }
+            fn main() void {
+                const v = S { x: 1 };
+                const p = match &v { p: p };
+            }
+            "#,
+        );
+        assert!(
+            non_copy_struct.errors.iter().any(|error| error.code == "S10"),
+            "bare match binding of &S copied non-Copy struct: {:?}",
+            non_copy_struct.errors
+        );
+
+        let generic_unbounded = analyze(
+            r#"
+            fn f[T](r: &T) T { ret match r { p: p }; }
+            "#,
+        );
+        assert!(
+            generic_unbounded.errors.iter().any(|error| error.code == "S10"),
+            "bare match binding of &T without Copy bound was accepted: {:?}",
+            generic_unbounded.errors
+        );
+
+        let generic_copy = analyze(
+            r#"
+            trait Copy {}
+            fn f[T: Copy](r: &T) T { ret match r { p: p }; }
+            "#,
+        );
+        assert!(
+            generic_copy.errors.is_empty(),
+            "bare match binding of &T with T: Copy was rejected: {:?}",
+            generic_copy.errors
+        );
+
+        let ref_binding = analyze(
+            r#"
+            struct S { x: i64 }
+            fn main() void {
+                const v = S { x: 1 };
+                const n = match &v { ref p: p.x };
+            }
+            "#,
+        );
+        assert!(
+            ref_binding.errors.is_empty(),
+            "ref match binding of &S was rejected: {:?}",
+            ref_binding.errors
+        );
+
+        let exclusive_reborrow = analyze(
+            r#"
+            fn bump(p: &i64!) i64 { *p += 1; ret *p; }
+            fn go(r: &i64!) i64 { ret match &r! { p: bump(p) }; }
+            "#,
+        );
+        assert!(
+            exclusive_reborrow.errors.is_empty(),
+            "exclusive reborrow through &(&T!)! was rejected: {:?}",
+            exclusive_reborrow.errors
+        );
+
+        let shared_to_mut = analyze(
+            r#"
+            fn bump(p: &i64!) i64 { *p += 1; ret *p; }
+            fn go(r: &&i64!) i64 { ret match r { p: bump(p) }; }
+            "#,
+        );
+        assert!(
+            shared_to_mut.errors.iter().any(|error| error.code == "S10"),
+            "loading &T! out of &&T! via bare match binding was accepted: {:?}",
+            shared_to_mut.errors
+        );
+    }
 }
 
 /// The short name of a trait type (`Copy` for `Copy` or `prelude.Copy`).

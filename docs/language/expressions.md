@@ -615,11 +615,13 @@ matched value afterwards is S10 (use of a moved value). A struct or enum
 with its own `free` hook is destroyed whole by the hook when the arm ends:
 the bindings of its fields or payloads may be read and borrowed, but moving
 or capturing one is S10 (clone it instead). `match &value` only inspects:
-through a reference, a struct pattern or an enum payload binds only plain
-`Copy` values (numbers, `bool`, `str`, references, raw pointers), unless the
-binding is written `ref name` (D-047): then it binds a reference to the
-part, `&T` through `&value` and `&T!` through `&value!` (also through a
-reference parameter), and borrows the referent like any reference.
+through a reference, a bare binding binds only `Copy` values (or reborrows
+`&T!` through an exclusive `&(&T!)!`), and a struct pattern or an enum
+payload binds only plain `Copy` values (numbers, `bool`, `str`, references,
+raw pointers), unless the binding is written `ref name` (D-047): then it
+binds a reference to the part, `&T` through `&value` and `&T!` through
+`&value!` (also through a reference parameter), and borrows the referent
+like any reference.
 
 ```quazi
 struct P { name: String, n: i64 }

@@ -142,10 +142,10 @@ fn main() i32 {{
     ret 0;
 }}
 """, "56 56 56 56\n"),
-    # A closure over a binding of a borrowed scrutinee borrows it.
+    # A closure over a `ref` binding of a borrowed scrutinee borrows it.
     "borrowed_binding_closure": (f"""fn main() i32 {{
     const s = String.from({LONG});
-    const g: fn() usize = match &s {{ t: || t.len() }};
+    const g: fn() usize = match &s {{ ref t: || t.len() }};
     println("{{}} {{}}", g(), s.len());
     ret 0;
 }}
@@ -261,6 +261,12 @@ fn main() i32 {{ const j = job(); const s = steal(&j); ret s.len() as i32; }}
     ret (n as i64 + j.id) as i32;
 }
 """, "S10", "use of moved value 'j'"),
+    "borrowed_bare_binding_non_copy": (f"""fn bad() fn() usize {{
+    const s = String.from({LONG});
+    ret match &s {{ t: || t.len() }};
+}}
+fn main() i32 {{ const g = bad(); ret g() as i32; }}
+""", "S10", "can be bound by value only when it is `Copy`"),
 }
 
 

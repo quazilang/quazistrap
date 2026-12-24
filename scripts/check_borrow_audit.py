@@ -317,6 +317,27 @@ struct W { n: i64 }
 impl W { fn add(a: i64, b: i64) i64 { ret a + b; } }
 fn main() void { io.println("{W.add(c=1, a=2)}"); }
 """, "unknown parameter name `c`", "S09"),
+    # C20er: a bare `match` binding through a reference copied out a non-Copy
+    # referent (`match &v { p: p }`, `match s { p: take(p) }`, double-free).
+    "bare_match_binding_copies_struct_behind_reference": ("""import std.io;
+struct S { s: String }
+fn main() void { const v = S { s: String.from("abc") }; const p = match &v { p: p }; io.println("{p.s}"); }
+""", "can be bound by value only when it is `Copy`", "S10"),
+    "bare_match_binding_copies_string_behind_mut_reference": ("""import std.io;
+fn take(s: String) usize { ret s.len(); }
+fn go(s: &String!) usize { ret match s { p: take(p) }; }
+fn main() void { var s = String.from("abc"); io.println("{go(&s!)} {s}"); }
+""", "can be bound by value only when it is `Copy`", "S10"),
+    "bare_match_binding_copies_through_reference_alias": ("""import std.io;
+struct S { s: String }
+type RS = &S;
+fn main() void { const v = S { s: String.from("abc") }; const r: RS = &v; const p = match r { p: p }; io.println("{p.s}"); }
+""", "can be bound by value only when it is `Copy`", "S10"),
+    "exclusive_reference_loaded_out_of_shared_via_match": ("""import std.io;
+fn clr(b: &String!) void { *b = String.from("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"); }
+fn via(rr: &&String!) void { match rr { p: clr(p) }; }
+fn main() void { var s = String.from("hello world, this is long enough to heap"); const r = &s!; const v = r.as_str(); via(&r); io.println("{v}"); }
+""", "can be bound by value only when it is `Copy`", "S10"),
     # C20fq review 1: the numeric array literal check skipped the lengths,
     # so the declared layout read slots the literal never wrote.
     "short_numeric_array_literal_declared": ("""import std.io;
@@ -1383,6 +1404,27 @@ fn main() void {
     io.println("{r1} [{s}] {r2} [{t}] {r3} {r4}");
 }
 """, "1 [] 3 [] 472 19\n"),
+    # C20er: bare bindings through references remain allowed for Copy types,
+    # `ref` bindings, and owned-value moves.
+    "bare_match_binding_behind_reference_copy_and_ref_valid": ("""import std.io;
+@derive(Copy)
+struct V { x: i64 }
+struct S { s: String }
+fn take(s: String) usize { ret s.len(); }
+fn cp[T: Copy](r: &T) T { ret match r { p: p }; }
+fn main() void {
+    const v = V { x: 3 };
+    const a = match &v { p: p.x };
+    const b = cp(&v).x;
+    const s = S { s: String.from("abc") };
+    const c = match &s { ref p: p.s.len() };
+    const r = &s;
+    const rr = &r;
+    const d = match rr { p: p.s.len() };
+    const e = match s { p: take(p.s) };
+    io.println("{a} {b} {c} {d} {e}");
+}
+""", "3 3 3 3 3\n"),
     # C20ff: the null literal stays a callback, and callbacks compare with 0.
     # C20ff review 4: a diverging arm or element between the null `0` and
     # the callback leaves the null rule in force.

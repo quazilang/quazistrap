@@ -7445,6 +7445,31 @@ impl Analyzer {
                                 .to_string(),
                         );
                     }
+                    // A bare binding of a value behind a reference copies the
+                    // value: one that owns something stays with its owner
+                    // (C20er: `match &v { p: p }` of `v: S { s: String }`
+                    // handed out a second owner of `v.s`). Through an
+                    // exclusive `&(&T!)!`, binding `p: &T!` reborrows the
+                    // exclusive reference; loading `&T!` out of a shared
+                    // `&&T!` is rejected.
+                    let exclusive_scrutinee = matches!(&scrutinee_ty, Some(TypeKind::MutRef { .. }));
+                    if matches!(&scrutinee_ty, Some(TypeKind::Ref { .. } | TypeKind::MutRef { .. }))
+                        && matches!(&arm.pattern.node, PatternKind::Bind(name)
+                            if !crate::parser::ast::is_qo_argument_name(name))
+                        && !by_value_types().all(|ty| {
+                            matches!(ty, TypeKind::Error)
+                                || self.is_copy_type(ty)
+                                || (exclusive_scrutinee
+                                    && matches!(self.resolve_type_aliases(ty), TypeKind::MutRef { .. }))
+                        })
+                    {
+                        self.push_error(
+                            arm.pattern.span,
+                            "S10",
+                            "a value behind a reference can be bound by value only when it is `Copy`; bind the reference with `ref` (`ref p`), match the reference itself through a variable, or match the owned value to move it"
+                                .to_string(),
+                        );
+                    }
                     for binding in bindings {
                         let ty = binding_types
                             .get(&binding)
