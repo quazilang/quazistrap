@@ -615,9 +615,13 @@ checked at run time.
 Known scalar value matches also require complete coverage or a catch-all arm.
 If a value match reaches no arm at runtime, it traps; Void matches may fall
 through. A nested refutable payload pattern requires its actual payload type.
-A qualified constructor (`Pair.Both(a, b)`, `Option.Some(x)`) has its enum
-type once every type parameter is known from the payloads or the declared
-type; otherwise annotate the result before matching it.
+A qualified constructor (`Pair.Both(a, b)`, `Option.Some(x)`, `Mb.Non`) has
+its enum type once every type parameter is known from the payloads or the
+expected type (a declared variable, a parameter, a field, a return type);
+otherwise a user enum's constructor is S14 (`const m = Mb.Non;`, `bad(Ei.L(2.5))`
+of `bad(x: i64)`), while `Option`/`Result` take the other payload from their
+context. Each payload is checked against its field, in generic code too
+(`Option.Some(v)` of `v: T` is not an `Option[&T]`).
 
 A by-value `match` of an owned value (an enum, a struct, a `String`, an
 `Array`, a closure or a `dyn` value; a local, a parameter, a field or a call

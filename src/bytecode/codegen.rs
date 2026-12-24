@@ -9391,9 +9391,15 @@ impl<'a> FnCompiler<'a> {
             temp.consumed = true;
         }
         match &expr.node {
-            ExprKind::Group(inner)
-            | ExprKind::Try { expr: inner }
-            | ExprKind::Cast { expr: inner, .. } => self.mark_consumed_expr(inner),
+            ExprKind::Group(inner) | ExprKind::Cast { expr: inner, .. } => self.mark_consumed_expr(inner),
+            // `?` consumes only an owned operand (it lowers that itself); a
+            // `Copy` one (`op?` of `op: Option[i64]`) is read in place, or
+            // its consumer's copy leaked (plan C20gx).
+            ExprKind::Try { expr: inner } => {
+                if self.consuming_match_type(inner).is_some() {
+                    self.mark_consumed_expr(inner);
+                }
+            }
             ExprKind::ArrayLit(elems) => {
                 for elem in elems {
                     self.mark_consumed_expr(elem);
@@ -15026,9 +15032,14 @@ impl<'a> FnCompiler<'a> {
                 // Success path: extract the first payload (all its slots).
                 let wrapper_ty = self.type_of_span(key);
                 let success_slots = self.enum_payload_layout(wrapper_ty.as_ref(), success_tag, 1)[0].1;
-                let val = self.emit_inline_load(scr, ENUM_PAYLOAD_OFFSET, success_slots);
+                let mut val = self.emit_inline_load(scr, ENUM_PAYLOAD_OFFSET, success_slots);
                 if consumed {
                     self.emit_drop_action(scr, DropAction::ReleaseStorage);
+                } else if let Some(payload) = self.type_of_expr(expr).filter(|ty| self.is_copy_aggregate(ty)) {
+                    // A `Copy` operand read in place keeps its payload: the
+                    // result gets its own shell (`h.o?` through `h: &Hd!`
+                    // gave the place's shell to `v`, plan C20gx).
+                    val = self.emit_struct_copy(val, &payload);
                 }
                 let jmp_end = self.chunk.emit(ri16(Opcode::Jmp, 0, 0));
 
@@ -15059,7 +15070,19 @@ impl<'a> FnCompiler<'a> {
                     // Return Err(payload) — copy scrutinee payload into new Err object.
                     let failure_slots =
                         self.enum_payload_layout(wrapper_ty.as_ref(), failure_tag, 1)[0].1;
-                    let err_payload = self.emit_inline_load(scr, ENUM_PAYLOAD_OFFSET, failure_slots);
+                    let mut err_payload = self.emit_inline_load(scr, ENUM_PAYLOAD_OFFSET, failure_slots);
+                    if !consumed
+                        && let Some(err_ty) = wrapper_ty
+                            .as_ref()
+                            .and_then(|ty| self.enum_variant_payload_types(ty, failure_tag))
+                            .and_then(|types| types.into_iter().next())
+                        && self.is_copy_aggregate(&err_ty)
+                    {
+                        // A `Copy` operand read in place keeps its Err payload:
+                        // the returned `Err` gets its own shell before cleanup
+                        // frees the operand (plan C20gx).
+                        err_payload = self.emit_struct_copy(err_payload, &err_ty);
+                    }
                     let err_ptr = self.alloc_reg();
                     self.chunk
                         .emit(ri16(Opcode::New, err_ptr, enum_variant_alloc_size(failure_slots)));

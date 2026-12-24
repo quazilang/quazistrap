@@ -7167,7 +7167,7 @@ impl Analyzer {
                 // A destructor may move `self`'s fields out, once: record the
                 // move so a later use or second move of the field is rejected.
                 if consumed
-                    && self.unit_variant_type(object, name).is_none()
+                    && !self.is_unit_variant_constructor(object, name)
                     && self.bc_receiver_is_move_type(expr)
                     && env.allows_destructor_projection_move(expr)
                     && let Some((root, path)) = &place
@@ -7179,7 +7179,7 @@ impl Analyzer {
                 }
                 // `Enum.Variant` constructs a value; it is not a field place.
                 if consumed
-                    && self.unit_variant_type(object, name).is_none()
+                    && !self.is_unit_variant_constructor(object, name)
                     && self.bc_receiver_is_move_type(expr)
                     && !env.allows_destructor_projection_move(expr)
                     && !env.allows_returned_receiver_field_move(expr)

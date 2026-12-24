@@ -15357,6 +15357,50 @@ fn main() void {
             shared_to_mut.errors
         );
     }
+
+    #[test]
+    fn batch6_slice_constructors_and_generic_fn_values_are_checked() {
+        let rebind_variadic = analyze(
+            r#"
+            fn f(xs: [i64], ...items: i64) void {
+                var ys = xs;
+                var r = &items!;
+                r = &ys!;
+                r[0] = 9;
+            }
+            "#,
+        );
+        assert!(
+            rebind_variadic.errors.iter().any(|error| error.code == "S07"),
+            "rebinding variadic buffer reference was accepted: {:?}",
+            rebind_variadic.errors
+        );
+
+        let unknown_generic_enum = analyze(
+            r#"
+            enum Mb[T] { Som(T), Non }
+            fn bad(x: i64) i64 { ret x; }
+            fn main() void { const k = bad(Mb.Non); }
+            "#,
+        );
+        assert!(
+            unknown_generic_enum.errors.iter().any(|error| error.code == "S14"),
+            "untyped generic unit variant was accepted: {:?}",
+            unknown_generic_enum.errors
+        );
+
+        let generic_fn_val = analyze(
+            r#"
+            fn sz[T]() usize { ret 1; }
+            fn main() void { const k: fn() usize = sz; }
+            "#,
+        );
+        assert!(
+            generic_fn_val.errors.iter().any(|error| error.code == "S06"),
+            "generic function used as function value was accepted: {:?}",
+            generic_fn_val.errors
+        );
+    }
 }
 
 /// The short name of a trait type (`Copy` for `Copy` or `prelude.Copy`).

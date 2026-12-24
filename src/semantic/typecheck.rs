@@ -1807,9 +1807,7 @@ impl Analyzer {
             ExprKind::Field { object, name } => {
                 self.is_exclusive_receiver_place(object)
                     && !self.receiver_field_is_const(object, name)
-                    && !self
-                        .assignment_operand_type(object)
-                        .is_some_and(|ty| self.reference_chain_has_shared_level(&ty))
+                    && !self.object_reaches_shared_storage(object)
             }
             // A mutable binding of a value, or any binding of an exclusive
             // reference (`const r = &o!; r.w.set(1)`). A shared reference
@@ -2543,7 +2541,7 @@ impl Analyzer {
                         import_path: None,
                         const_value: None,
                         variadic: false,
-                        attributes: extract_attribute_names(attributes),
+                        attributes: self.local_attributes(attributes, value.as_ref()),
                         public: false,
                         unsafe_fn: false,
                         generic_params: vec![],
@@ -2635,7 +2633,7 @@ impl Analyzer {
                         import_path: None,
                         const_value,
                         variadic: false,
-                        attributes: extract_attribute_names(attributes),
+                        attributes: self.local_attributes(attributes, Some(value)),
                         public: false,
                         unsafe_fn: false,
                         generic_params: vec![],
@@ -4216,9 +4214,7 @@ impl Analyzer {
                         // read-only; through `&[T; N]!` it may be written.
                         if matches!(op, UnaryOpKind::RefMut)
                             && let Some((object, true)) = element_of
-                            && self
-                                .assignment_operand_type(object)
-                                .is_some_and(|ty| self.reference_chain_has_shared_level(&ty))
+                            && self.object_reaches_shared_storage(object)
                         {
                             self.push_error(
                                 inner.span,
@@ -4252,6 +4248,23 @@ impl Analyzer {
                                 inner.span,
                                 "S07",
                                 "exclusive address-of requires a mutable local variable or parameter".to_string(),
+                            );
+                        }
+                        if matches!(op, UnaryOpKind::RefMut)
+                            && let ExprKind::Ident(name) = &strip_expr_groups(inner).node
+                            && self.resolve_symbol(name).is_some_and(|symbol| {
+                                symbol
+                                    .attributes
+                                    .iter()
+                                    .any(|attribute| attribute == VARIADIC_BUFFER_REFERENCE)
+                            })
+                        {
+                            self.push_error(
+                                inner.span,
+                                "S07",
+                                format!(
+                                    "cannot take an exclusive reference to variadic buffer reference `{name}`"
+                                ),
                             );
                         }
                         // &expr → type is Ref<inner_type>
@@ -4802,6 +4815,33 @@ impl Analyzer {
                     if let Some(sym) = self.resolve_symbol(&resolved)
                         && let (Some(var_ty), Some(val_ty)) = (&sym.ty, &value_eval.ty)
                     {
+                        if sym
+                            .attributes
+                            .iter()
+                            .any(|attribute| attribute == VARIADIC_BUFFER_REFERENCE)
+                            && !self.is_variadic_parameter_mut_ref(value)
+                        {
+                            self.push_error(
+                                value.span,
+                                "S07",
+                                format!(
+                                    "cannot rebind variadic buffer reference `{name}` to another slice; bind a separate variable instead"
+                                ),
+                            );
+                        } else if !sym
+                            .attributes
+                            .iter()
+                            .any(|attribute| attribute == VARIADIC_BUFFER_REFERENCE)
+                            && self.is_variadic_parameter_mut_ref(value)
+                        {
+                            self.push_error(
+                                value.span,
+                                "S07",
+                                format!(
+                                    "cannot assign a variadic buffer reference to `{name}`; bind `&items!` directly to a dedicated local variable"
+                                ),
+                            );
+                        }
                         if matches!(self.resolve_type_aliases(var_ty), TypeKind::Fn { .. })
                             && expression_is_ident(value, name)
                         {
@@ -6050,8 +6090,8 @@ impl Analyzer {
                                             TypeKind::Ref { .. } | TypeKind::MutRef { .. }
                                         )
                                     );
-                                    if reference_payload
-                                        && !self.check_expr_compat(&args[index], &field_ty, &payload_ty)
+                                    let _ = reference_payload;
+                                    if !self.check_expr_compat(&args[index], &field_ty, &payload_ty)
                                     {
                                         self.push_error(
                                             args[index].span,
@@ -6075,8 +6115,33 @@ impl Analyzer {
                             }
                             // A valid constructor has its enum type once every
                             // type parameter is known (D-021 В10А: its owner
-                            // must be destroyed); otherwise it stays untyped
-                            // and codegen resolves it structurally.
+                            // must be destroyed). A user enum whose parameter
+                            // neither the payloads nor the expected type give
+                            // is S14: untyped, it passed as any type
+                            // (`bad(Ei.L(2.5))` of `bad(x: i64)`, plan C20fs).
+                            // `Option`/`Result` take the other payload from
+                            // their context.
+                            let unknown: Vec<String> = enum_params
+                                .iter()
+                                .filter(|param| !substitution.contains_key(*param))
+                                .cloned()
+                                .collect();
+                            if variant_arity.is_some()
+                                && !unknown.is_empty()
+                                && !matches!(enum_name.as_str(), "Option" | "Result")
+                            {
+                                self.push_error(
+                                    expr.span,
+                                    "S14",
+                                    format!(
+                                        "cannot infer type argument `{}` of `{enum_name}.{method}` from its payload; declare the value's type (`const v: {enum_name}[..] = ..`)",
+                                        unknown.join("`, `")
+                                    ),
+                                );
+                                let eval = ExprEval { ty: Some(TypeKind::Error), ..ExprEval::default() };
+                                self.annotate_expr(expr, &eval, reachable, None);
+                                return eval;
+                            }
                             let eval = if variant_arity.is_some()
                                 && enum_params.iter().all(|param| substitution.contains_key(param))
                             {
@@ -6087,6 +6152,32 @@ impl Analyzer {
                                             .iter()
                                             .map(|param| {
                                                 Spanned::new(substitution[param].clone(), expr.span)
+                                            })
+                                            .collect(),
+                                    }),
+                                    ..ExprEval::default()
+                                }
+                            } else if variant_arity.is_some()
+                                && matches!(enum_name.as_str(), "Option" | "Result")
+                            {
+                                // Preserve known payloads and mark the missing
+                                // parameter with `<error>` (matching unqualified
+                                // `Ok`/`Err`/`Some`), so `bad(Result.Ok(2.5))`
+                                // is S08 and unconstrained `Result.Err(..)` is
+                                // S14 (plan C20fs, C20fy).
+                                ExprEval {
+                                    ty: Some(TypeKind::Named {
+                                        name: enum_name.clone(),
+                                        type_args: enum_params
+                                            .iter()
+                                            .map(|param| {
+                                                Spanned::new(
+                                                    substitution
+                                                        .get(param)
+                                                        .cloned()
+                                                        .unwrap_or(TypeKind::Error),
+                                                    expr.span,
+                                                )
                                             })
                                             .collect(),
                                     }),
@@ -7100,6 +7191,10 @@ impl Analyzer {
                 // is the enum (`const c = C.B;` must not be untyped, or match
                 // exhaustiveness and assignment checks are skipped).
                 let field_ty = field_ty.or_else(|| self.unit_variant_type(object, name));
+                let field_ty = match field_ty {
+                    Some(ty) => Some(ty),
+                    None => self.generic_unit_variant_type(object, name, expr.span),
+                };
                 // A `&T!` field reached through a shared reference (`m.r` with
                 // `m: &M`, `self.r` with `self: &Self`) is shared: writing
                 // through it would mutate what a shared borrow froze (plan
@@ -7941,6 +8036,14 @@ impl Analyzer {
                 }
             }
             ExprKind::ArrayLit(elems) => {
+                let expected_elem_ty = self
+                    .contextual_expected_types
+                    .last()
+                    .map(|expected| self.resolve_type_aliases(expected))
+                    .and_then(|resolved| match resolved {
+                        TypeKind::Array { elem_ty, .. } => Some(elem_ty.node),
+                        _ => None,
+                    });
                 let mut elem_ty: Option<TypeKind> = None;
                 // While every element so far is a null constant (and gave
                 // the element type), a later pointer element replaces it.
@@ -7973,6 +8076,8 @@ impl Analyzer {
                     let eval = if bare_none(elem) && elem_ty.is_some() {
                         let expected = elem_ty.clone();
                         self.type_check_expr_expected(elem, reachable, expected.as_ref())
+                    } else if let Some(expected) = &expected_elem_ty {
+                        self.type_check_expr_expected(elem, reachable, Some(expected))
                     } else {
                         self.type_check_expr(elem, reachable)
                     };
@@ -8850,8 +8955,10 @@ impl Analyzer {
             .map(|ty| self.resolve_type_aliases(ty));
         let (wrapper, type_args) = match &operand {
             Some(TypeKind::Named { name, type_args })
-                if (name == "Result" && type_args.len() == 2)
-                    || (name == "Option" && type_args.len() == 1) =>
+                if ((name == "Result" && type_args.len() == 2)
+                    || (name == "Option" && type_args.len() == 1))
+                    && !(self.is_contextless_sum_constructor(inner)
+                        && type_args.iter().any(|arg| type_contains_error(&arg.node))) =>
             {
                 (name, type_args)
             }
@@ -12341,6 +12448,77 @@ impl Analyzer {
         }
     }
 
+    /// `E.B` naming a unit variant of a generic user enum: its type is the
+    /// expected `E[..]`; without one it is S14 (plan C20fs: untyped, `bad(Mb.Non)`
+    /// of `bad(x: i64)` passed the enum's address as the number).
+    fn generic_unit_variant_type(&mut self, object: &Expr, variant: &str, span: Span) -> Option<TypeKind> {
+        let ExprKind::Ident(enum_name) = &object.node else {
+            return None;
+        };
+        let symbol = self.resolve_symbol(enum_name)?;
+        if !matches!(symbol.kind, SymbolKind::TypeName) {
+            return None;
+        }
+        let canonical = self
+            .type_name_bindings
+            .get(enum_name)
+            .map(|binding| binding.name.clone())
+            .unwrap_or_else(|| enum_name.clone());
+        let params = self.declared_type_parameters(&canonical).cloned().unwrap_or_default();
+        if params.is_empty() || self.enums.get(&canonical)?.variants.get(variant) != Some(&0) {
+            return None;
+        }
+        if let Some(TypeKind::Named { name, type_args }) = self
+            .contextual_expected_types
+            .last()
+            .map(|expected| self.resolve_type_aliases(expected))
+            && name == canonical
+            && type_args.len() == params.len()
+        {
+            return Some(TypeKind::Named { name, type_args });
+        }
+        if canonical == "Option" {
+            // Match unqualified `None`: `Option[<error>]` rejects `bad(Option.None)`
+            // as S08 while letting surrounding `Option[T]` contexts supply `T`
+            // and unconstrained uses hit end-of-analysis S14 (plan C20fs).
+            return Some(TypeKind::Named {
+                name: canonical,
+                type_args: vec![Spanned::new(TypeKind::Error, span)],
+            });
+        }
+        self.push_error(
+            span,
+            "S14",
+            format!(
+                "cannot infer type argument `{}` of `{enum_name}.{variant}`; declare the value's type (`const v: {enum_name}[..] = {enum_name}.{variant}`)",
+                params.join("`, `")
+            ),
+        );
+        Some(TypeKind::Error)
+    }
+
+    /// Whether `E.B` names a unit variant of an enum (generic or not): a
+    /// constructor, not a field place.
+    pub(super) fn is_unit_variant_constructor(&self, object: &Expr, variant: &str) -> bool {
+        let ExprKind::Ident(enum_name) = &object.node else {
+            return false;
+        };
+        if !self
+            .resolve_symbol(enum_name)
+            .is_some_and(|symbol| matches!(symbol.kind, SymbolKind::TypeName))
+        {
+            return false;
+        }
+        let canonical = self
+            .type_name_bindings
+            .get(enum_name)
+            .map(|binding| binding.name.clone())
+            .unwrap_or_else(|| enum_name.clone());
+        self.enums
+            .get(&canonical)
+            .is_some_and(|info| info.variants.get(variant) == Some(&0))
+    }
+
     pub(super) fn unit_variant_type(&self, object: &Expr, variant: &str) -> Option<TypeKind> {
         let ExprKind::Ident(enum_name) = &object.node else {
             return None;
@@ -12720,6 +12898,33 @@ impl Analyzer {
         }
         match &expr.node {
             ExprKind::Ident(_) | ExprKind::Field { .. } => {
+                let resolved_fn_ty = result
+                    .ty
+                    .as_ref()
+                    .map(|ty| self.resolve_type_aliases(ty));
+                if matches!(
+                    resolved_fn_ty,
+                    Some(TypeKind::Fn { .. } | TypeKind::CFn { .. })
+                ) && let Some(name) = self
+                    .latest_annotation(expr.span)
+                    .and_then(|annotation| annotation.resolved_fn.clone())
+                {
+                    // A generic function named as a value has no
+                    // specialization: its unspecialized template ran
+                    // (`const k: fn() usize = sz;` of `fn sz[T]()`, and a
+                    // declared `fn(&T)` matched another function's `T` by
+                    // name, plan C20ft).
+                    if !self.generic_params_for_function(&name).is_empty() {
+                        self.push_error(
+                            expr.span,
+                            "S06",
+                            format!(
+                                "a generic function cannot be used as a function value yet: its type arguments are not known there; wrap it in a closure that calls it (`|x| {name}(x)`)"
+                            ),
+                        );
+                        return;
+                    }
+                }
                 if fn_typed(result.ty.as_ref(), self).is_some()
                     && let Some(name) = self
                         .latest_annotation(expr.span)
@@ -12816,6 +13021,20 @@ impl Analyzer {
             _ => None,
         };
         let reported = self.errors.len();
+        if self.is_variadic_buffer_reference(expr)
+            && matches!(
+                self.resolve_type_aliases(expected),
+                TypeKind::MutRef { inner }
+                    if matches!(self.resolve_type_aliases(&inner.node), TypeKind::Slice { .. })
+            )
+        {
+            self.push_error(
+                self.written_argument_span(expr),
+                "S07",
+                "cannot pass a variadic buffer reference as `&[T]!`; write its elements locally instead".to_string(),
+            );
+            return true;
+        }
         let previous = std::mem::replace(&mut self.checking_call_argument, true);
         let compatible = self.check_expr_compat(expr, expected, actual);
         self.checking_call_argument = previous;
@@ -14191,6 +14410,23 @@ impl Analyzer {
         while let ExprKind::Group(inner) = &target.node {
             target = inner;
         }
+        if let ExprKind::Unary { op: UnaryOpKind::Deref, expr: inner } = &target.node
+            && (self.is_variadic_buffer_reference(inner)
+                || self.assignment_operand_type(inner).is_some_and(|ty| {
+                    matches!(
+                        self.resolve_type_aliases(&ty),
+                        TypeKind::MutRef { inner }
+                            if matches!(self.resolve_type_aliases(&inner.node), TypeKind::Slice { .. })
+                    )
+                }))
+        {
+            self.push_error(
+                target.span,
+                "S07",
+                "cannot overwrite a slice through `&[T]!`; rebind a local slice variable directly or write elements of a variadic buffer (`r[i] = ...`)".to_string(),
+            );
+            return;
+        }
         match &target.node {
             ExprKind::Ident(name) if self.resolve_bare_foreign_global_name(name).is_some() => {
                 let resolved = self
@@ -14218,6 +14454,13 @@ impl Analyzer {
                     self.push_error(target.span, "S04", format!("unknown identifier '{}'", name))
                 }
                 Some(sym) => match sym.kind {
+                    SymbolKind::Parameter if sym.variadic => {
+                        self.push_error(
+                            target.span,
+                            "S07",
+                            format!("cannot overwrite variadic parameter `{name}`"),
+                        );
+                    }
                     SymbolKind::Variable { mutable: false } => {
                         self.push_error(
                             target.span,
@@ -14535,16 +14778,55 @@ impl Analyzer {
     /// that exclusive reference (`reference[0]++` of a variadic tail).
     fn reference_chain_has_shared_level(&self, ty: &TypeKind) -> bool {
         let mut ty = self.resolve_type_aliases(ty);
-        if matches!(ty, TypeKind::Slice { .. }) {
-            return true;
-        }
         loop {
             match ty {
-                TypeKind::Ref { .. } => return true,
+                TypeKind::Ref { .. } | TypeKind::Slice { .. } => return true,
                 TypeKind::MutRef { inner } => ty = self.resolve_type_aliases(&inner.node),
                 _ => return false,
             }
         }
+    }
+
+    /// Whether `object` (the object of a field or element place) reaches
+    /// storage it may not write: a shared level of its chain. A slice's
+    /// elements belong to its lender even behind `&xs!` (plan C20gz: `var r
+    /// = &xs!; r[0] = 9` of `f(&a)` changed a `const` array); only a local
+    /// bound from `&items!` of the call's own variadic tail writes them.
+    fn object_reaches_shared_storage(&self, object: &Expr) -> bool {
+        self.assignment_operand_type(object).is_some_and(|ty| self.reference_chain_has_shared_level(&ty))
+            && !self.is_variadic_buffer_reference(object)
+    }
+
+    /// Whether `expr` is `&items!` of a variadic parameter directly.
+    fn is_variadic_parameter_mut_ref(&self, expr: &Expr) -> bool {
+        matches!(
+            &strip_expr_groups(expr).node,
+            ExprKind::Unary { op: UnaryOpKind::RefMut, expr: place }
+                if matches!(&strip_expr_groups(place).node, ExprKind::Ident(root)
+                    if self
+                        .resolve_symbol(root)
+                        .is_some_and(|symbol| matches!(symbol.kind, SymbolKind::Parameter) && symbol.variadic))
+        )
+    }
+
+    /// A local bound directly from `&items!` of a variadic parameter, or
+    /// `&items!` itself.
+    fn is_variadic_buffer_reference(&self, object: &Expr) -> bool {
+        self.is_variadic_parameter_mut_ref(object)
+            || matches!(&strip_expr_groups(object).node, ExprKind::Ident(name)
+                if self.resolve_symbol(name).is_some_and(|symbol| {
+                    symbol.attributes.iter().any(|attribute| attribute == VARIADIC_BUFFER_REFERENCE)
+                }))
+    }
+
+    /// The attributes of a local bound to `value`: `&items!` of a variadic
+    /// parameter marks it as writing the call's own buffer.
+    fn local_attributes(&self, attributes: &[crate::parser::ast::Attribute], value: Option<&Expr>) -> Vec<String> {
+        let mut names = extract_attribute_names(attributes);
+        if value.is_some_and(|value| self.is_variadic_parameter_mut_ref(value)) {
+            names.push(VARIADIC_BUFFER_REFERENCE.to_string());
+        }
+        names
     }
 
     fn lvalue_contains_shared_deref(&self, target: &Expr) -> bool {
@@ -14557,8 +14839,7 @@ impl Analyzer {
             // Any shared level of an auto-dereferenced chain counts (plan
             // C20eu: `r.x = 77` of `r: &RW!` with `type RW = &W`).
             ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => {
-                self.assignment_operand_type(object).is_some_and(|ty| self.reference_chain_has_shared_level(&ty))
-                    || self.lvalue_contains_shared_deref(object)
+                self.object_reaches_shared_storage(object) || self.lvalue_contains_shared_deref(object)
             }
             ExprKind::Unary {
                 op: UnaryOpKind::Deref,
@@ -14589,8 +14870,7 @@ impl Analyzer {
         match &expr.node {
             ExprKind::Group(inner) => self.place_reached_through_shared_reference(inner),
             ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => {
-                self.assignment_operand_type(object).is_some_and(|ty| self.reference_chain_has_shared_level(&ty))
-                    || self.place_reached_through_shared_reference(object)
+                self.object_reaches_shared_storage(object) || self.place_reached_through_shared_reference(object)
             }
             ExprKind::Unary { op: UnaryOpKind::Deref, expr: inner } => {
                 matches!(
@@ -15429,6 +15709,11 @@ pub(crate) fn substitute_type_kind(
 
 /// Infer a type substitution by matching a param type (possibly containing generic params)
 /// against a concrete arg type. Binds generic param names → concrete types in `subst`.
+/// The attribute of a local bound from `&items!` of a variadic parameter
+/// (see `Analyzer::local_attributes`). Uses `#` so source `@...` attributes
+/// cannot spell it.
+const VARIADIC_BUFFER_REFERENCE: &str = "#variadic_buffer_reference";
+
 /// A primitive scalar, copied out of a reference for a by-value `self`.
 fn is_scalar_copy_type(ty: &TypeKind) -> bool {
     matches!(

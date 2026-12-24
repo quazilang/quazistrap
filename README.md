@@ -67,10 +67,10 @@ counts come from the current plan of borrow-checker and soundness fixes.
 
 | Measure | Status |
 | --- | --- |
-| Tasks | **207 done, 57 open, 264 total** in the current plan (open: 12 memory-safety holes, 1 miscompile, 27 smaller defects, 16 false rejections, the full borrow-checker audit) |
+| Tasks | **213 done, 52 open, 265 total** in the current plan (open: 9 memory-safety holes, 1 miscompile, 25 smaller defects, 16 false rejections, the full borrow-checker audit) |
 | Implementation | Original compiler checklist complete except the borrow checker plan item ([D-038](docs/decisions/borrow-checker-completion.md)): 52/54 D-038 items closed (open: 11 full audit, 53 remaining "not yet" diagnostics) |
-| Verification | Every closed task has positive and negative regressions and passes the full suite: `cargo test` 1262, 88 `scripts/check_*.py`, std tests 111 (also under valgrind), borrow audit 511 unsafe programs rejected and 173 safe ones exact; native Windows (tiny11 VM) and NetBSD runs of the std suite. The independent borrow-checker audit (D-038 item 11) is in progress; its rounds and reviews are logged in [docs/STATUS.md](docs/STATUS.md#borrow-checker-audit-log) |
-| Production-readiness blockers | Borrow checker not fully audited (D-038 item 11); 12 confirmed memory-safety holes open (C20ei, C20ez, C20fs, C20ft, C20fw, C20fx, C20ga, C20gi, C20gw, C20gz, C20hc, C20hd: unsafe programs accepted); the C20gp miscompile (`x ** y` of an integer `T` with a float exponent) |
+| Verification | Every closed task has positive and negative regressions and passes the full suite: `cargo test` 1263, 88 `scripts/check_*.py`, std tests 111 (also under valgrind), borrow audit 530 unsafe programs rejected and 176 safe ones exact; native Windows (tiny11 VM) and NetBSD runs of the std suite. The independent borrow-checker audit (D-038 item 11) is in progress; its rounds and reviews are logged in [docs/STATUS.md](docs/STATUS.md#borrow-checker-audit-log) |
+| Production-readiness blockers | Borrow checker not fully audited (D-038 item 11); 9 confirmed memory-safety holes open (C20ei, C20ez, C20fx, C20ga, C20gi, C20gw, C20hc, C20hd, C20hl: unsafe programs accepted); the C20gp miscompile (`x ** y` of an integer `T` with a float exponent) |
 
 Detailed notes and port reports: [docs/STATUS.md](docs/STATUS.md).
 

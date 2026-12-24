@@ -8002,6 +8002,150 @@ fn main() void { var o = Hh { s: "q" }; io.println("{f(&o!)}"); }
 })
 
 
+# Batch 6: a slice's elements belong to its lender even behind `&xs!`
+# (C20gz); only a local bound from `&items!` of the call's own variadic
+# tail writes them.
+REJECTED.update({
+    "slice_element_field_write_through_an_exclusive_slice_reference": ("""import std.io;
+struct W { s: String, x: i64 }
+fn f(xs: [W]) void { var r = &xs!; r[0].s = String.from(LONGQ); r[0].x = 9; }
+fn main() void { const a: [W; 1] = [W { s: String.from(LONGQ), x: 1 }]; const v = a[0].s.as_str(); f(&a); io.println("{v} {a[0].x}"); }
+""".replace("LONGQ", LONG), "cannot assign through a shared reference", "S07"),
+    "slice_element_write_through_an_exclusive_slice_parameter": ("""import std.io;
+fn g(r: &[i64]!) void { r[0] = 7; }
+fn f(xs: [i64]) void { var y = xs; g(&y!); }
+fn main() void { const a: [i64; 3] = [1, 2, 3]; f(&a); io.println("{a[0]}"); }
+""", "cannot assign through a shared reference", "S07"),
+    "slice_element_method_through_an_exclusive_slice_reference": ("""import std.io;
+fn f(xs: [String]) void { var r = &xs!; r[0].push_str("zz"); }
+fn main() void { const a: [String; 1] = [String.from("ab")]; f(&a); io.println("{a[0]}"); }
+""", "exclusive receiver requires a mutable local variable or parameter", "S07"),
+    "variadic_buffer_reference_rebound_to_slice_parameter": ("""import std.io;
+fn f(xs: [i64], ...items: i64) void { var ys = xs; var r = &items!; for i : 0..2 { r[0] = 99; r = &ys!; } }
+fn main() void { const a: [i64; 2] = [1, 2]; f(&a, 3, 4); io.println("{a[0]}"); }
+""", "cannot rebind variadic buffer reference `r` to another slice", "S07"),
+    "variadic_buffer_reference_mut_ref_alias": ("""import std.io;
+type SR = &[i64]!;
+fn set_ref(p: &SR!, s: SR) void { *p = s; }
+fn f(xs: [i64], ...items: i64) void { var ys = xs; var r = &items!; for i : 0..2 { r[0] = 99; set_ref(&r!, &ys!); } }
+fn main() void { const a: [i64; 2] = [1, 2]; f(&a, 3, 4); io.println("{a[0]}"); }
+""", "cannot take an exclusive reference to variadic buffer reference `r`", "S07"),
+    "variadic_parameter_direct_overwrite": ("""import std.io;
+fn f(xs: [i64], ...items: i64) void { items = xs; (&items!)[0] = 999; }
+fn main() void { const a: [i64; 2] = [1, 2]; f(&a, 10, 20); io.println("{a[0]}"); }
+""", "cannot overwrite variadic parameter `items`", "S07"),
+    "variadic_buffer_reference_deref_overwrite": ("""import std.io;
+fn f(xs: [i64], ...items: i64) void { var r = &items!; *r = xs; r[0] = 999; }
+fn main() void { const a: [i64; 2] = [1, 2]; f(&a, 10, 20); io.println("{a[0]}"); }
+""", "cannot overwrite a slice through `&[T]!`", "S07"),
+    "variadic_buffer_reference_smuggled_deref_overwrite": ("""import std.io;
+struct Hold { p: &[i64]! }
+fn f(xs: [i64], ...items: i64) void { var b = Hold { p: &items! }; *(b.p) = xs; (&items!)[0] = 999; }
+fn main() void { const a: [i64; 2] = [1, 2]; f(&a, 10, 20); io.println("{a[0]}"); }
+""", "cannot overwrite a slice through `&[T]!`", "S07"),
+    "variadic_buffer_reference_passed_to_slice_mut_helper": ("""import std.io;
+fn overwrite(p: &[i64]!, xs: [i64]) void { *p = xs; }
+fn f(xs: [i64], ...items: i64) void { var r = &items!; overwrite(r, xs); r[0] = 999; }
+fn main() void { const a: [i64; 2] = [1, 2]; f(&a, 10, 20); io.println("{a[0]}"); }
+""", "cannot pass a variadic buffer reference as `&[T]!`", "S07"),
+    "option_none_qualified_passes_as_a_number": ("""import std.io;
+fn bad(x: i64) i64 { ret x; }
+fn main() void { io.println("{bad(Option.None)}"); }
+""", "arg 1: expected i64, got Option[<error>]", "S08"),
+    "result_ok_qualified_passes_as_a_number": ("""import std.io;
+fn bad(x: i64) i64 { ret x; }
+fn main() void { io.println("{bad(Result.Ok(2.5))}"); }
+""", "arg 1: expected i64, got Result[f64, <error>]", "S08"),
+    "unconstrained_result_err_scrutinee_leaks": ("""import std.io;
+fn main() void { const n = match Result.Err(String.from(LONGQ)) { Ok(v): 1, Err(e): 2, }; io.println("{n}"); }
+""".replace("LONGQ", LONG), "cannot infer a complete runtime type", "S14"),
+})
+VALID.update({
+    "variadic_buffer_writes_through_its_exclusive_reference": ("""import std.io;
+fn slice_update(...items: f64) f64 { var reference = &items!; reference[0]++; reference[1] += reference[0]; ret reference[1]; }
+fn upd2(...items: i64) i64 { const r = &items!; r[0] = 10; ret r[0] + r[1]; }
+fn g(r: &[i64; 3]!) void { r[0] = 7; }
+fn read(xs: [i64]) i64 { const r = &xs!; ret r[0] + r[2]; }
+fn main() void { var a: [i64; 3] = [1, 2, 3]; g(&a!); io.println("{slice_update(1.0, 2.0)} {upd2(1, 2)} {a[0]} {read(&a)}"); }
+""", "4 12 7 10\n"),
+})
+
+
+# Batch 6: a qualified constructor of a generic enum takes its type from
+# the payloads or the expected type, or is S14 (C20fs); every payload is
+# checked against its field in generic code too (C20fw).
+REJECTED.update({
+    "generic_unit_variant_without_a_type_passes_as_a_number": ("""import std.io;
+enum Mb[T] { Som(T), Non }
+fn bad(x: i64) i64 { ret x; }
+fn main() void { io.println("{bad(Mb.Non)}"); }
+""", "cannot infer type argument `T` of `Mb.Non`", "S14"),
+    "generic_payload_variant_without_a_type_passes_as_a_number": ("""import std.io;
+enum Ei[A, B] { L(A), R(B) }
+fn bad(x: i64) i64 { ret x; }
+fn main() void { io.println("{bad(Ei.L(2.5))}"); }
+""", "cannot infer type argument `B` of `Ei.L`", "S14"),
+    "generic_constructor_shared_payload_for_an_exclusive_field": ("""import std.io;
+fn put(r: &i64!) i64 { *r = 9; ret 0; }
+fn wrap[T](o: Option[&T]) Option[Option[&T!]] { ret Option.Some(o); }
+fn main() void { const x: i64 = 3; const r = wrap(Some(&x)); const k = match r { Some(Some(p)): put(p), _: 0, }; io.println("{x}"); }
+""", "Option.Some payload: expected Option[&T!], got Option[&T]", "S08"),
+    "generic_constructor_value_for_a_reference_field": ("""import std.io;
+fn mk[T](v: T) Option[&T] { ret Option.Some(v); }
+fn main() void { const k = mk(5); io.println("{k.is_some()}"); }
+""", "Option.Some payload: expected &T, got T", "S08"),
+    "generic_function_value_runs_its_template": ("""import std.io;
+fn sz[T]() usize { ret size_of[T](); }
+fn main() void { const k: fn() usize = sz; io.println("{k()}"); }
+""", "a generic function cannot be used as a function value yet", "S06"),
+    "generic_function_value_matches_another_parameter_by_name": ("""import std.io;
+fn show[T: Display](x: &T) void { io.println("{x}"); }
+fn g[T: Display](x: &T) void { const f: fn(&T) void = show; f(x); }
+fn main() void { const s: i64 = 5; g(&s); }
+""", "a generic function cannot be used as a function value yet", "S06"),
+    "generic_constructor_other_struct_payload": ("""import std.io;
+struct W[T] { v: T }
+struct X[T] { v: T, w: T }
+enum E[T] { A(X[T]), N }
+fn mk[T](w: W[T]) E[T] { ret E.A(w); }
+fn main() void { const e = mk(W { v: 1 }); io.println("ok"); }
+""", "E.A payload: expected X[T], got W[T]", "S08"),
+})
+VALID.update({
+    # `?` of a `Copy` operand reads it in place (C20gx: a copy leaked 16
+    # bytes; through a reference its payload shell was shared and freed twice).
+    "copy_try_operands_read_in_place": ("""import std.io;
+@derive(Copy)
+struct V { a: i64 }
+struct Hd { o: Option[V], err: Result[i64, V] }
+fn f(h: &Hd!) Option[i64] { const v = h.o?; ret Some(v.a); }
+fn fe(h: &Hd!) Result[i64, V] { const x = h.err?; ret Result.Ok(x); }
+fn g(op: Option[i64]) Option[i64] { const k = op?; ret Some(k); }
+fn s(op: Option[V]) Option[i64] { const v = op?; ret Some(v.a + op.unwrap().a); }
+fn t(n: i64) Option[i64] { var op: Option[i64] = None; const a = (op = Some(n))?; const b = (op = Some(n + 1))?; ret Some(a + b + op.unwrap()); }
+fn r(x: Result[V, i64]) Result[i64, i64] { const v = x?; ret Ok(v.a); }
+fn main() void { var h = Hd { o: Some(V { a: 7 }), err: Result.Err(V { a: 42 }) }; const re = fe(&h!); const ev = match re { Result.Ok(_): 0, Result.Err(v): v.a }; const hv = match h.err { Result.Ok(_): 0, Result.Err(v): v.a }; io.println("{f(&h!).unwrap()} {h.o.unwrap().a} {ev} {hv} {g(Some(4)).unwrap()} {g(None).is_none()} {s(Some(V { a: 7 })).unwrap()} {t(1).unwrap()} {r(Ok(V { a: 4 })).unwrap()} {r(Err(1)).is_err()}"); }
+""", "7 7 42 42 4 true 14 5 4 true\n"),
+    "generic_enum_constructors_typed_from_context": ("""import std.io;
+enum Mb[T] { Som(T), Non }
+enum Ei[A, B] { L(A), R(B) }
+fn t(m: Mb[String]) usize { ret match m { Som(v): v.len(), Non: 0, }; }
+fn mk() Mb[String] { ret Mb.Non; }
+fn g[T](x: T) Mb[T] { ret Mb.Non; }
+fn wrap[T](v: T) Ei[T, i64] { ret Ei.L(v); }
+fn main() void {
+    const z: Ei[f64, i64] = Ei.L(2.5); var m: Mb[i64] = Mb.Som(1); m = Mb.Non;
+    const arr_mb: [Mb[i32]; 2] = [Mb.Non, Mb.Som(1)];
+    const arr_ei: [Ei[f64, i64]; 1] = [Ei.L(2.5)];
+    var a: Array[Mb[i64]] = Array.new(); a.push(Mb.Non); a.push(Mb.Som(4));
+    const c = true; const k: Mb[i64] = if c { Mb.Non } else { Mb.Som(1) };
+    const w = wrap(String.from("q")); const h = g(3); const e = mk();
+    const long = String.from(LONG); io.println("{t(Mb.Non)} {t(Mb.Som(long))} {a.len()} {arr_mb.len()} {arr_ei.len()}");
+}
+""".replace("LONG", LONG), "0 56 2 2 1\n"),
+})
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qz", type=Path, default=Path("target/release/qz"))

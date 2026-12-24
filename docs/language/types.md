@@ -419,6 +419,10 @@ payloads, generic type arguments (`Option[fn() i32]`, `G[fn() i32]`),
 closure and destroys its captures once
 ([closures](expressions.md#closures)).
 
+A function named as a value has a concrete signature: a generic function
+(`fn id[T](x: T) T`) is not one until its type arguments are known, so
+naming it as a value is S06; wrap the call in a closure (`|x| id(x)`).
+
 A function value keeps every reference of its signature exactly: `clear`
 taking `s: &String!` is not a `fn(&String) usize` (S01, S08), since its
 callers would lend it shared references it writes through. The same holds
