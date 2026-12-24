@@ -1458,9 +1458,9 @@ fn main() void {
     io.println("{d[0].get()} {d[1].get()} {f([K { a: 7 }])} {n[0][0].get()} {m[0].get()}");
 }
 """.replace("LONG_TEXT", LONG), "5 6 7 9 56\n"),
-    # C20ei reviews: a part of a bare `Copy` binding (`e: e.a`), another
-    # local (`e: h.v`) and a reference out of it (`e: e.av()`) read the
-    # place itself; nothing is moved out of it.
+    # C20ei reviews: a part of a bare `Copy` binding (`e: e.a`) and another
+    # local (`e: h.v`) read the place itself; nothing is moved out of it. A
+    # reference out of the binding (`e: e.av()`) is S10 (C20gk).
     "bare_copy_binding_results": ("""import std.io;
 @derive(Copy)
 struct V { x: i64, y: i64 }
@@ -1478,10 +1478,9 @@ fn main() void {
     const p2 = match a { e: e[1] };
     var h = H { v: V { x: 6, y: 6 } };
     const p3 = match w { e: h.v };
-    const p4 = match w { e: e.av() };
-    io.println("{p1.x} {p2.x} {p3.x} {h.v.x} {p4.x}");
+    io.println("{p1.x} {p2.x} {p3.x} {h.v.x}");
 }
-""", "1 5 6 6 1\n"),
+""", "1 5 6 6\n"),
     # C20ey review 3: a nested literal keeps its own type (it took an
     # outer binding's `[&str; 1]`), and a qualified generic constructor
     # lends an array payload (`F.A([r])` with the enum's `T` named like
@@ -7588,6 +7587,419 @@ def build(qz, root, name, source):
     result = subprocess.run([qz, "build", "--silent", "--no-incremental", "--no-color", "-o", str(binary)],
                             cwd=path, text=True, capture_output=True, timeout=600)
     return result, binary
+
+
+# Batch 5: `...: Display` tails. A text the caller made for the call borrows
+# the frame buffer (C20ed); a non-text tail cannot be forwarded into one
+# (C20fo). Calls with fixed parameters after the template (C20ej), generic
+# variadic functions (C20ek) and `&&str!` (C20fn) format exactly. An owned
+# operand of a user `[]` moves into `index` (C20fp). A `match` arm cannot
+# lend its own by-value binding through a call (C20gk), and a guard only
+# reads the matched place (C20gj).
+REJECTED.update({
+    "reference_to_a_raw_pointer_type_argument": ("""import std.io;
+trait Get { fn get(self: &Self) i64; }
+struct W { x: i64 }
+impl Get for W { fn get(self: &W) i64 { ret self.x; } }
+fn f[T: Get](x: T) i64 { ret x.get(); }
+fn main() void { const w = W { x: 42 }; const p: *W = &w; io.println("{f(&p)}"); }
+""", "it reaches a raw pointer, which implements no trait", "S04"),
+    "match_arm_lends_its_binding_through_a_method": ("""import std.io;
+@derive(Copy)
+struct V { x: i64, y: i64 }
+impl V { fn me(self: &V) &V { ret self; } }
+fn main() void { const z = V { x: 1, y: 1 }; const o: Option[V] = Some(V { x: 5, y: 1 }); const r = match o { Some(e): e.me(), None: &z, }; io.println("{r.x}"); }
+""", "would yield a reference into an arm's own pattern binding", "S10"),
+    "match_arm_lends_a_binding_field_through_a_method": ("""import std.io;
+@derive(Copy)
+struct V { x: i64, y: i64 }
+struct P { a: V }
+impl V { fn me(self: &V) &V { ret self; } }
+fn main() void { var v = V { x: 5, y: 1 }; const r: &V = match v { e: e.me(), }; io.println("{r.x}"); }
+""", "would yield a reference into an arm's own pattern binding", "S10"),
+    "match_arm_reference_out_of_a_binding_outlives_a_write": ("""import std.io;
+@derive(Copy)
+struct V { x: i64, y: i64 }
+@derive(Copy)
+struct W { a: V, b: i64 }
+impl W { fn av(self: &W) &V { ret &self.a; } }
+fn resetw(w: &W!) i64 { w.a = V { x: 0, y: 0 }; ret 1; }
+fn main() void { var w = W { a: V { x: 1, y: 2 }, b: 3 }; const r = match w { e: e.av() }; const k = resetw(&w!); io.println("{r.x} {k}"); }
+""", "would yield a reference into an arm's own pattern binding", "S10"),
+    "match_guard_replaces_the_matched_place": ("""import std.io;
+@derive(Copy)
+struct V { x: i64, y: i64 }
+fn reset(v: &V!) i64 { *v = V { x: 0, y: 0 }; ret 1; }
+fn main() void { var v = V { x: 5, y: 1 }; const n = match v { e if reset(&v!) == 1: 0, e: e.x, }; io.println("{n}"); }
+""", "cannot exclusively borrow `v` while it is already borrowed", "S10"),
+    "match_guard_replaces_the_matched_field": ("""import std.io;
+@derive(Copy)
+struct V { x: i64, y: i64 }
+struct W { a: V, s: String }
+fn reset(v: &V!) i64 { *v = V { x: 0, y: 0 }; ret 1; }
+fn main() void { var w = W { a: V { x: 5, y: 1 }, s: String.from("s") }; const n = match w.a { e if reset(&w.a!) == 1: 0, e: e.x, }; io.println("{n}"); }
+""", "cannot exclusively borrow `w` while it is already borrowed", "S10"),
+    "owned_user_index_operand_used_after_the_index": ("""import std.io;
+struct O { k: i64 }
+impl Index[String, i64] for O { fn index(self: &O, s: String) i64 { ret s.len() as i64 + self.k; } }
+fn main() void { const o = O { k: 1 }; const st = String.from("abc"); const n = o[st]; io.println("{n} {st}"); }
+""", "use of moved value 'st'", "S10"),
+    "owned_user_index_operand_in_a_loop": ("""import std.io;
+struct O { k: i64 }
+impl Index[String, i64] for O { fn index(self: &O, s: String) i64 { ret s.len() as i64 + self.k; } }
+fn main() void { const o = O { k: 1 }; const st = String.from("abc"); var t: i64 = 0; var i = 0; for (i < 2) { t += o[st]; i += 1; } io.println("{t}"); }
+""", "inside a loop, in the previous iteration", "S10"),
+    "display_tail_text_returned": ("""import std.io;
+fn pick(t: str, ...xs: Display) str { ret xs[0]; }
+fn main() void { const n: i64 = 42; const s = pick("{}", n); io.println("s={s}"); }
+""", "it borrows `xs`, which does not outlive this function", "S10"),
+    "display_tail_text_returned_through_a_loop": ("""import std.io;
+fn pick(t: str, ...xs: Display) str { for x : xs { ret x; } ret "none"; }
+fn main() void { const n: i64 = 42; const s = pick("{}", n); io.println("s={s}"); }
+""", "it borrows `xs`, which does not outlive this function", "S10"),
+    "display_tail_text_in_a_returned_struct": ("""import std.io;
+struct H { s: str }
+fn pick(t: str, ...xs: Display) H { ret H { s: xs[0] }; }
+fn main() void { const n: i64 = 42; const h = pick("{}", n); io.println("s={h.s}"); }
+""", "it borrows `xs`, which does not outlive this function", "S10"),
+    "display_tail_text_captured_by_a_returned_closure": ("""import std.io;
+fn pick(t: str, ...xs: Display) fn() usize { const s = xs[0]; ret || s.len(); }
+fn main() void { const n: i64 = 42; const f = pick("{}", n); io.println("{f()}"); }
+""", "it borrows `xs`, which does not outlive this function", "S10"),
+    "display_tail_text_stored_through_a_parameter": ("""import std.io;
+fn pick(t: str, out: &Array[str]!, ...xs: Display) void { out.push(xs[0]); }
+fn main() void { var a: Array[str] = Array.new(); const n: i64 = 42; pick("{}", &a!, n); io.println("s={a[0]}"); }
+""", "cannot store a view of `xs` through `out`", "S10"),
+    "display_tail_text_returned_by_a_method": ("""import std.io;
+struct L { k: i64 }
+impl L { fn pick(self: &L, t: str, ...xs: Display) str { ret xs[0]; } }
+fn main() void { const l = L { k: 1 }; const n: i64 = 42; const s = l.pick("{}", n); io.println("s={s}"); }
+""", "it borrows `xs`, which does not outlive this function", "S10"),
+    "numeric_tail_forwarded_to_a_display_tail": ("""import std.io;
+fn vd(...xs: Display) void { io.println("{xs.len()}"); }
+fn nums(...xs: i64) void { vd(...xs); }
+fn main() void { nums(1, 2); }
+""", "cannot be forwarded to a `...: Display` tail", "S08"),
+})
+VALID.update({
+    "display_tails_with_fixed_parameters_generics_and_chains": ("""import std.io;
+struct L { k: i64 }
+impl L {
+    fn total(self: &L, t: str, ...xs: Display) usize { var n: usize = 0; for x : xs { n += x.len(); } ret n + self.k as usize; }
+    fn tagged(self: &L, t: str, sep: str, ...xs: Display) String { ret format(t, ...xs) + sep; }
+}
+fn mid(t: str, k: i64, s: String, ...xs: Display) String { const body = format(t, ...xs); ret "{body} {k} {s}"; }
+fn gen[T: Display](t: str, x: T, ...xs: Display) String { const body = format(t, ...xs); ret "{x}:{body}"; }
+fn keep(t: str, ...xs: Display) String { ret String.from(xs[0]); }
+fn first_len(t: str, ...xs: Display) usize { const s = xs[0]; var total: usize = 0; for x : xs { total += x.len(); } ret s.len() + total; }
+fn inner(t: str, ...xs: Display) String { ret format(t, ...xs); }
+fn outer(t: str, ...xs: Display) String { ret inner(t, ...xs); }
+fn main() void {
+    const l = L { k: 1 };
+    const a = l.total("{}{}", 42, 7);
+    const b = l.tagged("{}-{}", "!", 2, 3);
+    const c = mid("{}+{}", 5, String.from("s"), 1, 2);
+    const d = gen("{}", 9, "x");
+    const e = keep("{}", 4242);
+    const f = first_len("{}", 4242, 7);
+    const g = outer("{}-{}", 1, 2);
+    const h = format("a{{b}}");
+    var s: str = "ab";
+    var r: &str! = &s!;
+    const rr = &r;
+    io.println("{a} {b} {c} {d} {e} {f} {g} {h} {rr} {}", rr);
+}
+""", "4 2-3! 1+2 5 s 9:x 4242 9 1-2 a{b} ab ab\n"),
+    "owned_user_index_operands_move": ("""import std.io;
+struct O { k: i64 }
+struct H { s: String }
+struct G[T] { k: T }
+impl Index[String, i64] for O { fn index(self: &O, s: String) i64 { ret s.len() as i64 + self.k; } }
+impl Index[String, i64] for G[T] { fn index(self: &G[T], s: String) i64 { ret s.len() as i64; } }
+fn at[C: Index[String, i64]](c: &C, s: String) i64 { ret c[s]; }
+fn main() void {
+    const o = O { k: 1 };
+    const st = String.from("abc");
+    const h = H { s: String.from("abcd") };
+    const g = G { k: 1 };
+    const a = o[st];
+    const b = o[h.s];
+    const c = o[String.from("ab")];
+    const d = g[String.from("abcde")];
+    const e = at(&o, String.from("x"));
+    io.println("{a} {b} {c} {d} {e}");
+}
+""", "4 5 3 5 2\n"),
+    "match_arms_lending_references_and_guards_reading_the_place": ("""import std.io;
+@derive(Copy)
+struct V { x: i64, y: i64 }
+impl V { fn me(self: &V) &V { ret self; } }
+fn reset(v: &V!) i64 { *v = V { x: 0, y: 0 }; ret 1; }
+fn look(v: &V) i64 { ret v.x; }
+fn main() void {
+    const w = V { x: 5, y: 1 };
+    const z = V { x: 1, y: 1 };
+    const o: Option[&V] = Some(&w);
+    const a = match o { Some(e): e.me(), None: &z, };
+    const c = true;
+    const b = match c { true: w.me(), false: &z, };
+    var v = V { x: 7, y: 2 };
+    var u = V { x: 1, y: 1 };
+    const d = match v { e: e.me().x, };
+    const f = match v { e if look(&v) > 9: 0, e: e.x + v.y, };
+    const g = match v { e if reset(&u!) == 1: e.x, e: 0, };
+    io.println("{a.x} {b.x} {d} {f} {g} {u.x}");
+}
+""", "5 5 7 9 7 0\n"),
+})
+
+
+BATCH5_REVIEW_V = """@derive(Copy)
+struct V { x: i64, y: i64 }
+impl V { fn me(self: &V) &V { ret self; } }
+fn reset(v: &V!) i64 { *v = V { x: 0, y: 0 }; ret 1; }
+"""
+
+# Batch 5 review: a `...: Display` call runs its actuals in written order
+# and moves its owned fixed arguments only when every value is ready; a
+# guard's own holders keep their loans; an arm cannot lend its binding
+# through a call chain, a nested match or a value holding the reference.
+REJECTED.update({
+    "match_guard_keeps_a_view_of_the_matched_root": ("""import std.io;
+fn save_true(dst: &str!, src: str) bool { *dst = src; ret true; }
+struct W { n: i64, s: String }
+fn main() void { var w = W { n: 1, s: String.from(LONG) }; var keep: str = ""; const r = match w.n { k if save_true(&keep!, w.s.as_str()): 1, _: 2, }; w.s = String.from("x"); io.println("{keep} {r}"); }
+""".replace("LONG", LONG), "cannot mutate `w` while it is shared-borrowed", "S10"),
+    "match_guard_keeps_a_view_under_an_earlier_loan": ("""import std.io;
+fn save_true(dst: &str!, src: str) bool { *dst = src; ret true; }
+struct W { n: i64, s: String }
+fn main() void { var w = W { n: 1, s: String.from(LONG) }; var keep: str = ""; const a = &w.n; const r = match w.n { k if save_true(&keep!, w.s.as_str()): 1, _: 2, }; io.println("{a}"); w.s = String.from("x"); io.println("{keep} {r}"); }
+""".replace("LONG", LONG), "cannot mutate `w` while it is shared-borrowed", "S10"),
+    "match_guard_replaces_the_matched_field_of_a_struct": ("""import std.io;
+VDEF
+@derive(Copy)
+struct W { a: V, b: V }
+fn main() void { var w = W { a: V { x: 5, y: 1 }, b: V { x: 1, y: 1 } }; const n = match w.b { e if reset(&w.b!) == 2: 0, e: e.x, }; io.println("{n}"); }
+""".replace("VDEF", BATCH5_REVIEW_V), "cannot exclusively borrow `w` while it is already borrowed", "S10"),
+    "match_arm_lends_its_binding_through_a_call_chain": ("""import std.io;
+VDEF
+fn main() void { var v = V { x: 5, y: 1 }; const r: &V = match v { e: e.me().me(), }; const k = reset(&v!); io.println("{r.x} {k}"); }
+""".replace("VDEF", BATCH5_REVIEW_V), "would yield a reference into an arm's own pattern binding", "S10"),
+    "match_arm_lends_its_binding_through_an_explicit_reference": ("""import std.io;
+VDEF
+fn main() void { var v = V { x: 5, y: 1 }; const r: &V = match v { e: (&e).me(), }; const k = reset(&v!); io.println("{r.x} {k}"); }
+""".replace("VDEF", BATCH5_REVIEW_V), "would yield a reference into an arm's own pattern binding", "S10"),
+    "match_arm_lends_its_binding_through_an_if": ("""import std.io;
+VDEF
+fn main() void { var v = V { x: 5, y: 1 }; const z = V { x: 9, y: 9 }; const c = true; const r: &V = match v { e: if c { e.me() } else { &z }, }; const k = reset(&v!); io.println("{r.x} {k}"); }
+""".replace("VDEF", BATCH5_REVIEW_V), "would yield a reference into an arm's own pattern binding", "S10"),
+    "match_arm_lends_its_binding_inside_an_option": ("""import std.io;
+VDEF
+fn main() void { var v = V { x: 5, y: 1 }; const r: Option[&V] = match v { e: Some(e.me()), }; const k = reset(&v!); io.println("{r.unwrap().x} {k}"); }
+""".replace("VDEF", BATCH5_REVIEW_V), "would yield a reference into an arm's own pattern binding", "S10"),
+})
+VALID.update({
+    "display_call_actuals_run_in_written_order": ("""import std.io;
+fn take(s: String) i64 { ret s.len() as i64; }
+fn p(n: i64) i64 { io.println("p{n}"); ret n; }
+fn mid(t: str, n: i64, ...xs: Display) String { const b = format(t, ...xs); ret "{b}/{n}"; }
+fn named(t: str, a: i64, b: i64, ...xs: Display) String { ret "{t}{a}/{b}"; }
+struct L { k: i64 }
+impl L { fn mid(self: &L, t: str, n: i64, ...xs: Display) String { const b = format(t, ...xs); ret "{b}/{n}"; } }
+fn main() void {
+    const s = String.from(LONG); io.println(mid("{s.len()}", take(s)).as_str());
+    io.println(mid("{p(1)} {}", p(2), p(3)).as_str());
+    const t = String.from(LONG); io.println(named("x", b=t.len() as i64, a=take(t)).as_str());
+    const l = L { k: 1 }; const u = String.from(LONG); io.println(l.mid("{u.len()}", take(u)).as_str());
+}
+""".replace("LONG", LONG), "56/56\np1\np2\np3\n1 3/2\nx56/56\n56/56\n"),
+    "display_call_owned_fixed_arguments_move_once": ("""import std.io;
+struct L { k: i64 }
+impl L { fn mid(self: &L, t: str, k: i64, s: String, ...xs: Display) String { ret "{t}|{s}|{k}"; } }
+fn none() Option[i64] { ret None; }
+fn fm(t: str, s: String, ...xs: Display) usize { ret s.len(); }
+fn go() Option[i64] { const st = String.from(LONG); const r = fm("{}", st, none()?); ret Some(1); }
+fn go2() Option[i64] { const l = L { k: 1 }; const r = l.mid("{}", 3, String.from(LONG), none()?); ret Some(1); }
+fn main() void { const l = L { k: 3 }; const t: str = "abc"; const st = String.from("hello"); io.println(l.mid(t, s=st, k=4).as_str()); const a = go(); const b = go2(); io.println("{a.is_none()} {b.is_none()}"); }
+""".replace("LONG", LONG), "abc|hello|4\ntrue true\n"),
+    "display_call_exclusive_view_parameter_takes_the_slot": ("""import std.io;
+fn put(t: str, o: &str!, ...xs: Display) void { *o = "changed"; }
+struct L { k: i64 }
+impl L { fn put(self: &L, t: str, o: &str!, ...xs: Display) void { *o = "again"; } }
+fn main() void { const st = String.from("abcdefghijklmnopqrstuvwxyz"); var s: str = st.as_str(); put("{}", &s!, 1); io.println("s={s} st={st}"); const l = L { k: 1 }; l.put("{}", &s!, 2); io.println("s={s}"); }
+""", "s=changed st=abcdefghijklmnopqrstuvwxyz\ns=again\n"),
+    "display_method_without_a_template": ("""import std.io;
+struct L { k: i64 }
+impl L { fn cnt(self: &L, ...xs: Display) usize { var n: usize = 0; for x : xs { n += x.len(); } ret n; } }
+fn main() void { const l = L { k: 1 }; io.println("{}", l.cnt(1, 22, 333)); io.println("{}", l.cnt("a", 2)); }
+""", "6\n2\n"),
+    "display_tail_texts_pushed_into_a_local_container": ("""import std.io;
+fn f(t: str, ...xs: Display) usize { var a: Array[str] = Array.new(); for x : xs { a.push(x); } ret a.len(); }
+fn g(...xs: Display) usize { var a: Array[str] = Array.new(); var i: usize = 0; for (i < xs.len()) { a.push(xs[i]); i++; } ret a.len(); }
+fn main() void { io.println("{}", f("{}", 4242, 7)); io.println("{}", g(1, 2, 3)); }
+""", "2\n3\n"),
+    "match_guard_writes_a_disjoint_field": ("""import std.io;
+VDEF
+@derive(Copy)
+struct W { a: V, b: V }
+fn main() void { var w = W { a: V { x: 5, y: 1 }, b: V { x: 1, y: 1 } }; const n = match w.b { e if reset(&w.a!) == 2: 0, e: e.x, }; io.println("{n} {w.a.x}"); }
+""".replace("VDEF", BATCH5_REVIEW_V), "1 0\n"),
+    "match_arm_lends_a_reference_held_by_its_binding": ("""import std.io;
+VDEF
+struct H { r: &V, n: i64 }
+fn main() void { const w = V { x: 5, y: 1 }; const h = H { r: &w, n: 1 }; const r: &V = match h { e: e.r.me(), }; const o: Option[&V] = Some(&w); const q: Option[&V] = match o { Some(p): Some(p.me()), None: None, }; io.println("{r.x} {q.unwrap().y}"); }
+""".replace("VDEF", BATCH5_REVIEW_V), "5 1\n"),
+})
+
+# Batch 5 review round 2: match lending through elements and method
+# results, guard holders, template-less Display callees, named fixed
+# arguments, and stores into a local that holds a parameter view.
+REJECTED.update({
+    "r2_b13_index": ("""import std.io;
+@derive(Copy)
+struct V { x: i64, y: i64 }
+impl V { fn me(self: &V) &V { ret self; } }
+@derive(Copy)
+struct A { a: [V; 2], n: i64 }
+fn main() void { var o: Option[A] = Some(A { a: [V { x: 5, y: 1 }, V { x: 6, y: 1 }], n: 1 }); const q: Option[&V] = match o { Some(e): Some(e.a[0].me()), None: None, }; o = None; match q { Some(r): io.println("{r.x}"), None: io.println("n"), } }
+""", "would yield a reference into an arm's own pattern binding", "S10"),
+    "r2_b13_chain": ("""import std.io;
+@derive(Copy)
+struct I { k: i64 }
+impl I { fn mi(self: &I) &I { ret self; } }
+@derive(Copy)
+struct V { x: i64, inner: I }
+impl V { fn me(self: &V) &V { ret self; } }
+fn main() void { var o: Option[V] = Some(V { x: 5, inner: I { k: 7 } }); const q: Option[&I] = match o { Some(e): Some(e.me().inner.mi()), None: None, }; o = None; match q { Some(r): io.println("{r.k}"), None: io.println("n"), } }
+""", "would yield a reference into an arm's own pattern binding", "S10"),
+    "r2_b13_local_index": ("""import std.io;
+@derive(Copy)
+struct V { x: i64, y: i64 }
+impl V { fn me(self: &V) &V { ret self; } }
+@derive(Copy)
+struct A { a: [V; 2], n: i64 }
+fn main() void { const v = A { a: [V { x: 5, y: 1 }, V { x: 6, y: 1 }], n: 1 }; const q: Option[&V] = match v { e: Some(e.a[0].me()), }; match q { Some(r): io.println("{r.x}"), None: io.println("n"), } }
+""", "would yield a reference into an arm's own pattern binding", "S10"),
+    "r2_b12_guard_s_write": ("""import std.io;
+fn save_true(dst: &str!, src: str) bool { *dst = src; ret true; }
+@derive(Copy)
+struct V { x: i64, y: i64 }
+struct W { v: V, s: String, n: i64 }
+fn mk() W { ret W { v: V { x: 5, y: 6 }, s: String.from("abcdefghijklmnopqrstuvwxyz0123456789abc"), n: 1 }; }
+fn main() void { var w = mk(); var keep: str = ""; const r = match w.v { e if save_true(&keep!, w.s.as_str()): e.x, _: 2, }; w.s = String.from("x"); io.println("{keep} {r}"); }
+""", "cannot mutate `w` while it is shared-borrowed", "S10"),
+    "r2_b20_spec": ("""import std.io;
+fn cnt(...xs: Display) usize { ret xs.len(); }
+fn main() void { const n: i64 = 5; io.println("{cnt(\\"{n:qq}\\", 5)}"); }
+""", "unsupported format spec", "S01"),
+    "r2_b22_ret_array": ("""import std.io;
+fn bad(sep: str, ...xs: Display) Array[str] { var parts: Array[str] = Array.new(); parts.push(sep); for x : xs { parts.push(x); } ret parts; }
+fn main() void { const a = bad(",", 1, 22); io.println("{a.len()}"); }
+""", "cannot return a borrowed value", "S10"),
+    "r2_b22_out": ("""import std.io;
+fn bad(out: &Array[str]!, sep: str, ...xs: Display) void { for x : xs { out.push(x); } }
+fn main() void { var a: Array[str] = Array.new(); bad(&a!, ",", 1, 22); io.println("{a.len()}"); }
+""", "cannot store a view of `xs` through `out`", "S10"),
+    "r2_b22_struct_ret": ("""import std.io;
+struct Hh { s: str }
+fn bad(t: str, ...xs: Display) Hh { var h = Hh { s: t }; for x : xs { h.s = x; } ret h; }
+fn main() void { const h = bad("ab", 1, 22); io.println(h.s); }
+""", "cannot return a borrowed value", "S10"),
+    "r2_b22_struct_out": ("""import std.io;
+struct Hh { s: str }
+fn bad(out: &Hh!, t: str, ...xs: Display) void { var h = Hh { s: t }; for x : xs { h.s = x; } *out = h; }
+fn main() void { var o = Hh { s: "q" }; bad(&o!, "ab", 1, 22); io.println(o.s); }
+""", "cannot store a view of or reference to `xs` here", "S10"),
+    "r2_b22_struct_through_ref": ("""import std.io;
+struct Hh { s: str }
+struct W { r: &Hh! }
+fn bad(out: &Hh!, ...xs: Display) void { var w = W { r: out }; w.r.s = xs[0]; }
+fn main() void { var o = Hh { s: "q" }; bad(&o!, 1); io.println(o.s); }
+""", "cannot store a view of or reference to `xs` here", "S10"),
+    "r2_b22_struct_local_view": ("""import std.io;
+struct Hh { s: str }
+fn bad(out: &Hh!) void { var w = Hh { s: out.s }; const st = String.from("abcdefghijklmnopqrstuvwxyz0123456789"); w.s = st.as_str(); *out = w; }
+fn main() void { var o = Hh { s: "q" }; bad(&o!); io.println(o.s); }
+""", "cannot store a view of or reference to `st` here", "S10"),
+})
+
+VALID.update({
+    "r2_b11_idx": ("""import std.io;
+@derive(Copy)
+struct V { x: i64, y: i64 }
+impl V { fn idx(self: &V) usize { ret 0; } }
+fn main() void { var a: Array[V] = Array.new(); a.push(V { x: 4, y: 4 }); const v = V { x: 5, y: 1 }; const r: &V = match v { e: a.get_ref(e.idx()), }; io.println("{r.x}"); }
+""", '4\n'),
+    "r2_b11_cnt": ("""import std.io;
+@derive(Copy)
+struct V { x: i64, y: i64 }
+struct S { r: &V, n: i64 }
+fn cnt(v: &V) i64 { ret v.x; }
+fn main() void { const z = V { x: 9, y: 9 }; const v = V { x: 5, y: 1 }; const s: S = match v { e: S { r: &z, n: cnt(&e) }, }; io.println("{s.r.x} {s.n}"); }
+""", '9 5\n'),
+    "r2_b13_stored_ref_ok": ("""import std.io;
+@derive(Copy)
+struct V { x: i64, y: i64 }
+impl V { fn me(self: &V) &V { ret self; } }
+struct W { r: &V }
+fn main() void { const z = V { x: 3, y: 3 }; const o: Option[W] = Some(W { r: &z }); const q: Option[&V] = match o { Some(e): Some(e.r.me()), None: None, }; match q { Some(r): io.println("{r.x}"), None: io.println("n"), } }
+""", '3\n'),
+    "r2_b12_guard": ("""import std.io;
+fn save_true(dst: &str!, src: str) bool { *dst = src; ret true; }
+@derive(Copy)
+struct V { x: i64, y: i64 }
+struct W { v: V, s: String, n: i64 }
+fn mk() W { ret W { v: V { x: 5, y: 6 }, s: String.from("abcdefghijklmnopqrstuvwxyz0123456789abc"), n: 1 }; }
+fn main() void { var w = mk(); var keep: str = ""; const r = match w.v { e if save_true(&keep!, w.s.as_str()): e.x, _: 2, }; w.v = V { x: 1, y: 1 }; io.println("{keep} {r} {w.v.x}"); }
+""", 'abcdefghijklmnopqrstuvwxyz0123456789abc 5 1\n'),
+    "r2_b20_free": ("""import std.io;
+fn cnt(...xs: Display) String { var b = String.new(); for x : xs { b.push_str(x); b.push_str("|"); } ret b; }
+fn p(n: i64) i64 { io.print("p{n} "); ret n; }
+fn main() void { const t = cnt("{p(1)}", p(2)); io.println(t.as_str()); }
+""", 'p1 p2 1|2|\n'),
+    "r2_b20_braces": ("""import std.io;
+fn cnt(...xs: Display) String { var b = String.new(); for x : xs { b.push_str(x); b.push_str("|"); } ret b; }
+fn main() void { const n: i64 = 5; io.println(cnt("{n}", "a{{b}}", 2).as_str()); }
+""", '5|a{b}|2|\n'),
+    "r2_b21_named": ("""import std.io;
+fn nstr() Option[str] { ret None; }
+fn mid(t: str, v: str, s: String, ...xs: Display) usize { ret v.len() + s.len(); }
+fn go() Option[i64] { const st = String.from("abcdefghijklmnopqrstuvwxyz0123456789"); const r = mid("{}", s=st, v=nstr()?); ret Some(1); }
+fn main() void { const r = go(); io.println("done"); }
+""", 'done\n'),
+    "r2_b21_named_ok": ("""import std.io;
+fn some() Option[str] { ret Some("ab"); }
+fn mid(t: str, v: str, s: String, ...xs: Display) usize { ret v.len() + s.len(); }
+fn go() Option[usize] { const st = String.from("abcdefghijklmnopqrstuvwxyz0123456789"); const r = mid("{}", s=st, v=some()?); ret Some(r); }
+fn main() void { io.println("{go().unwrap()}"); }
+""", '38\n'),
+    "r2_b21_method": ("""import std.io;
+fn nstr() Option[str] { ret None; }
+struct L { k: i64 }
+impl L { fn mid(self: &L, t: str, v: str, s: String, ...xs: Display) usize { ret v.len() + s.len(); } }
+fn go() Option[i64] { const l = L { k: 1 }; const st = String.from("abcdefghijklmnopqrstuvwxyz0123456789"); const r = l.mid("{}", s=st, v=nstr()?); ret Some(1); }
+fn main() void { const r = go(); io.println("done"); }
+""", 'done\n'),
+    "r2_b22_join": ("""import std.io;
+fn join(sep: str, ...xs: Display) String { var parts: Array[str] = Array.new(); for x : xs { parts.push(x); parts.push(sep); } var b = String.new(); for p : parts { b.push_str(p); } ret b; }
+fn main() void { io.println(join(",", 1, 22, 333).as_str()); }
+""", '1,22,333,\n'),
+    "r2_b22_method": ("""import std.io;
+struct J { sep: str }
+impl J { fn join(self: &J, ...xs: Display) String { var parts: Array[str] = Array.new(); for x : xs { parts.push(x); parts.push(self.sep); } var b = String.new(); for p : parts { b.push_str(p); } ret b; } }
+fn main() void { const j = J { sep: ";" }; io.println(j.join(1, 22).as_str()); }
+""", '1;22;\n'),
+    "r2_b22_struct": ("""import std.io;
+struct Hh { s: str }
+fn f(t: str, ...xs: Display) usize { var h = Hh { s: t }; for x : xs { h.s = x; } ret h.s.len(); }
+fn main() void { io.println("{f(\\"ab\\", 1, 22)}"); }
+""", '2\n'),
+    "r2_b22_struct_inner_ok": ("""import std.io;
+struct Hh { s: str }
+fn f(out: &Hh!) usize { var w = Hh { s: out.s }; const st = String.from("abcdefghijklmnopqrstuvwxyz0123456789"); w.s = st.as_str(); ret w.s.len(); }
+fn main() void { var o = Hh { s: "q" }; io.println("{f(&o!)}"); }
+""", '36\n'),
+})
 
 
 def main():

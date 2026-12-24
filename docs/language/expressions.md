@@ -248,6 +248,19 @@ fn report(template: str, ...args: Display) void {
 report("{} of {}", 3, "four");
 ```
 
+Parameters between the template and the tail are ordinary arguments
+(`fn log(template: str, level: i32, ...args: Display)`): an owned one moves
+into the call, and a `&str!` one passes the place, not its text. A call
+evaluates its arguments in written order, a literal template's `{expr}`
+placeholders first, then the other arguments as written (named ones
+included). The texts of the tail belong to the call: an element can be
+read, copied into a local container or formatted again, but not returned
+or stored where it outlives the call. A `...: Display` tail forwards into
+a `...: Display` call; a `...: str` tail only into one without a template
+(`fn vd(...ys: Display)`); forwarding `...xs` of `...xs: i64` is S08
+(format the values first). A callee without a template formats nothing:
+its first literal is an ordinary value, interpolated where it is written.
+
 Bare `...` is reserved for C variadic `@api` declarations.
 
 ## Indexing
@@ -263,7 +276,9 @@ A user type indexes through the `Index` trait: `g[i]` calls its `index`,
 and each operand is typed and checked against `index`'s parameters as a
 method argument is (`g[99]` for `impl Index[CB, i64]` is S08, as
 `g.index(99)` is; `g[Some(5)]` for `Option[i64]` takes the parameter type;
-`g[1, 2]` for a one-index `index` is S08). As in built-in indexing, any
+`g[1, 2]` for a one-index `index` is S08). An owned operand moves into
+`index` as an argument does (`o[st]` of `impl Index[String, i64]` moves
+`st`; a later use is S10). As in built-in indexing, any
 integer indexes a 64-bit integer parameter (`i64`, `u64`, `isize`,
 `usize`), which receives the full value (`a[i]` of `Array[T]` with
 `i: i32`, `text[i]` with `i: usize`); a narrower parameter takes its own
@@ -611,7 +626,13 @@ payloads or fields and are destroyed at the end of the arm unless the arm
 moves them on (also into a closure the arm returns); parts matched by `_` are
 destroyed when the arm is chosen. A guard runs before its arm is chosen and
 may only borrow: moving a binding or any other value in a guard is S10,
-because a later arm or the code after the match still uses it. A `?` that
+because a later arm or the code after the match still uses it. A matched
+place that holds storage (an aggregate, a `String`) stays shared-borrowed
+while a guard runs, so `e if reset(&v!) == 1` of `match v` is S10; a
+scalar, view or reference scrutinee is snapshotted by value and may be
+assigned. An arm cannot yield a reference out of its own by-value binding
+through a call either (`e: e.me()` of `fn me(self: &V) &V` is S10, as `e:
+&e` is); a binding that is itself a reference lends its referent. A `?` that
 leaves the function from a guard destroys the consumed value. Using the
 matched value afterwards is S10 (use of a moved value). A struct or enum
 with its own `free` hook is destroyed whole by the hook when the arm ends:

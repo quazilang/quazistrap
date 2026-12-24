@@ -92,6 +92,18 @@ pub fn is_format_variadic(params: &[Param], _attributes: &[Attribute]) -> bool {
     })
 }
 
+/// The template (the first argument) and the values of a `...: Display`
+/// call with `fixed` fixed parameters: the arguments between are passed to
+/// their parameters, not formatted (plan C20ej).
+pub fn format_template_and_values(args: &[Expr], fixed: usize) -> Vec<Expr> {
+    let fixed = fixed.clamp(1, args.len().max(1));
+    args.first()
+        .into_iter()
+        .chain(args.get(fixed..).unwrap_or(&[]))
+        .cloned()
+        .collect()
+}
+
 /// Parse `{}` and `{expr}` / `{expr:spec}` placeholders in a format template string.
 ///
 /// Positional `{}` placeholders consume explicit trailing arguments in order;

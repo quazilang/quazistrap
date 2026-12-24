@@ -474,8 +474,8 @@ by-value `self` of a scalar behind one reference (`T = &i64`). A by-value
 with `T = &W` are S04. The further levels (`x: &T!` with `T = &W!`, `c[i]`
 of `c: &C` with `C = &G`) are loaded. A shared `&str` is the view itself
 (only a `&Self!` method is S04); a reference to a `str` view (`&str!`,
-`&&str`) is S04. A raw pointer (`T = *W`) satisfies no bound but `Copy`
-and `Transfer`. `Display`, `Copy` and `Transfer` take any reference. A
+`&&str`) is S04. A raw pointer (`T = *W`, also behind references: `&*W`)
+satisfies no bound but `Copy` and `Transfer`. `Display`, `Copy` and `Transfer` take any reference. A
 trait cannot be implemented for a reference (`impl Index[usize, i64] for
 &G!` is S14). The conversion is one way: a `dyn Trait` is not accepted where a concrete type
 is expected (S01). A fixed array of trait

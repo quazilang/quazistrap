@@ -3902,6 +3902,29 @@ impl<'a> FnCompiler<'a> {
         )
     }
 
+    /// A call's actuals in declared parameter order, so that the `index`th
+    /// is the `index`th parameter's (batch 5 review round 2: `mid("{}",
+    /// s=st, v=nstr()?)` checked `s=st` against parameter `v`, and `st`
+    /// leaked). Without a resolved mapping they stay in written order.
+    fn declared_order_actuals<'e>(
+        &self,
+        span: Span,
+        positional: &'e [Expr],
+        named: &'e [(String, Expr)],
+    ) -> Vec<&'e Expr> {
+        if !named.is_empty()
+            && let Some(slots) = self.named_call_slots.get(&(span.start, span.end)).and_then(Option::as_ref)
+            && let Ok(ordered) = crate::evaluation::ordered_call_arguments(
+                slots.iter().map(|(role, slot)| (role, *slot)),
+                positional,
+                named,
+            )
+        {
+            return ordered;
+        }
+        positional.iter().chain(named.iter().map(|(_, value)| value)).collect()
+    }
+
     /// Compile the by-value arguments of a call (each consumed by it) and
     /// return their registers in declared order. A call with named
     /// arguments evaluates them in written order: positional ones precede
@@ -6595,6 +6618,35 @@ impl<'a> FnCompiler<'a> {
     /// Read a referenced value into ordinary ABI value slots. Shared string
     /// views already have value representation; exclusive string references
     /// still address a replaceable slot.
+    /// The `str` view a value of a `str` chain (`str`, `&str`, `&str!`,
+    /// `&&str!`) holds: shared levels share their referent's representation,
+    /// each exclusive level is loaded through.
+    fn load_string_view_chain(&mut self, reg: u8, ty: &TypeKind) -> u8 {
+        let mut reg = reg;
+        let mut ty = self.resolve_type(ty);
+        loop {
+            match ty {
+                TypeKind::Ref { inner } => ty = self.resolve_type(&inner.node),
+                TypeKind::MutRef { inner } => {
+                    let referent = self.resolve_type(&inner.node);
+                    let slots = crate::runtime_layout::runtime_value_layout(&referent)
+                        .slot_count()
+                        .unwrap_or(1)
+                        .max(1);
+                    reg = if slots > 1 {
+                        self.emit_reference_block_load(reg, slots)
+                    } else {
+                        let value = self.alloc_reg();
+                        self.chunk.emit(mem_load(reg, value, 0));
+                        value
+                    };
+                    ty = referent;
+                }
+                _ => return reg,
+            }
+        }
+    }
+
     fn load_reference_value(&mut self, reference: u8, ty: Option<TypeKind>) -> u8 {
         let inner = match ty {
             Some(TypeKind::Ref { inner })
@@ -8925,10 +8977,9 @@ impl<'a> FnCompiler<'a> {
                         ExprKind::Ident(name) => Some(name.clone()),
                         _ => None,
                     });
-                let consuming = target
-                    .as_ref()
-                    .is_none_or(|name| !self.str_variadic_fns.contains(name));
-                for child in args.iter().chain(named_args.iter().map(|(_, value)| value)) {
+                let display = target.as_deref().filter(|name| self.is_display_variadic(name));
+                for (index, child) in self.declared_order_actuals(expr.span, args, named_args).into_iter().enumerate() {
+                    let consuming = display.is_none_or(|name| self.display_call_consumes(name, 0, index));
                     self.expression_owner_sites(child, false, consuming, sites);
                     if consuming {
                         self.pending_array_argument_site(child, sites);
@@ -8945,13 +8996,12 @@ impl<'a> FnCompiler<'a> {
                 let consuming_receiver = target
                     .as_ref()
                     .is_some_and(|name| self.has_consuming_receiver(name));
-                let consuming_arguments = target
-                    .as_ref()
-                    .is_none_or(|name| !self.str_variadic_fns.contains(name));
+                let display = target.as_deref().filter(|name| self.is_display_variadic(name));
                 self.expression_owner_sites(object, false, consuming_receiver, sites);
-                for child in args.iter().chain(named_args.iter().map(|(_, value)| value)) {
-                    self.expression_owner_sites(child, false, consuming_arguments, sites);
-                    if consuming_arguments {
+                for (index, child) in self.declared_order_actuals(expr.span, args, named_args).into_iter().enumerate() {
+                    let consuming = display.is_none_or(|name| self.display_call_consumes(name, 1, index));
+                    self.expression_owner_sites(child, false, consuming, sites);
+                    if consuming {
                         self.pending_array_argument_site(child, sites);
                     }
                 }
@@ -9032,14 +9082,18 @@ impl<'a> FnCompiler<'a> {
         };
         if format_target
             .as_ref()
-            .is_some_and(|name| self.str_variadic_fns.contains(name))
+            .is_some_and(|name| self.is_display_variadic(name))
             && let Some(ty) = &self.format_result_type
             && let Some(action) = self.drop_action_for_resolved_type(ty)
         {
             sites.push(((expr.span.start, expr.span.end), action, true, true, false, false));
+            let target = format_target.as_deref().unwrap_or_default();
             if let ExprKind::Call { args, named_args, .. } | ExprKind::MethodCall { args, named_args, .. } = &expr.node {
-                for argument in args.iter().chain(named_args.iter().map(|(_, argument)| argument)) {
-                    self.display_text_site(argument, sites);
+                let offset = usize::from(matches!(expr.node, ExprKind::MethodCall { .. }));
+                for (index, argument) in self.declared_order_actuals(expr.span, args, named_args).into_iter().enumerate() {
+                    if !self.display_call_fixed(target, offset, index) {
+                        self.display_text_site(argument, sites);
+                    }
                 }
             }
         }
@@ -11599,44 +11653,27 @@ impl<'a> FnCompiler<'a> {
     /// borrows display arguments; ordinary variadics transfer owned elements.
     fn compile_variadic_call(&mut self, name: &str, args: &[Expr]) -> u8 {
         let fixed_count = self.variadic_info_for(name).unwrap_or(0);
-        let expanded = (name == "fmt.format")
-            .then(|| crate::parser::format::expand_format_call_args(args))
-            .flatten();
-        self.begin_format_scratch(expanded.is_some() || self.str_variadic_fns.contains(name));
+        if self.is_display_variadic(name) {
+            self.begin_format_scratch(true);
+            let (registers, _) = self.compile_display_actuals(name, 0, args, fixed_count);
+            let result_dst = self.alloc_result_block(name);
+            // The owned fixed arguments move into the callee here, after
+            // every value ran.
+            self.emit_source_call_by_name(name, &registers, &args[..fixed_count.min(args.len())], result_dst);
+            self.end_format_scratch();
+            return result_dst;
+        }
+        self.begin_format_scratch(false);
         // Variadic call: compile fixed args, pack variadic args into
         // consecutive stack slots, pass (ptr, len) as hidden trailing args.
         // A named call evaluates every actual in written order first, the
-        // variadic one included (plan C20dz). A literal template expands
-        // into its own values, which are left in template order.
-        let str_variadic = self.str_variadic_fns.contains(name);
-        let expands = expanded.is_some();
-        self.evaluate_actuals_in_written_order(args, |this, index, arg| {
-            if expands || matches!(arg.node, ExprKind::Spread(_)) {
-                None
-            } else if index < fixed_count {
-                Some(!(str_variadic && this.format_fixed_parameter_is_view(name, index)))
-            } else {
-                Some(!str_variadic)
-            }
+        // variadic one included (plan C20dz).
+        self.evaluate_actuals_in_written_order(args, |_, _, arg| {
+            (!matches!(arg.node, ExprKind::Spread(_))).then_some(true)
         });
         let fixed = &args[..fixed_count.min(args.len())];
-        let mut fixed_regs = Vec::with_capacity(fixed.len());
-        for (index, a) in fixed.iter().enumerate() {
-            fixed_regs.push(if index == 0
-                && let Some(expanded) = &expanded
-            {
-                self.emit_str_constant(expanded.clean_template.clone())
-            } else if str_variadic && self.format_fixed_parameter_is_view(name, index) {
-                let reg = self.argument_value(a, false);
-                self.coerce_to_display_str(reg, a.span)
-            } else {
-                self.argument_value(a, true)
-            });
-        }
-        let var_args = expanded
-            .as_ref()
-            .map(|expanded| expanded.args.as_slice())
-            .unwrap_or(&args[fixed_count.min(args.len())..]);
+        let mut all_regs: Vec<u8> = fixed.iter().map(|a| self.argument_value(a, true)).collect();
+        let var_args = &args[fixed_count.min(args.len())..];
         let (r_ptr, r_len) = if let Some(forwarded) = self.forwarded_variadic(name, var_args) {
             forwarded
         } else if var_args.is_empty() {
@@ -11647,31 +11684,127 @@ impl<'a> FnCompiler<'a> {
             self.chunk.emit(ri16(Opcode::MovI, rl, 0));
             (rp, rl)
         } else {
-            // Compile each variadic arg (may land in non-consecutive regs).
-            if self.str_variadic_fns.contains(name) {
-                let specs = expanded
-                    .as_ref()
-                    .map(|expanded| expanded.specs.as_slice())
-                    .unwrap_or(&[]);
-                let registers = self.compile_format_arguments(var_args, specs);
-                // Display variadics carry each value's text (a `str`).
-                self.pack_variadic_block_with(&registers, self.str_slots())
-            } else {
-                self.compile_consuming_variadic_block(var_args)
-            }
+            self.compile_consuming_variadic_block(var_args)
         };
-        let mut all_regs = fixed_regs;
         all_regs.push(r_ptr);
         all_regs.push(r_len);
         let result_dst = self.alloc_result_block(name);
-        self.emit_source_call_by_name(
-            name,
-            &all_regs,
-            &args[..fixed_count.min(args.len())],
-            result_dst,
-        );
+        self.emit_source_call_by_name(name, &all_regs, fixed, result_dst);
         self.end_format_scratch();
         result_dst
+    }
+
+    /// The registers a `...: Display` call passes after any receiver: the
+    /// actuals in front of the tail, then the (pointer, count) of the tail's
+    /// texts; and the owned fixed arguments, which the caller moves into the
+    /// call. `fixed` actuals precede the tail, the template first when there
+    /// is one (`fixed >= 1`); `parameter_offset` is the declared index of
+    /// `args[0]` (1 after a method's `self`).
+    ///
+    /// Every actual runs in written order (D-024, plan C20dz): a literal
+    /// template's placeholders, then the fixed arguments and the explicit
+    /// values as written, named ones included. The fixed arguments ran
+    /// first, so `mid("{s.len()}", take(s))` read `s` after `take` freed it
+    /// (batch 5 review). The owned ones move only after every value is
+    /// ready, so a later `?` still destroys them.
+    fn compile_display_actuals(
+        &mut self,
+        target: &str,
+        parameter_offset: usize,
+        args: &[Expr],
+        fixed: usize,
+    ) -> (Vec<u8>, Vec<u8>) {
+        #[derive(Clone, Copy)]
+        enum Actual {
+            Fixed(usize),
+            Value(usize),
+        }
+        let fixed = fixed.min(args.len());
+        let expanded = (fixed >= 1)
+            .then(|| {
+                crate::parser::format::expand_format_call_args(
+                    &crate::parser::format::format_template_and_values(args, fixed),
+                )
+            })
+            .flatten();
+        let values: Vec<Expr> = match &expanded {
+            Some(expanded) => expanded.args.clone(),
+            None => args[fixed..].to_vec(),
+        };
+        let specs: Vec<String> = expanded.as_ref().map(|expanded| expanded.specs.clone()).unwrap_or_default();
+        let forwarded = self.forwarded_variadic(target, &values);
+        let mut registers = vec![0u8; fixed];
+        // A literal template is a constant: its placeholders are values.
+        // Without values nothing formats at run time, so the template's
+        // `{{`/`}}` escapes are resolved here. Any other first actual is an
+        // ordinary fixed one (`write_formatted(fd, template, ...args)`).
+        if let Some(expanded) = &expanded {
+            registers[0] = self.emit_str_constant(if expanded.args.is_empty() {
+                expanded.clean_template.replace("{{", "{").replace("}}", "}")
+            } else {
+                expanded.clean_template.clone()
+            });
+        }
+        let first_fixed = usize::from(expanded.is_some());
+        let mut order: Vec<(usize, Actual)> = (first_fixed..fixed)
+            .map(|index| (args[index].span.start, Actual::Fixed(index)))
+            .collect();
+        if forwarded.is_none() {
+            order.extend(values.iter().enumerate().map(|(index, value)| (value.span.start, Actual::Value(index))));
+        }
+        order.sort_by_key(|&(start, _)| start);
+        let mut owned = Vec::new();
+        let mut value_registers = vec![0u8; values.len()];
+        let mut texts: Vec<Option<u8>> = vec![None; values.len()];
+        for (_, actual) in order {
+            match actual {
+                Actual::Fixed(index) => {
+                    let argument = &args[index];
+                    let parameter = index + parameter_offset;
+                    registers[index] = if self.format_fixed_parameter_is_view(target, parameter) {
+                        let value = self.argument_value(argument, false);
+                        self.coerce_to_display_str(value, argument.span)
+                    } else {
+                        let value = self.argument_value(argument, true);
+                        if let Some(declared) = self.declared_fixed_parameter_type(target, parameter)
+                            && self.type_of_expr(argument).is_some_and(|actual| self.actual_argument_owns(&actual))
+                            && crate::runtime_layout::runtime_move_kind(&declared) == crate::runtime_layout::MoveKind::Owned
+                        {
+                            owned.push(value);
+                        }
+                        value
+                    };
+                }
+                // A value shown through `Display.to_string` becomes its text
+                // right away, as in `compile_format_arguments` (plan C20ef).
+                Actual::Value(index) => {
+                    let value = self.argument_value(&values[index], false);
+                    value_registers[index] = value;
+                    if self.shows_through_to_string(&values[index]) {
+                        let spec = specs.get(index).map(String::as_str).unwrap_or("");
+                        texts[index] = Some(self.coerce_with_spec(value, spec, values[index].span));
+                    }
+                }
+            }
+        }
+        let (pointer, count) = match forwarded {
+            Some(forwarded) => forwarded,
+            None => {
+                let texts: Vec<u8> = (0..values.len())
+                    .map(|index| match texts[index] {
+                        Some(text) => text,
+                        None => {
+                            let spec = specs.get(index).map(String::as_str).unwrap_or("");
+                            self.coerce_with_spec(value_registers[index], spec, values[index].span)
+                        }
+                    })
+                    .collect();
+                // Display variadics carry each value's text (a `str`).
+                self.pack_variadic_block_with(&texts, self.str_slots())
+            }
+        };
+        registers.extend([pointer, count]);
+        (registers, owned)
     }
 
     /// A variadic tail written `...values` forwards the enclosing function's
@@ -11690,7 +11823,7 @@ impl<'a> FnCompiler<'a> {
         let count = *self.regs.get(&format!("__len_{name}"))?;
         // The forwarded elements belong to the callee now, when it owns its
         // tail (not a `Display` variadic, which only reads each value).
-        let callee_owns = !self.str_variadic_fns.contains(callee)
+        let callee_owns = !self.is_display_variadic(callee)
             && self
                 .fn_value_layouts
                 .get(callee)
@@ -11786,42 +11919,40 @@ impl<'a> FnCompiler<'a> {
     /// A format method call `receiver.method("template {x}", args...)`: the
     /// template and arguments are formatted first and the method receives
     /// the result (plus an empty tail when its variadic is not erased).
-    fn compile_format_method_call(
-        &mut self,
-        call_target: &str,
-        receiver: u8,
-        expanded: crate::parser::format::ExpandedFormatArgs,
-        span: Span,
-    ) -> u8 {
-        let template = if expanded.args.is_empty() {
-            expanded.clean_template.replace("{{", "{").replace("}}", "}")
-        } else {
-            expanded.clean_template
-        };
-        let template_reg = self.emit_str_constant(template);
-        let _ = span;
+    /// A `...: Display` method call: the receiver, the template, the fixed
+    /// arguments after it and the text of each value of the tail. A literal
+    /// template's `{expr}` placeholders become values in front of the
+    /// explicit ones (D-024); the fixed parameters after the template are
+    /// ordinary arguments (plan C20ej: `l.lg("{}", 9, 2)` passed `9` as a
+    /// value and read the tail from the wrong slots).
+    fn compile_display_method_call(&mut self, target: &str, receiver: u8, args: &[Expr]) -> u8 {
+        // The declared parameters are `self`, the template (when the method
+        // has one), the fixed ones, then the tail: `fn cnt(self: &L, ...xs:
+        // Display)` has no template (batch 5 review: its first value was
+        // passed as one).
+        let fixed = self.variadic_info_for(target).unwrap_or(2).saturating_sub(1);
         self.begin_format_scratch(true);
-        let arguments = self.compile_format_arguments(&expanded.args, &expanded.specs);
-        let result_dst = self.alloc_result_block(call_target);
-        self.emit_display_call(call_target, Some(receiver), template_reg, &arguments, result_dst);
+        let (registers, owned) = self.compile_display_actuals(target, 1, args, fixed);
+        for value in owned {
+            self.transfer_expression_temporary(value);
+        }
+        let mut call_args = vec![receiver];
+        call_args.extend(registers);
+        let result = self.alloc_result_block(target);
+        self.emit_call_by_name(target, &call_args, result);
         self.end_format_scratch();
-        result_dst
+        result
     }
 
-    /// Call a `...values: Display` function with its template and the text
-    /// of each value packed as its variadic tail.
-    fn emit_display_call(
-        &mut self,
-        target: &str,
-        receiver: Option<u8>,
-        template: u8,
-        arguments: &[u8],
-        dst: u8,
-    ) {
-        let (pointer, count) = self.pack_variadic_block_with(arguments, self.str_slots());
-        let mut call_args: Vec<u8> = receiver.into_iter().collect();
-        call_args.extend([template, pointer, count]);
-        self.emit_call_by_name(target, &call_args, dst);
+
+    /// Whether `name` is a `...: Display` function, looked up by its
+    /// declared name for monomorphized targets (`B.bm<i32>` passed its raw
+    /// values as the `[str]` tail, plan C20ek).
+    fn is_display_variadic(&self, name: &str) -> bool {
+        self.str_variadic_fns.contains(name)
+            || name
+                .split_once('<')
+                .is_some_and(|(declared, _)| self.str_variadic_fns.contains(declared))
     }
 
     /// Fixed-parameter count of a variadic callable, looked up by its
@@ -11928,33 +12059,6 @@ impl<'a> FnCompiler<'a> {
         self.chunk.emit(instruction);
     }
 
-    fn compile_runtime_format_wrapper(
-        &mut self,
-        name: &str,
-        args: &[Expr],
-        span: Span,
-        receiver: Option<u8>,
-    ) -> u8 {
-        // A non-literal template is passed as is with each value's text; the
-        // function formats only when values follow, so a lone text argument
-        // is printed verbatim and never re-parsed for braces.
-        let Some(receiver) = receiver else {
-            return self.compile_variadic_call(name, args);
-        };
-        let _ = span;
-        self.begin_format_scratch(true);
-        // A named call evaluates its actuals in written order (plan C20dz).
-        self.evaluate_actuals_in_written_order(args, |_, _, _| Some(false));
-        let template = {
-            let value = self.argument_value(&args[0], false);
-            self.coerce_to_display_str(value, args[0].span)
-        };
-        let arguments = self.compile_format_arguments(&args[1..], &[]);
-        let result = self.alloc_result_block(name);
-        self.emit_display_call(name, Some(receiver), template, &arguments, result);
-        self.end_format_scratch();
-        result
-    }
 
     fn declared_fixed_parameter_type(&self, target: &str, index: usize) -> Option<TypeKind> {
         let declared = target.split('<').next().unwrap_or(target);
@@ -11999,15 +12103,46 @@ impl<'a> FnCompiler<'a> {
         }
     }
 
+    /// Whether actual `index` of a `...: Display` call stands in front of
+    /// its tail (the template or a fixed argument); `parameter_offset` is
+    /// the declared index of the first actual (1 after a method's `self`).
+    fn display_call_fixed(&self, target: &str, parameter_offset: usize, index: usize) -> bool {
+        let declared = self.variadic_info_for(target).unwrap_or(parameter_offset + 1);
+        index + parameter_offset < declared
+    }
+
+    /// Whether a `...: Display` call moves its actual `index` into the
+    /// callee: a fixed argument of an owned parameter. Until the call it is
+    /// a pending owner of the full expression, so a later `?` destroys it
+    /// (batch 5 review: `mid("{}", st, none()?)` leaked `st`).
+    fn display_call_consumes(&self, target: &str, parameter_offset: usize, index: usize) -> bool {
+        self.display_call_fixed(target, parameter_offset, index)
+            && !self.format_fixed_parameter_is_view(target, index + parameter_offset)
+    }
+
+    /// Whether a fixed parameter of a `...: Display` callable takes a `str`
+    /// view by value (`str`, `&str`, D-030): its argument is passed as the
+    /// view. `&str!` and `&&str` point at a view's slot and take the address
+    /// as written (batch 5 review: `o: &str!` got the view, and `*o = ..`
+    /// wrote into the text's bytes).
     fn format_fixed_parameter_is_view(&self, target: &str, index: usize) -> bool {
-        self.declared_fixed_parameter_type(target, index)
-            .as_ref()
-            .is_some_and(is_string_view_type)
+        match self.declared_fixed_parameter_type(target, index) {
+            Some(TypeKind::Str) => true,
+            Some(TypeKind::Ref { inner }) => matches!(inner.node, TypeKind::Str),
+            _ => false,
+        }
     }
 
     fn coerce_to_display_str(&mut self, reg: u8, span: crate::parser::ast::Span) -> u8 {
         let key = (span.start, span.end);
         let source_ty = self.type_of_span(key);
+        // A `str` chain is shown as its view: a shared level is its
+        // referent's value and an exclusive one points at the referent's
+        // slot (D-030), so `&&str!` is a `&str!` (plan C20fn: it was shown
+        // as the view itself).
+        if let Some(ty) = source_ty.as_ref().filter(|ty| is_string_view_type(ty)) {
+            return self.load_string_view_chain(reg, ty);
+        }
         let source_reg = reg;
         let source_ty_kept = source_ty.clone();
         let reg = self.load_reference_value(reg, source_ty.clone());
@@ -13543,32 +13678,10 @@ impl<'a> FnCompiler<'a> {
                     // (2026-12-08: `f()` of the parameter `f` in the prelude's
                     // qoroutine trampoline called a user's variadic `f`).
                     let local_callee = self.regs.contains_key(call_name.as_str());
-                    // str_variadic dispatch: auto-coerce args to str at call sites.
-                    if !local_callee && self.str_variadic_fns.contains(call_name.as_str()) && !args.is_empty() {
-                        if let Some(expanded) = crate::parser::format::expand_format_call_args(args)
-                        {
-                            // Without arguments nothing formats at run time: the
-                            // template's `{{`/`}}` escapes are resolved here.
-                            let template = if expanded.args.is_empty() {
-                                expanded.clean_template.replace("{{", "{").replace("}}", "}")
-                            } else {
-                                expanded.clean_template
-                            };
-                            let template_reg = self.emit_str_constant(template);
-
-                            // The function formats its template itself (D-024):
-                            // it receives the template and each value's text.
-                            self.begin_format_scratch(true);
-                            let coerced_var =
-                                self.compile_format_arguments(&expanded.args, &expanded.specs);
-                            self.emit_display_call(call_name, None, template_reg, &coerced_var, dst);
-                            self.end_format_scratch();
-                            return dst;
-                        }
-                    }
-                    if !local_callee && self.str_variadic_fns.contains(call_name.as_str()) && !args.is_empty() {
-                        return self
-                            .compile_runtime_format_wrapper(call_name, args, expr.span, None);
+                    // A `...: Display` call passes its template, its fixed
+                    // arguments and the text of each value (D-024).
+                    if !local_callee && self.is_display_variadic(call_name.as_str()) && !args.is_empty() {
+                        return self.compile_variadic_call(call_name, args);
                     }
                     if !local_callee && self.variadic_info_for(call_name.as_str()).is_some() {
                         return self.compile_variadic_call(call_name, args);
@@ -13753,10 +13866,13 @@ impl<'a> FnCompiler<'a> {
                     if call_target == "fmt.format" {
                         return self.compile_variadic_call(&call_target, args);
                     }
-                    let is_fmt_fn = self.str_variadic_fns.contains(call_target.as_str());
+                    let is_fmt_fn = self.is_display_variadic(call_target.as_str());
                     let is_variadic_intrinsic =
                         self.variadic_intrinsic_fns.contains(call_target.as_str());
-                    if (is_fmt_fn || is_variadic_intrinsic) && !args.is_empty() {
+                    if is_fmt_fn && !args.is_empty() {
+                        return self.compile_variadic_call(&call_target, args);
+                    }
+                    if is_variadic_intrinsic && !args.is_empty() {
                         if let Some(expanded) = crate::parser::format::expand_format_call_args(args)
                         {
                             // Without arguments nothing formats at run time: the
@@ -13770,33 +13886,15 @@ impl<'a> FnCompiler<'a> {
 
                             // A variadic intrinsic receives the views themselves and
                             // may return one of them, so its digits stay static.
-                            self.begin_format_scratch(!is_variadic_intrinsic);
+                            self.begin_format_scratch(false);
                             let mut coerced = vec![template_reg];
                             coerced.extend(
                                 self.compile_format_arguments(&expanded.args, &expanded.specs),
                             );
-                            if is_variadic_intrinsic {
-                                self.emit_call_by_name(&call_target, &coerced, dst);
-                            } else {
-                                self.emit_display_call(
-                                    &call_target,
-                                    None,
-                                    template_reg,
-                                    &coerced[1..],
-                                    dst,
-                                );
-                            }
+                            self.emit_call_by_name(&call_target, &coerced, dst);
                             self.end_format_scratch();
                             return dst;
                         }
-                    }
-                    if is_fmt_fn && !args.is_empty() {
-                        return self.compile_runtime_format_wrapper(
-                            &call_target,
-                            args,
-                            expr.span,
-                            None,
-                        );
                     }
                     if self.variadic_info_for(call_target.as_str()).is_some() {
                         return self.compile_variadic_call(&call_target, args);
@@ -14019,21 +14117,8 @@ impl<'a> FnCompiler<'a> {
                         _ => resolved_target,
                     };
                     if self.fn_index.contains_key(&call_target) {
-                        if self.str_variadic_fns.contains(&call_target) && !args.is_empty() {
-                            return match crate::parser::format::expand_format_call_args(args) {
-                                Some(expanded) => self.compile_format_method_call(
-                                    &call_target,
-                                    receiver,
-                                    expanded,
-                                    expr.span,
-                                ),
-                                None => self.compile_runtime_format_wrapper(
-                                    &call_target,
-                                    args,
-                                    expr.span,
-                                    Some(receiver),
-                                ),
-                            };
+                        if self.is_display_variadic(&call_target) && !args.is_empty() {
+                            return self.compile_display_method_call(&call_target, receiver, args);
                         }
                         let arg_regs = self.compile_method_arguments(&call_target, args);
                         let result_dst = self.alloc_result_block(&call_target);
@@ -14067,23 +14152,17 @@ impl<'a> FnCompiler<'a> {
                     // @format instance methods: pre-format args, call method with single string.
                     {
                         let mangled_check = format!("{}.{}", type_name, method);
-                        if self.str_variadic_fns.contains(&mangled_check) && !args.is_empty() {
-                            if let Some(expanded) =
-                                crate::parser::format::expand_format_call_args(args)
-                            {
-                                let receiver = self.prepare_method_receiver_at(
-                                    obj,
-                                    self.type_of_expr(object),
-                                    &mangled_check,
-                                    receiver_place,
-                                );
-                                return self.compile_format_method_call(
-                                    &mangled_check,
-                                    receiver,
-                                    expanded,
-                                    expr.span,
-                                );
-                            }
+                        if self.is_display_variadic(&mangled_check)
+                            && !args.is_empty()
+                            && crate::parser::format::expand_format_call_args(args).is_some()
+                        {
+                            let receiver = self.prepare_method_receiver_at(
+                                obj,
+                                self.type_of_expr(object),
+                                &mangled_check,
+                                receiver_place,
+                            );
+                            return self.compile_display_method_call(&mangled_check, receiver, args);
                         }
                     }
 
@@ -14598,8 +14677,9 @@ impl<'a> FnCompiler<'a> {
                         };
                         if self.fn_index.contains_key(&index_target) {
                             let obj = self.compile_method_receiver(object, &index_target);
-                            let idx_regs: Vec<u8> =
-                                indices.iter().map(|i| self.compile_value(i)).collect();
+                            // `index` takes its operands as arguments: an owned
+                            // one moves into it (plan C20fp).
+                            let idx_regs = self.compile_consumed_arguments(indices);
                             let dst = self.alloc_result_block(&index_target);
                             let mut all_args = vec![obj];
                             all_args.extend_from_slice(&idx_regs);

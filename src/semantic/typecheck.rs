@@ -4943,7 +4943,7 @@ impl Analyzer {
                 };
                 // Errors of the arguments make the call wrong already.
                 let errors_before_arguments = self.errors.len();
-                self.note_format_template(template_callee.as_deref(), args);
+                self.note_format_template(template_callee.as_deref(), args, false);
                 // A generic function called without type arguments with a
                 // closure argument (`map(|a| a + 1, 3)`): the closure is
                 // checked after the other arguments fixed its `T`.
@@ -5368,7 +5368,7 @@ impl Analyzer {
                             (params, names)
                         })
                     });
-                    self.note_format_template(module_method.as_deref(), args);
+                    self.note_format_template(module_method.as_deref(), args, false);
                     // Errors of the arguments make the call wrong already.
                     let reported_before_call = self.errors.len();
                     let arg_evals = self.type_check_call_arguments(
@@ -6263,7 +6263,7 @@ impl Analyzer {
                             type_name.rsplit('.').next().unwrap_or(&type_name)
                         );
                         let name = if self.resolve_symbol(&mangled).is_some() { mangled } else { leaf };
-                        self.note_format_template(Some(&name), args);
+                        self.note_format_template(Some(&name), args, true);
                         method_callee = Some(name);
                     }
                     let all_evals = self.type_check_call_arguments(
@@ -6642,8 +6642,15 @@ impl Analyzer {
                                         &from,
                                         "fmt.format",
                                     );
-                                    if let Some(expanded) =
-                                        crate::parser::format::expand_format_call_args(args)
+                                    // `self`, the template and the fixed
+                                    // parameters come before the tail.
+                                    // A method without a template (`fn cnt(self: &L,
+                                    // ...xs: Display)`) formats nothing.
+                                    let fixed = sym.params.len().saturating_sub(2);
+                                    if fixed >= 1
+                                        && let Some(expanded) = crate::parser::format::expand_format_call_args(
+                                            &crate::parser::format::format_template_and_values(args, fixed),
+                                        )
                                     {
                                         self.check_format_specs(&expanded);
                                     }
@@ -7814,7 +7821,12 @@ impl Analyzer {
                     TypeKind::Ref { .. } | TypeKind::MutRef { .. } => {
                         contains_non_string_reference(ty) && !self.match_yields_lexical_references(scrutinee, arms)
                     }
-                    other => contains_untracked_reference(other),
+                    // A value holding a reference out of an arm's own
+                    // binding (`e: Some(e.me())`, batch 5 review).
+                    other => {
+                        contains_untracked_reference(other)
+                            || self.bc_may_hold_storage_reference(other) && arms.iter().any(|arm| self.arm_lends_its_binding(arm))
+                    }
                 }) {
                     self.push_error(
                         expr.span,
@@ -9186,6 +9198,37 @@ impl Analyzer {
                 "S08",
                 "`...values` forwards a variadic parameter only as the whole variadic tail of a call to a variadic function that does not format its arguments".to_string(),
             );
+            return;
+        }
+        // A `...: Display` tail holds each value's text: a forwarded tail of
+        // other values passed them as texts (`vd(...xs)` of `...xs: i64`
+        // read invalid memory, plan C20fo). Text tails (`str`, `&str`, a
+        // `Display` tail) forward as they are.
+        let display_callee = callee.is_some_and(|symbol| symbol.attributes.iter().any(|attribute| attribute == "str_variadic"));
+        if display_callee && !forwards_text {
+            let element = match &args[spread].node {
+                ExprKind::Spread(inner) => match &inner.node {
+                    ExprKind::Ident(name) => self.resolve_symbol(name).and_then(|symbol| match symbol.ty.map(|ty| self.resolve_type_aliases(&ty)) {
+                        Some(TypeKind::Slice { elem_ty }) => Some(self.resolve_type_aliases(&elem_ty.node)),
+                        _ => None,
+                    }),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let text = element.as_ref().is_some_and(|element| match element {
+                TypeKind::Str => true,
+                TypeKind::Ref { inner } => matches!(self.resolve_type_aliases(&inner.node), TypeKind::Str),
+                _ => false,
+            });
+            if !text {
+                let shown = element.map_or_else(|| "?".to_string(), |element| element.to_string());
+                self.push_error(
+                    args[spread].span,
+                    "S08",
+                    format!("`...values` of `{shown}` cannot be forwarded to a `...: Display` tail, which takes each value's text; only another `...: Display` tail forwards (format the values first)"),
+                );
+            }
         }
     }
 
@@ -9541,7 +9584,11 @@ impl Analyzer {
         }
     }
 
-    fn note_format_template(&mut self, callee: Option<&str>, args: &[Expr]) {
+    /// A callee without a template parameter (`fn cnt(...xs: Display)`,
+    /// `fn cnt(self: &L, ...xs: Display)`) formats nothing: its first literal
+    /// is an ordinary value whose placeholders run there (batch 5 review
+    /// round 2: they were checked as a template's but never ran).
+    fn note_format_template(&mut self, callee: Option<&str>, args: &[Expr], receiver: bool) {
         let Some(first) = args.first() else { return };
         let ExprKind::Literal(Literal::String(text)) = &first.node else {
             return;
@@ -9556,7 +9603,10 @@ impl Analyzer {
         }
         if callee
             .and_then(|name| self.resolve_symbol(name))
-            .is_some_and(|symbol| symbol.attributes.iter().any(|attribute| attribute == "str_variadic"))
+            .is_some_and(|symbol| {
+                symbol.attributes.iter().any(|attribute| attribute == "str_variadic")
+                    && symbol.params.len() >= 2 + usize::from(receiver)
+            })
         {
             self.format_template_literals
                 .insert((first.span.start, first.span.end));
@@ -10045,7 +10095,14 @@ impl Analyzer {
             self.add_dependency_edge(DependencyKind::Call, &from, "fmt.format");
             // The explicit arguments and the template's placeholders were
             // checked as call arguments (`type_check_template_placeholders`).
-            if let Some(expanded) = crate::parser::format::expand_format_call_args(args) {
+            // The fixed parameters after the template are not values (plan
+            // C20ej).
+            let fixed = sym.params.len().saturating_sub(1);
+            if fixed >= 1
+                && let Some(expanded) = crate::parser::format::expand_format_call_args(
+                    &crate::parser::format::format_template_and_values(args, fixed),
+                )
+            {
                 self.check_format_specs(&expanded);
             }
         }
@@ -14431,6 +14488,12 @@ impl Analyzer {
             exclusive &= matches!(referent, TypeKind::MutRef { .. });
             referent = self.resolve_type_aliases(&inner.node);
         }
+        // A raw pointer below the references implements no trait either
+        // (plan C20hb: `f(&p)` of `p: *W` called `W.get` with the pointer's
+        // slot).
+        if matches!(referent, TypeKind::RawPtr { .. }) {
+            return Some("it reaches a raw pointer, which implements no trait".to_string());
+        }
         // A shared `&str` is the view itself (D-030); a further level of a
         // `str` is not loaded for its methods (plan C20gw).
         let view = matches!(referent, TypeKind::Str);
@@ -15543,9 +15606,89 @@ impl Analyzer {
         };
         unbound
             || addressable_place_root(place).is_some()
-                && arms
-                    .iter()
-                    .all(|arm| arm_yields_place_reference(arm) || self.expr_diverges(&arm.expr))
+                && arms.iter().all(|arm| {
+                    (arm_yields_place_reference(arm) && !self.arm_lends_its_binding(arm)) || self.expr_diverges(&arm.expr)
+                })
+    }
+
+    /// Whether an arm's result borrows one of its own by-value bindings
+    /// through a call: `e.me()` or `id(&e)` of `match v { e: .. }` returns a
+    /// reference into the arm's copy, which ends with the arm (plan C20gk),
+    /// also through a call chain (`e.me().me()`, `(&e).me()`), a nested
+    /// `match` or `if`, or a value holding the reference (`Some(e.me())`;
+    /// batch 5 review). A binding that is itself a reference (`Some(r):
+    /// r.me()`), or a reference stored in one (`e.r.me()`), lends its
+    /// referent.
+    fn arm_lends_its_binding(&self, arm: &MatchArm) -> bool {
+        let bindings = crate::parser::ast::pattern_all_bindings(&arm.pattern);
+        self.expr_lends_binding(&arm.expr, &bindings)
+    }
+
+    /// Whether the value of `expr` may hold a reference into the storage of
+    /// one of `bindings` (by-value pattern bindings). Only a value whose type
+    /// can carry a reference or view does: an index or count computed from
+    /// the binding (`a.get_ref(e.idx())`, `S { n: cnt(&e) }`) lends nothing
+    /// (batch 5 review round 2).
+    fn expr_lends_binding(&self, expr: &Expr, bindings: &[String]) -> bool {
+        let expr = strip_expr_groups(expr);
+        let annotated = self.latest_annotation(expr.span).and_then(|annotation| annotation.ty.as_ref());
+        if annotated.is_some_and(|ty| !self.bc_may_hold_storage_reference(ty) && !self.bc_may_hold_borrowed_views(ty)) {
+            return false;
+        }
+        match &expr.node {
+            ExprKind::Unary { op: UnaryOpKind::Ref | UnaryOpKind::RefMut, expr: place } => {
+                self.place_in_binding(place, bindings)
+            }
+            ExprKind::Try { expr: inner } => self.expr_lends_binding(inner, bindings),
+            // A projection of a value holding such a reference may hold it.
+            ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => {
+                self.expr_lends_binding(object, bindings)
+            }
+            // A method may borrow its receiver place (`e.me()`, `e.a[0].me()`,
+            // `e.me().inner.mi()`) or return what a lending receiver value or
+            // argument holds.
+            ExprKind::MethodCall { object, args, named_args, .. } => {
+                self.place_in_binding(object, bindings)
+                    || self.expr_lends_binding(object, bindings)
+                    || args
+                        .iter()
+                        .chain(named_args.iter().map(|(_, arg)| arg))
+                        .any(|arg| self.expr_lends_binding(arg, bindings))
+            }
+            ExprKind::Call { args, named_args, .. } => args
+                .iter()
+                .chain(named_args.iter().map(|(_, arg)| arg))
+                .any(|arg| self.expr_lends_binding(arg, bindings)),
+            ExprKind::StructInit { fields, .. } => {
+                fields.iter().any(|(_, value)| self.expr_lends_binding(value, bindings))
+            }
+            ExprKind::ArrayLit(values) => values.iter().any(|value| self.expr_lends_binding(value, bindings)),
+            // An `if` value is a `match` on its condition.
+            ExprKind::Match { arms, .. } => arms.iter().any(|arm| self.expr_lends_binding(&arm.expr, bindings)),
+            _ => false,
+        }
+    }
+
+    /// Whether place `expr` lies in the storage of one of `bindings`: the
+    /// binding itself, a field or element of it, or the referent of a
+    /// reference that lends it. A binding that is a reference (`Some(r):
+    /// r.me()`), or a reference stored in one (`e.r.me()`), designates its
+    /// referent instead.
+    fn place_in_binding(&self, expr: &Expr, bindings: &[String]) -> bool {
+        let expr = strip_expr_groups(expr);
+        let is_reference = self
+            .latest_annotation(expr.span)
+            .and_then(|annotation| annotation.ty.as_ref())
+            .is_some_and(|ty| matches!(self.resolve_type_aliases(ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. }));
+        if is_reference {
+            return self.expr_lends_binding(expr, bindings);
+        }
+        match &expr.node {
+            ExprKind::Ident(name) => bindings.iter().any(|binding| binding == name),
+            ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => self.place_in_binding(object, bindings),
+            ExprKind::Unary { op: UnaryOpKind::Deref, expr: reference } => self.expr_lends_binding(reference, bindings),
+            _ => false,
+        }
     }
 
     /// The position of the latest annotation of `span`.
