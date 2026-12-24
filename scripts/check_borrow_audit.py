@@ -23,6 +23,154 @@ from pathlib import Path
 LONG = '"a long string that is definitely more than 32 bytes long"'
 
 REJECTED = {
+    # Batch 4: a reference type argument stands in for its referent only
+    # through borrowing methods that name `Self` nowhere else (C20es); a
+    # trait impl for a reference (C20es); exclusive access through a shared
+    # level of a reference chain, also one held in a field (C20eu); `[]`
+    # through a reference to a reference.
+    "shared_reference_argument_for_an_exclusive_method": ("""import std.io;
+trait Bumper { fn up(self: &Self!) void; }
+struct W { x: i64 }
+impl Bumper for W { fn up(self: &W!) void { self.x += 7; } }
+fn gb[T: Bumper](x: T) void { }
+fn main() void { const w = W { x: 1 }; gb(&w); io.println("{w.x}"); }
+""", "`&W` does not implement `Bumper`, required by `T` of `gb`: a reference stands in for its referent only when", "S04"),
+    "shared_str_argument_for_an_exclusive_method": ("""import std.io;
+trait Bump { fn bump(self: &Self!) void; fn n(self: &Self) usize; }
+impl Bump for str { fn bump(self: &str!) void { *self = "zz"; } fn n(self: &str) usize { ret self.len(); } }
+fn f[T: Bump](x: T) void { var y = x; y.bump(); }
+fn main() void { const owned = String.from("hello world, quite long text"); const s: str = owned.as_str(); f(&s); io.println("{owned}"); }
+""", "`bump` takes `self: &Self!`, which a shared reference cannot lend", "S04"),
+    "reference_to_a_str_view_type_argument": ("""import std.io;
+trait Len2 { fn len2(self: &Self) usize; }
+impl Len2 for str { fn len2(self: &str) usize { ret self.len(); } }
+fn f[T: Len2](x: &T) usize { ret x.len2(); }
+fn main() void { var s: str = "hello"; const r = &s!; io.println("{f(&r)}"); }
+""", "a reference to a `str` view is not supported there", "S04"),
+    "by_value_self_of_a_copy_struct_through_a_reference": ("""import std.io;
+@derive(Copy)
+struct C { a: i64, b: i64 }
+trait Val { fn val(self: Self) i64; }
+impl Val for C { fn val(self: C) i64 { ret self.a + self.b; } }
+fn f[T: Val](a: T) i64 { ret a.val(); }
+fn main() void { const c = C { a: 1, b: 2 }; io.println("{f(&c)}"); }
+""", "`val` does not borrow `self`", "S04"),
+    "associated_function_returning_self_for_a_reference": ("""import std.io;
+trait Mk { @associated fn mk() Self; fn get(self: &Self) i64; }
+struct W { x: i64 }
+impl Mk for W { @associated fn mk() W { ret W { x: 5 }; } fn get(self: &W) i64 { ret self.x; } }
+fn f[T: Mk](x: T) i64 { const y = T.mk(); ret y.get(); }
+fn main() void { const w = W { x: 1 }; io.println("{f(&w)}"); }
+""", "`mk` names `Self` beyond its receiver", "S04"),
+    "raw_pointer_type_argument_for_a_trait_bound": ("""import std.io;
+trait Get { fn get(self: &Self) i64; }
+struct W { x: i64, s: String }
+impl Get for W { fn get(self: &W) i64 { ret self.x; } }
+fn f[T: Get](x: T) i64 { ret x.get(); }
+fn main() void { const w = W { x: 42, s: String.from("abc") }; const p: *W = &w; io.println("{f(p)}"); }
+""", "a raw pointer implements no trait", "S04"),
+    "string_index_through_a_reference_to_a_view": ("""import std.io;
+fn f(r: &&str, i: isize) Rune { ret r[i]; }
+fn main() void { const s: str = "hello-world"; const rs = &s; io.println("{f(&rs, -1)}"); }
+""", "`[]` through a reference to a reference is not supported", "S04"),
+    "exclusive_field_through_a_shared_level": ("""import std.io;
+struct W { r2: &String! }
+type RW = &W;
+fn poke(r: &RW!) void { r.r2.push_str("a-long-string-of-more-than-32-bytes-to-force-reallocation"); }
+fn go(w: &W) void { const v = w.r2.as_str(); var rw: RW = w; poke(&rw!); io.println("{v}"); }
+fn main() void { var s = String.from("abc"); const w = W { r2: &s! }; go(&w); }
+""", "takes an exclusive receiver", "S07"),
+    "exclusive_method_through_a_chain_in_a_field": ("""import std.io;
+struct W { s: String }
+type RW = &W;
+struct H { rr: &RW! }
+fn poke(h: &H!) void { h.rr.s.push_str("a-long-string-of-more-than-32-bytes-to-force-reallocation"); }
+fn main() void { const w = W { s: String.from("abc") }; const v = w.s.as_str(); var rw: RW = &w; var h = H { rr: &rw! }; poke(&h!); io.println("{v}"); }
+""", "exclusive receiver requires a mutable local variable or parameter", "S07"),
+    "exclusive_address_through_a_chain_in_a_field": ("""import std.io;
+struct W { x: i64 }
+type RW = &W;
+struct H { rr: &RW! }
+fn poke(h: &H!) void { const p = &h.rr.x!; *p = 3; }
+fn main() void { const w = W { x: 7 }; var rw: RW = &w; var h = H { rr: &rw! }; poke(&h!); io.println("{w.x}"); }
+""", "exclusive address-of cannot reach a field through a shared reference", "S07"),
+    "exclusive_method_through_a_shared_reference_field": ("""import std.io;
+struct W { s: String }
+struct G { r: &W }
+fn poke(g: &G!) void { g.r.s.push_str("a-long-string-of-more-than-32-bytes-to-force-reallocation"); }
+fn main() void { const w = W { s: String.from("abc") }; const v = w.s.as_str(); var g = G { r: &w }; poke(&g!); io.println("{v}"); }
+""", "exclusive receiver requires a mutable local variable or parameter", "S07"),
+    "exclusive_method_through_a_shared_reference_element": ("""import std.io;
+struct W { s: String }
+fn poke(a: &[&W; 1]!) void { a[0].s.push_str("a-long-string-of-more-than-32-bytes-to-force-reallocation"); }
+fn main() void { const w = W { s: String.from("abc") }; const v = w.s.as_str(); var a: [&W; 1] = [&w]; poke(&a!); io.println("{v}"); }
+""", "exclusive receiver requires a mutable local variable or parameter", "S07"),
+    "fixed_array_index_through_a_reference_to_a_reference": ("""import std.io;
+fn t2(r: &&[i64; 3]) i64 { ret r[1]; }
+fn main() void { const a: [i64; 3] = [10, 20, 30]; const ra = &a; io.println("{t2(&ra)}"); }
+""", "`[]` through a reference to a reference is not supported", "S04"),
+    "reference_type_argument_for_a_by_value_self": ("""import std.io;
+trait Take { fn take(self: Self) i64; }
+struct G { v: i64 }
+impl Take for G { fn take(self: G) i64 { ret self.v; } }
+fn f[T: Take](x: T) i64 { ret x.take(); }
+fn main() void { const g = G { v: 3 }; io.println("{f(&g)}"); }
+""", "`&G` does not implement `Take`, required by `T` of `f`", "S04"),
+    "reference_type_argument_for_eq": ("""import std.io;
+fn same[T: Eq](a: T, b: T) bool { ret a == b; }
+fn main() void { const n: i64 = 4; const m: i64 = 4; io.println("{same(&n, &m)}"); }
+""", "`&i64` does not implement `Eq`, required by `T` of `same`", "S04"),
+    "trait_impl_for_a_reference": ("""import std.io;
+struct G { v: i64 }
+impl Index[usize, i64] for &G! { fn index(self: &&G!, i: usize) i64 { ret 5; } }
+fn main() void { const g = G { v: 1 }; io.println("{g[0]}"); }
+""", "a trait cannot be implemented for the reference `&G!`", "S14"),
+    "field_move_through_a_reference_to_a_reference": ("""import std.io;
+struct W { x: i64, s: String }
+type RW = &W;
+type RWM = &W!;
+fn take(r: &RW) String { ret r.s; }
+fn main() void { const w = W { x: 5, s: String.from("a") }; const rw: RW = &w; const t = take(&rw); io.println("{t} {w.s}"); }
+""", "cannot move `r.s` out of a reference", "S10"),
+    "field_move_through_an_exclusive_reference_to_an_exclusive_one": ("""import std.io;
+struct W { x: i64, s: String }
+type RW = &W;
+type RWM = &W!;
+fn take(r: &RWM!) String { ret r.s; }
+fn main() void { var w = W { x: 5, s: String.from("a") }; var rw: RWM = &w!; const t = take(&rw!); io.println("{t}"); }
+""", "cannot move `r.s` out of a reference", "S10"),
+    "exclusive_method_through_a_shared_reference_behind_an_exclusive_one": ("""import std.io;
+struct W { x: i64, s: String }
+type RW = &W;
+type RWM = &W!;
+fn poke(r: &RW!) void { r.s.push_str("x"); }
+fn main() void { const w = W { x: 5, s: String.from("a") }; var rw: RW = &w; poke(&rw!); io.println("{w.s}"); }
+""", "exclusive receiver requires a mutable local variable or parameter", "S07"),
+    "exclusive_address_through_a_shared_reference_behind_an_exclusive_one": ("""import std.io;
+struct W { x: i64, s: String }
+type RW = &W;
+type RWM = &W!;
+fn poke(r: &RW!) void { const p = &r.x!; *p = 3; }
+fn main() void { const w = W { x: 5, s: String.from("a") }; var rw: RW = &w; poke(&rw!); io.println("{w.x}"); }
+""", "exclusive address-of cannot reach a field through a shared reference", "S07"),
+    "compound_assignment_through_a_shared_reference_behind_an_exclusive_one": ("""import std.io;
+struct W { x: i64, s: String }
+type RW = &W;
+type RWM = &W!;
+fn poke(r: &RW!) void { r.x += 1; }
+fn main() void { const w = W { x: 5, s: String.from("a") }; var rw: RW = &w; poke(&rw!); io.println("{w.x}"); }
+""", "cannot assign through a shared reference", "S07"),
+    "field_write_through_a_shared_reference_behind_an_exclusive_one": ("""import std.io;
+struct W { x: i64 }
+type RW = &W;
+fn poke(r: &RW!) void { r.x = 77; }
+fn main() void { const w = W { x: 5 }; var rw: RW = &w; poke(&rw!); io.println("{w.x}"); }
+""", "cannot assign through a shared reference", "S07"),
+    "element_write_through_a_shared_reference_behind_an_exclusive_one": ("""import std.io;
+type RA = &[i64; 2];
+fn poke(r: &RA!) void { r[0] = 9; }
+fn main() void { const a: [i64; 2] = [1, 2]; var ra: RA = &a; poke(&ra!); io.println("{a[0]}"); }
+""", "cannot assign through a shared reference", "S07"),
     # Batch 3 review: a literal before a `T` element, `==` of a `T` and a
     # literal or a number of the other family, a literal out of an integer
     # `T`'s range, and a hook declared through an alias.
@@ -304,14 +452,14 @@ fn main() void { const d: dyn Run = conv(W { v: 123456 }); io.println("{d.run()}
 trait Run { fn run(self: &Self) i64; }
 struct P[A, B] { a: A, b: B }
 impl Run for P[A, String] { fn run(self: &P[A, String]) i64 { ret self.b.bytes_len() as i64; } }
-fn f[T: Run](x: T) i64 { ret x.run(); }
+fn f[T: Run](x: &T) i64 { ret x.run(); }
 fn main() void { const p: P[i64, i64] = P { a: 1, b: 123456 }; io.println("{f(&p)}"); }
-""", "`&P[i64, i64]` does not implement `Run` (its `P` impl of `Run` targets other type arguments: `P[A, String]`)", "S04"),
+""", "`P[i64, i64]` does not implement `Run` (its `P` impl of `Run` targets other type arguments: `P[A, String]`)", "S04"),
     "reference_generic_trait_bound_argument_through_an_impl_for_other_type_arguments": ("""import std.io;
 trait Conv[T] { fn conv(self: &Self) T; }
 struct P[A, B] { a: A, b: B }
 impl Conv[i64] for P[A, String] { fn conv(self: &P[A, String]) i64 { ret self.b.bytes_len() as i64; } }
-fn go[C: Conv[i64]](c: C) i64 { ret c.conv(); }
+fn go[C: Conv[i64]](c: &C) i64 { ret c.conv(); }
 fn main() void { const p: P[i64, i64] = P { a: 1, b: 123456 }; io.println("{go(&p)}"); }
 """, "does not implement `Conv[i64]`", "S04"),
     # C20fe review 3: a rejected conversion to `dyn Trait` names the impl's
@@ -1009,6 +1157,162 @@ fn main() i32 {{
 }
 
 VALID = {
+    # Batch 4 review 2: a reference argument through further levels, by a
+    # generic body that lends its own parameter, for a marker trait, by
+    # value for a scalar, with `@associated` functions and a generic
+    # referent; a shared `&str` is the view.
+    "reference_arguments_through_levels_scalars_and_associated_functions": ("""import std.io;
+import std.stream;
+trait Get { fn get(self: &Self) i64; }
+trait Mark { }
+trait Val { fn val(self: Self) i64; }
+trait Named { @associated fn name() str; fn get2(self: &Self) i64; }
+trait Show { fn show(self: &Self) i64; }
+trait Len2 { fn len2(self: &Self) usize; }
+struct W { x: i64 }
+struct Q[T] { v: T }
+impl Get for W { fn get(self: &W) i64 { ret self.x; } }
+impl Mark for W { }
+impl Val for i64 { fn val(self: i64) i64 { ret self * 2; } }
+impl Named for W { @associated fn name() str { ret "W"; } fn get2(self: &W) i64 { ret self.x; } }
+impl Show for Q[T] { fn show(self: &Q[T]) i64 { ret 3; } }
+impl Len2 for str { fn len2(self: &str) usize { ret self.len(); } }
+fn inner[T: Get](x: T) i64 { ret x.get(); }
+fn mid[U: Get](y: U) i64 { ret inner(&y); }
+fn mark[T: Mark](x: T) i64 { ret 1; }
+fn twice[T: Val](a: T) i64 { ret a.val(); }
+fn named[T: Named](x: T) str { ret T.name(); }
+fn g[X: Show](x: &X) i64 { ret x.show(); }
+fn h[X: Show](x: X) i64 { ret x.show(); }
+fn l2[T: Len2](x: T) usize { ret x.len2(); }
+fn first_line[R: stream.Reader](r: R) usize { var src = r; var b = stream.BufReader.with_capacity(&src!, 2); ret b.read_until(10 as u8).unwrap().len(); }
+fn main() void {
+    const w = W { x: 4 };
+    const rw = &w;
+    const n: i64 = 21;
+    const q = Q { v: 1 };
+    const rq = &q;
+    const s: str = "hello";
+    var data: Array[u8] = Array.new(); data.push(97 as u8); data.push(98 as u8); data.push(99 as u8); data.push(10 as u8); data.push(100 as u8);
+    var src = stream.ByteSource.new(data);
+    const k = first_line(&src!);
+    io.println("{mid(&w)} {inner(&rw)} {mark(&rw)} {twice(&n)} {named(&w)} {g(&rq)} {h(&rq)} {g(&q)} {l2(&s)} {k}");
+}
+""", "4 4 1 42 W 3 3 3 5 4\n"),
+    # C20es: a reference type argument behind another reference level
+    # (`x: &T!` with `T = &W!`, `c: &C` with `C = &G`, `&h.inner`) loads it;
+    # std buffered streams over a borrowed stream.
+    "reference_type_arguments_behind_references": ("""import std.io;
+import std.stream;
+trait Bumper { fn up(self: &Self!) void; }
+trait Get { fn get(self: &Self) i64; }
+struct W { x: i64 }
+struct G { v: i64 }
+impl Bumper for W { fn up(self: &W!) void { self.x += 7; } }
+impl Get for G { fn get(self: &G) i64 { ret self.v; } }
+impl Index[usize, i64] for G { fn index(self: &G, i: usize) i64 { ret self.v + i as i64; } }
+struct H[T] { inner: T }
+fn gb[T: Bumper](x: &T!) void { x.up(); }
+fn at[C: Index[usize, i64]](c: &C) i64 { ret c[2]; }
+fn f[T: Get](x: &T) i64 { ret x.get(); }
+fn via[T: Get](h: &H[T]) i64 { const r = &h.inner; ret r.get(); }
+fn main() void {
+    var w = W { x: 1 };
+    var r: &W! = &w!;
+    gb(&r!);
+    const g = G { v: 1 };
+    const rg = &g;
+    const h = H { inner: &g };
+    var data: Array[u8] = Array.new(); data.push(104 as u8); data.push(10 as u8); data.push(105 as u8);
+    var src = stream.ByteSource.new(data);
+    var br = stream.BufReader.new(&src!);
+    const line = br.read_until(10 as u8);
+    const n = match line { Ok(a): a.len(), Err(_): 0, };
+    io.println("{w.x} {at(&rg)} {at(&g)} {f(&rg)} {via(&h)} {n}");
+}
+""", "8 3 3 1 1 2\n"),
+    # Batch 4 review: a consumed `Copy` field or assignment value stays
+    # owned by its place (`match`, `as`); fields through a chain held in a
+    # field are exclusive when every level is.
+    "copied_places_stay_owned_and_exclusive_chains_in_fields": ("""import std.io;
+@derive(Copy)
+struct V { x: i64, y: i64 }
+@derive(Copy)
+enum E { A(V), B, }
+struct Hd { e: E, v: V, s: String }
+struct W { s: String, x: i64 }
+type RWM = &W!;
+struct H { rr: &RWM! }
+fn showv(v: V) i64 { ret v.x + v.y; }
+fn poke(h: &H!) void { h.rr.s.push_str("q"); const p = &h.rr.x!; *p = 3; }
+fn slice_update(...items: f64) f64 { var reference = &items!; reference[0]++; reference[1] += reference[0]; ret reference[1]; }
+fn main() void {
+    var hd = Hd { e: E.B, v: V { x: 1, y: 1 }, s: String.from("a") };
+    const n = match (hd.e = E.A(V { x: 4, y: 0 })) { E.A(v): v.x, E.B: 0, };
+    const m = match hd.e { E.A(v): v.y + 1, E.B: 0, };
+    const c = showv((hd.v = V { x: 5, y: 5 }) as V);
+    const d = showv(hd.v as V);
+    var w = W { s: String.from("abc"), x: 1 };
+    var rw: RWM = &w!;
+    var h = H { rr: &rw! };
+    poke(&h!);
+    io.println("{n} {m} {c} {d} {hd.s} {rw.s} {rw.x} {slice_update(1.0, 2.0)}");
+}
+""", "4 1 10 10 a abcq 3 4\n"),
+    # C20eq: fields and their views through references to references.
+    "fields_through_references_to_references": ("""import std.io;
+struct W { x: i64, s: String, a: [i64; 2], o: Option[String] }
+type RW = &W;
+type RWM = &W!;
+fn get(r: &RW) i64 { ret r.x + r.a[1]; }
+fn name(r: &RW) &str { ret r.s.as_str(); }
+fn poke(r: &RWM!) void { r.s.push_str("x"); r.x += 1; r.x++; r.a[0] = 9; r.o = None; }
+fn via(w: &W) &str { const rw: RW = w; ret name(&rw); }
+fn main() void {
+    const w = W { x: 5, s: String.from("abc"), a: [1, 2], o: Some(String.from("q")) };
+    const rw: RW = &w;
+    const rr = &rw;
+    const v = rr.s.as_str();
+    var m = W { x: 1, s: String.from("m"), a: [0, 0], o: Some(String.from("p")) };
+    var rm: RWM = &m!;
+    poke(&rm!);
+    io.println("{get(&rw)} {v} {rr.x} {rr.a[0]} {name(&rw)} {via(&w)} {rm.s} {rm.x} {rm.a[0]} {rm.o.is_none()}");
+}
+""", "7 abc 5 1 abc abc mx 3 9 true\n"),
+    # Batch 4: a consumed `Copy` aggregate assignment value is a copy
+    # (C20et), fields through a reference to a reference load every level
+    # (C20eq), and `Display` takes a reference type argument (C20es).
+    "assignment_values_reference_chains_and_display_references": ("""import std.io;
+@derive(Copy)
+struct V { x: i64, y: i64 }
+struct W { x: i64, s: String }
+type RW = &W;
+type RWM = &W!;
+fn showv(v: V) i64 { ret v.x + v.y; }
+fn setr(o: &V!) V { ret (*o = V { x: 9, y: 1 }); }
+fn take(o: Option[i64]) i64 { ret o.unwrap(); }
+fn get(r: &RW) i64 { ret r.x; }
+fn poke(r: &RWM!) void { r.x = 77; }
+fn show[T: Display](x: T) void { io.println("{x}"); }
+fn main() void {
+    var o = V { x: 1, y: 2 };
+    const n = showv((o = V { x: 9, y: 1 }));
+    const r = setr(&o!);
+    var op: Option[i64] = Some(1);
+    const t = take((op = Some(5)));
+    var a: [V; 2] = [V { x: 1, y: 1 }, V { x: 2, y: 2 }];
+    const e = showv((a[0] = V { x: 7, y: 7 }));
+    const y = (o = V { x: 3, y: 3 });
+    const w = W { x: 5, s: String.from("a") };
+    const rw: RW = &w;
+    var w2 = W { x: 1, s: String.from("b") };
+    var rm: RWM = &w2!;
+    poke(&rm!);
+    const k: i64 = 4;
+    show(&k);
+    io.println("{n} {r.x} {t} {op.unwrap()} {e} {a[0].x} {y.x} {o.x} {get(&rw)} {rm.x}");
+}
+""", "4\n10 9 5 5 14 7 3 3 5 77\n"),
     # Batch 3 review: a method of a partly concrete impl checks its own
     # binder (`V` of `impl P[f64, V]`), `0` is a null pointer or callback
     # `T`, and a partly concrete iterator types its item by its binder.

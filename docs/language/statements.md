@@ -56,7 +56,9 @@ Compound assignments: `+=`, `-=`, `*=`, `/=`, `%=`.
 Increment and decrement: `count++`, `++count`, `count--`, `--count`.
 
 Assignment to a previously initialized owned value destroys the previous
-value before storing the new one.
+value before storing the new one. An assignment used as a value yields the
+assigned value: a `Copy` aggregate one (`showw((o = W { x: 9 }))`, `ret (*o
+= W { x: 9 })`) is a copy, and the target keeps its own.
 
 ## Return
 

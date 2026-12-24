@@ -136,7 +136,9 @@ a row `&g[i]` of one) can be lent this way: an array in a struct field, behind
 a reference or in an `Array` element is S08 (copy it into a local first).
 
 A slice is read-only: `xs[i] = v` (or `xs[i] += v`, or a field of an
-element) through a `[T]` is S07, as through a shared reference. Copying a
+element) through a `[T]` is S07, as through a shared reference. A field or
+element reached through a chain of references is written only when every
+level is exclusive: `r.x = 77` of `r: &RW!` with `type RW = &W` is S07. Copying a
 slice copies its address and length, like a `str`.
 
 `a.view(i, j)` ([D-046](../decisions/zero-copy-views.md)) is the slice of
@@ -212,6 +214,10 @@ model:
   `Copy` words such as `[i32; 2]` (`const q = *r;`). An owning pointee (`String`, a closure, a
   struct with owned fields) cannot be copied out (S10): use it through the
   reference (`r.field`, a method).
+- A field or element is reached through every reference level: `r.x` of
+  `r: &RW` with `type RW = &W` reads `W`'s field. The chain is exclusive only
+  when every level is: through `r: &RW!` the fields of `W` are shared, so a
+  write, an exclusive method or `&r.x!` is S07.
 - `str`/`&str` are the representation-identical string-view exception.
 - A match on `&Enum` or `&Enum!` may inspect variant discriminants and bind
   payloads that are `Copy` (numbers, `bool`, `str`, references, raw
@@ -457,12 +463,21 @@ covers every `W`. The impl's binders follow the impl-target rule of
 `impl Run for W[T]` stays a binder beside a `struct T` or `type T`, while a
 qualified argument (`W[stream.ByteSink]`) and a declared type shadowed by a
 local or a parameter (`W[K]` beside `const K`) stay concrete. The error
-names the impl's targets. A bound argument behind a reference
-(`f(&p)` for `f[T: Run](x: T)`) is checked against the referenced type
-(`&P[i64, i64]` is S04 with only `impl Run for P[A, String]`). Such a
-reference type argument does not become an owned trait object (`ret a` of
-`a: T` for `dyn Run` with `T = &K` is a compile error): pass the value, or
-take the parameter by reference. The conversion is one way: a `dyn Trait` is not accepted where a concrete type
+names the impl's targets. A bound argument behind a reference (`f(&p)` for
+`f[T: Run](x: T)`, also `&&W`) is checked against the referenced type
+(`&P[i64, i64]` is S04 with only `impl Run for P[A, String]`), and stands
+in for it only when every method of the trait borrows `self` (`&Self!` only
+when every level is exclusive) and names `Self` nowhere else; an
+`@associated` function that does not name `Self` is allowed, and so is a
+by-value `self` of a scalar behind one reference (`T = &i64`). A by-value
+`self` of anything else, `T: Eq` (`other: &Self`) and a `&Self!` method
+with `T = &W` are S04. The further levels (`x: &T!` with `T = &W!`, `c[i]`
+of `c: &C` with `C = &G`) are loaded. A shared `&str` is the view itself
+(only a `&Self!` method is S04); a reference to a `str` view (`&str!`,
+`&&str`) is S04. A raw pointer (`T = *W`) satisfies no bound but `Copy`
+and `Transfer`. `Display`, `Copy` and `Transfer` take any reference. A
+trait cannot be implemented for a reference (`impl Index[usize, i64] for
+&G!` is S14). The conversion is one way: a `dyn Trait` is not accepted where a concrete type
 is expected (S01). A fixed array of trait
 objects takes a literal of concrete elements (`const d: [dyn Val; 1] = [K
 { a: 5 }]`): each element becomes its own trait object. An array value of a

@@ -872,6 +872,19 @@ impl Analyzer {
                 let impl_generic_params = self.resolved_impl_generic_parameters(&for_ty.node);
                 self.current_generic_params.push(impl_generic_params);
                 if let Some(trait_ty) = trait_ty {
+                    // Impls are found by the target's name, so one for a
+                    // reference (`impl Index[usize, i64] for &G!`) was taken
+                    // for `G` values (plan C20es).
+                    if matches!(self.resolve_type_aliases(&for_ty.node), TypeKind::Ref { .. } | TypeKind::MutRef { .. }) {
+                        self.push_error(
+                            item.span,
+                            "S14",
+                            format!(
+                                "a trait cannot be implemented for the reference `{}`; implement it for the referenced type",
+                                for_ty.node
+                            ),
+                        );
+                    }
                     self.validate_trait_impl_conformance(trait_ty, for_ty, methods, item.span);
                 }
                 for method in methods {
@@ -1788,18 +1801,26 @@ impl Analyzer {
     fn is_exclusive_receiver_place(&self, expr: &Expr) -> bool {
         match &expr.node {
             ExprKind::Group(inner) => self.is_exclusive_receiver_place(inner),
+            // A field reached through a shared level of an object's chain
+            // (`h.rr.s` with `h.rr: &RW!`, `g.r.s` with `g.r: &W`) is shared
+            // (C20eq review).
             ExprKind::Field { object, name } => {
                 self.is_exclusive_receiver_place(object)
                     && !self.receiver_field_is_const(object, name)
+                    && !self
+                        .assignment_operand_type(object)
+                        .is_some_and(|ty| self.reference_chain_has_shared_level(&ty))
             }
             // A mutable binding of a value, or any binding of an exclusive
             // reference (`const r = &o!; r.w.set(1)`). A shared reference
             // never is: `r.w.set(1)` through `r: &O` wrote into a value the
             // caller only lent (C8, 2026-12-13).
+            // An exclusive reference to a shared one (`r: &RW!` with `type
+            // RW = &W`) reaches its fields shared (plan C20eu).
             ExprKind::Ident(name) => self.resolve_symbol(name).is_some_and(|symbol| {
                 match symbol.ty.as_ref().map(|ty| self.resolve_type_aliases(ty)) {
                     Some(TypeKind::Ref { .. }) => false,
-                    Some(TypeKind::MutRef { .. }) => true,
+                    Some(ty @ TypeKind::MutRef { .. }) => !self.reference_chain_has_shared_level(&ty),
                     _ => matches!(
                         symbol.kind,
                         SymbolKind::Variable { mutable: true } | SymbolKind::Parameter
@@ -2969,10 +2990,10 @@ impl Analyzer {
                                 // An element `&T!` of a shared array or a slice
                                 // is shared (plan C20dg: `for x : a` with `a:
                                 // &[&T!; 1]` wrote through `x`).
-                                let shared_elements = matches!(
-                                    resolved_iter_eval_ty,
-                                    Some(TypeKind::Ref { .. } | TypeKind::Slice { .. })
-                                ) || self.place_reached_through_shared_reference(expr);
+                                let shared_elements = resolved_iter_eval_ty
+                                    .as_ref()
+                                    .is_some_and(|ty| self.reference_chain_has_shared_level(ty))
+                                    || self.place_reached_through_shared_reference(expr);
                                 let shared_element = |ty: &TypeKind| match ty {
                                     TypeKind::MutRef { inner } if shared_elements && !self.is_str_pointee(&inner.node) => {
                                         TypeKind::Ref { inner: inner.clone() }
@@ -4197,7 +4218,7 @@ impl Analyzer {
                             && let Some((object, true)) = element_of
                             && self
                                 .assignment_operand_type(object)
-                                .is_some_and(|ty| matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { .. }))
+                                .is_some_and(|ty| self.reference_chain_has_shared_level(&ty))
                         {
                             self.push_error(
                                 inner.span,
@@ -4207,12 +4228,12 @@ impl Analyzer {
                         }
                         // A field reached through a shared `&T` root is read-only:
                         // `&p.field!` must not mint exclusive access from it.
+                        // Any shared level counts (`&r.x!` of `r: &RW!` with
+                        // `type RW = &W`, plan C20eu).
                         let through_shared_reference = matches!(&place.node, ExprKind::Field { .. })
-                            && addressable.as_ref().is_some_and(|symbol| {
-                                symbol.ty.as_ref().is_some_and(|ty| {
-                                    matches!(self.resolve_type_aliases(ty), TypeKind::Ref { .. })
-                                })
-                            });
+                            && (addressable.as_ref().is_some_and(|symbol| {
+                                symbol.ty.as_ref().is_some_and(|ty| self.reference_chain_has_shared_level(ty))
+                            }) || self.place_reached_through_shared_reference(&place));
                         if matches!(op, UnaryOpKind::RefMut) && through_shared_reference {
                             self.push_error(
                                 inner.span,
@@ -7013,14 +7034,14 @@ impl Analyzer {
                 }
 
                 let obj_eval = self.type_check_expr(object, reachable);
+                // Every reference level is dereferenced (`rr.x` of `rr: &RW`
+                // with `type RW = &W`, plan C20eq).
                 let aggregate_ty = obj_eval.ty.as_ref().map(|ty| {
-                    let resolved = self.resolve_type_aliases(ty);
-                    match resolved {
-                        TypeKind::Ref { inner } | TypeKind::MutRef { inner } => {
-                            self.resolve_type_aliases(&inner.node)
-                        }
-                        _ => resolved,
+                    let mut resolved = self.resolve_type_aliases(ty);
+                    while let TypeKind::Ref { inner } | TypeKind::MutRef { inner } = resolved {
+                        resolved = self.resolve_type_aliases(&inner.node);
                     }
+                    resolved
                 });
                 if let Some(TypeKind::Named {
                     name: aggregate_name,
@@ -7077,12 +7098,13 @@ impl Analyzer {
                 // through it would mutate what a shared borrow froze (plan
                 // C20dg: `x.grow()` with `self: &M` grew `s` under a live
                 // view).
+                // Any shared level of the object's chain counts (`r.r2` of
+                // `r: &RW!` with `type RW = &W`, C20eq review).
                 let field_ty = match field_ty {
                     Some(TypeKind::MutRef { inner })
-                        if !self.is_str_pointee(&inner.node) && matches!(
-                            obj_eval.ty.as_ref().map(|ty| self.resolve_type_aliases(ty)),
-                            Some(TypeKind::Ref { .. })
-                        ) || self.place_reached_through_shared_reference(object) =>
+                        if !self.is_str_pointee(&inner.node)
+                            && obj_eval.ty.as_ref().is_some_and(|ty| self.reference_chain_has_shared_level(ty))
+                            || self.place_reached_through_shared_reference(object) =>
                     {
                         Some(TypeKind::Ref { inner })
                     }
@@ -8143,11 +8165,12 @@ impl Analyzer {
                 } else {
                     None
                 };
-                // `index` takes its receiver through one reference: `rr[i]` of
-                // `rr: &&W` passed `&&W` where `&W` is expected (C20fk review 3).
-                if maybe_index_mangled.is_some()
-                    && matches!(object_value_ty, Some(TypeKind::Ref { .. } | TypeKind::MutRef { .. }))
-                {
+                // `[]` loads its object through one reference: `rr[i]` of `rr:
+                // &&W` passed `&&W` where `&W` is expected (C20fk review 3),
+                // `r[1]` of `r: &&[i64; 3]` read the reference as the array
+                // (C20eq review), `rr[i]` of `rr: &&str` the reference as the
+                // view (batch 4 review 2).
+                if matches!(object_value_ty, Some(TypeKind::Ref { .. } | TypeKind::MutRef { .. })) {
                     self.push_error(
                         object.span,
                         "S04",
@@ -8457,10 +8480,9 @@ impl Analyzer {
                 // slice (`a[0]` with `a: &[&T!; 1]`) is shared (plan C20dg).
                 let elem_ty = match elem_ty {
                     Some(TypeKind::MutRef { inner })
-                        if !self.is_str_pointee(&inner.node) && matches!(
-                            obj_eval.ty.as_ref().map(|ty| self.resolve_type_aliases(ty)),
-                            Some(TypeKind::Ref { .. } | TypeKind::Slice { .. })
-                        ) || self.place_reached_through_shared_reference(object) =>
+                        if !self.is_str_pointee(&inner.node)
+                            && obj_eval.ty.as_ref().is_some_and(|ty| self.reference_chain_has_shared_level(ty))
+                            || self.place_reached_through_shared_reference(object) =>
                     {
                         Some(TypeKind::Ref { inner })
                     }
@@ -11923,6 +11945,37 @@ impl Analyzer {
         if self.is_unresolved_type_parameter(&argument) || type_contains_error(&argument) {
             return;
         }
+        let base_trait = bound.split('[').next().unwrap_or(bound);
+        let base_trait = base_trait.rsplit('.').next().unwrap_or(base_trait);
+        // A reference type argument stands in for its referent (the impl is
+        // found by the referent's name) only where that is the same call:
+        // every method borrows `self` (`&Self!` only from an exclusive
+        // reference) and names `Self` nowhere else. A by-value `self` moved
+        // out of the referent, `Eq.eq(other: &Self)` compared addresses, a
+        // `&Self!` method mutated through a shared reference (plan C20es).
+        // Codegen loads the extra levels of `&T` with `T = &W`. `Display`
+        // loads them for formatting.
+        // A raw pointer implements no trait: `x.get()` of `T = *W` called
+        // `W.get` with the pointer (batch 4 review 2).
+        if matches!(argument, TypeKind::RawPtr { .. }) && !matches!(base_trait, "Copy" | "Transfer") {
+            self.push_error(
+                span,
+                "S04",
+                format!("`{argument}` does not implement `{bound}`, required by `{param}` of `{owner}`: a raw pointer implements no trait; dereference it in an `unsafe` block and pass the value"),
+            );
+            return;
+        }
+        if matches!(argument, TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+            && !matches!(base_trait, "Display" | "Copy" | "Transfer")
+            && let Some(reason) = self.reference_argument_mismatch(&argument, bound)
+        {
+            self.push_error(
+                span,
+                "S04",
+                format!("`{argument}` does not implement `{bound}`, required by `{param}` of `{owner}`: a reference stands in for its referent only when every method borrows `self` and names `Self` nowhere else; {reason}"),
+            );
+            return;
+        }
         if bound.contains('[') {
             if !self.implements_generic_bound(&argument, bound) {
                 let type_name = super::declare::type_kind_base_name(&argument);
@@ -14219,6 +14272,14 @@ impl Analyzer {
                         }
                         other => other,
                     });
+                if matches!(object_value_ty, Some(TypeKind::Ref { .. } | TypeKind::MutRef { .. })) {
+                    self.push_error(
+                        object.span,
+                        "S04",
+                        "`[]` through a reference to a reference is not supported; dereference it first (`(*r)[i]`)".to_string(),
+                    );
+                    return;
+                }
                 if matches!(&object_value_ty, Some(TypeKind::Bytes)) {
                     self.push_error(target.span, "S07", "byte strings are immutable".to_string());
                 }
@@ -14357,6 +14418,72 @@ impl Analyzer {
         }
     }
 
+    /// Why the reference `argument` cannot stand in for its referent under
+    /// `bound` (see `check_bound`), if it cannot.
+    fn reference_argument_mismatch(&self, argument: &TypeKind, bound: &str) -> Option<String> {
+        // The reference levels down to the referent; a `&Self!` method needs
+        // every level exclusive.
+        let mut levels = 0;
+        let mut exclusive = true;
+        let mut referent = argument.clone();
+        while let TypeKind::Ref { inner } | TypeKind::MutRef { inner } = &referent {
+            levels += 1;
+            exclusive &= matches!(referent, TypeKind::MutRef { .. });
+            referent = self.resolve_type_aliases(&inner.node);
+        }
+        // A shared `&str` is the view itself (D-030); a further level of a
+        // `str` is not loaded for its methods (plan C20gw).
+        let view = matches!(referent, TypeKind::Str);
+        if view && !(levels == 1 && !exclusive) {
+            return Some("a reference to a `str` view is not supported there; pass the view (`*r`)".to_string());
+        }
+        let methods = self.bound_trait_signatures(bound)?;
+        let mut names: Vec<&String> = methods.keys().collect();
+        names.sort();
+        for name in names {
+            let signature = &methods[name];
+            let receiver = signature
+                .has_explicit_receiver
+                .then(|| signature.params.first().map(|ty| self.resolve_type_aliases(ty)))
+                .flatten();
+            let rest = if signature.has_explicit_receiver { 1 } else { 0 };
+            match receiver {
+                Some(TypeKind::MutRef { .. }) if !exclusive => {
+                    return Some(format!("`{name}` takes `self: &Self!`, which a shared reference cannot lend"));
+                }
+                Some(TypeKind::Ref { .. } | TypeKind::MutRef { .. }) => {}
+                // The view is the value; a scalar is loaded through one level.
+                Some(_) if view || (levels == 1 && is_scalar_copy_type(&referent)) => {}
+                None if signature.associated => {}
+                _ => return Some(format!("`{name}` does not borrow `self`")),
+            }
+            if !view
+                && signature.params.iter().skip(rest).chain(std::iter::once(&signature.return_ty)).any(type_mentions_self)
+            {
+                return Some(format!("`{name}` names `Self` beyond its receiver"));
+            }
+        }
+        None
+    }
+
+    /// Whether a value of `ty`, auto-dereferenced for a field or element,
+    /// passes a shared reference (through aliases and `&U!` levels), or is
+    /// a slice itself. A slice reached through `&xs!` is written through
+    /// that exclusive reference (`reference[0]++` of a variadic tail).
+    fn reference_chain_has_shared_level(&self, ty: &TypeKind) -> bool {
+        let mut ty = self.resolve_type_aliases(ty);
+        if matches!(ty, TypeKind::Slice { .. }) {
+            return true;
+        }
+        loop {
+            match ty {
+                TypeKind::Ref { .. } => return true,
+                TypeKind::MutRef { inner } => ty = self.resolve_type_aliases(&inner.node),
+                _ => return false,
+            }
+        }
+    }
+
     fn lvalue_contains_shared_deref(&self, target: &Expr) -> bool {
         match &target.node {
             ExprKind::Group(inner) => self.lvalue_contains_shared_deref(inner),
@@ -14364,11 +14491,11 @@ impl Analyzer {
             // a `view`, a variadic buffer): writing through it would change
             // storage only shared-borrowed (plan C26: `xs[0] = 5` changed a
             // `const` array lent as `&a`).
+            // Any shared level of an auto-dereferenced chain counts (plan
+            // C20eu: `r.x = 77` of `r: &RW!` with `type RW = &W`).
             ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => {
-                matches!(
-                    self.assignment_operand_type(object),
-                    Some(TypeKind::Ref { .. } | TypeKind::Slice { .. })
-                ) || self.lvalue_contains_shared_deref(object)
+                self.assignment_operand_type(object).is_some_and(|ty| self.reference_chain_has_shared_level(&ty))
+                    || self.lvalue_contains_shared_deref(object)
             }
             ExprKind::Unary {
                 op: UnaryOpKind::Deref,
@@ -14399,10 +14526,8 @@ impl Analyzer {
         match &expr.node {
             ExprKind::Group(inner) => self.place_reached_through_shared_reference(inner),
             ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => {
-                matches!(
-                    self.assignment_operand_type(object).map(|ty| self.resolve_type_aliases(&ty)),
-                    Some(TypeKind::Ref { .. })
-                ) || self.place_reached_through_shared_reference(object)
+                self.assignment_operand_type(object).is_some_and(|ty| self.reference_chain_has_shared_level(&ty))
+                    || self.place_reached_through_shared_reference(object)
             }
             ExprKind::Unary { op: UnaryOpKind::Deref, expr: inner } => {
                 matches!(
@@ -15241,6 +15366,42 @@ pub(crate) fn substitute_type_kind(
 
 /// Infer a type substitution by matching a param type (possibly containing generic params)
 /// against a concrete arg type. Binds generic param names → concrete types in `subst`.
+/// A primitive scalar, copied out of a reference for a by-value `self`.
+fn is_scalar_copy_type(ty: &TypeKind) -> bool {
+    matches!(
+        ty,
+        TypeKind::Bool
+            | TypeKind::Int8
+            | TypeKind::Int16
+            | TypeKind::Int32
+            | TypeKind::Int64
+            | TypeKind::Uint8
+            | TypeKind::Uint16
+            | TypeKind::Uint32
+            | TypeKind::Uint64
+            | TypeKind::Isize
+            | TypeKind::Usize
+            | TypeKind::Float16
+            | TypeKind::Float32
+            | TypeKind::Float64
+    )
+}
+
+/// Whether a trait signature type names `Self`.
+fn type_mentions_self(ty: &TypeKind) -> bool {
+    match ty {
+        TypeKind::Named { name, type_args } => {
+            name == "Self" || type_args.iter().any(|argument| type_mentions_self(&argument.node))
+        }
+        TypeKind::Ref { inner } | TypeKind::MutRef { inner } | TypeKind::RawPtr { inner, .. } => type_mentions_self(&inner.node),
+        TypeKind::Array { elem_ty, .. } | TypeKind::Slice { elem_ty } => type_mentions_self(&elem_ty.node),
+        TypeKind::Fn { params, return_ty } => {
+            params.iter().any(|param| type_mentions_self(&param.node)) || type_mentions_self(&return_ty.node)
+        }
+        _ => false,
+    }
+}
+
 pub(super) fn is_string_view_type(ty: &TypeKind) -> bool {
     match ty {
         TypeKind::Str => true,

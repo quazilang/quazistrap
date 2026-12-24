@@ -3411,6 +3411,11 @@ struct FnCompiler<'a> {
     /// compiled: inside it the expression keeps its `&X!` type; only the
     /// value loaded afterwards is the `&X`.
     view_lends_in_progress: HashSet<(usize, usize)>,
+    /// `Copy` aggregate places and assignment values copied for their
+    /// consumer (plan C20et): an enclosing group does not copy them again,
+    /// and the consumer's move leaves the place owned (a `match`, `?` or
+    /// `as` of a field marked it moved and leaked it).
+    copied_values: HashSet<(usize, usize)>,
     fn_index: &'a HashMap<String, u16>,
     contiguous_element_containers: &'a HashMap<String, ContiguousElementContainer>,
     const_map: &'a HashMap<(usize, usize), ConstValue>,
@@ -3821,6 +3826,7 @@ impl<'a> FnCompiler<'a> {
             pad_nodes: Vec::new(),
             pad_node_keys: HashMap::new(),
             view_lends_in_progress: HashSet::new(),
+            copied_values: HashSet::new(),
             fn_index,
             contiguous_element_containers,
             const_map,
@@ -4018,14 +4024,14 @@ impl<'a> FnCompiler<'a> {
     /// Resolve an aggregate receiver for field layout lookup. Explicit method
     /// receivers keep their `&T` / `&T!` type for ownership analysis, but the
     /// runtime field address is the referenced aggregate itself.
+    /// The aggregate a field access reaches: every reference level is
+    /// dereferenced, as `aggregate_handle` loads them (plan C20eq).
     fn aggregate_type_of_span(&self, key: (usize, usize)) -> Option<TypeKind> {
-        let ty = self.type_of_span(key)?;
-        match ty {
-            TypeKind::Ref { inner } | TypeKind::MutRef { inner } => {
-                Some(self.resolve_type(&inner.node))
-            }
-            _ => Some(ty),
+        let mut ty = self.resolve_type(&self.type_of_span(key)?);
+        while let TypeKind::Ref { inner } | TypeKind::MutRef { inner } = ty {
+            ty = self.resolve_type(&inner.node);
         }
+        Some(ty)
     }
 
     fn type_of_expr(&self, expr: &Expr) -> Option<TypeKind> {
@@ -6216,6 +6222,21 @@ impl<'a> FnCompiler<'a> {
         if !shared && !exclusive {
             return self.load_reference_value(receiver, receiver_ty);
         }
+        // A specialization with `T = &W` borrows a `&T` receiver as `&&W`:
+        // the levels beyond the method's own are loaded (plan C20es: `x.up()`
+        // of `x: &T!` changed the pointer, `c[2]` of `c: &C` read it as `G`).
+        let mut receiver = receiver;
+        let mut receiver_ty = receiver_ty.map(|ty| self.resolve_type(&ty));
+        while let Some(TypeKind::Ref { inner } | TypeKind::MutRef { inner }) = &receiver_ty {
+            let referent = self.resolve_type(&inner.node);
+            if !matches!(referent, TypeKind::Ref { .. } | TypeKind::MutRef { .. }) || is_string_view_type(&referent) {
+                break;
+            }
+            let loaded = self.alloc_reg();
+            self.chunk.emit(mem_load(receiver, loaded, 0));
+            receiver = loaded;
+            receiver_ty = Some(referent);
+        }
         if shared {
             match &receiver_ty {
                 Some(TypeKind::Str) => return receiver,
@@ -6611,15 +6632,22 @@ impl<'a> FnCompiler<'a> {
     }
 
     fn aggregate_handle(&mut self, value: u8, ty: Option<TypeKind>) -> u8 {
-        if matches!(ty, Some(TypeKind::Ref { inner } | TypeKind::MutRef { inner })
-            if matches!(self.resolve_type(&inner.node), TypeKind::Named { .. }))
-        {
+        // Every reference level is loaded: a field through a reference to a
+        // reference (`r.x` of `r: &RW`, `type RW = &W`) read the `RW` slot
+        // (plan C20eq).
+        let mut value = value;
+        let mut ty = ty.map(|ty| self.resolve_type(&ty));
+        while let Some(TypeKind::Ref { inner } | TypeKind::MutRef { inner }) = &ty {
+            let referent = self.resolve_type(&inner.node);
+            if !matches!(referent, TypeKind::Named { .. } | TypeKind::Ref { .. } | TypeKind::MutRef { .. }) {
+                break;
+            }
             let handle = self.alloc_reg();
             self.chunk.emit(mem_load(value, handle, 0));
-            handle
-        } else {
-            value
+            value = handle;
+            ty = Some(referent);
         }
+        value
     }
 
     fn receiver_value_type(&self, object: &Expr) -> Option<TypeKind> {
@@ -6629,11 +6657,22 @@ impl<'a> FnCompiler<'a> {
         })
     }
 
+    /// A method receiver's type below every reference level: `x.show()` of
+    /// `x: &X` with `X = &Q[i32]` names `Q.show<i32>`, and the receiver levels
+    /// are loaded (plan C20es).
+    fn receiver_referent_type(&self, object: &Expr) -> Option<TypeKind> {
+        let mut receiver_ty = self.receiver_value_type(object)?;
+        while let TypeKind::Ref { inner } | TypeKind::MutRef { inner } = &receiver_ty {
+            receiver_ty = self.resolve_type(&inner.node);
+        }
+        Some(receiver_ty)
+    }
+
     /// The impl method a receiver's substituted concrete type provides, used
     /// when semantic analysis could only resolve the call through a generic
     /// bound and therefore recorded no span target.
     fn substituted_receiver_method(&self, object: &Expr, method: &str) -> Option<String> {
-        let receiver_ty = self.receiver_value_type(object)?;
+        let receiver_ty = self.receiver_referent_type(object)?;
         let base = format!("{}.{}", type_kind_base_name(&receiver_ty), method);
         let target = match &receiver_ty {
             TypeKind::Named { type_args, .. } if !type_args.is_empty() => {
@@ -9593,6 +9632,10 @@ impl<'a> FnCompiler<'a> {
     }
 
     fn mark_consumed_binding(&mut self, expr: &Expr, value: u8) {
+        // Its consumer received a copy: the place keeps its own value.
+        if self.copied_values.contains(&(expr.span.start, expr.span.end)) {
+            return;
+        }
         match &expr.node {
             ExprKind::Ident(name) => {
                 if let Some(local) = self.drop_local(name).cloned() {
@@ -9643,6 +9686,9 @@ impl<'a> FnCompiler<'a> {
     /// only when it still holds the produced value (owned values are
     /// distinct allocations), so the other arms leave it owned.
     fn mark_consumed_arm_binding(&mut self, expr: &Expr, value: u8) {
+        if self.copied_values.contains(&(expr.span.start, expr.span.end)) {
+            return;
+        }
         match &expr.node {
             ExprKind::Field { .. } => {
                 let Some((root, path)) = self.field_chain_offsets(expr) else {
@@ -12345,7 +12391,26 @@ impl<'a> FnCompiler<'a> {
             && self
                 .type_of_expr(expr)
                 .is_some_and(|ty| self.is_copy_aggregate(&ty));
-        if copied_place {
+        if matches!(expr.node, ExprKind::Assign { .. }) {
+            self.transfer_expression_temporary(reg);
+        }
+        // The value of an assignment is its target's storage: a consumer of a
+        // `Copy` aggregate one (`showw((o = W { x: 9 }))`, `ret (*o = ..)`,
+        // an untyped closure body) gets a copy, or it freed the target's
+        // shell (plan C20et).
+        let assigned = strip_codegen_groups(expr);
+        let assigned_copy = consumed
+            && matches!(assigned.node, ExprKind::Assign { .. })
+            && self.type_of_expr(expr).is_some_and(|ty| self.is_copy_aggregate(&ty));
+        let assigned_key = (assigned.span.start, assigned.span.end);
+        if assigned_copy && self.copied_values.contains(&assigned_key) {
+            // The assignment inside this group already gave its consumer a
+            // copy; the target keeps its value.
+        } else if copied_place || assigned_copy {
+            self.copied_values.insert((expr.span.start, expr.span.end));
+            if assigned_copy {
+                self.copied_values.insert(assigned_key);
+            }
             // A `Copy` struct place stays usable: the consumer receives its
             // own storage shell (D-025).
             let ty = self.type_of_expr(expr).expect("copied place has a type");
@@ -12354,9 +12419,6 @@ impl<'a> FnCompiler<'a> {
             // Pending argument ownership remains in a full-expression slot
             // until the call commits, including through groups and match arms.
             self.mark_consumed_binding(expr, reg);
-        }
-        if matches!(expr.node, ExprKind::Assign { .. }) {
-            self.transfer_expression_temporary(reg);
         }
         if let Some(temp) = self
             .expression_temporaries
@@ -13924,7 +13986,7 @@ impl<'a> FnCompiler<'a> {
                         &resolved_target,
                         receiver_place,
                     );
-                    let call_target = match self.receiver_value_type(object) {
+                    let call_target = match self.receiver_referent_type(object) {
                         // Analysis already named a generic method's specialization.
                         _ if resolved_target.contains('<')
                             && self.fn_index.contains_key(&resolved_target) =>
@@ -13996,8 +14058,10 @@ impl<'a> FnCompiler<'a> {
                     let prefer_primitive_builtin = !matches!(receiver_ty, TypeKind::Named { .. })
                         && resolve_primitive_method(method, args, Some(&receiver_ty)).is_some();
                     let type_name = type_kind_base_name(&receiver_ty);
-                    let receiver_type_args = match &receiver_ty {
-                        TypeKind::Named { type_args, .. } => type_args.clone(),
+                    // The base name sees through references; so do its type
+                    // arguments (`&&Q[i32]` calls `Q.show<i32>`).
+                    let receiver_type_args = match self.receiver_referent_type(object) {
+                        Some(TypeKind::Named { type_args, .. }) => type_args,
                         _ => Vec::new(),
                     };
                     // @format instance methods: pre-format args, call method with single string.
