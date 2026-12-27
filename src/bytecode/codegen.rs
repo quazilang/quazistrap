@@ -265,6 +265,9 @@ enum AutoDeref {
     /// A `&X!` lent as `&X`: load the view when this specialization's `&X`
     /// is a `str` view (`exclusive_view_lend`).
     ExclusiveViewLend,
+    /// A `&X!` slot read as `&X` through a shared level: load the view when
+    /// this specialization's `&X` is one (`shared_exclusive_read`).
+    SharedExclusiveRead,
 }
 
 pub struct Codegen<'a> {
@@ -414,6 +417,8 @@ impl<'a> Codegen<'a> {
                 autoderef_map.insert(key, AutoDeref::Load);
             } else if ann.exclusive_view_lend {
                 autoderef_map.entry(key).or_insert(AutoDeref::ExclusiveViewLend);
+            } else if ann.shared_exclusive_read {
+                autoderef_map.entry(key).or_insert(AutoDeref::SharedExclusiveRead);
             }
         }
         let mut import_names = HashSet::new();
@@ -3532,6 +3537,29 @@ struct ExpressionTemporary {
     /// (plan C20ef): it outlives the later values, and a `?` in one of
     /// them releases it.
     display_text: bool,
+    /// The copy an arm binding of the `match` over the value at `span` holds
+    /// (plan C20ei). Only one arm runs, so the arms share a slot for their
+    /// bindings of the same position and type.
+    binding: Option<BindingCopy>,
+}
+
+/// The position in its pattern and the type of a copied arm binding.
+#[derive(Clone, PartialEq, Eq)]
+struct BindingCopy {
+    ordinal: usize,
+    ty: String,
+}
+
+impl ExpressionTemporary {
+    /// Whether this is the owner slot of the value `expr` produces, not of a
+    /// block, text or copy made beside it.
+    fn holds_value_of(&self, expr: &Expr) -> bool {
+        !self.synthetic_format
+            && !self.borrowed_dyn
+            && !self.display_text
+            && self.binding.is_none()
+            && self.span == (expr.span.start, expr.span.end)
+    }
 }
 
 /// A flat slot index into a fixed-array register block.
@@ -4020,7 +4048,15 @@ impl<'a> FnCompiler<'a> {
         if let Some(view) = self.exclusive_view_lend(key) {
             return Some(view);
         }
-        self.type_map.get(&key).map(|ty| self.resolve_type(ty))
+        let ty = self.type_map.get(&key).map(|ty| self.resolve_type(ty))?;
+        // The slot itself while it is being read: the `&X!`.
+        if self.view_lends_in_progress.contains(&key)
+            && self.autoderef_map.get(&key) == Some(&AutoDeref::SharedExclusiveRead)
+            && let TypeKind::Ref { inner } = ty
+        {
+            return Some(TypeKind::MutRef { inner });
+        }
+        Some(ty)
     }
 
     /// The `&X` view a `&X!` lent as `&X` becomes in this specialization,
@@ -4028,13 +4064,13 @@ impl<'a> FnCompiler<'a> {
     /// `&str`, or a type parameter bound to one): the expression then loads
     /// the view out of the variable it points to (C20ey).
     fn exclusive_view_lend(&self, key: (usize, usize)) -> Option<TypeKind> {
-        if self.autoderef_map.get(&key) != Some(&AutoDeref::ExclusiveViewLend)
-            || self.view_lends_in_progress.contains(&key)
-        {
+        if self.view_lends_in_progress.contains(&key) {
             return None;
         }
-        let TypeKind::MutRef { inner } = self.resolve_type(self.type_map.get(&key)?) else {
-            return None;
+        let inner = match (self.autoderef_map.get(&key)?, self.resolve_type(self.type_map.get(&key)?)) {
+            (AutoDeref::ExclusiveViewLend, TypeKind::MutRef { inner })
+            | (AutoDeref::SharedExclusiveRead, TypeKind::Ref { inner }) => inner,
+            _ => return None,
         };
         // `&X` of a `str` chain is `X`'s value (`&str` the view, `&(&str!)`
         // the `&str!`), while `&X!` is the address of the variable.
@@ -4396,7 +4432,7 @@ impl<'a> FnCompiler<'a> {
     fn should_autoderef(&self, span: crate::parser::ast::Span) -> bool {
         match self.autoderef_map.get(&(span.start, span.end)) {
             Some(AutoDeref::Load) => true,
-            Some(AutoDeref::ExclusiveViewLend) => {
+            Some(AutoDeref::ExclusiveViewLend | AutoDeref::SharedExclusiveRead) => {
                 self.exclusive_view_lend((span.start, span.end)).is_some()
             }
             None => false,
@@ -6210,14 +6246,13 @@ impl<'a> FnCompiler<'a> {
         place: Option<u8>,
     ) -> u8 {
         // A `str` receiver (also `&str`, which shares its representation) is
-        // a whole `str` value; other by-value receivers copy their slots.
+        // a whole `str` value, unless a `&self!` method takes the address of
+        // its variable; other by-value receivers copy their slots.
+        let exclusive = self
+            .explicit_exclusive_receiver_methods
+            .contains(declared_target.split('<').next().unwrap_or(declared_target));
         let slots = match receiver_ty.as_ref().map(|ty| self.resolve_type(ty)) {
-            Some(TypeKind::Str) => self.str_slots(),
-            Some(TypeKind::Ref { inner } | TypeKind::MutRef { inner })
-                if matches!(self.resolve_type(&inner.node), TypeKind::Str) =>
-            {
-                self.str_slots()
-            }
+            Some(ty) if is_string_view_type(&ty) && !exclusive => self.str_slots(),
             Some(ty @ (TypeKind::Array { .. } | TypeKind::Slice { .. })) => {
                 crate::runtime_layout::runtime_value_layout(&ty).slot_count().unwrap_or(1).max(1)
             }
@@ -6245,6 +6280,14 @@ impl<'a> FnCompiler<'a> {
         if !shared && !exclusive {
             return self.load_reference_value(receiver, receiver_ty);
         }
+        // Every shared level of a `str` chain is the view itself, so a `&self`
+        // method takes the chain's view (`x.n()` of `x: &&str`, plan C20gw).
+        if shared
+            && let Some(ty) = &receiver_ty
+            && is_string_view_type(&self.resolve_type(ty))
+        {
+            return self.load_string_view_chain(receiver, ty);
+        }
         // A specialization with `T = &W` borrows a `&T` receiver as `&&W`:
         // the levels beyond the method's own are loaded (plan C20es: `x.up()`
         // of `x: &T!` changed the pointer, `c[2]` of `c: &C` read it as `G`).
@@ -6259,22 +6302,6 @@ impl<'a> FnCompiler<'a> {
             self.chunk.emit(mem_load(receiver, loaded, 0));
             receiver = loaded;
             receiver_ty = Some(referent);
-        }
-        if shared {
-            match &receiver_ty {
-                Some(TypeKind::Str) => return receiver,
-                Some(TypeKind::Ref { inner })
-                    if matches!(self.resolve_type(&inner.node), TypeKind::Str) =>
-                {
-                    return receiver;
-                }
-                Some(TypeKind::MutRef { inner })
-                    if matches!(self.resolve_type(&inner.node), TypeKind::Str) =>
-                {
-                    return self.load_reference_value(receiver, receiver_ty);
-                }
-                _ => {}
-            }
         }
         if matches!(
             receiver_ty,
@@ -6312,6 +6339,7 @@ impl<'a> FnCompiler<'a> {
             .pending_consumption
             .contains(&(object.span.start, object.span.end));
         if !consumed
+            && self.exclusive_view_lend((object.span.start, object.span.end)).is_none()
             && let ExprKind::Field { object: base, name } = &object.node
             && let Some(TypeKind::Named {
                 name: aggregate, ..
@@ -6814,7 +6842,7 @@ impl<'a> FnCompiler<'a> {
             ExprKind::Field { .. } => self.field_of_owned_local(scrutinee),
             // A literal-index element of a local fixed array moves out
             // (D-048): its moved bit makes the array skip it.
-            ExprKind::Index { .. } => self.element_of_owned_local(scrutinee),
+            ExprKind::Index { .. } => self.element_of_owned_local(scrutinee) || self.is_index_call_result(scrutinee),
             ExprKind::Unary { .. } => false,
             _ => true,
         }
@@ -8793,8 +8821,19 @@ impl<'a> FnCompiler<'a> {
             // a struct temporary (`mk2().b;`) is no longer part of it: the
             // discard destroys it (plan C20i).
             ExprKind::Field { .. } if self.struct_temporary_field_drop(expr).is_some() => false,
+            ExprKind::Index { .. }
+                if self.is_index_call_result(expr) || self.fixed_array_temporary_element_drop(expr).is_some() =>
+            {
+                false
+            }
             ExprKind::Field { object, .. } => {
-                !matches!(object.node, ExprKind::Index { .. }) || self.expr_has_retained_storage(object)
+                // An element of a temporary (`mkarr()[1].a;`) is destroyed
+                // whole after the full expression (batch 9 review 2).
+                let element = strip_codegen_groups(object);
+                !matches!(element.node, ExprKind::Index { .. })
+                    || self.expr_has_retained_storage(element)
+                    || self.is_index_call_result(element)
+                    || self.fixed_array_temporary_element_drop(element).is_some()
             }
             // An element of a place or referent likewise. A fixed-array
             // temporary (`mkarr()[0]`) is not destroyed as a whole: its
@@ -8849,6 +8888,7 @@ impl<'a> FnCompiler<'a> {
             // An array literal indexed in place (`[mk(1), mk(2)][i]`, audit
             // 2026-12-08: its elements leaked) is a temporary too.
             ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Try { .. } | ExprKind::ArrayLit(_) => true,
+            ExprKind::Index { .. } if self.is_index_call_result(temporary) => true,
             ExprKind::Index { object, indices } => {
                 indices.len() == 1 && self.is_fixed_array_temporary(object)
             }
@@ -8912,8 +8952,32 @@ impl<'a> FnCompiler<'a> {
             && match &object.node {
                 ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Try { .. } | ExprKind::StructInit { .. } => true,
                 ExprKind::Field { .. } => self.struct_temporary_field_drop(object).is_some(),
+                ExprKind::Index { .. } => self.is_index_call_result(object),
                 _ => false,
             }
+    }
+
+    /// Whether `expr` is `a[i]` calling a user `Index` implementation that
+    /// returns a value: a fresh owner like any call result (plans C20go and
+    /// C20he). `Array.index` loads a place, and a returned reference names
+    /// one.
+    fn is_index_call_result(&self, expr: &Expr) -> bool {
+        let ExprKind::Index { object, .. } = &expr.node else {
+            return false;
+        };
+        let Some(TypeKind::Named { name, .. }) = self.receiver_value_type(object) else {
+            return false;
+        };
+        if name == "Array" || !self.trait_impls.get(name.as_str()).is_some_and(|traits| traits.contains("Index")) {
+            return false;
+        }
+        let method = format!("{name}.index");
+        self.symbol_table
+            .entries
+            .iter()
+            .find(|entry| entry.scope_depth == 0 && entry.name == method)
+            .and_then(|entry| entry.symbol.ty.as_ref())
+            .is_some_and(|ty| !matches!(self.resolve_type(ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. }))
     }
 
     fn expression_owner_sites(
@@ -8938,7 +9002,8 @@ impl<'a> FnCompiler<'a> {
                 | ExprKind::StructInit { .. }
                 | ExprKind::Try { .. }
                 | ExprKind::Closure { .. }
-        ) || self.fixed_array_temporary_element_drop(expr).is_some()
+        ) || self.is_index_call_result(expr)
+            || self.fixed_array_temporary_element_drop(expr).is_some()
             || self.struct_temporary_field_drop(expr).is_some()
             || (matches!(expr.node, ExprKind::Literal(Literal::String(_)))
                 && self
@@ -9259,9 +9324,278 @@ impl<'a> FnCompiler<'a> {
                 synthetic_format,
                 borrowed_dyn,
                 display_text,
+                binding: None,
+            });
+        }
+        let mut copies = Vec::new();
+        self.arm_binding_copies(expr, &mut copies);
+        for (span, binding, action) in copies {
+            let width = action.inline_slots().max(1);
+            let slot = if width > 1 { self.reserve_reg_block(width) } else { self.alloc_reg() };
+            for offset in 0..width {
+                self.chunk.emit(ri16(Opcode::MovI, slot + offset as u8, 0));
+            }
+            self.expression_temporaries.push(ExpressionTemporary {
+                span,
+                slot,
+                action,
+                producer: false,
+                consumed: false,
+                produced: false,
+                value_reg: None,
+                synthetic_format: false,
+                borrowed_dyn: false,
+                display_text: false,
+                binding: Some(binding),
             });
         }
         self.refresh_pad();
+    }
+
+    /// The `match` arm bindings of a full expression that need their own copy
+    /// of a `Copy` aggregate: a binding of a place, or of a part of one,
+    /// shares the place's storage shell, which the arm may replace and free
+    /// (`match h.v { e: seth(&h!) + e.x }`, plan C20ei; `V { a, .. }` and
+    /// `Some(e)`, plan C20gi). The copy lives as long as the full expression,
+    /// so a part of it the arm yields stays valid.
+    fn arm_binding_copies(&self, expr: &Expr, copies: &mut Vec<((usize, usize), BindingCopy, DropAction)>) {
+        match &expr.node {
+            ExprKind::Group(inner)
+            | ExprKind::Spread(inner)
+            | ExprKind::Unary { expr: inner, .. }
+            | ExprKind::Cast { expr: inner, .. }
+            | ExprKind::Try { expr: inner }
+            | ExprKind::IncDec { expr: inner, .. }
+            | ExprKind::Field { object: inner, .. } => self.arm_binding_copies(inner, copies),
+            ExprKind::Binary { left, right, .. } => {
+                self.arm_binding_copies(left, copies);
+                self.arm_binding_copies(right, copies);
+            }
+            ExprKind::Assign { target, value } | ExprKind::CompoundAssign { target, value, .. } => {
+                self.arm_binding_copies(target, copies);
+                self.arm_binding_copies(value, copies);
+            }
+            ExprKind::Call { callee: head, args, named_args, .. }
+            | ExprKind::MethodCall { object: head, args, named_args, .. } => {
+                self.arm_binding_copies(head, copies);
+                for argument in args.iter().chain(named_args.iter().map(|(_, argument)| argument)) {
+                    self.arm_binding_copies(argument, copies);
+                }
+            }
+            ExprKind::StructInit { fields, .. } => {
+                for (_, value) in fields {
+                    self.arm_binding_copies(value, copies);
+                }
+            }
+            ExprKind::ArrayLit(values) => {
+                for value in values {
+                    self.arm_binding_copies(value, copies);
+                }
+            }
+            ExprKind::Index { object, indices } => {
+                self.arm_binding_copies(object, copies);
+                for index in indices {
+                    self.arm_binding_copies(index, copies);
+                }
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                self.match_binding_copies(scrutinee, arms, copies);
+                self.arm_binding_copies(scrutinee, copies);
+                for arm in arms {
+                    if let Some(guard) = &arm.guard {
+                        self.arm_binding_copies(guard, copies);
+                    }
+                    self.arm_binding_copies(&arm.expr, copies);
+                }
+            }
+            ExprKind::Literal(Literal::String(_)) => {
+                if let Some(expanded) = crate::parser::format::expand_format_call_args(std::slice::from_ref(expr)) {
+                    for argument in &expanded.args {
+                        self.arm_binding_copies(argument, copies);
+                    }
+                }
+            }
+            // A closure body is a function of its own.
+            ExprKind::Closure { .. } | ExprKind::Ident(_) | ExprKind::Literal(_) => {}
+        }
+    }
+
+    /// The copies the arms of one `match` need (`arm_binding_copies`).
+    fn match_binding_copies(
+        &self,
+        scrutinee: &Expr,
+        arms: &[MatchArm],
+        copies: &mut Vec<((usize, usize), BindingCopy, DropAction)>,
+    ) {
+        if self.is_fresh_scrutinee(scrutinee) {
+            return;
+        }
+        let span = (scrutinee.span.start, scrutinee.span.end);
+        let scrutinee_ty = self.referent_type_of(scrutinee);
+        for arm in arms {
+            if !self.arm_may_replace_storage(arm) {
+                continue;
+            }
+            for (_, binding, ty) in self.copied_bindings(&arm.pattern, scrutinee_ty.as_ref()) {
+                if copies.iter().any(|(known, other, _)| *known == span && *other == binding) {
+                    continue;
+                }
+                if let Some(action) = self.drop_action_for_type(&ty) {
+                    copies.push((span, binding, action));
+                }
+            }
+        }
+    }
+
+    fn arm_may_replace_storage(&self, arm: &MatchArm) -> bool {
+        !(arm.guard.as_ref().is_none_or(|guard| self.only_reads(guard)) && self.only_reads(&arm.expr))
+    }
+
+    /// The bindings of `pattern` holding a `Copy` aggregate.
+    fn copied_bindings(&self, pattern: &Pattern, ty: Option<&TypeKind>) -> Vec<(String, BindingCopy, TypeKind)> {
+        let mut bindings = Vec::new();
+        self.pattern_binding_types(pattern, ty, &mut bindings);
+        bindings
+            .into_iter()
+            .enumerate()
+            .filter(|(_, (_, ty))| self.is_copy_aggregate(ty))
+            .map(|(ordinal, (name, ty))| {
+                let ty_name = self.resolve_type(&ty).to_string();
+                (name, BindingCopy { ordinal, ty: ty_name }, ty)
+            })
+            .collect()
+    }
+
+    /// The type of the value `expr` names, through one reference.
+    fn referent_type_of(&self, expr: &Expr) -> Option<TypeKind> {
+        self.type_of_expr(expr).map(|ty| match self.resolve_type(&ty) {
+            TypeKind::Ref { inner } | TypeKind::MutRef { inner } => self.resolve_type(&inner.node),
+            other => other,
+        })
+    }
+
+    /// Whether a `match` scrutinee certainly is a value of its own, which
+    /// nothing but the match reaches. Anything else may be a place's storage.
+    fn is_fresh_scrutinee(&self, scrutinee: &Expr) -> bool {
+        let scrutinee = strip_codegen_groups(scrutinee);
+        (self.is_index_call_result(scrutinee)
+            || matches!(
+                scrutinee.node,
+                ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::StructInit { .. } | ExprKind::Literal(_)
+            ))
+            && !self
+            .type_of_expr(scrutinee)
+            .is_none_or(|ty| matches!(self.resolve_type(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. }))
+    }
+
+    /// Whether evaluating `expr` cannot replace a place's value: it calls
+    /// and assigns nothing.
+    fn only_reads(&self, expr: &Expr) -> bool {
+        match &expr.node {
+            ExprKind::Ident(_) => true,
+            ExprKind::Literal(Literal::String(_)) => {
+                crate::parser::format::expand_format_call_args(std::slice::from_ref(expr)).is_none()
+            }
+            ExprKind::Literal(_) => true,
+            ExprKind::Group(inner)
+            | ExprKind::Unary { expr: inner, .. }
+            | ExprKind::Cast { expr: inner, .. }
+            | ExprKind::Field { object: inner, .. } => self.only_reads(inner),
+            ExprKind::Binary { left, right, .. } => self.only_reads(left) && self.only_reads(right),
+            // A user `Index` is a call.
+            ExprKind::Index { object, indices } => {
+                let built_in = self.receiver_value_type(object).is_some_and(|ty| match ty {
+                    TypeKind::Named { name, .. } => name == "Array",
+                    _ => true,
+                });
+                built_in && self.only_reads(object) && indices.iter().all(|value| self.only_reads(value))
+            }
+            ExprKind::StructInit { fields, .. } => fields.iter().all(|(_, value)| self.only_reads(value)),
+            ExprKind::ArrayLit(values) => values.iter().all(|value| self.only_reads(value)),
+            _ => false,
+        }
+    }
+
+    /// The by-value bindings of `pattern` matching a `ty`, with their types,
+    /// as `compile_pattern_match` binds them.
+    fn pattern_binding_types(&self, pattern: &Pattern, ty: Option<&TypeKind>, out: &mut Vec<(String, TypeKind)>) {
+        match &pattern.node {
+            PatternKind::Bind(name) => {
+                if let Some(ty) = ty {
+                    out.push((name.clone(), ty.clone()));
+                }
+            }
+            PatternKind::Variant { sub_patterns, .. } => {
+                let payloads = self
+                    .match_pattern_tags
+                    .get(&(pattern.span.start, pattern.span.end))
+                    .and_then(|tag| self.enum_variant_payload_types(ty?, *tag))
+                    .unwrap_or_default();
+                for (sub, payload) in sub_patterns.iter().zip(&payloads) {
+                    self.pattern_binding_types(sub, Some(payload), out);
+                }
+            }
+            PatternKind::Struct { fields, .. } => {
+                let struct_ty = self
+                    .annotated_exprs
+                    .iter()
+                    .rev()
+                    .find(|annotation| annotation.span == pattern.span)
+                    .and_then(|annotation| annotation.ty.clone());
+                let types = struct_ty.and_then(|ty| self.struct_field_layout(&ty)).map(|(types, _)| types);
+                for (field, sub) in fields {
+                    self.pattern_binding_types(sub, types.as_ref().and_then(|types| types.get(field)), out);
+                }
+            }
+            PatternKind::RefBind(_) | PatternKind::Wildcard | PatternKind::Literal(_) => {}
+        }
+    }
+
+    /// Give the bindings of a matched arm their own copies, in the slots
+    /// `begin_expression_temporaries` reserved for them. Returns the slots'
+    /// positions, for a guard that fails.
+    fn copy_arm_bindings(&mut self, scrutinee: &Expr, arm: &MatchArm, scrutinee_ty: Option<&TypeKind>) -> Vec<usize> {
+        let mut copied = Vec::new();
+        if !self.arm_may_replace_storage(arm) {
+            return copied;
+        }
+        let span = (scrutinee.span.start, scrutinee.span.end);
+        for (name, binding, ty) in self.copied_bindings(&arm.pattern, scrutinee_ty) {
+            let Some(position) = self
+                .expression_temporaries
+                .iter()
+                .position(|temp| temp.span == span && temp.binding.as_ref() == Some(&binding))
+            else {
+                continue;
+            };
+            let Some(&bound) = self.regs.get(&name) else { continue };
+            let scratch = self.next_reg;
+            let copy = self.emit_struct_copy(bound, &ty);
+            let temp = &mut self.expression_temporaries[position];
+            temp.produced = true;
+            let (slot, width) = (temp.slot, temp.action.inline_slots().max(1));
+            self.emit_block_copy(slot, copy, width);
+            self.release_scratch_registers(scratch);
+            self.regs.insert(name, slot);
+            copied.push(position);
+        }
+        copied
+    }
+
+    /// Free the copies of an arm whose guard failed: a later arm reuses
+    /// their slots.
+    fn release_arm_bindings(&mut self, copied: &[usize]) {
+        for &position in copied {
+            let temp = self.expression_temporaries[position].clone();
+            let scratch = self.next_reg;
+            let width = temp.action.inline_slots().max(1);
+            let owner = if width > 1 { self.reserve_reg_block(width) } else { self.alloc_reg() };
+            self.emit_block_copy(owner, temp.slot, width);
+            // Not owned by the slot any more should the drop unwind.
+            self.chunk.emit(ri16(Opcode::MovI, temp.slot, 0));
+            self.emit_drop_action(owner, temp.action);
+            self.release_scratch_registers(scratch);
+        }
     }
 
     fn injected_format_view(&mut self, span: Span, owner: u8) -> u8 {
@@ -9302,7 +9636,7 @@ impl<'a> FnCompiler<'a> {
             .expression_temporaries
             .iter_mut()
             .filter_map(|temp| {
-                if !temp.produced || temp.borrowed_dyn || temp.display_text {
+                if !temp.produced || temp.borrowed_dyn || temp.display_text || temp.binding.is_some() {
                     return None;
                 }
                 let direct = temp.value_reg == Some(owner);
@@ -9343,6 +9677,9 @@ impl<'a> FnCompiler<'a> {
         for temp in temps.into_iter().rev() {
             self.chunk.emit(rrr(Opcode::Cmp, 0, temp.slot, zero));
             let empty = self.chunk.emit(ri16(Opcode::Je, 0, 0));
+            // A consumer copies what an arm yields out of its binding, so
+            // the binding's own copy always ends here.
+            let retained = retained.filter(|_| temp.binding.is_none());
             let transferred = retained.map(|owner| {
                 self.chunk.emit(rrr(Opcode::Cmp, 0, temp.slot, owner));
                 self.chunk.emit(ri16(Opcode::Je, 0, 0))
@@ -9381,12 +9718,7 @@ impl<'a> FnCompiler<'a> {
         if let Some(temp) = self
             .expression_temporaries
             .iter_mut()
-            .find(|temp| {
-                !temp.synthetic_format
-                    && !temp.borrowed_dyn
-                    && !temp.display_text
-                    && temp.span == (expr.span.start, expr.span.end)
-            })
+            .find(|temp| temp.holds_value_of(expr))
         {
             temp.consumed = true;
         }
@@ -12522,6 +12854,11 @@ impl<'a> FnCompiler<'a> {
             && !variant_constructor
             && !bare_constructor
             && !raw_read
+            && !self.is_index_call_result(expr)
+            // A part of a temporary moves out of it: a copy would leave the
+            // part itself without an owner (plan C20hq).
+            && self.struct_temporary_field_drop(expr).is_none()
+            && self.fixed_array_temporary_element_drop(expr).is_none()
             && matches!(
                 expr.node,
                 ExprKind::Ident(_)
@@ -12564,12 +12901,7 @@ impl<'a> FnCompiler<'a> {
         if let Some(temp) = self
             .expression_temporaries
             .iter_mut()
-            .find(|temp| {
-                !temp.synthetic_format
-                    && !temp.borrowed_dyn
-                    && !temp.display_text
-                    && temp.span == (expr.span.start, expr.span.end)
-            })
+            .find(|temp| temp.holds_value_of(expr))
             && (temp.producer || temp.consumed || consumed)
         {
             let width = temp.action.inline_slots().max(1);
@@ -12582,12 +12914,7 @@ impl<'a> FnCompiler<'a> {
             let temp = self
                 .expression_temporaries
                 .iter_mut()
-                .find(|temp| {
-                    !temp.synthetic_format
-                        && !temp.borrowed_dyn
-                        && !temp.display_text
-                        && temp.span == (expr.span.start, expr.span.end)
-                })
+                .find(|temp| temp.holds_value_of(expr))
                 .expect("temporary found above");
             temp.produced = true;
             temp.value_reg = Some(reg);
@@ -12639,32 +12966,6 @@ impl<'a> FnCompiler<'a> {
     }
 
     /// Whether `ty` is a struct or enum with an `impl Copy` (`@derive(Copy)`).
-    /// Whether a `match` scrutinee names existing storage (a local, a
-    /// field, an element, a dereference, a reference) rather than a fresh
-    /// value.
-    fn is_place_scrutinee(&self, scrutinee: &Expr) -> bool {
-        let mut place = scrutinee;
-        while let ExprKind::Group(inner) = &place.node {
-            place = inner;
-        }
-        // `match &v`, `match pick(&h)`: the binding copies the referent.
-        if self
-            .type_of_expr(place)
-            .is_some_and(|ty| matches!(self.resolve_type(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. }))
-        {
-            return true;
-        }
-        match &place.node {
-            ExprKind::Ident(name) => self.regs.contains_key(name),
-            // `Enum.Variant` is a constructor, not a field.
-            ExprKind::Field { object, name } => !matches!(&object.node, ExprKind::Ident(enum_name)
-                if !self.regs.contains_key(enum_name)
-                    && self.enum_defs.get(enum_name).is_some_and(|variants| variants.contains_key(name))),
-            ExprKind::Index { .. } | ExprKind::Unary { op: UnaryOpKind::Deref, .. } => true,
-            _ => false,
-        }
-    }
-
     fn is_copy_aggregate(&self, ty: &TypeKind) -> bool {
         self.is_copy_aggregate_at(ty, 0)
     }
@@ -14219,7 +14520,7 @@ impl<'a> FnCompiler<'a> {
                 // A `&dyn Trait` receiver is read through its reference first.
                 let receiver_ty = self.type_of_span(key);
                 let owned_dyn_temporary = matches!(receiver_ty, Some(TypeKind::Dyn { .. }))
-                    && is_owned_temporary_expr(object);
+                    && (is_owned_temporary_expr(object) || self.is_index_call_result(strip_codegen_groups(object)));
                 let (dyn_ty, obj) = match receiver_ty.clone() {
                     Some(TypeKind::Ref { inner }) | Some(TypeKind::MutRef { inner })
                         if matches!(inner.node, TypeKind::Dyn { .. }) =>
@@ -14857,10 +15158,7 @@ impl<'a> FnCompiler<'a> {
 
                     // Compile pattern: collect jumps that skip to the next arm on mismatch.
                     let mut skip_patches: Vec<usize> = Vec::new();
-                    let scrutinee_ty = self.type_of_expr(scrutinee).map(|ty| match self.resolve_type(&ty) {
-                        TypeKind::Ref { inner } | TypeKind::MutRef { inner } => self.resolve_type(&inner.node),
-                        other => other,
-                    });
+                    let scrutinee_ty = self.referent_type_of(scrutinee);
                     let outer_exclusive = self.exclusive_ref_bindings;
                     self.exclusive_ref_bindings = matches!(
                         self.type_of_expr(scrutinee).map(|ty| self.resolve_type(&ty)),
@@ -14879,29 +15177,10 @@ impl<'a> FnCompiler<'a> {
                     }
                     self.compile_pattern_match(&arm.pattern, scr, scrutinee_ty.as_ref(), &mut skip_patches);
                     self.exclusive_ref_bindings = outer_exclusive;
-                    // A hidden `qo` argument bound from a `Copy` aggregate
-                    // place gets its own shell: the spawn call takes it, while
-                    // the later arguments may replace the place (`qo w2(h.v,
-                    // seth(&h!))`, plan C20ei). Any other bare binding of a
-                    // place still shares the place's shell (plan C20ei: a copy
-                    // freed at the arm's end left a yielded part or a
-                    // reference out of it dangling).
-                    let bare_copy = if consumed_ty.is_none()
-                        && let PatternKind::Bind(name) = &arm.pattern.node
-                        && crate::parser::ast::is_qo_argument_name(name)
-                        && let Some(ty) = scrutinee_ty.clone()
-                        && self.is_copy_aggregate(&ty)
-                        && self.is_place_scrutinee(scrutinee)
-                        && let Some(action) = self.drop_action_for_type(&ty)
-                        && let Some(&bound) = self.regs.get(name)
-                    {
-                        let copy = self.emit_struct_copy(bound, &ty);
-                        self.regs.insert(name.clone(), copy);
-                        self.drop_scopes.push(Vec::new());
-                        self.register_drop_action(name, copy, action, true);
-                        true
+                    let copied = if consumed_ty.is_none() {
+                        self.copy_arm_bindings(scrutinee, arm, scrutinee_ty.as_ref())
                     } else {
-                        false
+                        Vec::new()
                     };
 
                     // Optional guard: failed guard → try next arm.
@@ -14924,14 +15203,13 @@ impl<'a> FnCompiler<'a> {
                         let zero = self.alloc_reg();
                         self.chunk.emit(ri16(Opcode::MovI, zero, 0));
                         self.chunk.emit(rrr(Opcode::Cmp, 0, guard_val, zero));
-                        if bare_copy {
-                            // A failed guard frees the binding's copy first.
+                        if copied.is_empty() {
+                            guard_fail_jumps.push(self.chunk.emit(ri16(Opcode::Je, 0, 0)));
+                        } else {
                             let pass = self.chunk.emit(ri16(Opcode::Jne, 0, 0));
-                            self.emit_scope_cleanup();
+                            self.release_arm_bindings(&copied);
                             guard_fail_jumps.push(self.chunk.emit(ri16(Opcode::Jmp, 0, 0)));
                             self.chunk.patch_jump(pass, self.chunk.len() as u16);
-                        } else {
-                            guard_fail_jumps.push(self.chunk.emit(ri16(Opcode::Je, 0, 0)));
                         }
                     }
 
@@ -14943,7 +15221,7 @@ impl<'a> FnCompiler<'a> {
                         self.consume_pattern(&arm.pattern, scr, ty);
                     }
                     let val = self.compile_expr(&arm.expr);
-                    if consumed_ty.is_some() || bare_copy {
+                    if consumed_ty.is_some() {
                         if self
                             .type_of_expr(expr)
                             .is_some_and(|ty| self.drop_action_for_type(&ty).is_some())
@@ -17467,14 +17745,16 @@ fn main() i32 {
             .parse()
             .expect("parse failed");
         let report = Analyzer::new().analyze_program(&program);
-        assert!(report.errors.is_empty(), "semantic errors: {:?}", report.errors);
-        let error = Codegen::new(&report)
-            .compile_program(&program, &[])
-            .expect_err("a reference type argument must not become an owned trait object");
-        assert!(
-            error.contains("specialized with the reference `&K` cannot become `dyn Run`"),
-            "unexpected codegen error: {error}"
-        );
+        for specialization in ["both<_K>", "one<_K>"] {
+            assert!(
+                report.errors.iter().any(|error| error.code == "S01"
+                    && error
+                        .message
+                        .contains(&format!("specialization `{specialization}`: expected `dyn Run`, got `&K`"))),
+                "unexpected semantic errors: {:?}",
+                report.errors
+            );
+        }
     }
 
     #[test]

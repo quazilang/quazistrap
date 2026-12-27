@@ -55,6 +55,10 @@ The function owns owned arguments of its variadic tail (`...xs: String`):
 `for x : xs` moves each into the loop variable, `...xs` forwards them all,
 and the ones neither consumed nor forwarded are destroyed when the function
 returns. Indexing (`xs[i]`) only borrows an element.
+A reference to the whole tail (`&xs`, `&xs!`) points into the call's frame:
+`&xs!` may be bound to a local of its own or passed to a call, but not stored
+in a struct, an array or another variable, nor yielded by an `if` or `match`
+(S07).
 
 ### Unsafe functions
 

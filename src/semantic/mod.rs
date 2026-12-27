@@ -37,6 +37,7 @@ pub use array_lengths::resolve_compile_time_constants;
 mod arithmetic_tests;
 use arithmetic::{ArithmeticFacts, ArithmeticOp};
 mod power;
+mod value_sites;
 #[cfg(test)]
 mod power_tests;
 mod string_abi;
@@ -367,6 +368,7 @@ pub struct Analyzer {
     /// there may `&Concrete` become `&dyn Trait` (the trait object block
     /// lives until the end of the full expression).
     pub(super) checking_call_argument: bool,
+    pub(super) allowing_variadic_buffer_binding: bool,
     /// Arguments converted from `&Concrete` to `&dyn Trait` whose call has
     /// not finished checking yet.
     pub(super) borrowed_dyn_arguments: Vec<Span>,
@@ -489,6 +491,7 @@ pub struct Analyzer {
     closed_targets_cache: std::cell::RefCell<HashMap<ownership::ClosedTargetsKey, Option<ownership::ClosedTargets>>>,
     arithmetic: ArithmeticFacts,
     power: PowerFacts,
+    values: value_sites::ValueFacts,
     /// The place currently being typed for replacement, not a value read.
     place_write_target_span: Option<(usize, usize)>,
     /// Position of the latest annotation of each span in `annotated_exprs`
@@ -2993,6 +2996,7 @@ impl Analyzer {
             trait_impl_targets: HashMap::new(),
             generic_bounds: HashMap::new(),
             checking_call_argument: false,
+            allowing_variadic_buffer_binding: false,
             borrowed_dyn_arguments: Vec::new(),
             shared_reference_arguments: HashSet::new(),
             generic_dyn_vtables: HashMap::new(),
@@ -3036,6 +3040,7 @@ impl Analyzer {
             closed_targets_cache: std::cell::RefCell::new(HashMap::new()),
             arithmetic: ArithmeticFacts::default(),
             power: PowerFacts::default(),
+            values: value_sites::ValueFacts::default(),
             place_write_target_span: None,
             deref_callee_span: None,
             annotation_positions: std::cell::RefCell::new((0, HashMap::new())),
@@ -3716,6 +3721,7 @@ impl Analyzer {
         self.validate_display_specializations(&concrete_specializations, &mut checkpoint)?;
         self.validate_arithmetic_specializations(&concrete_specializations, &mut checkpoint)?;
         self.validate_power_specializations(&concrete_specializations, &mut checkpoint)?;
+        self.validate_value_specializations(&concrete_specializations, &mut checkpoint)?;
 
         // A successful analysis must leave no representation-less inference
         // sentinels for code generation. Error recovery may still use them
@@ -4128,6 +4134,7 @@ impl Analyzer {
         self.borrowed_dyn_arguments.clear();
         self.shared_reference_arguments.clear();
         self.checking_call_argument = false;
+        self.allowing_variadic_buffer_binding = false;
         self.bound_method_calls.clear();
         self.consuming_bound_calls.clear();
         self.bounded_trait_calls.clear();
@@ -4158,6 +4165,7 @@ impl Analyzer {
         self.closed_targets_cache.borrow_mut().clear();
         self.arithmetic.clear();
         self.power.clear();
+        self.values.clear();
         self.place_write_target_span = None;
         self.exported_symbols.clear();
         self.foreign_globals.clear();

@@ -95,6 +95,15 @@ fn power_floating_overload_and_generic_result_family_are_checked() {
         "fn power[T,U](a:T,b:U)T{ret a**b;} fn main()void{power[i32,f64](2,0.5);}",
         "provisional integer result",
     );
+    valid("fn power[T](a:T,b:f64)T{ret a**b;} fn main()void{power[f64](2.0,0.5);}");
+    invalid(
+        "fn power[T](a:T,b:f64)T{ret a**b;} fn main()void{power[i64](2,1.5);}",
+        "expected `i64`, got `f64`",
+    );
+    invalid(
+        "fn power[T](a:T,b:f64)T{ret a**b;} fn main()void{power[f32](2.0,1.5);}",
+        "expected `f32`, got `f64`",
+    );
 }
 
 #[test]

@@ -328,6 +328,11 @@ pub struct ExprAnnotation {
     /// specialization's `&X` is one, codegen loads the view out of the
     /// variable `&X!` points to (C20ey, D-030).
     pub exclusive_view_lend: bool,
+    /// A `&X!` field or element read through a shared level as `&X`, with
+    /// an `X` whose `&X` may be a `str` view (a type parameter): the slot
+    /// holds the address of the variable, so where this specialization's
+    /// `&X` is a view, codegen loads it (plan C20fx).
+    pub shared_exclusive_read: bool,
     /// Generic arguments inferred for a call written without explicit ones
     /// (`id(5)` for `fn id[T](x: T) T`); codegen selects that specialization.
     pub inferred_type_args: Vec<TypeKind>,

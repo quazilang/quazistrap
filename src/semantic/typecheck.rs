@@ -4,6 +4,7 @@
 
 
 use super::*;
+use super::value_sites::ValueUse;
 
 impl Analyzer {
     /// Record the resolved internal-ABI value layout of a generic
@@ -2009,7 +2010,7 @@ impl Analyzer {
 
     /// `types_have_same_runtime_shape` with every `&T`/`&T!` matching
     /// exactly, at any depth.
-    fn types_have_same_exact_runtime_shape(&self, expected: &TypeKind, actual: &TypeKind) -> bool {
+    pub(super) fn types_have_same_exact_runtime_shape(&self, expected: &TypeKind, actual: &TypeKind) -> bool {
         self.types_have_same_runtime_shape(expected, actual)
             && self.reference_mutability_mismatch(expected, actual).is_none()
     }
@@ -2510,7 +2511,10 @@ impl Analyzer {
                 if let (Some(ann), Some(val)) = (&declared_ty, &value_eval.ty) {
                     self.request_dyn_vtable_specializations(ann, val);
                     if let Some(v) = value.as_ref() {
-                        if !self.check_expr_compat(v, ann, val)
+                        let prev_allow = std::mem::replace(&mut self.allowing_variadic_buffer_binding, true);
+                        let compat = self.check_expr_compat(v, ann, val);
+                        self.allowing_variadic_buffer_binding = prev_allow;
+                        if !compat
                             || (!is_template_operator(v) && self.concrete_value_as_type_parameter(ann, val))
                         {
                             self.push_error(
@@ -2604,15 +2608,19 @@ impl Analyzer {
                     );
                 }
 
-                if let (Some(ann), Some(val)) = (&declared_ty, &value_eval.ty)
-                    && (!self.check_expr_compat(value, ann, val)
-                        || (!is_template_operator(value) && self.concrete_value_as_type_parameter(ann, val)))
-                {
-                    self.push_error(
-                        stmt.span,
-                        "S01",
-                        format!("type mismatch: declared {}, got {}{}", ann, val, self.dyn_impl_target_note(ann, val)),
-                    );
+                if let (Some(ann), Some(val)) = (&declared_ty, &value_eval.ty) {
+                    let prev_allow = std::mem::replace(&mut self.allowing_variadic_buffer_binding, true);
+                    let compat = self.check_expr_compat(value, ann, val);
+                    self.allowing_variadic_buffer_binding = prev_allow;
+                    if !compat
+                        || (!is_template_operator(value) && self.concrete_value_as_type_parameter(ann, val))
+                    {
+                        self.push_error(
+                            stmt.span,
+                            "S01",
+                            format!("type mismatch: declared {}, got {}{}", ann, val, self.dyn_impl_target_note(ann, val)),
+                        );
+                    }
                 }
 
                 // `const a: f64 = 3` holds the float 3.0 (C20fq).
@@ -3934,6 +3942,7 @@ impl Analyzer {
         let mut resolved_method: Option<String> = None;
         // Generic arguments inferred for a module-qualified call (`mod.f(x)`).
         let mut inferred_type_args: Option<Vec<TypeKind>> = None;
+        let mut shared_exclusive_read = false;
         let result = match &expr.node {
             ExprKind::Literal(Literal::String(text))
                 if !self
@@ -4418,86 +4427,12 @@ impl Analyzer {
                 // Match on the source with aliases resolved, as the target:
                 // `g as fn(&W!) &W!` of `g: FW` is an identity cast.
                 let source_ty = inner_eval.ty.as_ref().map(|ty| self.resolve_type_aliases(ty));
-                let allowed = match source_ty.as_ref() {
-                    Some(src) if Self::is_integer(src) && Self::is_integer(&target_ty) => true,
-                    Some(src) if Self::is_float(src) && Self::is_float(&target_ty) => true,
-                    // Cross-family casts round (to float) or truncate and
-                    // saturate (to integer); f16 has no conversion lowering.
-                    Some(src)
-                        if (Self::is_integer(src)
-                            && matches!(target_ty, TypeKind::Float32 | TypeKind::Float64))
-                            || (matches!(src, TypeKind::Float32 | TypeKind::Float64)
-                                && Self::is_integer(&target_ty)) =>
-                    {
-                        true
-                    }
-                    Some(src)
-                        if (Self::is_integer(src) || matches!(src, TypeKind::RawPtr { .. }))
-                            && matches!(&target_ty, TypeKind::CFn { .. }) =>
-                    {
-                        true
-                    }
-                    Some(TypeKind::CFn { .. })
-                        if Self::is_integer(&target_ty)
-                            || matches!(&target_ty, TypeKind::RawPtr { .. }) =>
-                    {
-                        true
-                    }
-                    // No reference casts (C20ev): adding `!` writes through a
-                    // shared borrow, dropping it or changing what the
-                    // reference points to (`p as &G!` of `p: &F!` stores a
-                    // `fn(&String!)` in a `fn(&String)` slot) breaks the
-                    // types, and an identity cast changes nothing but hid
-                    // the operand's loans from the borrow checker.
-                    Some(TypeKind::Ref { .. } | TypeKind::MutRef { .. })
-                        if matches!(target_ty, TypeKind::Ref { .. } | TypeKind::MutRef { .. }) =>
-                    {
-                        false
-                    }
-                    // As the implicit conversion: parameters exact, the
-                    // result may lend `&T!` as `&T`.
-                    Some(src @ TypeKind::Fn { .. }) if matches!(target_ty, TypeKind::Fn { .. }) => {
-                        self.result_lends_as(&target_ty, &self.resolve_type_aliases(src))
-                    }
-                    Some(src @ TypeKind::CFn { .. })
-                        if matches!(target_ty, TypeKind::CFn { .. }) =>
-                    {
-                        self.types_have_same_exact_runtime_shape(
-                            &self.resolve_type_aliases(src),
-                            &target_ty,
-                        )
-                    }
-                    // Aggregates and trait objects cast only to the same
-                    // representation: a cast emits no conversion, so `[G; 1]
-                    // as [F; 1]`, `Option[G] as Option[F]`, `a as B` of
-                    // unrelated structs, `[d] as [K; 1]` of a `dyn` element or
-                    // `[5, 0] as [bool; 2]` would reinterpret the value.
-                    Some(
-                        src @ (TypeKind::Named { .. }
-                        | TypeKind::Array { .. }
-                        | TypeKind::Slice { .. }
-                        | TypeKind::FlexibleArray { .. }
-                        | TypeKind::Dyn { .. }),
-                    ) if std::mem::discriminant(src) == std::mem::discriminant(&target_ty) => {
-                        // An operand already in error was reported once.
-                        type_contains_error(src)
-                            || type_contains_error(&target_ty)
-                            || self.types_have_same_exact_runtime_shape(&target_ty, src)
-                    }
-                    Some(src)
-                        if !matches!(
-                            src,
-                            TypeKind::Ref { .. }
-                                | TypeKind::MutRef { .. }
-                                | TypeKind::Fn { .. }
-                                | TypeKind::CFn { .. }
-                        ) && std::mem::discriminant(src)
-                            == std::mem::discriminant(&target_ty) =>
-                    {
-                        true
-                    }
-                    _ => false,
-                };
+                let allowed = source_ty
+                    .as_ref()
+                    .is_some_and(|source| self.cast_is_allowed(source, &target_ty));
+                if allowed && let Some(source) = &source_ty {
+                    self.defer_value_use(expr.span, ValueUse::Cast, &target_ty, source);
+                }
                 if !allowed {
                     let src_name = inner_eval
                         .ty
@@ -4696,13 +4631,14 @@ impl Analyzer {
                     };
                     let width_operand = crate::evaluation::integer_width_operand(op, left, right);
                     // `1 + x` has the type of `x`: integer literals are `i32`
-                    // only for want of a typed operand.
+                    // only for want of a typed operand. So it is of `x: T`.
                     let ty = match (&ty, &right_eval.ty) {
                         (Some(result), Some(right_ty))
                             if width_operand.is_some_and(|operand| {
                                 std::ptr::eq(operand, right.as_ref())
                             }) && Self::is_integer(&self.resolve_type_aliases(result))
-                                && Self::is_integer(&self.resolve_type_aliases(right_ty)) =>
+                                && (Self::is_integer(&self.resolve_type_aliases(right_ty))
+                                    || self.is_bare_type_parameter(right_ty)) =>
                         {
                             Some(right_ty.clone())
                         }
@@ -4710,7 +4646,8 @@ impl Analyzer {
                         (Some(result), Some(right_ty))
                             if crate::evaluation::is_float_literal_expression(left)
                                 && Self::is_float(&self.resolve_type_aliases(result))
-                                && Self::is_float(&self.resolve_type_aliases(right_ty)) =>
+                                && (Self::is_float(&self.resolve_type_aliases(right_ty))
+                                    || self.is_bare_type_parameter(right_ty)) =>
                         {
                             Some(right_ty.clone())
                         }
@@ -4787,6 +4724,9 @@ impl Analyzer {
                 let value_eval =
                     self.type_check_expr_expected(value, reachable, assignment_expected.as_ref());
                 let mut value_condition = self.take_initialization_condition(value, &value_eval);
+                // Rebinding a local to a variadic buffer is checked below.
+                let rebinds_local = assignment_ident(target).is_some();
+                self.allowing_variadic_buffer_binding = rebinds_local;
 
                 if let (Some(target_eval), Some(value_ty)) = (&target_eval, &value_eval.ty)
                     && let Some(target_ty) = &target_eval.ty
@@ -4808,6 +4748,7 @@ impl Analyzer {
                     );
                 }
 
+                self.allowing_variadic_buffer_binding = rebinds_local;
                 if let Some(name) = assignment_ident(target) {
                     let resolved = self
                         .resolve_bare_foreign_global_name(name)
@@ -4819,7 +4760,7 @@ impl Analyzer {
                             .attributes
                             .iter()
                             .any(|attribute| attribute == VARIADIC_BUFFER_REFERENCE)
-                            && !self.is_variadic_parameter_mut_ref(value)
+                            && !self.is_variadic_buffer_reference(value)
                         {
                             self.push_error(
                                 value.span,
@@ -4832,7 +4773,7 @@ impl Analyzer {
                             .attributes
                             .iter()
                             .any(|attribute| attribute == VARIADIC_BUFFER_REFERENCE)
-                            && self.is_variadic_parameter_mut_ref(value)
+                            && self.is_variadic_buffer_reference(value)
                         {
                             self.push_error(
                                 value.span,
@@ -4890,6 +4831,7 @@ impl Analyzer {
                     // values where reaching definitions prove constancy.
                     self.set_symbol_const_value(name, None);
                 }
+                self.allowing_variadic_buffer_binding = false;
 
                 initialization_condition = Some(value_condition);
                 // Never propagate const_value from an assign expression — the assign
@@ -7208,6 +7150,7 @@ impl Analyzer {
                             && obj_eval.ty.as_ref().is_some_and(|ty| self.reference_chain_has_shared_level(ty))
                             || self.place_reached_through_shared_reference(object) =>
                     {
+                        shared_exclusive_read = self.pointee_may_be_str_view(&inner.node);
                         Some(TypeKind::Ref { inner })
                     }
                     other => other,
@@ -7483,7 +7426,15 @@ impl Analyzer {
                             self.type_check_expr_expected(scrutinee, reachable, Some(expected))
                         }
                         Some(None) => self.type_check_expr_expected(scrutinee, reachable, None),
-                        None => self.type_check_expr(scrutinee, reachable),
+                        // The type expected of the `match` is its arms', not
+                        // its scrutinee's (plan C20ga: `match Option.Some(r)`
+                        // took its payload type from the result).
+                        None => {
+                            self.contextual_expected_types.push(TypeKind::Void);
+                            let eval = self.type_check_expr(scrutinee, reachable);
+                            self.contextual_expected_types.pop();
+                            eval
+                        }
                     }
                 };
                 if let Some((name, _)) = &qo_argument {
@@ -7739,6 +7690,14 @@ impl Analyzer {
                     } else {
                         InitializationCondition::default()
                     };
+                    let arm_value = strip_expr_groups(&arm.expr);
+                    if self.is_variadic_buffer_reference(arm_value) {
+                        self.push_error(
+                            arm_value.span,
+                            "S07",
+                            "cannot yield a variadic buffer reference from an `if` or `match` expression; bind `&items!` to a local variable instead".to_string(),
+                        );
+                    }
                     self.exit_scope_collect();
                     self.initialization_reachable = previous_reachable;
                     initialization_match.finish_arm(&coverage, guard_condition.falsy, output);
@@ -7821,10 +7780,19 @@ impl Analyzer {
                                 && Self::is_float(&arm_resolved)
                             {
                                 result_ty = Some(arm_ty.clone());
+                            } else if integer_literal_arms_only
+                                && Self::is_integer(&current_resolved)
+                                && self.is_bare_type_parameter(&arm_ty)
+                            {
+                                // `if c { 1 } else { x }` of `x: T` is a `T`.
+                                for literal in arms {
+                                    self.defer_integer_literals_for_type_parameter(&literal.expr, &arm_ty);
+                                }
+                                result_ty = Some(arm_ty.clone());
                             } else if !(if lends || converts {
                                 self.check_expr_compat(&arm.expr, &current, &arm_ty)
                             } else {
-                                self.types_compatible(&current, &arm_ty)
+                                self.compatible_in_template(&arm.expr, &current, &arm_ty)
                             })
                                 // An integer value is not a float arm's float: only
                                 // an integer literal arm takes the float (C20fq).
@@ -7899,6 +7867,12 @@ impl Analyzer {
                 if let Some(result) = result_ty.clone() {
                     for arm in arms {
                         self.defer_integer_literals_for_type_parameter(&arm.expr, &result);
+                    }
+                }
+                // A literal arm beside a `u8` one is a `u8` (plan C20gb).
+                if !integer_literal_arms_only && let Some(result) = &result_ty {
+                    for arm in arms {
+                        self.check_literal_parts_range(&arm.expr, result);
                     }
                 }
                 // Integer literal arms of a float result are that float (C20fq).
@@ -8081,6 +8055,13 @@ impl Analyzer {
                     } else {
                         self.type_check_expr(elem, reachable)
                     };
+                    if self.is_variadic_buffer_reference(elem) {
+                        self.push_error(
+                            elem.span,
+                            "S07",
+                            "cannot store a variadic buffer reference in an array; bind `&items!` to a local variable instead".to_string(),
+                        );
+                    }
                     // A null `0` element beside a pointer element is that
                     // pointer, in either order.
                     let got = eval.ty.as_ref().map(|got| self.null_constant_beside_pointer(elem, got, elem_ty.as_ref()));
@@ -8157,13 +8138,13 @@ impl Analyzer {
                             || (self.array_holds_float(&expected) && !self.array_holds_float(&got));
                         if integer_literal_elements_only
                             && Self::is_integer(&expected_resolved)
-                            && Self::is_float(&got_resolved)
+                            && (Self::is_float(&got_resolved) || self.is_bare_type_parameter(&got))
                         {
                             elem_ty = Some(got.clone());
                         } else if !(if lends || converts {
                             self.check_expr_compat(elem, &expected, &got)
                         } else {
-                            self.types_compatible(&expected, &got)
+                            self.compatible_in_template(elem, &expected, &got)
                         })
                             // An integer value is not a float element
                             // (`[x, n]` of `n: i64`): its bits would be read
@@ -8205,6 +8186,12 @@ impl Analyzer {
                 if let Some(element) = parameter_element {
                     for elem in elems {
                         self.defer_integer_literals_for_type_parameter(elem, &element);
+                    }
+                }
+                // A literal beside a `u8` value is a `u8` (`[x, 300]`).
+                if !integer_literal_elements_only && let Some(element) = &elem_ty {
+                    for elem in elems {
+                        self.check_literal_parts_range(elem, element);
                     }
                 }
                 // Integer literal elements of a float array are that float.
@@ -8601,6 +8588,7 @@ impl Analyzer {
                             && obj_eval.ty.as_ref().is_some_and(|ty| self.reference_chain_has_shared_level(ty))
                             || self.place_reached_through_shared_reference(object) =>
                     {
+                        shared_exclusive_read = self.pointee_may_be_str_view(&inner.node);
                         Some(TypeKind::Ref { inner })
                     }
                     other => other,
@@ -8622,6 +8610,9 @@ impl Analyzer {
             initialization_condition.map(|condition| (expr.span, condition));
         self.reject_nested_owned_function_expression(expr, &result);
         self.annotate_expr(expr, &result, reachable, resolved_method);
+        if shared_exclusive_read && let Some(annotation) = self.annotated_exprs.last_mut() {
+            annotation.shared_exclusive_read = true;
+        }
         if let Some(inferred) = inferred_type_args
             && let Some(annotation) = self.annotated_exprs.last_mut()
         {
@@ -10189,6 +10180,17 @@ impl Analyzer {
                 .iter()
                 .map(|p| substitute_type_kind(p, &subst))
                 .collect()
+        } else if !sym.generic_params.is_empty() {
+            // A generic intrinsic dispatches on its arguments and records no
+            // type arguments; its parameters still mean the arguments' types,
+            // not a visible type or parameter called `T` too.
+            let mut inferred = std::collections::HashMap::new();
+            for (param, eval) in sym.params.iter().zip(arg_evals) {
+                if let Some(actual) = &eval.ty {
+                    infer_type_subst(param, actual, &sym.generic_params, &mut inferred);
+                }
+            }
+            sym.params.iter().map(|param| substitute_type_kind(param, &inferred)).collect()
         } else {
             sym.params.clone()
         };
@@ -11146,6 +11148,7 @@ impl Analyzer {
             dyn_coercion: None,
             slice_coercion: None,
             exclusive_view_lend: false,
+            shared_exclusive_read: false,
             inferred_type_args: Vec::new(),
         });
 
@@ -11188,6 +11191,7 @@ impl Analyzer {
             dyn_coercion: None,
             slice_coercion: None,
             exclusive_view_lend: false,
+            shared_exclusive_read: false,
             inferred_type_args: Vec::new(),
         });
     }
@@ -12766,7 +12770,7 @@ impl Analyzer {
 
     /// Every value of integer type `from` is a value of `to` (`i32` -> `i64`,
     /// `u8` -> `u32`, `u32` -> `i64`): the canonical slot needs no change.
-    fn integer_widens(from: &TypeKind, to: &TypeKind) -> bool {
+    pub(super) fn integer_widens(from: &TypeKind, to: &TypeKind) -> bool {
         match (Self::integer_range(from), Self::integer_range(to)) {
             (Some((from_min, from_max)), Some((to_min, to_max))) => {
                 to_min <= from_min && from_max <= to_max
@@ -12843,9 +12847,30 @@ impl Analyzer {
         }
     }
 
+    /// The integer literals `expr` may yield (itself, or an arm of an `if` or
+    /// `match`) must fit the integer type `ty` it takes: `if c { 300 } else {
+    /// 1 }` for a `u8` stored 300 in it (plan C20gb).
+    fn check_literal_parts_range(&mut self, expr: &Expr, ty: &TypeKind) {
+        let ty = self.resolve_type_aliases(ty);
+        if !Self::is_integer(&ty) {
+            return;
+        }
+        if let ExprKind::Match { arms, .. } = &strip_expr_groups(expr).node {
+            for arm in arms {
+                self.check_literal_parts_range(&arm.expr, &ty);
+            }
+            return;
+        }
+        if let Some(value) = crate::evaluation::integer_literal_value(expr)
+            && !self.errors.iter().any(|error| error.code == "S06" && error.span == expr.span)
+        {
+            self.check_integer_literal_range(expr, value, &ty);
+        }
+    }
+
     /// Whether a value of `concrete` converts to `dyn trait_name`: a type
     /// implementing the trait, or a generic parameter bounded by it.
-    fn converts_to_dyn(&self, trait_name: &str, concrete: &TypeKind) -> bool {
+    pub(super) fn converts_to_dyn(&self, trait_name: &str, concrete: &TypeKind) -> bool {
         match concrete {
             TypeKind::Named { name, type_args }
                 if type_args.is_empty() && self.is_bounded_generic_param(name, trait_name) =>
@@ -13069,9 +13094,161 @@ impl Analyzer {
         is_array && Self::is_float(&ty)
     }
 
+    /// Whether `value as target` converts a `source` value (both with
+    /// aliases resolved).
+    pub(super) fn cast_is_allowed(&self, source: &TypeKind, target: &TypeKind) -> bool {
+        match source {
+            src if Self::is_integer(src) && Self::is_integer(target) => true,
+            src if Self::is_float(src) && Self::is_float(target) => true,
+            // Cross-family casts round (to float) or truncate and
+            // saturate (to integer); f16 has no conversion lowering.
+            src
+                if (Self::is_integer(src)
+                    && matches!(target, TypeKind::Float32 | TypeKind::Float64))
+                    || (matches!(src, TypeKind::Float32 | TypeKind::Float64)
+                        && Self::is_integer(target)) =>
+            {
+                true
+            }
+            src
+                if (Self::is_integer(src) || matches!(src, TypeKind::RawPtr { .. }))
+                    && matches!(target, TypeKind::CFn { .. }) =>
+            {
+                true
+            }
+            TypeKind::CFn { .. }
+                if Self::is_integer(target)
+                    || matches!(target, TypeKind::RawPtr { .. }) =>
+            {
+                true
+            }
+            // No reference casts (C20ev): adding `!` writes through a
+            // shared borrow, dropping it or changing what the
+            // reference points to (`p as &G!` of `p: &F!` stores a
+            // `fn(&String!)` in a `fn(&String)` slot) breaks the
+            // types, and an identity cast changes nothing but hid
+            // the operand's loans from the borrow checker.
+            TypeKind::Ref { .. } | TypeKind::MutRef { .. }
+                if matches!(target, TypeKind::Ref { .. } | TypeKind::MutRef { .. }) =>
+            {
+                false
+            }
+            // As the implicit conversion: parameters exact, the
+            // result may lend `&T!` as `&T`.
+            src @ TypeKind::Fn { .. } if matches!(target, TypeKind::Fn { .. }) => {
+                self.result_lends_as(target, &self.resolve_type_aliases(src))
+            }
+            src @ TypeKind::CFn { .. }
+                if matches!(target, TypeKind::CFn { .. }) =>
+            {
+                self.types_have_same_exact_runtime_shape(
+                    &self.resolve_type_aliases(src),
+                    target,
+                )
+            }
+            // Aggregates and trait objects cast only to the same
+            // representation: a cast emits no conversion, so `[G; 1]
+            // as [F; 1]`, `Option[G] as Option[F]`, `a as B` of
+            // unrelated structs, `[d] as [K; 1]` of a `dyn` element or
+            // `[5, 0] as [bool; 2]` would reinterpret the value.
+            src @ (TypeKind::Named { .. }
+            | TypeKind::Array { .. }
+            | TypeKind::Slice { .. }
+            | TypeKind::FlexibleArray { .. }
+            | TypeKind::Dyn { .. }) if std::mem::discriminant(src) == std::mem::discriminant(target) => {
+                // An operand already in error was reported once.
+                type_contains_error(src)
+                    || type_contains_error(target)
+                    || self.types_have_same_exact_runtime_shape(target, src)
+            }
+            src
+                if !matches!(
+                    src,
+                    TypeKind::Ref { .. }
+                        | TypeKind::MutRef { .. }
+                        | TypeKind::Fn { .. }
+                        | TypeKind::CFn { .. }
+                ) && std::mem::discriminant(src)
+                    == std::mem::discriminant(target) =>
+            {
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn check_expr_compat(&mut self, expr: &Expr, expected: &TypeKind, actual: &TypeKind) -> bool {
+        let compatible = self.check_expr_compat_in_template(expr, expected, actual);
+        if compatible && !self.current_generic_params.is_empty() {
+            self.defer_checked_value(expr, expected, actual);
+        }
+        compatible
+    }
+
+    /// `types_compatible` for a value beside others (arms, elements), also
+    /// checked per specialization.
+    fn compatible_in_template(&mut self, expr: &Expr, expected: &TypeKind, actual: &TypeKind) -> bool {
+        let compatible = self.types_compatible(expected, actual);
+        if compatible {
+            self.defer_checked_value(expr, expected, actual);
+        }
+        compatible
+    }
+
+    /// Defers what the template check accepted to the specializations. The
+    /// elements of an array literal and the arms of an `if` or `match` take
+    /// the expected type one by one.
+    fn defer_checked_value(&mut self, expr: &Expr, expected: &TypeKind, actual: &TypeKind) {
+        // A literal takes the expected type (`defer_integer_literals_as`).
+        if crate::evaluation::integer_literal_value(expr).is_some() {
+            return;
+        }
+        // A float literal is a value of any float type.
+        if crate::evaluation::is_float_literal_expression(expr) {
+            self.defer_value_use(expr.span, ValueUse::FloatLiteral, expected, actual);
+            return;
+        }
+        // A loaded reference is used as its referent.
+        let annotation = self.latest_annotation(expr.span);
+        if let Some(loaded) = annotation
+            .filter(|annotation| annotation.auto_deref)
+            .and_then(|annotation| annotation.ty.clone())
+        {
+            self.defer_value_use(expr.span, ValueUse::Convert, expected, &loaded);
+            return;
+        }
+        let part_type = |analyzer: &Self, part: &Expr| {
+            analyzer.latest_annotation(part.span).and_then(|annotation| annotation.ty.clone())
+        };
+        match &strip_expr_groups(expr).node {
+            ExprKind::ArrayLit(elems) => {
+                if let TypeKind::Array { elem_ty, .. } = self.resolve_type_aliases(expected)
+                    && let Some(types) = elems.iter().map(|elem| part_type(self, elem)).collect::<Option<Vec<_>>>()
+                {
+                    for (elem, own) in elems.iter().zip(&types) {
+                        self.defer_checked_value(elem, &elem_ty.node, own);
+                    }
+                    return;
+                }
+            }
+            ExprKind::Match { arms, .. } => {
+                if let Some(types) = arms.iter().map(|arm| part_type(self, &arm.expr)).collect::<Option<Vec<_>>>() {
+                    for (arm, own) in arms.iter().zip(&types) {
+                        self.defer_checked_value(&arm.expr, expected, own);
+                    }
+                    return;
+                }
+            }
+            _ => {}
+        }
+        self.defer_value_use(expr.span, ValueUse::Convert, expected, actual);
+    }
+
+    fn check_expr_compat_in_template(&mut self, expr: &Expr, expected: &TypeKind, actual: &TypeKind) -> bool {
         // Only the argument itself converts, not values nested inside it.
         let call_argument = std::mem::replace(&mut self.checking_call_argument, false);
+        let allow_variadic_binding =
+            std::mem::replace(&mut self.allowing_variadic_buffer_binding, false);
         // The last check of an expression decides whether it is lent on
         // shared, and whether a view is loaded out of it (a speculative
         // earlier check does not).
@@ -13086,6 +13263,17 @@ impl Analyzer {
         }
         let expected_resolved = self.resolve_type_aliases(expected);
         let actual_resolved = self.resolve_type_aliases(actual);
+        if !allow_variadic_binding
+            && self.is_variadic_buffer_reference(expr)
+            && !matches!(expected_resolved, TypeKind::Ref { .. })
+        {
+            self.push_error(
+                self.written_argument_span(expr),
+                "S07",
+                "cannot escape a variadic buffer reference (`&items!`); bind it to a local variable and write its elements locally (`r[i] = ...`)".to_string(),
+            );
+            return true;
+        }
         // The null pointer constant (`0`; `[0, 0]` for `[CB; 2]`).
         if self.is_nullable_pointer(&expected_resolved) && self.null_constant_fits(expr, &expected_resolved) {
             return true;
@@ -13143,6 +13331,9 @@ impl Analyzer {
         {
             self.check_integer_literal_range(expr, value, &expected_resolved);
             return true;
+        }
+        if Self::is_integer(&actual_resolved) {
+            self.check_literal_parts_range(expr, &expected_resolved);
         }
         // Numbers and bools convert only with `as`: no implicit change of
         // width, signedness, family or truthiness (the slot is not converted).
@@ -14076,6 +14267,7 @@ impl Analyzer {
                             dyn_coercion: None,
                             slice_coercion: None,
                             exclusive_view_lend: false,
+            shared_exclusive_read: false,
                             inferred_type_args: Vec::new(),
                         });
                     }
@@ -14820,10 +15012,11 @@ impl Analyzer {
     }
 
     /// The attributes of a local bound to `value`: `&items!` of a variadic
-    /// parameter marks it as writing the call's own buffer.
+    /// parameter (or another local bound from it) marks it as writing the
+    /// call's own buffer.
     fn local_attributes(&self, attributes: &[crate::parser::ast::Attribute], value: Option<&Expr>) -> Vec<String> {
         let mut names = extract_attribute_names(attributes);
-        if value.is_some_and(|value| self.is_variadic_parameter_mut_ref(value)) {
+        if value.is_some_and(|value| self.is_variadic_buffer_reference(value)) {
             names.push(VARIADIC_BUFFER_REFERENCE.to_string());
         }
         names

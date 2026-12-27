@@ -67,10 +67,10 @@ counts come from the current plan of borrow-checker and soundness fixes.
 
 | Measure | Status |
 | --- | --- |
-| Tasks | **213 done, 52 open, 265 total** in the current plan (open: 9 memory-safety holes, 1 miscompile, 25 smaller defects, 16 false rejections, the full borrow-checker audit) |
+| Tasks | **231 done, 43 open, 274 total** in the current plan (open: 1 memory-safety hole, 6 silent wrong results, 15 smaller defects, 20 false rejections, the full borrow-checker audit) |
 | Implementation | Original compiler checklist complete except the borrow checker plan item ([D-038](docs/decisions/borrow-checker-completion.md)): 52/54 D-038 items closed (open: 11 full audit, 53 remaining "not yet" diagnostics) |
-| Verification | Every closed task has positive and negative regressions and passes the full suite: `cargo test` 1263, 88 `scripts/check_*.py`, std tests 111 (also under valgrind), borrow audit 530 unsafe programs rejected and 176 safe ones exact; native Windows (tiny11 VM) and NetBSD runs of the std suite. The independent borrow-checker audit (D-038 item 11) is in progress; its rounds and reviews are logged in [docs/STATUS.md](docs/STATUS.md#borrow-checker-audit-log) |
-| Production-readiness blockers | Borrow checker not fully audited (D-038 item 11); 9 confirmed memory-safety holes open (C20ei, C20ez, C20fx, C20ga, C20gi, C20gw, C20hc, C20hd, C20hl: unsafe programs accepted); the C20gp miscompile (`x ** y` of an integer `T` with a float exponent) |
+| Verification | Every closed task has positive and negative regressions and passes the full suite: `cargo test` 1263, 88 `scripts/check_*.py`, std tests 111 (also under valgrind), borrow audit 565 unsafe programs rejected and 204 safe ones exact; native Windows (tiny11 VM) and NetBSD runs of the std suite. The independent borrow-checker audit (D-038 item 11) is in progress; its rounds and reviews are logged in [docs/STATUS.md](docs/STATUS.md#borrow-checker-audit-log) |
+| Production-readiness blockers | Borrow checker not fully audited (D-038 item 11). 1 confirmed memory-safety hole (C20fr) and 6 reproduced silent wrong results (C20fd, C20fh, C20fi, C20eo, C20ep, C20em) are open; the latest review rounds still found new defects, so more are likely |
 
 Detailed notes and port reports: [docs/STATUS.md](docs/STATUS.md).
 

@@ -601,12 +601,21 @@ an integer `T` it fits (`300` for `u8` is S06), the null constant `0` for a
 pointer or C callback `T`, and a compile error (S01) for any other `T`
 (`f64`, `String`). An integer and a float never combine either: `y * x` and
 `x == y` of `y: f64` with an integer `T` are errors. Write a value of the
-parameter's type instead (pass it in).
+parameter's type instead (pass it in). The result of `1 + x` is a `T`, like
+that of `x + 1`.
+
+Every other value a generic body gives to a slot of another type is checked
+the same way, once per specialization: a `T` returned, passed, assigned or
+stored where an `f64` is expected (or the reverse), an arm or array element
+of another type, and an `as` cast. An error names the specialization:
+``specialization `f<i64>`: expected `i64`, got `f64` ``.
 
 An integer literal must fit the integer type it initializes, is passed as or
 returned as: `var y: u8 = 300;` and `const z: u8 = -1;` are S06 errors. This
 also applies to expressions made only of literals (`9223372036854775807 + 1`
-for an `i64`). Use an explicit `as` cast to truncate on purpose.
+for an `i64`) and to a literal arm or element that takes a narrow type
+(`const x: u8 = if c { 300 } else { 1 };`, `[x, 300]` of `x: u8`). Use an
+explicit `as` cast to truncate on purpose.
 
 `as` performs explicit numeric conversion:
 

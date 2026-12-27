@@ -286,7 +286,10 @@ type (`g[n]` of `n: i64` for `index(self, i: u8)` is S01), and an integer
 literal must fit the parameter. Indexed assignment supports fixed arrays,
 slices and `Array`; an `Index` implementation only reads, even beside a
 `set` method. A user `[]` takes its receiver through at most one reference:
-`rr[i]` of `rr: &&W` is S04 (write `(*rr)[i]`).
+`rr[i]` of `rr: &&W` is S04 (write `(*rr)[i]`). A user `index` returning a
+value makes a temporary like any call: `const s = g[0].as_str()` of an
+`Index[i64, String]` is S10 (bind `g[0]` first); one returning a reference
+borrows `g`.
 
 ## Field access
 
@@ -570,12 +573,11 @@ const label: str = match message {
 Match supports:
 
 - Literal patterns: integers, floats, strings, booleans.
-- Binding patterns: `name` captures the matched value. Known gap (plan
-  C20ei): a bare binding of a `Copy` aggregate (a `@derive(Copy)` struct,
-  `Option[i64]`) bound from a place reads that place, so replacing the place
-  in the arm (`match h.v { e: seth(&h!) + e.x }`) is accepted and reads
-  freed storage; bind a copy first (`const c = h.v; match c { .. }`). A
-  `qo` argument is copied before the later arguments run.
+- Binding patterns: `name` captures the matched value. A binding of a
+  `Copy` aggregate (a `@derive(Copy)` struct, `Option[i64]`), whole or a
+  part of the matched value (`V { a, .. }`, `Some(e)`), is a copy: the arm
+  may replace the place it was matched from (`match h.v { e: seth(&h!) +
+  e.x }` reads the old `e.x`).
 - Wildcard: `_` matches anything without binding.
 - Enum variant patterns: `Variant(payload)`, `EnumName.Variant(payload)`.
 - Nested payload patterns.
@@ -636,7 +638,9 @@ while a guard runs, so `e if reset(&v!) == 1` of `match v` is S10; a
 scalar, view or reference scrutinee is snapshotted by value and may be
 assigned. An arm cannot yield a reference out of its own by-value binding
 through a call either (`e: e.me()` of `fn me(self: &V) &V` is S10, as `e:
-&e` is); a binding that is itself a reference lends its referent. A `?` that
+&e` is), nor store one that outlives the arm (`e: keep = e.me()`): match
+`&value` with a `ref e` binding to refer to the value itself. A binding that
+is itself a reference lends its referent. A `?` that
 leaves the function from a guard destroys the consumed value. Using the
 matched value afterwards is S10 (use of a moved value). A struct or enum
 with its own `free` hook is destroyed whole by the hook when the arm ends:
