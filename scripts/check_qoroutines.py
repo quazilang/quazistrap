@@ -220,6 +220,14 @@ fn main() i32 {
 }
 """
 
+# Arguments are evaluated in written order, as in a direct call (C20eg).
+WRITTEN_ORDER = r"""import std.io;
+@derive(Copy) struct V { n: i64 }
+fn bump(v: &V!) i64 { v.n += 1; ret v.n; }
+fn w(v: V, k: i64) i64 { ret v.n * 10 + k; }
+fn main() void { var v = V { n: 1 }; io.println("{w(v, bump(&v!))}"); v = V { n: 1 }; const t: Qoroutine[i64] = qo w(v, bump(&v!)); const r = t.join(); io.println("{r.unwrap()}"); }
+"""
+
 RESULT_PANICS = r"""import std.io;
 
 fn label(n: i64) String {
@@ -566,6 +574,8 @@ def check(qz, root):
     (results / "quazi.toml").write_text('[package]\nname="results"\n[build]\nentry="src/main.qz"\n')
     (results / "src/main.qz").write_text(RESULTS)
     assert "total 22880" in invoke([str(qz), "run", *common], results).stdout
+    (results / "src/main.qz").write_text(WRITTEN_ORDER)
+    assert "12\n12\n" in invoke([str(qz), "run", *common], results).stdout
     (results / "src/main.qz").write_text(RESULT_PANICS)
     binary = results / "native"
     invoke([str(qz), "build", *common, "-o", str(binary)], results)

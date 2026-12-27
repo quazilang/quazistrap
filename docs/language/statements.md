@@ -177,6 +177,8 @@ fixed array (`[T; N]`) of owning elements cannot be iterated by value either
 iterated by value over a copy, so writes to the array in the body do not
 reach the loop; `for x : &a` and `for x : r` with `r: &[T; N]` read the
 array itself.
+The loop variable is the body's own value: changing it (`p.x = 50`, `&p!`, a
+closure) never changes the iterated element.
 
 Besides these, `for` accepts any value whose type has
 `has_next(self: &I!) bool` and `next(self: &I!) Option[T]` methods (`I` is

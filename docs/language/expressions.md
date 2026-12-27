@@ -263,6 +263,10 @@ its first literal is an ordinary value, interpolated where it is written.
 
 Bare `...` is reserved for C variadic `@api` declarations.
 
+A `match` or `if` used directly as a trait-object receiver may yield trait
+objects only: an arm converting a value to `dyn` there (`(if c { one() } else
+{ K { .. } }).show()`) is S10; bind the whole expression to a `const` first.
+
 ## Indexing
 
 `collection[index]` accesses elements. Safe indexing is bounds-checked:
@@ -365,7 +369,9 @@ values, cannot reach another thread and cannot outlive `count`
 `const` or parameter cannot be changed by a closure (S07): assigning it,
 `&p!` of it kept exclusive (`|| bump(&n!)`) or an exclusive method on it
 would change the closure's copy, so copy a parameter into a local `var`
-first. `&p!` lent on as a shared reference (`|| peek(&w!)` with `peek(x:
+first. The variable of a `for` loop is changed like a `var` in the loop's
+body; a closure in the header of a C-style `for` cannot change that loop's
+own variable (S07). `&p!` lent on as a shared reference (`|| peek(&w!)` with `peek(x:
 &W)`) or dereferenced to a value changes nothing and is allowed, and so is
 writing through a reference the capture holds (`|| bumpw(&l.target!)`
 with `target: &W!`). Captures the body only reads are copied (or moved,

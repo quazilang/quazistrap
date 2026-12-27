@@ -4368,8 +4368,15 @@ impl Analyzer {
                 .resolve_symbol(&source.fn_name)
                 .map_or(Span::new(0, 0, 0, 0), |symbol| symbol.span);
             let source_params = self.generic_params_for_function(&source.fn_name);
-            if source_params.len() != source.type_args.len()
-                || source
+            // A method of an impl for concrete type arguments (`impl
+            // It[String]`) binds none of them, one of a partly concrete impl
+            // only some (plans C20gq, C20gs).
+            let Some(substitution) =
+                self.bc_specialization_substitution(&source, self.method_impl_targets.get(&source.fn_name))
+            else {
+                continue;
+            };
+            if source
                     .type_args
                     .iter()
                     .any(|ty| type_mentions_params(ty, &source_params))
@@ -4385,11 +4392,6 @@ impl Analyzer {
             ) {
                 continue;
             }
-            let substitution: HashMap<String, TypeKind> = source_params
-                .iter()
-                .cloned()
-                .zip(source.type_args.iter().cloned())
-                .collect();
             let targets = self
                 .call_dependencies
                 .get(&source.fn_name)
@@ -4482,7 +4484,15 @@ impl Analyzer {
             for (target_function, type_args) in specialized_targets {
                 checkpoint()?;
                 let target_params = self.generic_params_for_function(&target_function);
-                if target_params.len() != type_args.len()
+                let mangled_name = typecheck::mangle_monomorphized(&target_function, &type_args);
+                let target = MonomorphizationInfo {
+                    fn_name: target_function.clone(),
+                    type_args: type_args.clone(),
+                    mangled_name: mangled_name.clone(),
+                };
+                if self
+                    .bc_specialization_substitution(&target, self.method_impl_targets.get(&target_function))
+                    .is_none()
                     || type_args
                         .iter()
                         .any(|ty| type_mentions_params(ty, &target_params))
@@ -4493,7 +4503,6 @@ impl Analyzer {
                     continue;
                 }
 
-                let mangled_name = typecheck::mangle_monomorphized(&target_function, &type_args);
                 let target_span = self
                     .resolve_symbol(&target_function)
                     .map_or(source_span, |symbol| symbol.span);
@@ -4615,11 +4624,16 @@ impl Analyzer {
         let Some(symbol) = self.resolve_symbol(fn_name) else {
             return;
         };
-        let substitution: HashMap<String, TypeKind> = generic_params
-            .iter()
-            .cloned()
-            .zip(type_args.iter().cloned())
-            .collect();
+        // A method takes its impl target's arguments, which a partly concrete
+        // impl (`impl It[i64, B]`) does not bind one to one (plan C20gs).
+        let specialization = MonomorphizationInfo {
+            fn_name: fn_name.to_string(),
+            type_args: type_args.to_vec(),
+            mangled_name: String::new(),
+        };
+        let substitution: HashMap<String, TypeKind> = self
+            .bc_specialization_substitution(&specialization, self.method_impl_targets.get(fn_name))
+            .unwrap_or_else(|| generic_params.iter().cloned().zip(type_args.iter().cloned()).collect());
         let params = symbol
             .params
             .iter()

@@ -1696,25 +1696,29 @@ impl<'a> Codegen<'a> {
                                     TypeKind::Named { type_args, .. } => type_args.as_slice(),
                                     _ => &[],
                                 };
+                                // A call without a receiver (`P.mk(x)` of `impl
+                                // P[B, i64]`) carries the impl's parameters, a
+                                // method call the struct's arguments (as
+                                // `bc_specialization_substitution` tells them
+                                // apart).
                                 let mut subst = HashMap::new();
-                                for (index, argument) in target_args.iter().enumerate() {
-                                    if let TypeKind::Named { name, type_args } = &argument.node
-                                        && type_args.is_empty()
-                                        && struct_params.contains(name)
-                                    {
-                                        let actual =
-                                            mono.type_args.get(index).ok_or_else(|| {
-                                                format!(
-                                                    "missing impl type argument for `{mono_name}`"
-                                                )
-                                            })?;
-                                        subst.insert(name.clone(), actual.clone());
+                                let own_at = if mono.type_args.len() == target_args.len() + generic_params.len() {
+                                    for (argument, actual) in target_args.iter().zip(&mono.type_args) {
+                                        if let TypeKind::Named { name, type_args } = &argument.node
+                                            && type_args.is_empty()
+                                            && struct_params.contains(name)
+                                        {
+                                            subst.insert(name.clone(), actual.clone());
+                                        }
                                     }
-                                }
-                                for (param, actual) in generic_params
-                                    .iter()
-                                    .zip(mono.type_args.iter().skip(target_args.len()))
-                                {
+                                    target_args.len()
+                                } else if mono.type_args.len() == struct_params.len() + generic_params.len() {
+                                    subst.extend(struct_params.iter().cloned().zip(mono.type_args.iter().cloned()));
+                                    struct_params.len()
+                                } else {
+                                    return Err(format!("missing impl type argument for `{mono_name}`"));
+                                };
+                                for (param, actual) in generic_params.iter().zip(&mono.type_args[own_at..]) {
                                     subst.insert(param.clone(), actual.clone());
                                 }
                                 if let Some(mut chunk) = self.compile_fn_with_subst(
@@ -8957,6 +8961,37 @@ impl<'a> FnCompiler<'a> {
             }
     }
 
+    /// The owner sites of a trait-object receiver: of each arm of a `match`,
+    /// whose arms may also name a local that keeps its value (plan C20hx).
+    fn dyn_temporary_sites(&self, object: &Expr, sites: &mut Vec<OwnerSite>) {
+        let object = strip_codegen_groups(object);
+        if let ExprKind::Match { arms, .. } = &object.node {
+            for arm in arms {
+                let value = strip_codegen_groups(&arm.expr);
+                // A binding took its value out of the scrutinee.
+                if let ExprKind::Ident(name) = &value.node
+                    && crate::parser::ast::collect_pattern_bindings(std::slice::from_ref(&arm.pattern)).contains(name)
+                    && matches!(self.type_of_expr(value), Some(TypeKind::Dyn { .. }))
+                {
+                    sites.push(((value.span.start, value.span.end), DropAction::DynObject, true, false, false, false));
+                } else {
+                    self.dyn_temporary_sites(value, sites);
+                }
+            }
+        } else if self.is_dyn_temporary(object) {
+            sites.push(((object.span.start, object.span.end), DropAction::DynObject, true, false, false, false));
+        }
+    }
+
+    /// A trait object only the full expression owns, as a method receiver.
+    fn is_dyn_temporary(&self, object: &Expr) -> bool {
+        let object = strip_codegen_groups(object);
+        matches!(self.type_of_expr(object), Some(TypeKind::Dyn { .. }))
+            && (is_owned_temporary_expr(object)
+                || self.is_index_call_result(object)
+                || self.fixed_array_temporary_element_drop(object).is_some())
+    }
+
     /// Whether `expr` is `a[i]` calling a user `Index` implementation that
     /// returns a value: a fresh owner like any call result (plans C20go and
     /// C20he). `Array.index` loads a place, and a returned reference names
@@ -9063,6 +9098,9 @@ impl<'a> FnCompiler<'a> {
                     .is_some_and(|name| self.has_consuming_receiver(name));
                 let display = target.as_deref().filter(|name| self.is_display_variadic(name));
                 self.expression_owner_sites(object, false, consuming_receiver, sites);
+                // `one().nx()`: the result may borrow from the trait object,
+                // so it lives to the end of the full expression (plan C20hv).
+                self.dyn_temporary_sites(object, sites);
                 for (index, child) in self.declared_order_actuals(expr.span, args, named_args).into_iter().enumerate() {
                     let consuming = display.is_none_or(|name| self.display_call_consumes(name, 1, index));
                     self.expression_owner_sites(child, false, consuming, sites);
@@ -10865,7 +10903,12 @@ impl<'a> FnCompiler<'a> {
                                         // its methods take the reference itself.
                                         iter_ty = Some(self.resolve_type(&inner.node));
                                         true
-                                    } else if matches!(self.resolve_type(&inner.node), TypeKind::Array { .. }) {
+                                    } else if matches!(
+                                        self.resolve_type(&inner.node),
+                                        TypeKind::Array { .. } | TypeKind::Slice { .. }
+                                    ) {
+                                        // `xs: &[T]` is one word naming the
+                                        // slice's `{ptr, len}` (plan C20fd).
                                         array_reference = iter_ty.clone();
                                         iter_ty = Some(self.resolve_type(&inner.node));
                                         true
@@ -10914,6 +10957,8 @@ impl<'a> FnCompiler<'a> {
                                     let r = self.alloc_reg();
                                     self.chunk.emit(ri16(Opcode::MovI, r, n));
                                     r
+                                } else if array_reference.is_some() {
+                                    ptr + 1
                                 } else {
                                     if let ExprKind::Ident(vname) = &expr.node {
                                         self.regs
@@ -10958,7 +11003,14 @@ impl<'a> FnCompiler<'a> {
                                 // parameter moves each element into the loop
                                 // variable (plan item 49): the iteration owns
                                 // it, and the parameter's cleanup skips it.
-                                let consumed = match (&expr.node, is_borrow) {
+                                // `Copy` elements are not moved: the
+                                // parameter stays readable after the loop.
+                                let copied_elements = matches!(
+                                    &iter_ty,
+                                    Some(TypeKind::Array { elem_ty, .. } | TypeKind::Slice { elem_ty })
+                                        if self.is_copy_storage(&elem_ty.node)
+                                );
+                                let consumed = match (&expr.node, is_borrow || copied_elements) {
                                     (ExprKind::Ident(vname), false) => {
                                         self.regs.get(&format!("__consumed_{vname}")).copied()
                                     }
@@ -10986,7 +11038,9 @@ impl<'a> FnCompiler<'a> {
                                 if let Some(r_val) = r_val_opt {
                                     self.emit_block_element_load(base_addr, r_counter, element_slots, r_val);
                                 }
-                                let owned_iteration = consumed.is_some();
+                                let own_copy = copied_elements
+                                    && self.own_loop_variable(vars.last(), r_val_opt, iter_ty.as_ref(), body);
+                                let owned_iteration = consumed.is_some() || own_copy;
                                 if let Some(consumed) = consumed {
                                     self.chunk.emit(rrr(Opcode::Mov, consumed, r_counter, 0));
                                     self.chunk.emit(rrr(Opcode::Inc, consumed, consumed, 0));
@@ -11197,10 +11251,18 @@ impl<'a> FnCompiler<'a> {
                                         self.chunk.emit(rrr(Opcode::Mov, r_val, elem_reg, 0));
                                     }
                                 }
+                                let own_copy = self.own_loop_variable(vars.last(), r_val_opt, iter_ty.as_ref(), body);
                                 self.loop_stack
-                                    .push(LoopFrame::new(self.drop_scopes.len()));
-                                self.compile_block(body);
+                                    .push(LoopFrame::new(self.drop_scopes.len() - usize::from(own_copy)));
+                                let exits = self.compile_block(body);
                                 let frame = self.loop_stack.pop().unwrap();
+                                if own_copy {
+                                    if !exits {
+                                        self.emit_scope_cleanup();
+                                    }
+                                    self.drop_scopes.pop();
+                                    self.refresh_pad();
+                                }
                                 let continue_pos = self.chunk.len() as u16;
                                 for jmp in &frame.continue_jumps {
                                     self.chunk.patch_jump(*jmp, continue_pos);
@@ -12965,6 +13027,46 @@ impl<'a> FnCompiler<'a> {
         reg
     }
 
+    /// Whether `ty` is a `Copy` value held in storage shells: a `Copy`
+    /// aggregate or a fixed array of them.
+    fn is_copy_storage(&self, ty: &TypeKind) -> bool {
+        self.is_copy_aggregate(ty) || self.copy_array_shell_words(ty).is_some_and(|(_, shells)| !shells.is_empty())
+    }
+
+    /// The loop variable of a `for` reads a `Copy` aggregate element in
+    /// place. A body that may change the variable gets a copy instead, owned
+    /// for one iteration: a change reached the iterated value, and a
+    /// replaced shell was freed twice (plan C20hz). Opens the iteration's
+    /// drop scope and returns whether it did.
+    fn own_loop_variable(
+        &mut self,
+        variable: Option<&String>,
+        register: Option<u8>,
+        iterated: Option<&TypeKind>,
+        body: &Block,
+    ) -> bool {
+        let (Some(variable), Some(register)) = (variable, register) else {
+            return false;
+        };
+        let element = match iterated {
+            Some(TypeKind::Array { elem_ty, .. } | TypeKind::Slice { elem_ty }) => self.resolve_type(&elem_ty.node),
+            Some(TypeKind::Named { type_args, .. }) if type_args.len() == 1 => self.resolve_type(&type_args[0].node),
+            _ => return false,
+        };
+        if !self.is_copy_storage(&element) || !crate::parser::captures::block_may_change(body, variable) {
+            return false;
+        }
+        let scratch = self.next_reg;
+        let copy = self.emit_struct_copy(register, &element);
+        let slots = self.type_slot_count(&element).max(1);
+        self.emit_block_copy(register, copy, slots);
+        self.release_scratch_registers(scratch);
+        self.local_types.insert(variable.clone(), element.clone());
+        self.drop_scopes.push(Vec::new());
+        self.register_drop_local(variable, register, Some(element));
+        true
+    }
+
     /// Whether `ty` is a struct or enum with an `impl Copy` (`@derive(Copy)`).
     fn is_copy_aggregate(&self, ty: &TypeKind) -> bool {
         self.is_copy_aggregate_at(ty, 0)
@@ -14299,6 +14401,17 @@ impl<'a> FnCompiler<'a> {
                             }
                             _ => vec![],
                         };
+                        // `T.make()` of a type parameter bound to `Q[i64]` calls
+                        // that instance's method, whatever it returns (plan
+                        // C20hh).
+                        let type_kinds = match &canonical {
+                            TypeKind::Named { type_args, .. }
+                                if !type_args.is_empty() && self.type_subst.contains_key(source_name) =>
+                            {
+                                type_args.iter().map(|argument| self.resolve_type(&argument.node)).collect()
+                            }
+                            _ => type_kinds,
+                        };
                         let call_target = if !type_kinds.is_empty() {
                             let mono = crate::semantic::typecheck::mangle_monomorphized(
                                 &base_mangled,
@@ -14313,24 +14426,20 @@ impl<'a> FnCompiler<'a> {
                             base_mangled.clone()
                         };
                         // A generic function of the type names its specialization
-                        // through the arguments analysis inferred for this call.
-                        let call_target = if self.fn_index.contains_key(&call_target) {
-                            call_target
+                        // through the arguments analysis inferred for this
+                        // call. They come first: `Q.mg<String>` named by the
+                        // result `Q[String]` may be another instance of `mg[C]`
+                        // (plan C20hw).
+                        let inferred: Vec<TypeKind> = self
+                            .inferred_type_args_for_span(expr.span)
+                            .iter()
+                            .map(|argument| self.resolve_type(&argument.node))
+                            .collect();
+                        let mono = crate::semantic::typecheck::mangle_monomorphized(&base_mangled, &inferred);
+                        let call_target = if !inferred.is_empty() && self.fn_index.contains_key(&mono) {
+                            mono
                         } else {
-                            let inferred: Vec<TypeKind> = self
-                                .inferred_type_args_for_span(expr.span)
-                                .iter()
-                                .map(|argument| self.resolve_type(&argument.node))
-                                .collect();
-                            let mono = crate::semantic::typecheck::mangle_monomorphized(
-                                &base_mangled,
-                                &inferred,
-                            );
-                            if !inferred.is_empty() && self.fn_index.contains_key(&mono) {
-                                mono
-                            } else {
-                                call_target
-                            }
+                            call_target
                         };
                         if self.fn_index.contains_key(&call_target) {
                             // Variadic associated functions (and `Type.method(&value, ...)`)
@@ -14519,8 +14628,6 @@ impl<'a> FnCompiler<'a> {
                 // Dynamic dispatch: dyn Trait receiver → vtable lookup + CallReg.
                 // A `&dyn Trait` receiver is read through its reference first.
                 let receiver_ty = self.type_of_span(key);
-                let owned_dyn_temporary = matches!(receiver_ty, Some(TypeKind::Dyn { .. }))
-                    && (is_owned_temporary_expr(object) || self.is_index_call_result(strip_codegen_groups(object)));
                 let (dyn_ty, obj) = match receiver_ty.clone() {
                     Some(TypeKind::Ref { inner }) | Some(TypeKind::MutRef { inner })
                         if matches!(inner.node, TypeKind::Dyn { .. }) =>
@@ -14615,10 +14722,6 @@ impl<'a> FnCompiler<'a> {
                         let zero = self.alloc_reg();
                         self.chunk.emit(ri16(Opcode::MovI, zero, 0));
                         self.chunk.emit(rrr(Opcode::FieldStore, zero, obj, 16));
-                    }
-                    if owned_dyn_temporary {
-                        // `make().show()`: nothing else owns the trait object.
-                        self.emit_drop_action(obj, DropAction::DynObject);
                     }
                     return dst;
                 }

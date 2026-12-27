@@ -112,7 +112,9 @@ Values are evaluated in the order they are written: the template's
 `{expr}` placeholders first, then the explicit arguments, and each goes to its
 slot: `println("{p(10)} {} {p(20)}", p(1))` runs `p(10)`, `p(20)`, `p(1)`.
 An explicit argument that no `{}` takes is still evaluated, and its text is
-not printed (as with a template known only at run time). A placeholder's text
+not printed (as with a template known only at run time). A placeholder shows
+what `{}` shows: a number, `bool`, string or `Display` type; an array or a
+function value is S06. A placeholder's text
 stays in use until the call returns, so `println("{s} {}", take(s))` moves `s`
 while it is borrowed (S10).
 A `qo` call is the exception: its explicit arguments are evaluated when the

@@ -1792,8 +1792,11 @@ impl Analyzer {
     ) -> Option<HashMap<String, TypeKind>> {
         let arguments: Vec<TypeKind> = mono.type_args.iter().map(|ty| self.resolve_type_aliases(ty)).collect();
         let parameters = self.generic_params_for_function(&mono.fn_name);
+        let own_count = self.resolve_symbol(&mono.fn_name).map_or(0, |symbol| symbol.generic_params.len());
         if parameters.len() == arguments.len() && impl_target.is_none_or(|target| match target {
-            TypeKind::Named { type_args, .. } => type_args.iter().all(|argument| {
+            // A call without a receiver (`P.mk(x)` of `impl P[B, i64]`)
+            // carries the impl's parameters, not the struct's arguments.
+            TypeKind::Named { type_args, .. } => type_args.len() + own_count != arguments.len() || type_args.iter().all(|argument| {
                 matches!(&argument.node, TypeKind::Named { name, type_args } if type_args.is_empty() && parameters.contains(name))
             }),
             _ => true,
@@ -8844,11 +8847,9 @@ impl Analyzer {
     /// (`send(self: &Channel[T], value: T)` sends `value`, not `self`).
     fn bc_callee_thread_crossings(&self, callee: &str) -> BTreeSet<usize> {
         let base = callee.split('<').next().unwrap_or(callee);
-        let owner = base.rsplit_once('.').map(|(owner, _)| owner).unwrap_or(base);
-        let transfer: BTreeSet<&str> = [base, owner]
-            .into_iter()
-            .filter_map(|name| self.generic_bounds.get(name))
-            .flatten()
+        let bounds = self.bounds_of_callable(base);
+        let transfer: BTreeSet<&str> = bounds
+            .iter()
             .filter(|(_, bound)| bound.rsplit('.').next() == Some("Transfer"))
             .map(|(parameter, _)| parameter.as_str())
             .collect();

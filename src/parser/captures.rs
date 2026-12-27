@@ -136,13 +136,30 @@ fn lower_statement(statement: &mut Stmt, scopes: &mut Scopes, hidden: &mut Vec<S
                         ForIter::Iter(iterable) => lower_expr(iterable, scopes, hidden),
                     }
                     for var in vars.iter() {
-                        scopes.declare(var, false);
+                        // Mutable like a `var` (plan C20eo).
+                        scopes.declare(var, true);
                     }
                 }
                 // A closure in a C-style header may capture the loop's own
-                // variable, which does not exist before the loop: such
-                // closures are left to analysis.
-                ForLoop::CStyle { init, .. } => {
+                // variable, which does not exist before the loop: changing it
+                // there is left to analysis, which rejects it. Changes of
+                // outer variables are lowered (plan C20ep).
+                ForLoop::CStyle { init, condition, update } => {
+                    let mut own = Vec::new();
+                    if let Some(init) = init {
+                        if let StmtKind::Var { value: Some(value), .. }
+                        | StmtKind::Const { value, .. }
+                        | StmtKind::ExprStmt(value) = &mut init.node
+                        {
+                            lower_expr(value, scopes, hidden);
+                        }
+                        if let StmtKind::Var { name, .. } | StmtKind::Const { name, .. } = &init.node {
+                            own.push(name.clone());
+                        }
+                    }
+                    for header in [condition, update].into_iter().flatten() {
+                        lower_expr_bound(header, scopes, &own, hidden);
+                    }
                     if let Some(init) = init {
                         match &init.node {
                             StmtKind::Var { name, .. } => scopes.declare(name, true),
@@ -384,6 +401,48 @@ fn collect_capture_changes(expr: &Expr, bound: &[String], out: &mut Vec<(String,
                 collect_capture_changes(child, bound, out);
             }
         }
+    }
+}
+
+/// Whether `block` may change `name` or part of it, also through a closure,
+/// a method call (its receiver may be exclusive) or template text. A name
+/// rebound in the block counts too.
+pub fn block_may_change(block: &Block, name: &str) -> bool {
+    let changes = |expr: &Expr| {
+        capture_changes(expr, &[]).iter().any(|(root, _)| root == name)
+            || placeholder_arguments(expr, &[])
+                .iter()
+                .any(|(argument, _)| capture_changes(argument, &[]).iter().any(|(root, _)| root == name))
+    };
+    block.stmts.iter().any(|statement| statement_may_change(statement, name, &changes))
+}
+
+fn statement_may_change(statement: &Stmt, name: &str, changes: &dyn Fn(&Expr) -> bool) -> bool {
+    match &statement.node {
+        StmtKind::Var { value, .. } => value.as_ref().is_some_and(changes),
+        StmtKind::Const { value, .. } | StmtKind::ExprStmt(value) => changes(value),
+        StmtKind::Return(value) => value.as_ref().is_some_and(changes),
+        StmtKind::Break | StmtKind::Continue => false,
+        StmtKind::If { condition, then_block, else_if, else_block } => {
+            changes(condition)
+                || block_may_change(then_block, name)
+                || else_if.iter().any(|(condition, block)| changes(condition) || block_may_change(block, name))
+                || else_block.as_ref().is_some_and(|block| block_may_change(block, name))
+        }
+        StmtKind::For { kind, body } => {
+            let header = match kind {
+                ForLoop::Each { iter: ForIter::Range { start, end, .. }, .. } => changes(start) || changes(end),
+                ForLoop::Each { iter: ForIter::Iter(iterable), .. } => changes(iterable),
+                ForLoop::CStyle { init, condition, update } => {
+                    init.as_ref().is_some_and(|init| statement_may_change(init, name, changes))
+                        || condition.as_ref().is_some_and(changes)
+                        || update.as_ref().is_some_and(changes)
+                }
+                ForLoop::Cond { condition } => condition.as_ref().is_some_and(changes),
+            };
+            header || block_may_change(body, name)
+        }
+        StmtKind::CfgBlock { body, .. } | StmtKind::UnsafeBlock { body } => block_may_change(body, name),
     }
 }
 

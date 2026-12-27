@@ -176,7 +176,7 @@ def peak_kib(command):
     return usage.ru_maxrss
 
 
-DYN_OUT = ("drop 9\ntake 9\ndrop 3\neat 30\n6 4 5\ndrop 7\ndrop 4\ntemp 4\n"
+DYN_OUT = ("drop 9\ntake 9\ndrop 3\neat 30\n6 4 5\ndrop 7\ntemp 4\ndrop 4\n"
            "some 11\ndrop 11\nfull 12\ndrop 12\nend 8 13\n"
            "drop 13\ndrop 8\ndrop 4\ndrop 10\ndrop 6\ndrop 1\n")
 

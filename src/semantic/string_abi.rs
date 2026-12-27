@@ -101,11 +101,11 @@ impl Analyzer {
             let Some(sites) = by_callable.get(mono.fn_name.as_str()) else {
                 continue;
             };
-            let names = self.generic_params_for_function(&mono.fn_name);
-            let substitution: HashMap<_, _> = names
-                .into_iter()
-                .zip(mono.type_args.iter().cloned())
-                .collect();
+            let Some(substitution) =
+                self.bc_specialization_substitution(mono, self.method_impl_targets.get(&mono.fn_name))
+            else {
+                continue;
+            };
             for &(span, ty) in sites {
                 checkpoint()?;
                 if work == 0 {

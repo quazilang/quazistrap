@@ -1461,6 +1461,19 @@ impl Analyzer {
                     self.canonical_source_type(&param.ty.node, &method_binders, param.ty.span)
                 })
                 .collect();
+            // A trait method cannot be variadic, so calls through the trait
+            // (`g[i]`, a bound, `dyn`) pass one plain value where a variadic
+            // implementation reads a slice (plan C20fr).
+            if let Some(variadic) = params.iter().find(|param| param.variadic) {
+                self.push_error(
+                    variadic.ty.span,
+                    "S14",
+                    format!(
+                        "method `{trait_name}.{method_name}` cannot take the variadic parameter `{}`: trait methods are not variadic",
+                        variadic.name
+                    ),
+                );
+            }
             if expected_params.len() != actual_params.len() {
                 self.push_error(
                     implementation.span,
@@ -3562,9 +3575,9 @@ impl Analyzer {
                         TypeKind::Ref { inner } | TypeKind::MutRef { inner } => self.resolve_type_aliases(&inner.node),
                         other => other,
                     };
-                    let type_name = super::declare::type_kind_base_name(&receiver);
-                    self.explicit_exclusive_receiver_methods
-                        .contains(&format!("{type_name}.{method}"))
+                    // A bounded type parameter's method has the receiver its
+                    // trait declares (plan C20em).
+                    self.explicit_method_receiver_capabilities(&receiver, method).1
                 };
                 let reference_capture = matches!(resolved, TypeKind::Ref { .. } | TypeKind::MutRef { .. });
                 let through_reference = matches!(resolved, TypeKind::MutRef { .. });
@@ -3633,8 +3646,9 @@ impl Analyzer {
                     is_parameter: matches!(symbol.kind, SymbolKind::Parameter),
                     // D-044 lowers only a `var`: `&n!` of a captured
                     // parameter borrowed the closure's copy (`|| bump(&n!)`
-                    // left `n` as it was).
-                    parameter: if matches!(symbol.kind, SymbolKind::Parameter) { direct.clone() } else { CaptureChanges::default() },
+                    // left `n` as it was). So did one of a variable it did
+                    // not lower (a loop's own one in its header, plan C20ep).
+                    direct: if changeable { direct.clone() } else { CaptureChanges::default() },
                     in_placeholder: if changeable { changes_capture(&placeholder_changes) } else { CaptureChanges::default() },
                     unlowered: if changeable && self.format_placeholder_depth > 0 { direct } else { CaptureChanges::default() },
                     body: false,
@@ -4836,8 +4850,15 @@ impl Analyzer {
                 initialization_condition = Some(value_condition);
                 // Never propagate const_value from an assign expression — the assign
                 // has a side effect that must not be eliminated by const-folding.
+                // Its value is the target's: `(x = K { .. }).nx()` of `x: dyn
+                // Mu` read the trait object as a `K` (plan C20hy).
+                let ty = match value_eval.ty {
+                    Some(ty @ (TypeKind::Error | TypeKind::Never)) => Some(ty),
+                    Some(ty) => assignment_expected.or(Some(ty)),
+                    None => None,
+                };
                 ExprEval {
-                    ty: value_eval.ty,
+                    ty,
                     const_value: None,
                 }
             }
@@ -6135,6 +6156,13 @@ impl Analyzer {
                     }
 
                     let object_eval = self.type_check_expr(object, reachable);
+                    if let Some(span) = self.converted_dyn_arm(object) {
+                        self.push_error(
+                            span,
+                            "S10",
+                            "this arm converts its value to a trait object that nothing would own as a method receiver; bind the whole `match`/`if` to a `const` first".to_string(),
+                        );
+                    }
                     self.check_array_slice_elements(object_eval.ty.as_ref(), method, expr.span);
                     // Only builtin-style parse[T] falls back to parse_<suffix>.
                     // A declared consuming or legacy parse method has neither
@@ -6916,6 +6944,14 @@ impl Analyzer {
                                         &arg_evals,
                                         expr.span,
                                     );
+                                } else {
+                                    // Implementations may name their parameters
+                                    // differently, as behind `dyn` (plan C20ex).
+                                    self.push_error(
+                                        expr.span,
+                                        "S09",
+                                        "named arguments are not supported for calls through a trait bound".to_string(),
+                                    );
                                 }
                                 bounded
                             }
@@ -6944,7 +6980,14 @@ impl Analyzer {
                                     Some(ty) => {
                                         Self::is_integer(ty)
                                             || Self::is_float(ty)
-                                            || matches!(ty, TypeKind::Bool | TypeKind::Void | TypeKind::Str)
+                                            || matches!(
+                                                ty,
+                                                TypeKind::Bool
+                                                    | TypeKind::Void
+                                                    | TypeKind::Str
+                                                    | TypeKind::Slice { .. }
+                                                    | TypeKind::Array { .. }
+                                            )
                                     }
                                     None => false,
                                 };
@@ -9735,6 +9778,14 @@ impl Analyzer {
         let eval = self.type_check_expr(argument, reachable);
         if matches!(eval.ty.as_ref().map(|ty| self.resolve_type_aliases(ty)), Some(TypeKind::Void)) {
             self.push_error(argument.span, "S01", "a `void` expression has no value to interpolate".to_string());
+            return;
+        }
+        // It is shown like a `{}` value: `"{a}"` of an array printed its
+        // first element, `"{f}"` a code address (plan C20fh), and a user
+        // `Display` type failed in code generation (plan C20eh). An operand
+        // without a type was reported where it was checked.
+        if eval.ty.is_some() {
+            self.check_display_argument(eval.ty.as_ref(), argument.span);
         }
     }
 
@@ -10903,6 +10954,8 @@ impl Analyzer {
             }
             BinOpKind::BitAnd | BinOpKind::BitOr | BinOpKind::BitXor => match (&left, &right) {
                 (Some(l), Some(r)) if self.types_compatible(l, r) => Some(l.clone()),
+                // Reported with the operator's own rule (S06).
+                (Some(TypeKind::Bool), Some(other)) | (Some(other), Some(TypeKind::Bool)) if Self::is_integer(other) => None,
                 (Some(l), Some(r)) => {
                     self.push_error(
                         span,
@@ -11299,20 +11352,66 @@ impl Analyzer {
         self.add_dependency_edge(DependencyKind::Call, &from, &panic);
     }
 
+    /// An arm of a `match`/`if` receiver whose concrete value was converted
+    /// to `dyn` (plan C20hx): a local's value would have two owners.
+    fn converted_dyn_arm(&self, object: &Expr) -> Option<Span> {
+        let ExprKind::Match { arms, .. } = &ungrouped_expr(object).node else {
+            return None;
+        };
+        arms.iter().find_map(|arm| {
+            let value = ungrouped_expr(&arm.expr);
+            let converted = self.annotated_exprs.iter().any(|annotation| {
+                (annotation.span == value.span || annotation.span == arm.expr.span) && annotation.dyn_coercion.is_some()
+            });
+            if converted { Some(value.span) } else { self.converted_dyn_arm(value) }
+        })
+    }
+
     /// Trait bounds visible in the current function: its own and, in an impl
     /// method, those of the generic type it belongs to.
     fn current_generic_bounds(&self) -> Vec<(String, String)> {
         let Some(function) = self.current_function.last() else {
             return Vec::new();
         };
+        self.bounds_of_callable(function)
+    }
+
+    /// The bounds of `function`'s type parameters: its own, and those of the
+    /// type its impl belongs to. The type's bounds name the type's own
+    /// parameters; in `impl C[Y, X]` of `struct C[X: Copy, Y]` it is `Y`
+    /// that is `Copy`, and a bound on a concrete argument names no
+    /// parameter at all.
+    pub(super) fn bounds_of_callable(&self, function: &str) -> Vec<(String, String)> {
         let mut bounds = self.generic_bounds.get(function).cloned().unwrap_or_default();
-        if let Some((owner, _)) = function.rsplit_once('.')
-            && let Some(owner_bounds) = self
-                .generic_bounds
-                .get(owner)
-                .or_else(|| self.generic_bounds.get(owner.rsplit('.').next().unwrap_or(owner)))
-        {
+        let Some((owner, _)) = function.rsplit_once('.') else {
+            return bounds;
+        };
+        let Some(owner_bounds) = self
+            .generic_bounds
+            .get(owner)
+            .or_else(|| self.generic_bounds.get(owner.rsplit('.').next().unwrap_or(owner)))
+        else {
+            return bounds;
+        };
+        let declared = self.declared_type_parameters(owner).cloned().unwrap_or_default();
+        let Some(TypeKind::Named { type_args, .. }) = self.method_impl_targets.get(function) else {
             bounds.extend(owner_bounds.iter().cloned());
+            return bounds;
+        };
+        if type_args.len() != declared.len() {
+            bounds.extend(owner_bounds.iter().cloned());
+            return bounds;
+        }
+        let binders = self.impl_generic_params.get(function).cloned().unwrap_or_default();
+        let arguments: std::collections::HashMap<String, TypeKind> =
+            declared.into_iter().zip(type_args.iter().map(|argument| argument.node.clone())).collect();
+        for (param, bound) in owner_bounds {
+            if let Some(TypeKind::Named { name, type_args }) = arguments.get(param)
+                && type_args.is_empty()
+                && binders.contains(name)
+            {
+                bounds.push((name.clone(), self.instantiate_bound(bound, &arguments)));
+            }
         }
         bounds
     }
@@ -11491,23 +11590,23 @@ impl Analyzer {
                 continue;
             }
             let first_visit = self.bound_checked_monos.insert(mono.mangled_name.clone());
-            let mut bounds = self.generic_bounds.get(&mono.fn_name).cloned().unwrap_or_default();
-            if let Some((owner, _)) = mono.fn_name.rsplit_once('.')
-                && let Some(owner_bounds) = self.generic_bounds.get(owner)
-            {
-                bounds.extend(owner_bounds.iter().cloned());
-            }
-            if bounds.is_empty() {
+            let bounds = self.generic_bounds.get(&mono.fn_name).cloned().unwrap_or_default();
+            let owner = mono.fn_name.rsplit_once('.').map(|(owner, _)| owner.to_string());
+            let owner_bounds = owner
+                .as_ref()
+                .and_then(|owner| self.generic_bounds.get(owner))
+                .cloned()
+                .unwrap_or_default();
+            if bounds.is_empty() && owner_bounds.is_empty() {
                 continue;
             }
             let params = self.generic_params_for_function(&mono.fn_name);
-            let concrete = |param: &str| {
-                params
-                    .iter()
-                    .position(|candidate| candidate == param)
-                    .and_then(|index| mono.type_args.get(index))
-                    .cloned()
-            };
+            // A partly concrete impl (`impl It[i64, B]`) binds its parameters by
+            // position in its target, not in `type_args` (plan C20gs).
+            let substitution: std::collections::HashMap<String, TypeKind> = self
+                .bc_specialization_substitution(&mono, self.method_impl_targets.get(&mono.fn_name))
+                .unwrap_or_else(|| params.iter().cloned().zip(mono.type_args.iter().cloned()).collect());
+            let concrete = |param: &str| substitution.get(param).cloned();
             if first_visit {
                 // Report a violated bound at a call in user code when there is
                 // one (`Channel.new` called with `T = str`), not at the
@@ -11544,15 +11643,32 @@ impl Analyzer {
                 let span = call_site
                     .or_else(|| self.resolve_symbol(&mono.fn_name).map(|symbol| symbol.span))
                     .unwrap_or(Span::new(0, 0, 0, 0));
-                let substitution: std::collections::HashMap<String, TypeKind> = params
-                    .iter()
-                    .cloned()
-                    .zip(mono.type_args.iter().cloned())
-                    .collect();
                 for (param, bound) in &bounds {
                     if let Some(argument) = concrete(param) {
                         let bound = self.instantiate_bound(bound, &substitution);
                         self.check_bound(&argument, param, &bound, &mono.fn_name, span);
+                    }
+                }
+                // The type's bounds name its own parameters, which the impl
+                // may order, pin or name differently (`impl G[A, X]` of
+                // `struct G[X: Sh, Y]`): they apply to the target's arguments.
+                let declared = owner
+                    .as_ref()
+                    .and_then(|owner| self.declared_type_parameters(owner))
+                    .cloned()
+                    .unwrap_or_default();
+                let owner_substitution: std::collections::HashMap<String, TypeKind> =
+                    match self.method_impl_targets.get(&mono.fn_name) {
+                        Some(TypeKind::Named { type_args, .. }) if type_args.len() == declared.len() => declared
+                            .into_iter()
+                            .zip(type_args.iter().map(|argument| substitute_type_kind(&argument.node, &substitution)))
+                            .collect(),
+                        _ => substitution.clone(),
+                    };
+                for (param, bound) in &owner_bounds {
+                    if let Some(argument) = owner_substitution.get(param) {
+                        let bound = self.instantiate_bound(bound, &owner_substitution);
+                        self.check_bound(argument, param, &bound, &mono.fn_name, span);
                     }
                 }
             }
@@ -11570,7 +11686,11 @@ impl Analyzer {
                 let target = match without_references(&argument) {
                     TypeKind::Named { type_args, .. }
                         if !type_args.is_empty()
-                            && !self.generic_params_for_function(&base).is_empty() =>
+                            // An impl for concrete arguments (`Q[i32]`) has no
+                            // parameters, but its methods are specializations
+                            // of its target too (plan C20hh).
+                            && (!self.generic_params_for_function(&base).is_empty()
+                                || matches!(self.method_impl_targets.get(&base), Some(TypeKind::Named { type_args, .. }) if !type_args.is_empty())) =>
                     {
                         let type_args: Vec<TypeKind> =
                             type_args.iter().map(|arg| arg.node.clone()).collect();
@@ -14426,7 +14546,7 @@ impl Analyzer {
                 format!(
                     "closure cannot change captured parameter `{name}` inside a `{{...}}` placeholder: only a `var` can be mutated by a closure, and not in template text (D-044); copy `{name}` into a local `var` and change it outside the template"
                 )
-            } else if check.is_parameter && (fires(self, &check.parameter) || check.body) {
+            } else if check.is_parameter && (fires(self, &check.direct) || check.body) {
                 format!(
                     "closure cannot change captured parameter `{name}`: only a `var` can be mutated by a closure (D-044); copy `{name}` into a local `var` first"
                 )
@@ -14438,7 +14558,11 @@ impl Analyzer {
                 format!(
                     "closure cannot change captured `{name}` inside a `{{...}}` placeholder; change `{name}` outside the template (D-044)"
                 )
-            } else if fires(self, &check.parameter) || check.body {
+            } else if !check.body && fires(self, &check.direct) {
+                format!(
+                    "closure cannot change captured `{name}` in the header of its own loop: it would change a copy (D-044); change `{name}` outside the closure"
+                )
+            } else if check.body {
                 // D-044: assignments to a captured `var` and `&v!` in the
                 // body were lowered by the parser to an implicit `&v!`
                 // (parser/captures.rs); what reaches here is a
@@ -15170,9 +15294,6 @@ impl Analyzer {
                 true
             }
             (a, b) if Self::is_integer(a) && Self::is_integer(b) => true,
-            // Integer ↔ bool: non-zero integers are truthy, bools are stored as 0/1.
-            (a, b) if Self::is_integer(a) && matches!(b, TypeKind::Bool) => true,
-            (a, b) if matches!(a, TypeKind::Bool) && Self::is_integer(b) => true,
             (a, b) if Self::is_float(a) && Self::is_float(b) => true,
             // Integer literal passed where float expected (e.g. show[f64](2)) — implicit widening.
             (a, b) if Self::is_float(a) && Self::is_integer(b) => true,
@@ -16585,8 +16706,9 @@ struct CaptureCheck {
     /// A parameter: D-044 never lowers it, so moving a change out of the
     /// template does not help; the hint asks for a local `var` copy.
     is_parameter: bool,
-    /// Direct changes of a captured parameter (D-044 lowers only a `var`).
-    parameter: CaptureChanges,
+    /// Direct changes D-044 did not lower: of a parameter, or of a loop's own
+    /// variable in its header.
+    direct: CaptureChanges,
     /// Changes in template text, of a `var` or parameter.
     in_placeholder: CaptureChanges,
     /// Direct changes by a closure written inside a placeholder.
