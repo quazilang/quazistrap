@@ -2992,6 +2992,7 @@ impl Analyzer {
                                     && crate::runtime_layout::runtime_move_kind(
                                         &self.resolve_type_aliases(&elem_ty.node),
                                     ) == crate::runtime_layout::MoveKind::Owned
+                                    && !self.is_copy_type(&elem_ty.node)
                                     && !matches!(&expr.node, ExprKind::Ident(name)
                                         if self.resolve_symbol(name).is_some_and(|symbol| {
                                             symbol.kind == SymbolKind::Parameter && symbol.variadic
@@ -3946,6 +3947,19 @@ impl Analyzer {
         }
         if matches!(expr.node, ExprKind::Call { .. } | ExprKind::MethodCall { .. }) {
             self.finish_borrowed_dyn_arguments(expr, &result);
+        }
+        if matches!(expr.node, ExprKind::Match { .. })
+            && let Some((span, owner)) = self.hooked_part_arm(expr, &[])
+            // An outer `match` sees the arms of an inner one again.
+            && !self.errors.iter().any(|error| error.code == "S10" && error.span == span)
+        {
+            self.push_error(
+                span,
+                "S10",
+                format!(
+                    "cannot move this part out of `{owner}`, which has a `free` hook: the hook destroys the whole value; borrow the part, clone it, or bind the whole value"
+                ),
+            );
         }
         result
     }
@@ -6160,7 +6174,7 @@ impl Analyzer {
                         self.push_error(
                             span,
                             "S10",
-                            "this arm converts its value to a trait object that nothing would own as a method receiver; bind the whole `match`/`if` to a `const` first".to_string(),
+                            "this arm converts a named value to a trait object that nothing would own as a method receiver; bind the whole `match`/`if` to a `const` first".to_string(),
                         );
                     }
                     self.check_array_slice_elements(object_eval.ty.as_ref(), method, expr.span);
@@ -6868,7 +6882,8 @@ impl Analyzer {
                             "view" if self.window_element(object_eval.ty.as_ref()).is_some() => {
                                 self.fixed_or_slice_window(object, object_eval.ty.as_ref(), &arg_evals, expr.span)
                             }
-                            "to_string" => {
+                            // A bounded `x: T` calls its bound's method.
+                            "to_string" if !self.is_generic_receiver(object_eval.ty.as_ref()) => {
                                 self.push_error(expr.span, "S04", "to_string() requires an owned Display implementation; enable the prelude or provide one".to_string());
                                 None
                             }
@@ -11363,8 +11378,75 @@ impl Analyzer {
             let converted = self.annotated_exprs.iter().any(|annotation| {
                 (annotation.span == value.span || annotation.span == arm.expr.span) && annotation.dyn_coercion.is_some()
             });
-            if converted { Some(value.span) } else { self.converted_dyn_arm(value) }
+            // A fresh value moves into the trait object; a place would keep it.
+            let fresh = matches!(
+                value.node,
+                ExprKind::StructInit { .. } | ExprKind::Call { .. } | ExprKind::MethodCall { .. }
+            );
+            if converted && !fresh { Some(value.span) } else { self.converted_dyn_arm(value) }
         })
+    }
+
+    /// An arm of a `match`/`if` that yields an owning part of a value with a
+    /// `free` hook, with that value's type name: a field of a pattern binding
+    /// or a binding inside the type's own pattern. The hook destroys the
+    /// whole value with the arm, so the arm's value is freed. `bound` holds
+    /// the bindings of the enclosing arms and the hooked type each is a part
+    /// of.
+    fn hooked_part_arm(&self, object: &Expr, bound: &[(String, Option<String>)]) -> Option<(Span, String)> {
+        let value = ungrouped_expr(object);
+        if let ExprKind::Match { scrutinee, arms } = &value.node {
+            return arms.iter().find_map(|arm| {
+                let names = crate::parser::ast::collect_pattern_bindings(std::slice::from_ref(&arm.pattern));
+                if names.is_empty() && bound.is_empty() {
+                    return self.hooked_part_arm(&arm.expr, bound);
+                }
+                let mut hooked = std::collections::BTreeMap::new();
+                if !names.is_empty() {
+                    let matched = self.annotated_type_at(ungrouped_expr(scrutinee).span);
+                    self.bc_hooked_pattern_bindings(&arm.pattern, matched.as_ref(), None, &mut hooked);
+                }
+                let mut bound = bound.to_vec();
+                bound.extend(names.into_iter().map(|name| {
+                    let owner = hooked.get(&name).cloned();
+                    (name, owner)
+                }));
+                self.hooked_part_arm(&arm.expr, &bound)
+            });
+        }
+        let mut root = value;
+        while let ExprKind::Field { object, .. } = &root.node {
+            root = ungrouped_expr(object);
+        }
+        let ExprKind::Ident(name) = &root.node else {
+            return None;
+        };
+        let (_, owner) = bound.iter().rev().find(|(binding, _)| binding == name)?;
+        let mut hooked = owner.clone();
+        let mut place = value;
+        while let ExprKind::Field { object, .. } = &place.node {
+            place = ungrouped_expr(object);
+            let Some(TypeKind::Named { name, .. }) = self.annotated_type_at(place.span) else {
+                return None;
+            };
+            if self.consuming_receiver_methods.contains(&format!("{name}.free")) {
+                hooked = Some(name);
+            }
+        }
+        let owner = hooked?;
+        self.annotated_type_at(value.span)
+            .is_some_and(|ty| self.bc_is_move_type(&ty))
+            .then_some((value.span, owner))
+    }
+
+    /// The resolved type analysis recorded for the expression at `span`.
+    fn annotated_type_at(&self, span: Span) -> Option<TypeKind> {
+        self.annotated_exprs
+            .iter()
+            .rev()
+            .find(|annotation| annotation.span == span && annotation.ty.is_some())
+            .and_then(|annotation| annotation.ty.as_ref())
+            .map(|ty| self.resolve_type_aliases(ty))
     }
 
     /// Trait bounds visible in the current function: its own and, in an impl
@@ -11492,6 +11574,20 @@ impl Analyzer {
         }
     }
 
+    /// Whether a method receiver is a value of (or one reference to) a type
+    /// parameter of the enclosing declaration.
+    fn is_generic_receiver(&self, receiver: Option<&TypeKind>) -> bool {
+        let Some(receiver) = receiver.map(|ty| self.resolve_type_aliases(ty)) else {
+            return false;
+        };
+        let referent = match &receiver {
+            TypeKind::Ref { inner } | TypeKind::MutRef { inner } => &inner.node,
+            other => other,
+        };
+        matches!(referent, TypeKind::Named { name, type_args } if type_args.is_empty()
+            && self.current_generic_params.iter().any(|scope| scope.contains(name)))
+    }
+
     fn bounded_generic_method(
         &mut self,
         receiver: Option<&TypeKind>,
@@ -11582,6 +11678,10 @@ impl Analyzer {
             .map(|mono| mono.mangled_name.clone())
             .collect();
         let mut added = Vec::new();
+        let mut display_values: HashMap<String, Vec<TypeKind>> = HashMap::new();
+        for (callable, _, ty) in &self.display_requirements {
+            display_values.entry(callable.clone()).or_default().push(ty.clone());
+        }
         for mono in self.monomorphizations.clone() {
             // Arguments naming a generic body's own parameters are checked
             // against that body's bounds; a global type of the same spelling
@@ -11597,7 +11697,7 @@ impl Analyzer {
                 .and_then(|owner| self.generic_bounds.get(owner))
                 .cloned()
                 .unwrap_or_default();
-            if bounds.is_empty() && owner_bounds.is_empty() {
+            if bounds.is_empty() && owner_bounds.is_empty() && !display_values.contains_key(&mono.fn_name) {
                 continue;
             }
             let params = self.generic_params_for_function(&mono.fn_name);
@@ -11672,10 +11772,24 @@ impl Analyzer {
                     }
                 }
             }
-            for (param, method) in self.bound_method_calls.get(&mono.fn_name).cloned().unwrap_or_default() {
-                let Some(argument) = concrete(&param) else {
-                    continue;
-                };
+            let mut calls: Vec<(TypeKind, String)> = self
+                .bound_method_calls
+                .get(&mono.fn_name)
+                .into_iter()
+                .flatten()
+                .filter_map(|(param, method)| Some((concrete(param)?, method.clone())))
+                .collect();
+            // `"{x}"` of `x: T` calls the `to_string` of a type shown
+            // through its `Display` (plan C20ic).
+            calls.extend(
+                display_values
+                    .get(&mono.fn_name)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|ty| self.shown_through_to_string(&substitute_type_kind(ty, &substitution)))
+                    .map(|shown| (shown, "to_string".to_string())),
+            );
+            for (argument, method) in calls {
                 let argument = self.resolve_type_aliases(&argument);
                 if self.is_unresolved_type_parameter(&argument) {
                     continue;
@@ -12453,7 +12567,7 @@ impl Analyzer {
     /// Why the impls of `trait_name` for `concrete`'s type do not cover
     /// `concrete`'s type arguments; `None` when they do or when there is no
     /// such impl at all.
-    fn impl_target_note(&self, trait_name: &str, concrete: &TypeKind) -> Option<String> {
+    pub(super) fn impl_target_note(&self, trait_name: &str, concrete: &TypeKind) -> Option<String> {
         if self.impl_target_matches(trait_name, concrete) {
             return None;
         }

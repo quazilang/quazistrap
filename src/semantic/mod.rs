@@ -1103,7 +1103,8 @@ fn enum_json_tag(variant: &EnumVariant) -> String {
 }
 
 pub(crate) fn expand_serialize_derives(program: &Program) -> Program {
-    let desugared = desugar_serde_attributes(program);
+    let mut desugared = desugar_serde_attributes(program);
+    expand_impl_target_aliases(&mut desugared);
     let program = &desugared;
     struct Builder {
         next: usize,
@@ -2316,6 +2317,58 @@ fn derive_alias_map(program: &Program) -> DeriveAliases<'_> {
             _ => None,
         })
         .collect()
+}
+
+/// Methods are registered under the name of their type, so `impl Sh for QI`
+/// with `type QI = Q[String]` is an impl for `Q[String]` (plan C20ie: the
+/// methods were found for no type).
+fn expand_impl_target_aliases(program: &mut Program) {
+    let mut targets = Vec::new();
+    {
+        let aliases = derive_alias_map(program);
+        if aliases.is_empty() {
+            return;
+        }
+        for (index, item) in program.items.iter().enumerate() {
+            if let ItemKind::Impl { for_ty, .. } = &item.node
+                && let Some(target) = aliased_impl_target(&for_ty.node, &aliases)
+            {
+                targets.push((index, target));
+            }
+        }
+    }
+    for (index, target) in targets {
+        if let ItemKind::Impl { for_ty, .. } = &mut program.items[index].node {
+            for_ty.node = target;
+        }
+    }
+}
+
+/// The type an alias `ty` names, itself no alias. The arguments stay as
+/// written: a bare one may be a binder of the impl.
+fn aliased_impl_target(ty: &TypeKind, aliases: &DeriveAliases<'_>) -> Option<TypeKind> {
+    let mut target = None;
+    for _ in 0..16 {
+        let TypeKind::Named { name, type_args } = target.as_ref().unwrap_or(ty) else {
+            break;
+        };
+        let Some((params, aliased)) = aliases
+            .get(name.as_str())
+            .or_else(|| name.rsplit_once('.').and_then(|(_, leaf)| aliases.get(leaf)))
+        else {
+            break;
+        };
+        if params.len() != type_args.len() {
+            break;
+        }
+        let substitution: HashMap<String, TypeKind> = params
+            .iter()
+            .cloned()
+            .zip(type_args.iter().map(|argument| argument.node.clone()))
+            .collect();
+        target = Some(substitute_type_kind(aliased, &substitution));
+    }
+    target
 }
 
 /// `ty` with the program's aliases expanded, as derived codecs see it.
@@ -4490,6 +4543,33 @@ impl Analyzer {
                     type_args: type_args.clone(),
                     mangled_name: mangled_name.clone(),
                 };
+                if type_args.iter().all(|ty| self.ownership_type_is_concrete(ty))
+                    && let Some(impl_target) = self.uncovered_impl_target(&target)
+                {
+                    let method = target_function.rsplit('.').next().unwrap_or(&target_function);
+                    let base = declare::type_kind_base_name(&impl_target);
+                    let count = match &impl_target {
+                        TypeKind::Named { type_args, .. } => type_args.len(),
+                        _ => 0,
+                    };
+                    let shown: Vec<String> = type_args.iter().take(count).map(ToString::to_string).collect();
+                    let message = format!(
+                        "specialization `{}` calls `{method}` of `{base}[{}]`, but its impl is for `{impl_target}`",
+                        source.mangled_name,
+                        shown.join(", ")
+                    );
+                    let span = sites
+                        .values()
+                        .find(|site| {
+                            site.target.as_ref().is_some_and(|(callee, _)| *callee == target_function)
+                                || site.declaration.as_deref() == Some(target_function.as_str())
+                        })
+                        .map_or(source_span, |site| site.span);
+                    if !self.errors.iter().any(|error| error.message == message) {
+                        self.push_error(span, "S04", message);
+                    }
+                    continue;
+                }
                 if self
                     .bc_specialization_substitution(&target, self.method_impl_targets.get(&target_function))
                     .is_none()

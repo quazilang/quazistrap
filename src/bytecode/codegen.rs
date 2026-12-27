@@ -3479,6 +3479,10 @@ struct FnCompiler<'a> {
     /// Drop functions of recursive enums whose bodies are being emitted.
     generating_drop_glue: HashSet<String>,
     dyn_coercions_in_progress: HashSet<(usize, usize)>,
+    /// Locals the arms of a `match` method receiver lend (plan C20ia).
+    lent_arms: HashSet<(usize, usize)>,
+    /// Destruction of a value is being emitted.
+    destroying: bool,
     /// Type substitution map for monomorphized functions: generic param name → concrete type.
     type_subst: HashMap<String, TypeKind>,
     /// Semantic declaration-slot mappings for source call sites.
@@ -3541,6 +3545,8 @@ struct ExpressionTemporary {
     /// (plan C20ef): it outlives the later values, and a `?` in one of
     /// them releases it.
     display_text: bool,
+    /// The trait object built around the value at `span` (plan C20ib).
+    converted: bool,
     /// The copy an arm binding of the `match` over the value at `span` holds
     /// (plan C20ei). Only one arm runs, so the arms share a slot for their
     /// bindings of the same position and type.
@@ -3561,6 +3567,7 @@ impl ExpressionTemporary {
         !self.synthetic_format
             && !self.borrowed_dyn
             && !self.display_text
+            && !self.converted
             && self.binding.is_none()
             && self.span == (expr.span.start, expr.span.end)
     }
@@ -3894,6 +3901,8 @@ impl<'a> FnCompiler<'a> {
             closure_env_regs: HashSet::new(),
             generating_drop_glue: HashSet::new(),
             dyn_coercions_in_progress: HashSet::new(),
+            lent_arms: HashSet::new(),
+            destroying: false,
             type_subst,
             named_call_slots,
             source_files,
@@ -8302,6 +8311,15 @@ impl<'a> FnCompiler<'a> {
     }
 
     fn emit_drop_action(&mut self, reg: u8, action: DropAction) {
+        // Destruction runs on a path of its own: a pending temporary that
+        // took the value of a destroyed local keeps it (plan C20ia:
+        // `(match o { Some(s): s, .. }).len()` lost the string).
+        let destroying = std::mem::replace(&mut self.destroying, true);
+        self.emit_drop_steps(reg, action);
+        self.destroying = destroying;
+    }
+
+    fn emit_drop_steps(&mut self, reg: u8, action: DropAction) {
         match action {
             DropAction::VariadicTail {
                 length,
@@ -8961,25 +8979,80 @@ impl<'a> FnCompiler<'a> {
             }
     }
 
-    /// The owner sites of a trait-object receiver: of each arm of a `match`,
-    /// whose arms may also name a local that keeps its value (plan C20hx).
-    fn dyn_temporary_sites(&self, object: &Expr, sites: &mut Vec<OwnerSite>) {
+    /// The owner sites of a lent method receiver the full expression owns: a
+    /// trait object, or what an arm of a `match` receiver takes out of a
+    /// pattern (`bound`: the bindings of the enclosing arms). An arm naming
+    /// a local lends it, and the local keeps its value (plans C20hx, C20ia).
+    fn lent_receiver_sites(&self, object: &Expr, bound: &[String], sites: &mut Vec<OwnerSite>) {
+        // A conversion may be recorded for the group around the value.
+        let mut object = object;
+        while let ExprKind::Group(inner) = &object.node
+            && !self.converts_to_dyn(object)
+        {
+            object = inner;
+        }
+        let site = |action| ((object.span.start, object.span.end), action, true, false, false, false);
+        if let ExprKind::Match { arms, .. } = &object.node {
+            for arm in arms {
+                let mut bound = bound.to_vec();
+                bound.extend(crate::parser::ast::collect_pattern_bindings(std::slice::from_ref(&arm.pattern)));
+                self.lent_receiver_sites(&arm.expr, &bound, sites);
+            }
+        } else if self.converts_to_dyn(object) {
+            // Its value moves into the trait object `compile_expr` builds.
+            sites.push(site(DropAction::DynObject));
+        } else if self.is_dyn_temporary(object) {
+            sites.push(site(DropAction::DynObject));
+        } else if self.is_part_of_binding(object, bound)
+            && let Some(ty @ (TypeKind::Dyn { .. } | TypeKind::Named { .. })) = self.type_of_expr(object)
+            && !self.is_copy_aggregate(&ty)
+            && let Some(action) = self.drop_action_for_type(&ty)
+        {
+            sites.push(site(action));
+        } else {
+            self.unit_variant_site(object, sites);
+        }
+    }
+
+    /// Whether `expr` is one of the pattern bindings `bound`, or a field that
+    /// moves out of one (a struct without a `free` hook).
+    fn is_part_of_binding(&self, expr: &Expr, bound: &[String]) -> bool {
+        let expr = strip_codegen_groups(expr);
+        match &expr.node {
+            ExprKind::Ident(name) => bound.contains(name),
+            ExprKind::Field { object, .. } => {
+                self.is_part_of_binding(object, bound)
+                    && self.type_of_expr(object).is_some_and(|ty| {
+                        matches!(ty, TypeKind::Named { .. })
+                            && !self.is_copy_aggregate(&ty)
+                            && matches!(self.drop_action_for_type(&ty), Some(DropAction::Structural(_)))
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether analysis converts the owned value of `expr` to `dyn` in place.
+    fn converts_to_dyn(&self, expr: &Expr) -> bool {
+        let key = (expr.span.start, expr.span.end);
+        self.annotation_at(key).is_some_and(|annotation| annotation.dyn_coercion.is_some())
+            && matches!(self.type_of_span(key), Some(TypeKind::Named { .. }))
+    }
+
+    /// Record that the arms of the `match` receiver `object` naming locals
+    /// (not bindings of its patterns) lend them.
+    fn note_lent_arms(&mut self, object: &Expr, bound: &[String]) {
         let object = strip_codegen_groups(object);
         if let ExprKind::Match { arms, .. } = &object.node {
             for arm in arms {
-                let value = strip_codegen_groups(&arm.expr);
-                // A binding took its value out of the scrutinee.
-                if let ExprKind::Ident(name) = &value.node
-                    && crate::parser::ast::collect_pattern_bindings(std::slice::from_ref(&arm.pattern)).contains(name)
-                    && matches!(self.type_of_expr(value), Some(TypeKind::Dyn { .. }))
-                {
-                    sites.push(((value.span.start, value.span.end), DropAction::DynObject, true, false, false, false));
-                } else {
-                    self.dyn_temporary_sites(value, sites);
-                }
+                let mut bound = bound.to_vec();
+                bound.extend(crate::parser::ast::collect_pattern_bindings(std::slice::from_ref(&arm.pattern)));
+                self.note_lent_arms(&arm.expr, &bound);
             }
-        } else if self.is_dyn_temporary(object) {
-            sites.push(((object.span.start, object.span.end), DropAction::DynObject, true, false, false, false));
+        } else if let ExprKind::Ident(name) = &object.node
+            && !bound.contains(name)
+        {
+            self.lent_arms.insert((object.span.start, object.span.end));
         }
     }
 
@@ -9100,7 +9173,9 @@ impl<'a> FnCompiler<'a> {
                 self.expression_owner_sites(object, false, consuming_receiver, sites);
                 // `one().nx()`: the result may borrow from the trait object,
                 // so it lives to the end of the full expression (plan C20hv).
-                self.dyn_temporary_sites(object, sites);
+                if !consuming_receiver {
+                    self.lent_receiver_sites(object, &[], sites);
+                }
                 for (index, child) in self.declared_order_actuals(expr.span, args, named_args).into_iter().enumerate() {
                     let consuming = display.is_none_or(|name| self.display_call_consumes(name, 1, index));
                     self.expression_owner_sites(child, false, consuming, sites);
@@ -9277,6 +9352,18 @@ impl<'a> FnCompiler<'a> {
         }
     }
 
+    /// A unit variant only read where it is written (`F.Y.to_string()`,
+    /// `println("{}", F.Y)`) is a temporary like a call result (plan C20el).
+    fn unit_variant_site(&self, expr: &Expr, sites: &mut Vec<OwnerSite>) {
+        let expr = strip_codegen_groups(expr);
+        if self.is_unit_variant_value(expr)
+            && let Some(ty) = self.type_of_expr(expr)
+            && let Some(action) = self.drop_action_for_type(&ty)
+        {
+            sites.push(((expr.span.start, expr.span.end), action, true, false, false, false));
+        }
+    }
+
     /// Whether `expr` is a unit enum variant used as a value (`None`), which
     /// allocates a fresh value (not a local of that name).
     fn is_unit_variant_value(&self, expr: &Expr) -> bool {
@@ -9307,6 +9394,7 @@ impl<'a> FnCompiler<'a> {
     /// later values run, and a `?` or an isolated panic (D-041) in one of
     /// them releases it.
     fn display_text_site(&self, argument: &Expr, sites: &mut Vec<OwnerSite>) {
+        self.unit_variant_site(argument, sites);
         if self.shows_through_to_string(argument)
             && let Some(ty) = &self.format_result_type
             && let Some(action) = self.drop_action_for_resolved_type(ty)
@@ -9341,7 +9429,11 @@ impl<'a> FnCompiler<'a> {
         self.expression_owner_sites(expr, true, false, &mut sites);
         let mut seen = HashSet::new();
         for (span, action, producer, synthetic_format, borrowed_dyn, display_text) in sites {
-            if !seen.insert((span, synthetic_format, borrowed_dyn, display_text)) {
+            // A value converted to `dyn` in place and the trait object
+            // around it are two owners at one span (plan C20ib).
+            let converted = matches!(action, DropAction::DynObject)
+                && matches!(self.type_of_span(span), Some(TypeKind::Named { .. }));
+            if !seen.insert((span, synthetic_format, borrowed_dyn, display_text, converted)) {
                 continue;
             }
             // A fixed array owner is a register block: its slot holds the
@@ -9362,6 +9454,7 @@ impl<'a> FnCompiler<'a> {
                 synthetic_format,
                 borrowed_dyn,
                 display_text,
+                converted,
                 binding: None,
             });
         }
@@ -9384,6 +9477,7 @@ impl<'a> FnCompiler<'a> {
                 synthetic_format: false,
                 borrowed_dyn: false,
                 display_text: false,
+                converted: false,
                 binding: Some(binding),
             });
         }
@@ -9670,6 +9764,9 @@ impl<'a> FnCompiler<'a> {
     /// Clear any pending argument/receiver owner at the actual transfer point.
     /// Runtime equality also handles groups and selected match-arm results.
     fn transfer_expression_temporary(&mut self, owner: u8) {
+        if self.destroying {
+            return;
+        }
         let slots = self
             .expression_temporaries
             .iter_mut()
@@ -10067,6 +10164,8 @@ impl<'a> FnCompiler<'a> {
             return;
         }
         match &expr.node {
+            // A `match` receiver only lends it (plan C20ia).
+            ExprKind::Ident(_) if self.lent_arms.contains(&(expr.span.start, expr.span.end)) => {}
             ExprKind::Ident(name) => {
                 if let Some(local) = self.drop_local(name).cloned() {
                     if local.reg == value {
@@ -13000,6 +13099,13 @@ impl<'a> FnCompiler<'a> {
                 // The trait object owns the value from here on.
                 self.transfer_expression_temporary(reg);
                 reg = self.coerce_to_dyn(reg, &name, &type_args, &trait_name);
+                let span = (expr.span.start, expr.span.end);
+                if let Some(temp) = self.expression_temporaries.iter_mut().find(|temp| temp.converted && temp.span == span) {
+                    temp.produced = true;
+                    temp.value_reg = Some(reg);
+                    let slot = temp.slot;
+                    self.chunk.emit(rrr(Opcode::Mov, slot, reg, 0));
+                }
             }
             self.dyn_coercions_in_progress.remove(&(expr.span.start, expr.span.end));
         }
@@ -14370,10 +14476,16 @@ impl<'a> FnCompiler<'a> {
                 // the concrete return type (e.g. Box[i32]), so we use that to pick the
                 // monomorphized version (Box.new<i32>) when available.
                 if let ExprKind::Ident(source_name) = &object.node {
-                    let canonical = self.resolve_type(&TypeKind::Named {
+                    let mut canonical = self.resolve_type(&TypeKind::Named {
                         name: source_name.clone(),
                         type_args: vec![],
                     });
+                    // `T = &Q[i64]` stands in for its referent (plan C20ie).
+                    while self.type_subst.contains_key(source_name)
+                        && let TypeKind::Ref { inner } | TypeKind::MutRef { inner } = &canonical
+                    {
+                        canonical = self.resolve_type(&inner.node);
+                    }
                     // A type parameter substituted by a primitive (`T` = `u32`)
                     // names that primitive's impl (`u32.from_ini_text`).
                     let primitive_name = (!matches!(canonical, TypeKind::Named { .. })
@@ -14464,6 +14576,8 @@ impl<'a> FnCompiler<'a> {
                     .is_some_and(|target| self.has_consuming_receiver(&target));
                 if consuming_receiver_prepared {
                     self.mark_consumed_expr(object);
+                } else {
+                    self.note_lent_arms(object, &[]);
                 }
                 let (obj, receiver_place) = self.compile_receiver_object(object);
                 let key = (object.span.start, object.span.end);

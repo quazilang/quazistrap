@@ -698,6 +698,16 @@ impl Analyzer {
                 methods,
                 ..
             } => {
+                // Methods are found by the name of their type, and an array or
+                // a slice has none (plan C20id: this failed in codegen).
+                if matches!(for_ty.node, TypeKind::Array { .. } | TypeKind::Slice { .. }) {
+                    self.push_error(
+                        for_ty.span,
+                        "S14",
+                        format!("`{}` cannot have an `impl`: arrays and slices are not named types; wrap it in a struct", for_ty.node),
+                    );
+                    return;
+                }
                 let type_name = type_kind_base_name(&for_ty.node);
                 if let Some(t) = trait_ty {
                     let trait_name = type_kind_base_name(&t.node);

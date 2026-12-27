@@ -1826,6 +1826,32 @@ impl Analyzer {
         Some(substitution)
     }
 
+    /// The impl target of `mono`'s method when it does not cover the type
+    /// arguments the specialization was requested for: `x.sz()` of `x: Q[T]`
+    /// finds `impl Sz for Q[String]` in the generic body, and the instance
+    /// for `T = i64` would read an integer as a `String`.
+    pub(super) fn uncovered_impl_target(&self, mono: &MonomorphizationInfo) -> Option<TypeKind> {
+        let target = self.method_impl_targets.get(&mono.fn_name)?;
+        let TypeKind::Named { name, type_args } = target else {
+            return None;
+        };
+        let own = self.resolve_symbol(&mono.fn_name).map_or(0, |symbol| symbol.generic_params.len());
+        if type_args.is_empty() || mono.type_args.len() != type_args.len() + own {
+            return None;
+        }
+        let parameters = self.impl_generic_params.get(&mono.fn_name).cloned().unwrap_or_default();
+        let arguments = &mono.type_args[..type_args.len()];
+        let mut substitution = HashMap::new();
+        for (pattern, concrete) in type_args.iter().zip(arguments) {
+            super::typecheck::infer_type_subst(&pattern.node, concrete, &parameters, &mut substitution);
+        }
+        let covered = type_args.iter().zip(arguments).all(|(pattern, concrete)| {
+            let pattern = self.resolve_type_aliases(&substitute_type_kind(&pattern.node, &substitution));
+            self.types_compatible(&pattern, &self.resolve_type_aliases(concrete))
+        });
+        (!covered).then(|| TypeKind::Named { name: name.clone(), type_args: type_args.clone() })
+    }
+
     /// An owner declared outside a loop and moved inside it reaches the next
     /// iteration moved (at the end of the body or at a `continue`) unless the
     /// path reinitialized it. The body is checked again from that back-edge
@@ -3485,7 +3511,7 @@ impl Analyzer {
     /// The bindings of `pattern` (matching a value of `ty`) inside a struct
     /// or enum pattern whose type has a `free` hook, with that type's name:
     /// the hook destroys the whole value, so they stay in place.
-    fn bc_hooked_pattern_bindings(
+    pub(super) fn bc_hooked_pattern_bindings(
         &self,
         pattern: &Pattern,
         ty: Option<&TypeKind>,
@@ -6430,6 +6456,10 @@ impl Analyzer {
                     return;
                 }
                 if consumed && let Some(owner) = env.hook_parts.get(&var.binding) {
+                    // The type check may have reported the arm already.
+                    if self.errors.iter().any(|error| error.code == "S10" && error.span == expr.span) {
+                        return;
+                    }
                     self.push_error(
                         expr.span,
                         "S10",
@@ -7420,6 +7450,10 @@ impl Analyzer {
                                 "cannot move `{root}.{path}` out of `{owner}`, which has a `free` hook: the hook destroys the whole value; borrow `{root}.{path}` or clone it"
                             ),
                         );
+                        return;
+                    }
+                    // The type check already names the owner's `free` hook.
+                    if self.errors.iter().any(|error| error.code == "S10" && error.span == expr.span) {
                         return;
                     }
                     if let Some((root, path)) = &place

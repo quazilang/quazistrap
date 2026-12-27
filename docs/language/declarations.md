@@ -225,7 +225,9 @@ alias or type has that name. For `struct Holder[T]`, `impl Holder[T]` is generic
 use `impl Holder[i32]` or a differently named concrete alias for a fixed target.
 Undeclared bare target-argument names may rename binders, such as `impl Holder[U]`.
 A declared concrete name that does not repeat a target formal parameter stays
-concrete, and qualified names do not introduce binders.
+concrete, and qualified names do not introduce binders. An alias target
+(`impl QI` with `type QI = Q[i32]`) is an impl for the type it names. Arrays and
+slices cannot have an `impl` (S14); wrap them in a struct.
 
 ### Trait implementations
 

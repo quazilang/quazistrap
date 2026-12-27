@@ -139,6 +139,8 @@ the result is always a `bool`, with canonical `false`/`true` values, rather than
 the integer value of an evaluated operand. The right operand is evaluated only
 when needed to determine the result.
 
+`!` of an integer has the integer's type: 1 for zero, 0 for any other value.
+
 ```quazi
 var ok: bool = true && false;
 ok = true || false;
@@ -263,9 +265,9 @@ its first literal is an ordinary value, interpolated where it is written.
 
 Bare `...` is reserved for C variadic `@api` declarations.
 
-A `match` or `if` used directly as a trait-object receiver may yield trait
-objects only: an arm converting a value to `dyn` there (`(if c { one() } else
-{ K { .. } }).show()`) is S10; bind the whole expression to a `const` first.
+An arm of a `match` or `if` used directly as a trait-object receiver may
+convert a fresh value to `dyn` (`(if c { one() } else { K { .. } }).show()`),
+but not a named one (S10); bind the whole expression to a `const` first.
 
 ## Indexing
 

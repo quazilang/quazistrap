@@ -16,6 +16,26 @@ impl Analyzer {
             || matches!(ty,TypeKind::Ref{inner}|TypeKind::MutRef{inner} if scalar(&inner.node) || self.is_checked_owned_string(&inner.node))
     }
 
+    /// The type whose `Display.to_string` shows a format value of type `ty`
+    /// (behind one reference); `None` when it has no such implementation or
+    /// is shown directly.
+    pub(super) fn shown_through_to_string(&self, ty: &TypeKind) -> Option<TypeKind> {
+        let ty = self.resolve_type_aliases(ty);
+        if self.display_supported(&ty) {
+            return None;
+        }
+        let shown = match &ty {
+            TypeKind::Ref { inner } | TypeKind::MutRef { inner } => self.resolve_type_aliases(&inner.node),
+            _ => ty,
+        };
+        let TypeKind::Named { name, .. } = &shown else {
+            return None;
+        };
+        (self.trait_impls.get(name.as_str()).is_some_and(|traits| traits.contains("Display"))
+            && self.impl_target_note("Display", &shown).is_none())
+        .then_some(shown)
+    }
+
     pub(super) fn check_display_argument(&mut self, ty: Option<&TypeKind>, span: Span) {
         let Some(ty) = ty else {
             self.push_error(span, "S14", "format argument has no proven type".into());
@@ -26,18 +46,35 @@ impl Analyzer {
             return;
         }
         // A type implementing `Display` is shown through `to_string(&self)`.
-        let shown = match &ty {
-            TypeKind::Ref { inner } | TypeKind::MutRef { inner } => self.resolve_type_aliases(&inner.node),
-            other => other.clone(),
-        };
-        if let TypeKind::Named { name, .. } = &shown
-            && self
-                .trait_impls
-                .get(name.as_str())
-                .is_some_and(|traits| traits.contains("Display"))
-        {
-            let target = format!("{name}.to_string");
-            self.resolve_for_read(&target);
+        // Whether the impl covers `Q[T]` is known for each instance only:
+        // `impl Display for Q[String]` must not show a `Q[i64]`.
+        let shown = self.shown_through_to_string(&ty);
+        let instance_dependent = shown.as_ref().is_some_and(|shown| {
+            self.current_generic_params
+                .iter()
+                .any(|scope| type_mentions_params(shown, &scope.iter().cloned().collect::<Vec<_>>()))
+        });
+        if !instance_dependent && let Some(TypeKind::Named { name, type_args }) = shown {
+            let base = format!("{name}.to_string");
+            self.resolve_for_read(&base);
+            let target = if type_args.is_empty() {
+                base
+            } else {
+                // Only the format calls it: request the specialization like a
+                // method call would (plan C20ic).
+                let arguments: Vec<TypeKind> = type_args.into_iter().map(|argument| argument.node).collect();
+                let mangled = typecheck::mangle_monomorphized(&base, &arguments);
+                if !self.has_monomorphization(&base, &arguments, &mangled) {
+                    let params = self.generic_params_for_function(&base);
+                    self.record_specialization_layout(&base, &params, &arguments);
+                    self.monomorphizations.push(MonomorphizationInfo {
+                        fn_name: base,
+                        type_args: arguments,
+                        mangled_name: mangled.clone(),
+                    });
+                }
+                mangled
+            };
             if let Some(function) = self.current_function.last().cloned() {
                 self.add_dependency_edge(super::DependencyKind::Call, &function, &target);
             }
@@ -47,7 +84,7 @@ impl Analyzer {
         if let TypeKind::Ref { inner } | TypeKind::MutRef { inner } = cursor {
             cursor = &inner.node;
         }
-        let deferred = matches!(cursor,TypeKind::Named{name,type_args} if type_args.is_empty() && self.current_generic_params.iter().any(|scope|scope.contains(name)));
+        let deferred = instance_dependent || matches!(cursor,TypeKind::Named{name,type_args} if type_args.is_empty() && self.current_generic_params.iter().any(|scope|scope.contains(name)));
         if deferred {
             if self.display_requirements.len() >= 65_536 {
                 self.push_error(
@@ -129,7 +166,7 @@ impl Analyzer {
                     },
                 );
                 match result {
-                    Ok(ty) if self.display_supported(&ty) => {},
+                    Ok(ty) if self.display_supported(&ty) || self.shown_through_to_string(&ty).is_some() => {},
                     Ok(ty) => diagnostics.push((*span,"S06",format!("specialized format argument `{ty}` has no checked string representation; convert it explicitly"))),
                     Err(error) => diagnostics.push((*span,"S14",error.to_string())),
                 }
