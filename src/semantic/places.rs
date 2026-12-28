@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::*;
 use crate::cancel::Cancelled;
+use crate::parser::ast::Literal;
+use crate::parser::visit::{MutVisitor, walk_expr};
 
 const MAX_BODY_NODES: usize = 100_000;
 const MAX_PLACE_DEPTH: usize = 64;
@@ -42,6 +44,50 @@ struct BodyFacts {
 struct BindingInfo<'a> {
     ty: Option<&'a TypeKind>,
     global: bool,
+}
+
+/// Calls with named arguments inside the placeholders of a string literal,
+/// each with the closures around it. Code generation orders their operands by
+/// the declaration slots recorded here (plan C20jd).
+struct PlaceholderCalls {
+    closures: Vec<Span>,
+    found: Vec<(Expr, Vec<Span>)>,
+}
+
+impl PlaceholderCalls {
+    fn of(literal: &Expr, closures: &[Span]) -> Vec<(Expr, Vec<Span>)> {
+        let mut calls = Self { closures: closures.to_vec(), found: Vec::new() };
+        calls.visit_literal(literal);
+        calls.found
+    }
+
+    fn visit_literal(&mut self, literal: &Expr) {
+        if let Some(expanded) = crate::parser::format::expand_format_call_args(std::slice::from_ref(literal)) {
+            for mut value in expanded.args {
+                self.visit_expr(&mut value);
+            }
+        }
+    }
+}
+
+impl MutVisitor for PlaceholderCalls {
+    fn visit_expr(&mut self, expr: &mut Expr) {
+        match &expr.node {
+            ExprKind::Call { named_args, .. } | ExprKind::MethodCall { named_args, .. } if !named_args.is_empty() => {
+                self.found.push((expr.clone(), self.closures.clone()));
+            }
+            ExprKind::Literal(Literal::String(_)) => self.visit_literal(expr),
+            _ => {}
+        }
+        let closure = matches!(expr.node, ExprKind::Closure { .. });
+        if closure {
+            self.closures.push(expr.span);
+        }
+        walk_expr(self, expr);
+        if closure {
+            self.closures.pop();
+        }
+    }
 }
 
 impl Analyzer {
@@ -746,6 +792,21 @@ impl Places<'_> {
                             pending.push(Visit::EndClosure);
                             pending.push(Visit::Expression(body));
                             pending.push(Visit::Closure(expr));
+                        }
+                        ExprKind::Literal(Literal::String(_)) => {
+                            for (call, closures) in PlaceholderCalls::of(expr, &closures) {
+                                let key = (call.span.start, call.span.end);
+                                let Some(site) = sites.get(&key) else {
+                                    continue;
+                                };
+                                let (arguments, overflow) =
+                                    self.arguments(&call, site, &closures, checkpoint)?;
+                                nodes = nodes.saturating_add(argument_cost(&arguments, true));
+                                if overflow || nodes > MAX_BODY_NODES {
+                                    finish!(Some(expr.span));
+                                }
+                                facts.insert(key, arguments);
+                            }
                         }
                         ExprKind::Literal(_) | ExprKind::Ident(_) => {}
                     }

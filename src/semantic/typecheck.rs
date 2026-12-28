@@ -1665,12 +1665,13 @@ impl Analyzer {
         receiver_ty: &TypeKind,
         method: &str,
     ) -> Option<(bool, bool)> {
-        let receiver = match self.resolve_type_aliases(receiver_ty) {
-            TypeKind::Ref { inner } | TypeKind::MutRef { inner } => inner.node.clone(),
-            other => other,
-        };
+        let receiver = self.behind_references(receiver_ty);
         // A `dyn Trait` receiver has the receiver its trait method declares.
         if let TypeKind::Dyn { trait_name } = &receiver {
+            // Its vtable is reached through one reference.
+            if self.is_nested_trait_object(receiver_ty) {
+                return Some((false, false));
+            }
             let signature = self
                 .trait_method_signatures
                 .get(trait_name.as_str())
@@ -4370,8 +4371,10 @@ impl Analyzer {
                         return result;
                     }
                     UnaryOpKind::Deref => {
-                        // *expr → unwrap Ref<T> or RawPtr<T>
-                        let result = match &inner_eval.ty {
+                        // *expr → unwrap Ref<T> or RawPtr<T>, also through
+                        // an alias of one (`type V = &i64;`, plan C20ji).
+                        let operand = inner_eval.ty.as_ref().map(|ty| self.resolve_type_aliases(ty));
+                        let result = match &operand {
                             Some(TypeKind::Ref { inner: t })
                             | Some(TypeKind::MutRef { inner: t }) => {
                                 let pointee = self.resolve_type_aliases(&t.node);
@@ -4399,7 +4402,7 @@ impl Analyzer {
                                 }
                                 // `*m` with `m: &&T!` (or a reference reached
                                 // through a shared one) is shared (plan C20dg).
-                                let shared_path = matches!(inner_eval.ty, Some(TypeKind::Ref { .. }))
+                                let shared_path = matches!(operand, Some(TypeKind::Ref { .. }))
                                     || self.place_reached_through_shared_reference(inner);
                                 let ty = match self.resolve_type_aliases(&t.node) {
                                     TypeKind::MutRef { inner } if shared_path && !self.is_str_pointee(&inner.node) => {
@@ -4625,6 +4628,12 @@ impl Analyzer {
                     break 'binary eval;
                 }
 
+                let mut left_eval = left_eval;
+                let mut right_eval = right_eval;
+                if matches!(op, BinOpKind::BitAnd | BinOpKind::BitOr | BinOpKind::BitXor) {
+                    self.integer_literal_beside_integer(left, &mut left_eval, right, &right_eval);
+                    self.integer_literal_beside_integer(right, &mut right_eval, left, &left_eval);
+                }
                 self.check_binary_signedness(expr.span, op, left, right, &left_eval, &right_eval);
                 let requirement = match op {
                     BinOpKind::Add
@@ -4687,8 +4696,6 @@ impl Analyzer {
                     // `1.5 + 2`, `2 * x` and `x < 2` of `x: f64` take the
                     // literal as the other operand's float; `x + n` of
                     // `n: i64` is S01 (C20fq).
-                    let mut left_eval = left_eval;
-                    let mut right_eval = right_eval;
                     let mut integer_value_beside_float = None;
                     if matches!(
                         op,
@@ -6343,7 +6350,11 @@ impl Analyzer {
                     if !reference_receiver_is_compatible
                         || self.expr_dereferences_shared_reference(object)
                     {
-                        let message = if exclusive_receiver_is_explicit {
+                        let message = if object_eval.ty.as_ref().is_some_and(|ty| self.is_nested_trait_object(ty)) {
+                            format!(
+                                "method `{method}` of a trait object is called through one reference; copy the inner reference out first (`const r = *x;`)"
+                            )
+                        } else if exclusive_receiver_is_explicit {
                             format!(
                                 "method `{method}` takes an exclusive receiver (`&Self!`); call it through `&value!`, not a shared reference"
                             )
@@ -11589,6 +11600,16 @@ impl Analyzer {
                 Some(TypeKind::Bool)
             }
             BinOpKind::BitAnd | BinOpKind::BitOr | BinOpKind::BitXor => match (&left, &right) {
+                // The bits of the wider operand need its type: `a | b` of
+                // `a: u8` and `b: u32` is a `u32` (plan C20jm).
+                // A pair of mixed signedness is rejected already.
+                (Some(l), Some(r))
+                    if Self::integer_widens(l, r)
+                        && !Self::integer_widens(r, l)
+                        && Self::integer_range(l).map(|(min, _)| min == 0) == Self::integer_range(r).map(|(min, _)| min == 0) =>
+                {
+                    Some(r.clone())
+                }
                 (Some(l), Some(r)) if self.types_compatible(l, r) => Some(l.clone()),
                 // Reported with the operator's own rule (S06).
                 (Some(TypeKind::Bool), Some(other)) | (Some(other), Some(TypeKind::Bool)) if Self::is_integer(other) => None,
@@ -12223,15 +12244,30 @@ impl Analyzer {
     /// Whether a method receiver is a value of (or one reference to) a type
     /// parameter of the enclosing declaration.
     fn is_generic_receiver(&self, receiver: Option<&TypeKind>) -> bool {
-        let Some(receiver) = receiver.map(|ty| self.resolve_type_aliases(ty)) else {
+        let Some(receiver) = receiver.map(|ty| self.behind_references(ty)) else {
             return false;
         };
-        let referent = match &receiver {
-            TypeKind::Ref { inner } | TypeKind::MutRef { inner } => &inner.node,
-            other => other,
-        };
-        matches!(referent, TypeKind::Named { name, type_args } if type_args.is_empty()
+        matches!(&receiver, TypeKind::Named { name, type_args } if type_args.is_empty()
             && self.current_generic_params.iter().any(|scope| scope.contains(name)))
+    }
+
+    /// The value that `ty` reaches through every reference level: `T` of
+    /// `&&T`. A method call reads its receiver there (plan C20ha, C20jf).
+    fn behind_references(&self, ty: &TypeKind) -> TypeKind {
+        let mut ty = self.resolve_type_aliases(ty);
+        while let TypeKind::Ref { inner } | TypeKind::MutRef { inner } = ty {
+            ty = self.resolve_type_aliases(&inner.node);
+        }
+        ty
+    }
+
+    /// A `dyn` value behind more than one reference (`&&dyn Trait`).
+    fn is_nested_trait_object(&self, ty: &TypeKind) -> bool {
+        let (TypeKind::Ref { inner } | TypeKind::MutRef { inner }) = self.resolve_type_aliases(ty) else {
+            return false;
+        };
+        matches!(self.resolve_type_aliases(&inner.node), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+            && matches!(self.behind_references(&inner.node), TypeKind::Dyn { .. })
     }
 
     fn bounded_generic_method(
@@ -12240,10 +12276,7 @@ impl Analyzer {
         method: &str,
         span: Span,
     ) -> Option<Option<TypeKind>> {
-        let receiver = receiver.map(|ty| match self.resolve_type_aliases(ty) {
-            TypeKind::Ref { inner } | TypeKind::MutRef { inner } => inner.node.clone(),
-            other => other,
-        })?;
+        let receiver = self.behind_references(receiver?);
         let TypeKind::Named { name: param, type_args } = &receiver else {
             return None;
         };
@@ -13728,6 +13761,54 @@ impl Analyzer {
                     "this arithmetic operation will overflow: {op} gives {exact}, outside `{ty}` ({min}..={max})"
                 ),
             );
+        }
+    }
+
+    /// The integer literals that `expr` may yield: itself, or every arm of an
+    /// `if` or `match`. False when it may yield anything else.
+    fn integer_literal_parts<'e>(expr: &'e Expr, parts: &mut Vec<(&'e Expr, i128)>) -> bool {
+        match &expr.node {
+            ExprKind::Group(inner) if matches!(strip_expr_groups(inner).node, ExprKind::Match { .. }) => {
+                Self::integer_literal_parts(inner, parts)
+            }
+            ExprKind::Match { arms, .. } => arms.iter().all(|arm| Self::integer_literal_parts(&arm.expr, parts)),
+            _ => match crate::evaluation::literal_operand_value(expr) {
+                Some(value) => {
+                    parts.push((expr, value));
+                    true
+                }
+                None => false,
+            },
+        }
+    }
+
+    /// The integer literal `literal` beside the integer `other` in `&`, `|`
+    /// or `^` takes the type of `other`, which it must fit: nothing checks
+    /// the result at run time (`m(1) | 256` of a `u8` was 257, plan C20jm).
+    fn integer_literal_beside_integer(&mut self, literal: &Expr, eval: &mut ExprEval, other: &Expr, other_eval: &ExprEval) {
+        let mut parts = Vec::new();
+        if !Self::integer_literal_parts(literal, &mut parts) || Self::integer_literal_parts(other, &mut Vec::new()) {
+            return;
+        }
+        let Some(ty) = &other_eval.ty else {
+            return;
+        };
+        let ty = match self.resolve_type_aliases(ty) {
+            TypeKind::Ref { inner } | TypeKind::MutRef { inner } => self.resolve_type_aliases(&inner.node),
+            ty => ty,
+        };
+        if Self::is_integer(&ty) {
+            for (part, value) in parts {
+                self.check_integer_literal_range(part, value, &ty);
+            }
+            eval.ty = Some(ty);
+        } else if self.is_bare_type_parameter(&ty)
+            && let TypeKind::Named { name, .. } = &ty
+        {
+            for (part, value) in parts {
+                self.defer_integer_literal(part.span, name, value);
+            }
+            eval.ty = Some(ty);
         }
     }
 

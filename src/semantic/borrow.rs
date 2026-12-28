@@ -2704,7 +2704,17 @@ impl Analyzer {
         let reference = matches!(resolved, TypeKind::Ref { .. } | TypeKind::MutRef { .. });
         let mut origins = BTreeSet::new();
         if views || reference {
-            let reference_root = (reference && !self.bc_is_string_view(&resolved))
+            // A `str` copied out of `&str!` points at text, never into the
+            // slot it is copied from. `&str` is a `str`, so a reference to one
+            // is no different (`swap[&str]`, plan C20je).
+            let text_slot = match &resolved {
+                TypeKind::Ref { inner } | TypeKind::MutRef { inner } => {
+                    matches!(self.resolve_type_aliases(&inner.node), TypeKind::Ref { inner }
+                        if matches!(self.resolve_type_aliases(&inner.node), TypeKind::Str))
+                }
+                _ => false,
+            };
+            let reference_root = (reference && !text_slot && !self.bc_is_string_view(&resolved))
                 .then(|| env.owner_root(name).expect("declared parameter"));
             origins.insert(ViewOrigin::Parameter {
                 slot,
@@ -5129,10 +5139,12 @@ impl Analyzer {
         // A reference chosen by an `if`/`match` borrowed its referent only
         // inside the arm; the call holds it (audit 2026-12-08:
         // `put(&s!, if c { &s } else { &t })` aliased `s`).
+        // So did one read out of a temporary (`two(B { r: &w }.r, eat(w))`).
         if matches!(strip_groups(value).node, ExprKind::Match { .. })
             && self.bc_annotated_type(value).is_none_or(|ty| {
                 matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
             })
+            || self.bc_reads_reference_from_temporary(value)
         {
             origins.extend(self.bc_referent_view_origins(value, env));
         }
@@ -6359,11 +6371,18 @@ impl Analyzer {
         }
         for (argument, exclusive) in borrowed {
             let mut place = argument;
+            // `&q[0]` lends the array it is an element of (plan C20jk); the
+            // element `refs[0]` passed as it is lends only its referent.
+            let mut addressed = false;
             loop {
                 match &place.node {
                     ExprKind::Group(inner) => place = inner,
                     ExprKind::Field { object, .. } => place = object,
-                    ExprKind::Unary { op: UnaryOpKind::Ref | UnaryOpKind::RefMut, expr: inner } => place = inner,
+                    ExprKind::Index { object, .. } if addressed => place = object,
+                    ExprKind::Unary { op: UnaryOpKind::Ref | UnaryOpKind::RefMut, expr: inner } => {
+                        addressed = true;
+                        place = inner;
+                    }
                     // `first((&a) as &Array[String])`: the cast keeps the
                     // operand's loan (C20ev review 6).
                     ExprKind::Cast { expr: inner, .. } => place = inner,
@@ -8840,7 +8859,7 @@ impl Analyzer {
     fn bc_reject_aliased_carried_capabilities(&mut self, operands: &[&Expr], direct_checked: bool, env: &MoveEnv) {
         for (position, operand) in operands.iter().enumerate() {
             let direct = matches!(strip_groups(operand).node, ExprKind::Unary { op: UnaryOpKind::RefMut, .. })
-                || self.bc_is_exclusive_capability(operand);
+                || self.bc_is_exclusive_capability(operand) && !self.bc_reads_reference_from_temporary(operand);
             if direct_checked && direct {
                 continue;
             }
@@ -9282,6 +9301,27 @@ impl Analyzer {
                         roots.insert(OwnerRoot { field: self.bc_root_field(place, env), ..owner });
                     }
                 }
+                // A capability read out of a temporary (`M { r: &w! }.r`,
+                // `[&w!][0]`, `hold(&w!).r`) is the one its operand carries
+                // (plan C20jl).
+                ExprKind::Field { .. } | ExprKind::Index { .. }
+                    if !matches!(projection_base(expr).node, ExprKind::Ident(_))
+                        && self.bc_annotated_type(expr).is_some_and(|ty| {
+                            matches!(self.resolve_type_aliases(&ty), TypeKind::MutRef { .. })
+                                || self.bc_may_carry_held_capability(&ty)
+                        }) =>
+                {
+                    for (operand, _) in self.bc_part_operands(expr) {
+                        match &strip_groups(operand).node {
+                            ExprKind::Field { object, .. } | ExprKind::Index { object, .. }
+                                if self.bc_projects_through_reference(object) =>
+                            {
+                                pending.push(object);
+                            }
+                            _ => pending.push(operand),
+                        }
+                    }
+                }
                 ExprKind::Ident(_) | ExprKind::Field { .. } | ExprKind::Index { .. }
                     if self
                         .bc_annotated_type(expr)
@@ -9663,10 +9703,108 @@ impl Analyzer {
         }
     }
 
+    /// `expr` reads a reference out of a field or element of a temporary.
+    fn bc_reads_reference_from_temporary(&self, expr: &Expr) -> bool {
+        let expr = strip_groups(expr);
+        matches!(expr.node, ExprKind::Field { .. } | ExprKind::Index { .. })
+            && !matches!(projection_base(expr).node, ExprKind::Ident(_))
+            && self.bc_annotated_type(expr).is_some_and(|ty| {
+                matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+            })
+    }
+
+    /// Whether `object` of a projection leads to a value stored elsewhere: a
+    /// reference or a slice.
+    fn bc_projects_through_reference(&self, object: &Expr) -> bool {
+        self.bc_annotated_type(object).is_some_and(|ty| {
+            matches!(
+                self.resolve_type_aliases(&ty),
+                TypeKind::Ref { .. } | TypeKind::MutRef { .. } | TypeKind::Slice { .. }
+            )
+        })
+    }
+
+    /// The operands that supply the field or element `part` of a temporary:
+    /// `&x` for `H { r: &x, q: &y }.r`, every element for `[&x, &y][i]`.
+    /// The flag is false for an operand of which `part` is only a piece
+    /// (`hold(&w)` for `hold(&w).r`).
+    fn bc_part_operands<'e>(&self, part: &'e Expr) -> Vec<(&'e Expr, bool)> {
+        let part = strip_groups(part);
+        let (ExprKind::Field { object, .. } | ExprKind::Index { object, .. }) = &part.node else {
+            return vec![(part, true)];
+        };
+        if self.bc_projects_through_reference(object) {
+            return vec![(part, true)];
+        }
+        let mut operands = Vec::new();
+        for (operand, whole) in self.bc_part_operands(object) {
+            match (&strip_groups(operand).node, &part.node) {
+                (ExprKind::StructInit { fields, .. }, ExprKind::Field { name, .. })
+                    if whole && fields.iter().any(|(field, _)| field == name) =>
+                {
+                    operands.extend(fields.iter().filter(|(field, _)| field == name).map(|(_, value)| (value, true)));
+                }
+                (ExprKind::ArrayLit(elements), ExprKind::Index { indices, .. }) if whole => {
+                    let element = match indices.as_slice() {
+                        [index] => match strip_groups(index).node {
+                            ExprKind::Literal(Literal::Int(k)) => usize::try_from(k).ok().and_then(|k| elements.get(k)),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    match element {
+                        Some(element) => operands.push((element, true)),
+                        None => operands.extend(elements.iter().map(|element| (element, true))),
+                    }
+                }
+                _ => operands.push((operand, false)),
+            }
+        }
+        operands
+    }
+
+    /// What a reference read out of a temporary borrows: what the operand
+    /// supplying it borrows, and behind a reference (`d.get_ref(0).r`,
+    /// `h.view(0, 1)[0]`) what the values stored there hold, never their
+    /// container (plan C20jl).
+    fn bc_temporary_part_origins(&self, part: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
+        let mut origins = BTreeSet::new();
+        for (operand, whole) in self.bc_part_operands(part) {
+            let place = strip_groups(operand);
+            if let ExprKind::Field { object, .. } | ExprKind::Index { object, .. } = &place.node
+                && self.bc_projects_through_reference(object)
+            {
+                origins.extend(self.bc_deref_copy_origins(object, env));
+            } else if whole {
+                origins.extend(self.bc_referent_view_origins(operand, env));
+            } else if let ExprKind::Unary { op: UnaryOpKind::Deref, expr: reference } = &place.node {
+                origins.extend(self.bc_deref_copy_origins(reference, env));
+            } else {
+                origins.extend(self.bc_view_origins(operand, env));
+                origins.extend(self.bc_borrowed_argument_origins(operand, env));
+            }
+        }
+        origins
+    }
+
     /// Views a callee can derive from an argument: those of the value, and
     /// for `&place` / `&place!` the owner `place` itself.
     fn bc_referent_view_origins(&self, argument: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
         let mut origins = self.bc_view_origins(argument, env);
+        // Parentheses and casts pass the reference on (`a.push((&w.n))`,
+        // plan C20jl).
+        let argument = match &argument.node {
+            ExprKind::Group(_) | ExprKind::Cast { .. } => {
+                let inner = strip_casts(argument);
+                if std::ptr::eq(inner, argument) {
+                    inner
+                } else {
+                    origins.extend(self.bc_referent_view_origins(inner, env));
+                    return origins;
+                }
+            }
+            _ => argument,
+        };
         // A reference chosen by an `if` or `match` (`if c { &a } else { &b }`)
         // refers to what any arm refers to (review 2026-12-08: the arms'
         // places were dropped, so `id(if c { &y } else { &x })` left `y`
@@ -9723,6 +9861,11 @@ impl Analyzer {
                 (Some(map), Some((_, path))) => origins.extend(field_origins_at(&map, &path)),
                 _ => origins.extend(variable.view_origins.iter().cloned()),
             }
+        }
+        // A reference read out of a temporary (`B { r: &w.n }.r`, `[&n][0]`,
+        // `hold(&w).r`) borrows what the temporary holds there (plan C20jl).
+        if self.bc_reads_reference_from_temporary(argument) {
+            origins.extend(self.bc_temporary_part_origins(argument, env));
         }
         if let ExprKind::Unary { op: UnaryOpKind::Ref | UnaryOpKind::RefMut, expr: place } = &argument.node {
             origins.extend(self.bc_view_origins(place, env));

@@ -339,6 +339,40 @@ pub(crate) fn integer_literal_value(expression: &Expr) -> Option<i128> {
     }
 }
 
+/// The value that a literal-only integer expression has at run time, where
+/// [`integer_literal_value`] knows none: `**` is a typed operation (D-016)
+/// and a shift counts modulo 64.
+pub(crate) fn literal_operand_value(expression: &Expr) -> Option<i128> {
+    if let Some(value) = integer_literal_value(expression) {
+        return Some(value);
+    }
+    match &expression.node {
+        ExprKind::Group(inner) => literal_operand_value(inner),
+        ExprKind::Unary {
+            op: UnaryOpKind::Neg,
+            expr: inner,
+        } => literal_operand_value(inner)?.checked_neg(),
+        ExprKind::Binary { left, op, right } => {
+            let (left, right) = (literal_operand_value(left)?, literal_operand_value(right)?);
+            match op {
+                BinOpKind::Add => left.checked_add(right),
+                BinOpKind::Sub => left.checked_sub(right),
+                BinOpKind::Mul => left.checked_mul(right),
+                BinOpKind::Div => left.checked_div(right),
+                BinOpKind::Mod => left.checked_rem(right),
+                BinOpKind::Pow => left.checked_pow(u32::try_from(right).ok()?),
+                BinOpKind::BitAnd => Some(left & right),
+                BinOpKind::BitOr => Some(left | right),
+                BinOpKind::BitXor => Some(left ^ right),
+                BinOpKind::Shl => left.checked_mul(1i128 << (right & 63)),
+                BinOpKind::Shr => Some(left >> (right & 63)),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 /// A built-in method of a primitive receiver, shared by lowering and the
 /// source control-flow graph.
 pub(crate) enum PrimitiveMethod {

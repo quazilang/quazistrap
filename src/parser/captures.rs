@@ -493,9 +493,12 @@ fn collect_placeholder_arguments(expr: &Expr, bound: &[String], out: &mut Vec<(E
 fn place_root(expr: &Expr) -> Option<&str> {
     match &expr.node {
         ExprKind::Ident(name) => Some(name),
-        // `(&p!).f` is the place `p.f`.
+        // `(&p!).f` is the place `p.f`, and so is `(p as T).f`: only a cast
+        // to the type `p` has already leads to a field.
         ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => match &ungrouped(object).node {
-            ExprKind::Unary { op: UnaryOpKind::RefMut, expr: place } => place_root(place),
+            ExprKind::Unary { op: UnaryOpKind::RefMut, expr: place } | ExprKind::Cast { expr: place, .. } => {
+                place_root(place)
+            }
             _ => place_root(object),
         },
         ExprKind::Group(object) => place_root(object),

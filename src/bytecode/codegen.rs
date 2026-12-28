@@ -10630,9 +10630,11 @@ impl<'a> FnCompiler<'a> {
                     self.move_element_out_of_local(&root, index);
                 }
             }
-            ExprKind::Group(inner)
-            | ExprKind::Try { expr: inner }
-            | ExprKind::Cast { expr: inner, .. } => self.mark_consumed_binding(inner, value),
+            ExprKind::Group(inner) | ExprKind::Cast { expr: inner, .. } => self.mark_consumed_binding(inner, value),
+            // `?` marks an operand it takes itself. A `Copy` one it reads in
+            // place stays with its owner: `const x = w.t?;` leaked `w.t`
+            // (plan C20jn).
+            ExprKind::Try { .. } => {}
             ExprKind::Assign { target, .. } => self.mark_consumed_binding(target, value),
             // An assignment arm yields nothing (plan C20bi): its target
             // keeps the value.

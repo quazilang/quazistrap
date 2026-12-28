@@ -517,7 +517,15 @@ impl Analyzer {
                             (Self::is_integer(left) && Self::is_integer(right))
                                 || (Self::is_float(left) && Self::is_float(right))
                         } else {
-                            self.types_compatible(left, right) && Self::is_float(left) == Self::is_float(right)
+                            self.types_compatible(left, right)
+                                && Self::is_float(left) == Self::is_float(right)
+                                // The generic body gives `x | y` the type of
+                                // `x`, and nothing checks the bits of a wider
+                                // `y` at run time (plan C20jm).
+                                && (!matches!(
+                                    site.kind,
+                                    ArithmeticOp::Binary(BinOpKind::BitAnd | BinOpKind::BitOr | BinOpKind::BitXor)
+                                ) || Self::integer_widens(right, left))
                         }
                     }
                     (Ok(Operand::Pointer), Ok(Some(Operand::Number(right)))) => {

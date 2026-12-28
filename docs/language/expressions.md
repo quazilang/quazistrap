@@ -154,6 +154,11 @@ ok = !ok;
 integer operands. These constraints apply to concrete generic instantiations;
 floats and arbitrary owning values are rejected. This does not define normalization
 of noncanonical Bool values created through casts or foreign code.
+An integer literal beside `&`, `|` or `^` takes the type of the other operand
+and must fit it (`byte | 256` of a `u8` is S06). Of two integers of different
+width, the result has the wider type: `byte | word` of a `u8` and a `u32` is a
+`u32`, and needs `as u8` to become a `u8` again. In a generic body `x | y` has
+the type of `x`, so a specialization whose `y` is wider is S01.
 Right shift is sign-preserving for signed integers and zero-extending for
 unsigned integers. Results preserve the integer type:
 
@@ -316,7 +321,7 @@ A field that the type does not have is S04 wherever it is written, also as an
 assignment target (`n.a = 5` of `n: i64`), and so is an index into a type that
 has none (`d[0]` of `d: dyn Val`). Fields and the methods of a type's own `impl`
 are reached through any number of references (`r.a`, `r.me()` of `r: &&W`); a
-trait method of a `dyn` value or a bounded `T` through one. Parentheses
+trait method of a bounded `T` too, one of a `dyn` value through one. Parentheses
 around a place change nothing: `(p.a).b` moves and borrows as `p.a.b`.
 
 ## Method calls

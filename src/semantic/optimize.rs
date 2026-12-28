@@ -633,8 +633,9 @@ impl Analyzer {
             }
 
             if !wildcard_seen {
+                // In declaration order, the same in every run.
                 let mut missing_variants = Vec::new();
-                for name in enum_info.variants.keys() {
+                for name in &enum_info.order {
                     checkpoint()?;
                     let nested_cover = partial
                         .get(name)
