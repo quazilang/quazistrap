@@ -27,7 +27,24 @@ def program(functions, statements):
     return "\n".join(out) + "\n"
 
 
-def check(qz, root, name, source, command=("check", "--no-color")):
+def nested_scrutinees(levels):
+    """A `match` whose scrutinee is a `match`, `levels` deep."""
+    value = "mk(1)"
+    for level in range(levels):
+        value = f"(match {value} {{ Some(v{level}): Some(v{level}), None: mk({level}) }})"
+    return ("struct N { s: String, k: i64 }\n"
+            'fn mk(n: i64) Option[N] { ret Some(N { s: String.from("s"), k: n }); }\n'
+            f"fn main() void {{ const n = match {value} {{ Some(w): w.k, None: 9 }}; if n != 1 {{ panic(\"wrong\"); }} }}\n")
+
+
+# Each call makes two larger types, without end.
+BRANCHING_SPECIALIZATIONS = """@derive(Copy) struct W[T] { v: T }
+fn grow[T: Copy](x: T, n: i64) i64 { if n == 0 { ret 1; } ret grow(W { v: x }, n - 1) + grow([x, x], n - 1); }
+fn main() void { const n = grow(1, 3); }
+"""
+
+
+def check(qz, root, name, source, command=("check", "--no-color"), error=None):
     path = root / name
     (path / "src").mkdir(parents=True)
     (path / "quazi.toml").write_text(f'[package]\nname="{name}"\n[build]\nentry="src/main.qz"\n')
@@ -35,7 +52,11 @@ def check(qz, root, name, source, command=("check", "--no-color")):
     start = time.monotonic()
     result = subprocess.run([qz, *command], cwd=path, text=True, capture_output=True, timeout=900)
     elapsed = time.monotonic() - start
-    assert result.returncode == 0 and "error" not in result.stdout + result.stderr, (name, result.stdout[-600:])
+    output = result.stdout + result.stderr
+    if error is None:
+        assert result.returncode == 0 and "error" not in output, (name, output[-600:])
+    else:
+        assert result.returncode != 0 and error in output, (name, output[-600:])
     return elapsed
 
 
@@ -56,13 +77,18 @@ def main():
         build = ("build", "--silent", "--no-incremental")
         build_small = check(qz, root, "build_small", program(400, 5), build)
         build_large = check(qz, root, "build_large", program(800, 5), build)
+        # Both took minutes: the work doubled with each level (plan C20ih).
+        nested = check(qz, root, "nested_scrutinees", nested_scrutinees(16))
+        branching = check(qz, root, "branching", BRANCHING_SPECIALIZATIONS, error="type nesting limit")
+    assert nested < 5.0 and branching < 5.0, (nested, branching)
     assert build_large / build_small < 3.0, (build_small, build_large)
     # Linear growth doubles the time; quadratic quadrupled it. Allow noise.
     assert many_large / many_small < 3.0, (many_small, many_large)
     assert long_large / long_small < 3.0, (long_small, long_large)
     print(f"PASS analysis scaling: 400->800 functions {many_small:.2f}->{many_large:.2f} s, "
           f"160->320 statements {long_small:.2f}->{long_large:.2f} s, build {build_small:.2f}->{build_large:.2f} s; "
-          f"10,000+ line program accepted")
+          f"10,000+ line program accepted; 16 nested matches {nested:.2f} s, "
+          f"branching specializations rejected in {branching:.2f} s")
 
 
 if __name__ == "__main__":

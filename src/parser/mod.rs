@@ -37,6 +37,24 @@ pub fn array_length_const_name(id: u64) -> String {
     format!("__array_len_{id}")
 }
 
+/// The object of a field, element or method access, or the target of an
+/// assignment: `(p.a).b` is `p.a.b` and `(p.a) = v` is `p.a = v`, so that
+/// moves and borrows of the place are seen as such (plan C20iv).
+pub(crate) fn accessed(object: Expr) -> Expr {
+    let mut place = &object;
+    while let ExprKind::Group(inner) = &place.node {
+        place = inner;
+    }
+    if !matches!(place.node, ExprKind::Ident(_) | ExprKind::Field { .. } | ExprKind::Index { .. }) {
+        return object;
+    }
+    let mut object = object;
+    while let ExprKind::Group(inner) = object.node {
+        object = *inner;
+    }
+    object
+}
+
 fn next_array_length_id() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % (1 << 32)
@@ -1000,7 +1018,7 @@ impl Parser {
             let span = Span::merge(left.span, value.span);
             return Ok(Spanned::new(
                 ExprKind::Assign {
-                    target: Box::new(left),
+                    target: Box::new(accessed(left)),
                     value: Box::new(value),
                 },
                 span,
@@ -1022,7 +1040,7 @@ impl Parser {
             let span = Span::merge(left.span, value.span);
             return Ok(Spanned::new(
                 ExprKind::CompoundAssign {
-                    target: Box::new(left),
+                    target: Box::new(accessed(left)),
                     op,
                     value: Box::new(value),
                 },
@@ -1722,7 +1740,7 @@ impl Parser {
                     if step.is_none() {
                         expr = Spanned::new(
                             ExprKind::MethodCall {
-                                object: Box::new(expr),
+                                object: Box::new(accessed(expr)),
                                 method: "__view".to_string(),
                                 type_args: Vec::new(),
                                 args: vec![
@@ -1739,7 +1757,7 @@ impl Parser {
                     }
                     expr = Spanned::new(
                         ExprKind::MethodCall {
-                            object: Box::new(expr),
+                            object: Box::new(accessed(expr)),
                             method: "__slice".to_string(),
                             type_args: Vec::new(),
                             args: vec![
@@ -1772,7 +1790,7 @@ impl Parser {
                 let span = Span::merge(expr.span, to_ast_span(rbracket));
                 expr = Spanned::new(
                     ExprKind::Index {
-                        object: Box::new(expr),
+                        object: Box::new(accessed(expr)),
                         indices,
                     },
                     span,
@@ -1801,7 +1819,7 @@ impl Parser {
                     let span = Span::merge(expr.span, end);
                     expr = Spanned::new(
                         ExprKind::MethodCall {
-                            object: Box::new(expr),
+                            object: Box::new(accessed(expr)),
                             method: name,
                             type_args: method_type_args,
                             args,
@@ -1847,7 +1865,7 @@ impl Parser {
                     let span = Span::merge(expr.span, to_ast_span(name_tok.span));
                     expr = Spanned::new(
                         ExprKind::Field {
-                            object: Box::new(expr),
+                            object: Box::new(accessed(expr)),
                             name,
                         },
                         span,

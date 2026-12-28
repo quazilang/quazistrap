@@ -10,6 +10,7 @@ use crate::semantic::typecheck::substitute_type_kind;
 pub mod types;
 pub(crate) mod target_views;
 pub use types::*;
+mod binder_names;
 mod borrow;
 mod control_flow;
 pub use control_flow::{
@@ -32,7 +33,9 @@ use initialization::{
 mod arithmetic;
 mod array_lengths;
 mod const_eval;
+mod expected_types;
 pub use array_lengths::resolve_compile_time_constants;
+pub(crate) use binder_names::separate_type_parameters;
 #[cfg(test)]
 mod arithmetic_tests;
 use arithmetic::{ArithmeticFacts, ArithmeticOp};
@@ -436,7 +439,7 @@ pub struct Analyzer {
     /// Expected expression types supplied by surrounding annotations/returns.
     /// The innermost entry provides generic constructor context such as
     /// `var values: Array[i32] = Array.new()`.
-    pub(super) contextual_expected_types: Vec<TypeKind>,
+    contextual_expected_types: expected_types::ExpectedTypes,
     /// The expected type of a `match`/`if` expression checked in context,
     /// by its span: each arm is checked against it (`if c { None } else
     /// { Some(n) }` for `Option[i32]`).
@@ -513,6 +516,16 @@ pub struct Analyzer {
     pub(super) const_patterns: Vec<(Span, String)>,
     pub(super) variant_bindings: Vec<Span>,
     pub(super) operator_calls: Vec<(Span, OperatorCall)>,
+    pub(super) referent_places: Vec<Span>,
+    /// Casts of an owned value to its own type (`SemanticReport::identity_casts`).
+    pub(super) identity_casts: Vec<Span>,
+    scrutinee_origins: std::cell::RefCell<borrow::ScrutineeOrigins>,
+    /// A specialization outgrew the type nesting limit: the calls that made
+    /// it build new types without end, so their closure stops there (a
+    /// function calling itself for two of them went on for minutes).
+    unbounded_specializations: bool,
+    /// Each `*r` that is the object of a field, element or method access.
+    accessed_referents: HashSet<(usize, usize)>,
     /// Nesting of format placeholder expressions (`"{a + b}"`), which code
     /// generation expands from the literal: operators there are not lowered.
     pub(super) format_placeholder_depth: usize,
@@ -3011,6 +3024,11 @@ impl Analyzer {
             const_patterns: Vec::new(),
             variant_bindings: Vec::new(),
             operator_calls: Vec::new(),
+            referent_places: Vec::new(),
+            identity_casts: Vec::new(),
+            scrutinee_origins: Default::default(),
+            unbounded_specializations: false,
+            accessed_referents: HashSet::new(),
             format_placeholder_depth: 0,
             library_char_ranges: Vec::new(),
             source_files: Vec::new(),
@@ -3073,7 +3091,7 @@ impl Analyzer {
             specialization_identities: HashMap::new(),
             impl_generic_params: HashMap::new(),
             method_impl_targets: HashMap::new(),
-            contextual_expected_types: Vec::new(),
+            contextual_expected_types: Default::default(),
             match_expected_types: HashMap::new(),
             qo_argument_spans: HashMap::new(),
             qo_prechecked_arguments: HashMap::new(),
@@ -3762,7 +3780,7 @@ impl Analyzer {
         self.close_monomorphization_dependencies(&mut concrete_specializations, &mut checkpoint)?;
         // Bounded calls inside specializations the closure created need their
         // concrete trait methods, which may be further specializations.
-        while self.check_generic_bound_instantiations() {
+        while !self.unbounded_specializations && self.check_generic_bound_instantiations() {
             self.close_monomorphization_dependencies(&mut concrete_specializations, &mut checkpoint)?;
         }
         self.validate_contiguous_value_read_specializations(
@@ -4029,6 +4047,8 @@ impl Analyzer {
             const_patterns: self.const_patterns.clone(),
             variant_bindings: self.variant_bindings.clone(),
             operator_calls: self.operator_calls.clone(),
+            referent_places: self.referent_places.clone(),
+            identity_casts: self.identity_casts.clone(),
             library_char_ranges: self.library_char_ranges.clone(),
         })
     }
@@ -4220,6 +4240,10 @@ impl Analyzer {
         self.power.clear();
         self.values.clear();
         self.place_write_target_span = None;
+        self.referent_places.clear();
+        self.identity_casts.clear();
+        self.accessed_referents.clear();
+        self.unbounded_specializations = false;
         self.exported_symbols.clear();
         self.foreign_globals.clear();
         self.repr_c_structs.clear();
@@ -4409,6 +4433,9 @@ impl Analyzer {
 
         while let Some(source) = pending.pop() {
             checkpoint()?;
+            if self.unbounded_specializations {
+                return Ok(());
+            }
             if self
                 .symbolic_specialization_names
                 .contains(&source.mangled_name)
@@ -5532,7 +5559,7 @@ impl Analyzer {
         self.resolve_type_with_parameters(ty, &[], Span::new(0, 0, 0, 0))
     }
 
-    fn resolve_type_with_parameters(
+    pub(super) fn resolve_type_with_parameters(
         &self,
         ty: &TypeKind,
         parameters: &[String],
@@ -5986,6 +6013,9 @@ mod tests {
             "struct Code[T] { value: T, } type Failure[E] = Code[E]; fn map[E](value: Result[i32, Failure[E]]) Result[bool, Code[E]] { ret Ok(value? > 0); } fn main() void {}",
             "struct Mapper {} impl Mapper { fn map(self: &Mapper, value: Result[i32, i32]) Result[bool, i32] { ret Ok(value? > 0); } } fn main() void {}",
             "fn outer(value: Option[i32]) Option[bool] { var callback: fn() i32 = || 1; ret Some(value? > callback()); } fn main() void {}",
+            // The surrounding type gives the success type, the payload the error.
+            "fn test() Result[i32, i32] { ret Ok(Result.Err(1)?); } fn main() void {}",
+            "fn test() Result[i32, i32] { ret Ok(Err(1)?); } fn main() void {}",
         ] {
             let report = analyze(source);
             assert!(
@@ -6002,7 +6032,7 @@ mod tests {
             "Option.Some(1)",
             "Option.None",
             "Result.Ok(1)",
-            "Result.Err(1)",
+            "Ok(1)",
         ] {
             let source =
                 format!("fn test() Result[i32, i32] {{ ret Ok({operand}?); }} fn main() void {{}}");
@@ -8712,7 +8742,7 @@ fn main() void {
 "#,
         );
         assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
-        assert_eq!(report.errors[0].message, "array element type mismatch: expected K, got bool");
+        assert_eq!(report.errors[0].message, "array element type mismatch: expected dyn Val, got bool");
     }
 
     #[test]
@@ -12807,7 +12837,7 @@ fn main() void {
     fn callable_signatures_are_runtime_shape_invariant() {
         for source in [
             "fn one() i32 { ret 1; } fn main() void { var bad: fn() f64 = one; }",
-            "fn main() void { var bad: fn() f64 = || 1; }",
+            "fn main() void { const n: i32 = 1; var bad: fn() f64 = || n; }",
             "fn identity(value: i32) i32 { ret value; } fn main() void { var bad: fn(f64) f64 = identity; }",
         ] {
             let report = analyze(source);
@@ -12817,6 +12847,11 @@ fn main() void {
                 report.errors
             );
         }
+
+        // A literal body is a value of the declared type, as `ret 1` is in a
+        // function (plan C20gn).
+        let literal = analyze("fn main() void { var good: fn() f64 = || 1; }");
+        assert!(literal.errors.is_empty(), "{:?}", literal.errors);
 
         let cast = analyze(
             "fn one() i32 { ret 1; } fn main() void { var bad: fn() f64 = one as fn() f64; }",

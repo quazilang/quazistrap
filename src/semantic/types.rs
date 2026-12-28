@@ -900,6 +900,13 @@ pub struct SemanticReport {
     /// `__text_concat(a, b)`, and an operator on a type implementing
     /// `Add`/`Sub`/`Mul`/`Div`/`Rem` becomes `a.add(b)`.
     pub operator_calls: Vec<(Span, OperatorCall)>,
+    /// `*r` that only names the referent of a reference in `(*r).field`,
+    /// `(*r)[i]` or `(*r).method()`: such a place reads and writes through
+    /// `r`, so `resolve_compile_time_constants` rewrites it to `r.field`.
+    pub referent_places: Vec<Span>,
+    /// `x as T` of an owned `x: T`: it is `x` itself, which the program then
+    /// says before it is analyzed again.
+    pub identity_casts: Vec<Span>,
     /// Character ranges belonging to dependencies, used by package-scoped code generation.
     pub library_char_ranges: Vec<std::ops::Range<usize>>,
 }

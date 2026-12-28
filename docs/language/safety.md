@@ -358,7 +358,14 @@ artifact without a certificate keeps the loan, and the error asks to rebuild
 that dependency. A view stored by a callee through one of its exclusive
 reference parameters keeps the corresponding argument's owner borrowed
 while the target lives; storing a view of a local through a parameter this
-way is rejected, as is doing it in place.
+way is rejected, as is doing it in place. A generic function whose every
+parameter is a `&T!` or `&T` of a type parameter without bounds (`Copy`
+aside) can only move or copy whole `T` values between them: after
+`swap(&a!, &b!)` each target depends on what the other one held, not on the
+other variable itself.
+A field path of a local that yields an owned value or a `Copy` aggregate
+(`ret w.part`, `const p = w.part;`) takes the part with its storage: the
+result depends on what the local held, not on the local.
 A loan ends after the last statement of its block that mentions a binding
 holding a reference or view derived from it (a statement mentioning a holder
 or the root makes its other non-scalar locals holders too), so

@@ -77,7 +77,7 @@ pub fn analyze_resolving_constants<'a>(
     namespaced_paths: HashSet<String>,
     certified_effects: CertifiedEffects,
 ) -> (std::borrow::Cow<'a, Program>, SemanticReport) {
-    crate::semantic::resolve_compile_time_constants(program, |program| {
+    let analyze = |program: &Program| {
         analyze_program_with_dependencies(
             src,
             program,
@@ -87,5 +87,14 @@ pub fn analyze_resolving_constants<'a>(
             namespaced_paths.clone(),
             certified_effects.clone(),
         )
-    })
+    };
+    match crate::semantic::separate_type_parameters(program, &source_files) {
+        Some(separated) => {
+            let (resolved, mut report) =
+                crate::semantic::resolve_compile_time_constants(&separated.program, analyze);
+            separated.restore_messages(&mut report);
+            (std::borrow::Cow::Owned(resolved.into_owned()), report)
+        }
+        None => crate::semantic::resolve_compile_time_constants(program, analyze),
+    }
 }

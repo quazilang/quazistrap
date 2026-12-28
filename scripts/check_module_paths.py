@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Check module-qualified spellings of imported types: `lib.Type.function()`
-calls infer generic impl parameters, enum variants work after a symbol import
-(`import lib.Shape;` then `Shape.Circle`), and `lib.Shape.Circle` is rejected
+calls infer generic impl parameters (also from the declared type), enum
+variants work after a symbol import (`import lib.Shape;` then
+`Shape.Circle`), and `lib.Shape.Circle` is rejected
 with a diagnostic naming that remedy instead of a misleading export error.
 A private function cannot be called through a module path from another file.
 Functions re-exported with `pub import ./file.name;` by a directory gateway
@@ -36,6 +37,28 @@ fn main() i32 {
 }
 """
 
+# Type arguments are inferred through aliases and from the declared type of a
+# module-qualified call, as for `Bag.conv(..)` (plan C20fu).
+INFERENCE_LIB = """pub struct Bag[T] { v: T }
+pub fn get[T: Copy](b: &Bag[T]) T { ret b.v; }
+pub fn mk[T](v: T) Bag[T] { ret Bag { v: v }; }
+impl Bag[T] {
+    pub fn empty() Array[T] { ret Array.new(); }
+    pub fn conv[U](u: U, v: T) Bag[T] { ret Bag { v: v }; }
+}
+"""
+INFERENCE = """import lib;
+type Floats = lib.Bag[f64];
+fn first[T: Copy](b: lib.Bag[T]) T { ret lib.get(&b); }
+fn main() i32 {
+    const floats: Floats = lib.mk(2.5);
+    const half: f64 = lib.get(&floats);
+    const empty: Array[i64] = lib.Bag.empty();
+    const wide: lib.Bag[i64] = lib.Bag.conv("q", 3000000000);
+    ret (half * 2.0) as i32 + first(lib.mk(7)) + empty.len() as i32 + (wide.v / 100000000) as i32;
+}
+"""
+
 INVALID = [
     ("import lib;\nfn main() i32 { const s: lib.Shape = lib.Shape.Empty; ret lib.area(s); }\n",
      "enum variants cannot be reached through a module path yet: add `import lib.Shape;` and write `Shape.Empty`"),
@@ -49,12 +72,12 @@ INVALID = [
 ]
 
 
-def project(root: Path, name: str, source: str) -> Path:
+def project(root: Path, name: str, source: str, library: str = LIB) -> Path:
     path = root / name
     (path / "src").mkdir(parents=True)
     (path / "quazi.toml").write_text(f'[package]\nname="{name}"\n[build]\nentry="src/main.qz"\n')
     (path / "src/main.qz").write_text(source)
-    (path / "src/lib.qz").write_text(LIB)
+    (path / "src/lib.qz").write_text(library)
     return path
 
 
@@ -98,6 +121,10 @@ def main():
         result = subprocess.run([qz, "run", "--silent", "--no-incremental"], cwd=valid,
                                 text=True, capture_output=True, timeout=600)
         assert result.returncode == 43, (result.returncode, result.stdout + result.stderr)
+        inferred = project(root, "inferred", INFERENCE, INFERENCE_LIB)
+        result = subprocess.run([qz, "run", "--silent", "--no-incremental"], cwd=inferred,
+                                text=True, capture_output=True, timeout=600)
+        assert result.returncode == 42, (result.returncode, result.stdout + result.stderr)
         for index, (source, message) in enumerate(INVALID):
             invalid = project(root, f"invalid{index}", source)
             result = subprocess.run([qz, "check"], cwd=invalid,

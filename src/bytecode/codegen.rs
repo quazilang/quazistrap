@@ -4244,6 +4244,37 @@ impl<'a> FnCompiler<'a> {
             .unwrap_or_default()
     }
 
+    /// The function that `Type.f(..)` or `module.f(..)` names: `object` is no
+    /// value there, so the actuals are the function's parameters from the
+    /// first one on, without a receiver.
+    fn qualified_call_target(
+        &self,
+        expr: &Expr,
+        object: &Expr,
+        method: &str,
+        enclosing: &[ArmBinding],
+    ) -> Option<String> {
+        if self.module_import_base(object).is_none() {
+            let ExprKind::Ident(name) = &object.node else {
+                return None;
+            };
+            if self.regs.contains_key(name)
+                || enclosing.iter().any(|binding| binding.name == *name)
+                || self.type_of_expr(object).is_some()
+            {
+                return None;
+            }
+        }
+        self.resolved_fn_for_span(expr.span).or_else(|| match &object.node {
+            ExprKind::Ident(name) => {
+                // Through an alias too (`type LA = L; LA.log(..)`).
+                let named = TypeKind::Named { name: name.clone(), type_args: Vec::new() };
+                Some(format!("{}.{method}", type_kind_base_name(&self.resolve_type(&named))))
+            }
+            _ => None,
+        })
+    }
+
     fn resolved_fn_for_span(&self, span: crate::parser::ast::Span) -> Option<String> {
         self.annotation_at((span.start, span.end)).and_then(|ann| ann.resolved_fn.clone())
     }
@@ -4658,6 +4689,29 @@ impl<'a> FnCompiler<'a> {
         self.chunk.patch_jump(fits, self.chunk.len() as u16);
         self.release_scratch_registers(mark);
         result
+    }
+
+    /// Hand back the registers that a `match` arm or an array element used,
+    /// all from `mark` on: its value is in registers of the whole, so the
+    /// next arm or element may take the same (plan C20hs). An owner left in
+    /// its slot is found there from here on, no longer by its register.
+    fn release_part_registers(&mut self, mark: u16) {
+        let mut live_end = mark;
+        for temporary in &mut self.expression_temporaries {
+            live_end = live_end.max(temporary.slot as u16 + temporary.action.inline_slots().max(1) as u16);
+            temporary.value_reg = temporary.value_reg.filter(|&reg| (reg as u16) < mark);
+        }
+        for &value in self.written_order_values.values() {
+            live_end = live_end.max(value as u16 + 1);
+        }
+        for local in self.drop_scopes.iter().flatten() {
+            let width = self.binding_slots.get(&local.reg).copied().unwrap_or(1);
+            live_end = live_end.max(local.reg as u16 + width as u16).max(local.initialized as u16 + 1);
+        }
+        if live_end < self.next_reg {
+            self.closure_env_regs.retain(|&reg| (reg as u16) < live_end);
+            self.release_scratch_registers(live_end);
+        }
     }
 
     /// Release scratch registers above `mark` once the code that used them
@@ -9301,6 +9355,10 @@ impl<'a> FnCompiler<'a> {
             | ExprKind::Cast { expr: inner, .. }
             | ExprKind::Try { expr: inner }
             | ExprKind::IncDec { expr: inner, .. } => {
+                // `?` reads its operand on the spot: only its result waits
+                // for the consumer. As a pending argument, the `None` of
+                // `take(None?)` lost its owner slot and leaked.
+                let transfer = transfer && !matches!(expr.node, ExprKind::Try { .. });
                 self.expression_owner_sites(inner, false, transfer, enclosing, sites);
                 // `?` reads a `Copy` operand in place.
                 if matches!(expr.node, ExprKind::Try { .. })
@@ -9308,6 +9366,10 @@ impl<'a> FnCompiler<'a> {
                     && self.consuming_match_type_in(inner, enclosing).is_none()
                 {
                     self.lent_receiver_sites(inner, enclosing, sites);
+                }
+                // `None?` allocates the `None` it reads.
+                if matches!(expr.node, ExprKind::Try { .. }) {
+                    self.unit_variant_site(inner, sites);
                 }
             }
             ExprKind::Binary { left, right, .. } => {
@@ -9342,14 +9404,18 @@ impl<'a> FnCompiler<'a> {
             }
             ExprKind::MethodCall {
                 object,
+                method,
                 args,
                 named_args,
                 ..
             } => {
-                let target = self.resolved_fn_for_span(expr.span);
-                let consuming_receiver = target
-                    .as_ref()
-                    .is_some_and(|name| self.has_consuming_receiver(name));
+                let qualified = self.qualified_call_target(expr, object, method, enclosing);
+                let offset = usize::from(qualified.is_none());
+                let target = qualified.or_else(|| self.resolved_fn_for_span(expr.span));
+                let consuming_receiver = offset == 1
+                    && target
+                        .as_ref()
+                        .is_some_and(|name| self.has_consuming_receiver(name));
                 let display = target.as_deref().filter(|name| self.is_display_variadic(name));
                 self.expression_owner_sites(object, false, consuming_receiver, enclosing, sites);
                 // `one().nx()`: the result may borrow from the trait object,
@@ -9358,7 +9424,7 @@ impl<'a> FnCompiler<'a> {
                     self.lent_receiver_sites(object, enclosing, sites);
                 }
                 for (index, child) in self.declared_order_actuals(expr.span, args, named_args).into_iter().enumerate() {
-                    let consuming = display.is_none_or(|name| self.display_call_consumes(name, 1, index));
+                    let consuming = display.is_none_or(|name| self.display_call_consumes(name, offset, index));
                     self.expression_owner_sites(child, false, consuming, enclosing, sites);
                     if consuming {
                         self.pending_array_argument_site(child, sites);
@@ -9445,12 +9511,13 @@ impl<'a> FnCompiler<'a> {
                         _ => None,
                     })
             }
-            ExprKind::MethodCall { object, method, .. } => {
-                self.resolved_fn_for_span(expr.span).or_else(|| {
+            ExprKind::MethodCall { object, method, .. } => self
+                .qualified_call_target(expr, object, method, enclosing)
+                .or_else(|| self.resolved_fn_for_span(expr.span))
+                .or_else(|| {
                     self.type_of_expr(object)
                         .map(|ty| format!("{}.{}", type_kind_base_name(&ty), method))
-                })
-            }
+                }),
             _ => None,
         };
         if format_target
@@ -9462,7 +9529,8 @@ impl<'a> FnCompiler<'a> {
             sites.push(((expr.span.start, expr.span.end), action, true, true, false, false));
             let target = format_target.as_deref().unwrap_or_default();
             if let ExprKind::Call { args, named_args, .. } | ExprKind::MethodCall { args, named_args, .. } = &expr.node {
-                let offset = usize::from(matches!(expr.node, ExprKind::MethodCall { .. }));
+                let offset = usize::from(matches!(&expr.node, ExprKind::MethodCall { object, method, .. }
+                    if self.qualified_call_target(expr, object, method, enclosing).is_none()));
                 for (index, argument) in self.declared_order_actuals(expr.span, args, named_args).into_iter().enumerate() {
                     if !self.display_call_fixed(target, offset, index) {
                         self.display_text_site(argument, enclosing, sites);
@@ -9497,6 +9565,13 @@ impl<'a> FnCompiler<'a> {
             && let Some(action) = self.drop_action_for_type(&ty)
         {
             sites.push(((expr.span.start, expr.span.end), action, producer, false, false, false));
+        }
+        // The trait object around a consumed value owns it from the conversion
+        // until its consumer takes it: a later operand that leaves with `?`
+        // or panics destroys it (`g(k("a"), op()?)` for `x: dyn Val`, plan
+        // C20iz).
+        if !root && transfer && self.converts_to_dyn(expr) {
+            sites.push(((expr.span.start, expr.span.end), DropAction::DynObject, true, false, false, false));
         }
         if self.is_borrowed_dyn_coercion(expr) {
             sites.push((
@@ -9609,6 +9684,9 @@ impl<'a> FnCompiler<'a> {
             TypeKind::Ref { inner } | TypeKind::MutRef { inner } => self.resolve_type(&inner.node),
             other => self.resolve_type(&other),
         };
+        if is_dynamic_display(&ty) {
+            return true;
+        }
         let TypeKind::Named { name, .. } = &ty else {
             return false;
         };
@@ -10173,10 +10251,13 @@ impl<'a> FnCompiler<'a> {
             } else {
                 self.chunk.emit(rrr(Opcode::Mov, owner, temp.slot, 0));
             }
-            self.emit_drop_action(owner, temp.action);
             // Runtime state changes only on this path; compiling an early
-            // return must not erase the success path's pending owners.
+            // return must not erase the success path's pending owners. The
+            // slot is empty before a `free` hook runs: one that panics
+            // unwinds through it (batch 16 review 2: the owner was destroyed
+            // again).
             self.chunk.emit(ri16(Opcode::MovI, temp.slot, 0));
+            self.emit_drop_action(owner, temp.action);
             let end = self.chunk.len() as u16;
             self.chunk.patch_jump(empty, end);
             if let Some(jump) = transferred {
@@ -10492,11 +10573,19 @@ impl<'a> FnCompiler<'a> {
         Some(MovedFieldBits { guard: local.initialized, own, mask, path, bits })
     }
 
-    /// The local and field offsets of a field chain `root.a.b`.
+    /// The local and field offsets of a field chain `root.a.b`. The borrow
+    /// checker sees through parentheses, and so must the moved-field bits.
     fn field_chain_offsets(&mut self, expr: &Expr) -> Option<(String, Vec<u16>)> {
-        let ExprKind::Field { object, name } = &expr.node else {
+        fn ungrouped(mut expr: &Expr) -> &Expr {
+            while let ExprKind::Group(inner) = &expr.node {
+                expr = inner;
+            }
+            expr
+        }
+        let ExprKind::Field { object, name } = &ungrouped(expr).node else {
             return None;
         };
+        let object = ungrouped(object);
         let (root, mut path) = match &object.node {
             ExprKind::Ident(root) => (root.clone(), Vec::new()),
             ExprKind::Field { .. } => self.field_chain_offsets(object)?,
@@ -11089,6 +11178,11 @@ impl<'a> FnCompiler<'a> {
                     let returned_field = self.returned_structural_field(expr);
                     self.mark_consumed_expr(expr);
                     let src = self.compile_expr(expr);
+                    // A `Copy` field was copied out: the local still owns its
+                    // own (`ret w.t` of an `Option[i64]` leaked it, plan
+                    // C20ja).
+                    let returned_field = returned_field
+                        .filter(|_| !self.copied_values.contains(&(expr.span.start, expr.span.end)));
                     if result_slots > 1 {
                         if self.has_cleanup_bindings() {
                             let tmp_base = self.reserve_reg_block(result_slots);
@@ -13093,32 +13187,16 @@ impl<'a> FnCompiler<'a> {
         value_ty: &Option<TypeKind>,
         span: Span,
     ) -> Option<u8> {
-        let Some(ty @ TypeKind::Named { name, type_args }) = value_ty else {
-            return None;
+        let target = match value_ty {
+            Some(ty) if is_dynamic_display(ty) => None,
+            Some(ty) => Some(self.display_method_of(ty)?),
+            None => return None,
         };
-        if self.owned_string_data_offset(ty).is_some() || is_string_view_type(ty) {
-            return None;
-        }
-        if !self
-            .trait_impls
-            .get(name.as_str())
-            .is_some_and(|traits| traits.contains("Display"))
-        {
-            return None;
-        }
-        let base = format!("{name}.to_string");
-        let target = if type_args.is_empty() {
-            base
-        } else {
-            let kinds: Vec<TypeKind> = type_args.iter().map(|arg| arg.node.clone()).collect();
-            crate::semantic::typecheck::mangle_monomorphized(&base, &kinds)
-        };
-        if !self.fn_index.contains_key(&target) {
-            return None;
-        }
         // A borrowed argument is already the reference; a value is borrowed
         // through its slot.
-        let reference = if matches!(source_ty, Some(TypeKind::Ref { .. } | TypeKind::MutRef { .. })) {
+        let reference = if target.is_none() {
+            value
+        } else if matches!(source_ty, Some(TypeKind::Ref { .. } | TypeKind::MutRef { .. })) {
             source
         } else {
             let reference = self.alloc_reg();
@@ -13133,7 +13211,10 @@ impl<'a> FnCompiler<'a> {
             .find(|temp| temp.display_text && temp.span == (span.start, span.end))
             .map(|temp| temp.slot);
         let owner = slot.unwrap_or_else(|| self.alloc_reg());
-        self.emit_call_by_name(&target, &[reference], owner);
+        match target {
+            Some(target) => self.emit_call_by_name(&target, &[reference], owner),
+            None => self.emit_dynamic_display_call(reference, owner)?,
+        }
         let string_ty = self.format_result_type.clone()?;
         let offset = self.owned_string_data_offset(&string_ty)?;
         if let Some(temp) = self
@@ -13150,6 +13231,43 @@ impl<'a> FnCompiler<'a> {
         }
         let data = self.emit_inline_load(owner, offset, self.str_slots());
         Some(data)
+    }
+
+    /// The function `Display.to_string` of `ty` names, when it is shown
+    /// through one.
+    fn display_method_of(&self, ty: &TypeKind) -> Option<String> {
+        let TypeKind::Named { name, type_args } = ty else {
+            return None;
+        };
+        if self.owned_string_data_offset(ty).is_some()
+            || is_string_view_type(ty)
+            || !self.trait_impls.get(name.as_str()).is_some_and(|traits| traits.contains("Display"))
+        {
+            return None;
+        }
+        let base = format!("{name}.to_string");
+        let target = if type_args.is_empty() {
+            base
+        } else {
+            let kinds: Vec<TypeKind> = type_args.iter().map(|arg| arg.node.clone()).collect();
+            crate::semantic::typecheck::mangle_monomorphized(&base, &kinds)
+        };
+        self.fn_index.contains_key(&target).then_some(target)
+    }
+
+    /// `object.to_string()` of a `dyn Display`, through its vtable.
+    fn emit_dynamic_display_call(&mut self, object: u8, text: u8) -> Option<()> {
+        let slots = self.trait_method_slots.get("Display")?;
+        let slot = slots.iter().position(|method| method == "to_string")?;
+        let slot = self.qzi_u8(slot, "trait method slot");
+        let (vtable, function, value) = (self.alloc_reg(), self.alloc_reg(), self.alloc_reg());
+        self.chunk.emit(rrr(Opcode::FieldLoad, vtable, object, 8));
+        self.chunk.emit(rrr(Opcode::VtblLoad, function, vtable, slot));
+        self.chunk.emit(rrr(Opcode::FieldLoad, value, object, 0));
+        let receiver = self.dynamic_receiver(object, value, "Display", "to_string");
+        self.chunk.emit(rrr(Opcode::CallArg, receiver, 0, 0));
+        self.chunk.emit(rrr(Opcode::CallReg, text, function, 0));
+        Some(())
     }
 
     /// Coerce `reg` to str applying a format spec extracted from the template.
@@ -14187,6 +14305,9 @@ impl<'a> FnCompiler<'a> {
                 // An element moved out (D-048) holds no old value to destroy.
                 let moved_element = self.moved_element_bit(target);
                 self.store_lvalue(&address, source);
+                // The place owns the new value before the old one's `free`
+                // hook runs, which may panic.
+                self.transfer_expression_temporary(source);
                 if let Some((old, action)) = replaced {
                     let element_skip = moved_element.map(|(guard, bit)| {
                         let probe = self.alloc_reg();
@@ -15484,6 +15605,7 @@ impl<'a> FnCompiler<'a> {
                 // full-expression slot owns it, so a later element's early
                 // exit (`[x, chk()?]`) destroys it (plan C20e).
                 let mut owned_values = Vec::new();
+                let element_mark = self.next_reg;
                 for (i, elem) in elems.iter().enumerate() {
                     let owned = self
                         .type_of_expr(elem)
@@ -15492,8 +15614,13 @@ impl<'a> FnCompiler<'a> {
                         self.mark_consumed_expr(elem);
                     }
                     let val = self.compile_expr(elem);
-                    if owned {
-                        owned_values.push(val);
+                    if owned && let Some(place) = u8::try_from(i * element_slots).ok().and_then(|at| base.checked_add(at)) {
+                        for temporary in &mut self.expression_temporaries {
+                            if temporary.value_reg == Some(val) {
+                                temporary.value_reg = Some(place);
+                            }
+                        }
+                        owned_values.push(place);
                     }
                     for slot in 0..element_slots {
                         let dst = u8::try_from(i * element_slots + slot)
@@ -15513,6 +15640,7 @@ impl<'a> FnCompiler<'a> {
                             self.chunk.emit(rrr(Opcode::Mov, dst, source, 0));
                         }
                     }
+                    self.release_part_registers(element_mark);
                 }
                 for val in owned_values {
                     self.transfer_expression_temporary(val);
@@ -15713,6 +15841,7 @@ impl<'a> FnCompiler<'a> {
                 let mut guard_fail_jumps: Vec<usize> = Vec::new();
                 let outer_regs = self.regs.clone();
                 let outer_types = self.local_types.clone();
+                let arm_mark = self.next_reg;
                 for arm in arms {
                     self.regs = outer_regs.clone();
                     self.local_types = outer_types.clone();
@@ -15810,6 +15939,7 @@ impl<'a> FnCompiler<'a> {
                     for p in skip_patches {
                         self.chunk.patch_jump(p, next_arm_start);
                     }
+                    self.release_part_registers(arm_mark);
                 }
 
                 self.regs = outer_regs;
@@ -16757,6 +16887,10 @@ fn is_multi_slot_value(ty: &TypeKind) -> bool {
         || crate::runtime_layout::runtime_value_layout(ty)
             .slot_count()
             .is_some_and(|slots| slots > 1)
+}
+
+fn is_dynamic_display(ty: &TypeKind) -> bool {
+    matches!(ty, TypeKind::Dyn { trait_name } if trait_name == "Display")
 }
 
 fn is_generic_param_name(name: &str) -> bool {

@@ -16,6 +16,17 @@ impl Analyzer {
             || matches!(ty,TypeKind::Ref{inner}|TypeKind::MutRef{inner} if scalar(&inner.node) || self.is_checked_owned_string(&inner.node))
     }
 
+    /// A `dyn Display` value (behind at most one reference), shown through
+    /// its own `to_string` (plan C20it).
+    fn is_dynamic_display(&self, ty: &TypeKind) -> bool {
+        let resolved = self.resolve_type_aliases(ty);
+        let shown = match &resolved {
+            TypeKind::Ref { inner } | TypeKind::MutRef { inner } => self.resolve_type_aliases(&inner.node),
+            _ => resolved,
+        };
+        matches!(shown, TypeKind::Dyn { trait_name } if trait_name == "Display")
+    }
+
     /// The type whose `Display.to_string` shows a format value of type `ty`
     /// (behind one reference); `None` when it has no such implementation or
     /// is shown directly.
@@ -42,7 +53,7 @@ impl Analyzer {
             return;
         };
         let ty = self.resolve_type_aliases(ty);
-        if self.display_supported(&ty) || matches!(ty, TypeKind::Error) {
+        if self.display_supported(&ty) || self.is_dynamic_display(&ty) || matches!(ty, TypeKind::Error) {
             return;
         }
         // A type implementing `Display` is shown through `to_string(&self)`.
@@ -166,7 +177,9 @@ impl Analyzer {
                     },
                 );
                 match result {
-                    Ok(ty) if self.display_supported(&ty) || self.shown_through_to_string(&ty).is_some() => {},
+                    Ok(ty) if self.display_supported(&ty)
+                        || self.is_dynamic_display(&ty)
+                        || self.shown_through_to_string(&ty).is_some() => {},
                     Ok(ty) => diagnostics.push((*span,"S06",format!("specialized format argument `{ty}` has no checked string representation; convert it explicitly"))),
                     Err(error) => diagnostics.push((*span,"S14",error.to_string())),
                 }

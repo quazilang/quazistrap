@@ -857,7 +857,8 @@ fn main() void {}
             .iter()
             .position(|block| block.events.iter().any(matches))
     };
-    let target = source.find("(total) =").unwrap();
+    // Parentheses around an assigned place are dropped.
+    let target = source.find("total) =").unwrap();
     let store = block_with(&|event| {
         matches!(event, OwnershipFlowEvent::ExpressionResult {
             value: OwnershipExpressionResult::NamedAssignment { target: span, .. }, ..

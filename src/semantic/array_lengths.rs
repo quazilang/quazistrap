@@ -14,18 +14,22 @@
 //!   records which patterns name a module constant (scoping decides, a local
 //!   binding shadows it), and they become literal patterns, so code
 //!   generation, exhaustiveness and ownership see ordinary literals.
+//! - `(*r).field` of a reference `r` to a value that is not `Copy`: it names
+//!   the referent's field, as `r.field` does, and becomes that.
+//! - `x as T` of an owned `x: T` is `x`: it moves what `x` moves.
 //!
 //! A first analysis (with every length placeholder set to 1) evaluates the
 //! constants; when it finds something to rewrite, the rewritten program is
 //! analyzed again. A program with neither is analyzed once.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::parser::ast::{
     Expr, ExprKind, ItemKind, LiteralValue, Pattern, PatternKind, Program, Span, Type, TypeKind,
+    UnaryOpKind,
 };
-use crate::parser::unresolved_array_length_id;
+use crate::parser::{accessed, unresolved_array_length_id};
 use crate::parser::visit::{self, MutVisitor};
 
 use super::types::{ConstValue, OperatorCall, SemanticError, SemanticReport};
@@ -44,6 +48,10 @@ struct Rewrite<'a> {
     bindings: &'a [Span],
     /// D-035 operator expressions lowered into calls, by span.
     operators: &'a HashMap<(usize, usize), OperatorCall>,
+    /// `*r` whose access goes through `r` itself.
+    referents: &'a HashSet<(usize, usize)>,
+    /// Casts of an owned value to its own type.
+    identity_casts: &'a HashSet<(usize, usize)>,
 }
 
 impl MutVisitor for Rewrite<'_> {
@@ -57,7 +65,19 @@ impl MutVisitor for Rewrite<'_> {
     }
 
     fn visit_expr(&mut self, expr: &mut Expr) {
-        if std::env::var_os("QZ_DEBUG_OPS").is_some() && matches!(expr.node, ExprKind::Binary { .. }) && self.operators.len() < 50 { eprintln!("BIN {:?} hit={}", (expr.span.start, expr.span.end), self.operators.contains_key(&(expr.span.start, expr.span.end))); }
+        if self.identity_casts.contains(&(expr.span.start, expr.span.end))
+            && let ExprKind::Cast { expr: inner, .. } = &mut expr.node
+        {
+            let inner = std::mem::replace(inner.as_mut(), Expr::new(ExprKind::Ident(String::new()), expr.span));
+            *expr = inner;
+            return self.visit_expr(expr);
+        }
+        if !self.referents.is_empty()
+            && let ExprKind::Field { object, .. } | ExprKind::Index { object, .. } | ExprKind::MethodCall { object, .. } =
+                &mut expr.node
+        {
+            self.access_through_reference(object);
+        }
         if let Some(call) = self.operators.get(&(expr.span.start, expr.span.end))
             && let ExprKind::Binary { left, right, .. } = &mut expr.node
         {
@@ -143,6 +163,20 @@ impl MutVisitor for Rewrite<'_> {
             expr.node = ExprKind::Assign { target: Box::new(target), value: Box::new(Expr::new(combined, span)) };
         }
         visit::walk_expr(self, expr);
+        // A cast removed from a parenthesised place (`(z as T).field`)
+        // leaves the place itself.
+        if !self.identity_casts.is_empty()
+            && let ExprKind::Field { object: place, .. }
+            | ExprKind::Index { object: place, .. }
+            | ExprKind::MethodCall { object: place, .. }
+            | ExprKind::Assign { target: place, .. }
+            | ExprKind::CompoundAssign { target: place, .. }
+            | ExprKind::IncDec { expr: place, .. } = &mut expr.node
+            && matches!(place.node, ExprKind::Group(_))
+        {
+            let group = std::mem::replace(place.as_mut(), Expr::new(ExprKind::Ident(String::new()), expr.span));
+            **place = accessed(group);
+        }
     }
 
     fn visit_pattern(&mut self, pattern: &mut Pattern) {
@@ -160,12 +194,37 @@ impl MutVisitor for Rewrite<'_> {
     }
 }
 
+impl Rewrite<'_> {
+    /// `(*r).field` is `r.field`.
+    fn access_through_reference(&self, object: &mut Expr) {
+        let mut place = &*object;
+        while let ExprKind::Group(inner) = &place.node {
+            place = inner;
+        }
+        if !self.referents.contains(&(place.span.start, place.span.end))
+            || !matches!(place.node, ExprKind::Unary { op: UnaryOpKind::Deref, .. })
+        {
+            return;
+        }
+        let empty = Expr::new(ExprKind::Ident(String::new()), object.span);
+        let mut place = std::mem::replace(object, empty);
+        while let ExprKind::Group(inner) = place.node {
+            place = *inner;
+        }
+        if let ExprKind::Unary { expr: reference, .. } = place.node {
+            *object = accessed(*reference);
+        }
+    }
+}
+
 fn rewritten(
     program: &Program,
     lengths: Option<&HashMap<u64, u64>>,
     patterns: &HashMap<(usize, usize), LiteralValue>,
     bindings: &[Span],
     operators: &HashMap<(usize, usize), OperatorCall>,
+    referents: &HashSet<(usize, usize)>,
+    identity_casts: &HashSet<(usize, usize)>,
 ) -> Program {
     let mut program = program.clone();
     if lengths.is_some() {
@@ -173,7 +232,7 @@ fn rewritten(
             !matches!(&item.node, ItemKind::Const { name, .. } if is_array_length_const(name))
         });
     }
-    let mut visitor = Rewrite { lengths, patterns, bindings, operators };
+    let mut visitor = Rewrite { lengths, patterns, bindings, operators, referents, identity_casts };
     for item in &mut program.items {
         visitor.visit_item(item);
     }
@@ -222,12 +281,14 @@ pub fn resolve_compile_time_constants<'a>(
     let mut report = if hidden.is_empty() {
         analyze(program)
     } else {
-        analyze(&rewritten(program, None, &no_patterns, &[], &HashMap::new()))
+        analyze(&rewritten(program, None, &no_patterns, &[], &HashMap::new(), &HashSet::new(), &HashSet::new()))
     };
     if hidden.is_empty()
         && report.const_patterns.is_empty()
         && report.variant_bindings.is_empty()
         && report.operator_calls.is_empty()
+        && report.referent_places.is_empty()
+        && report.identity_casts.is_empty()
     {
         return (Cow::Borrowed(program), report);
     }
@@ -323,9 +384,23 @@ pub fn resolve_compile_time_constants<'a>(
         .iter()
         .map(|(span, call)| ((span.start, span.end), call.clone()))
         .collect();
-    if std::env::var_os("QZ_DEBUG_OPS").is_some() { eprintln!("OPS {:?}", report.operator_calls.iter().map(|(s,c)| (s.start,s.end,c.clone())).collect::<Vec<_>>()); }
-    let program_with_values = rewritten(program, lengths, &patterns, &bindings, &operators);
+    let referents = report.referent_places.iter().map(|span| (span.start, span.end)).collect();
+    let casts = report.identity_casts.iter().map(|span| (span.start, span.end)).collect();
+    let program_with_values = rewritten(program, lengths, &patterns, &bindings, &operators, &referents, &casts);
     let mut report = analyze(&program_with_values);
+    // Places whose type only the lengths gave (`(*q.first()).name` of a
+    // `Q[[E; N]]`) are found in this analysis.
+    let mut program_with_values = program_with_values;
+    for _ in 0..2 {
+        if report.referent_places.is_empty() && report.identity_casts.is_empty() {
+            break;
+        }
+        let referents = report.referent_places.iter().map(|span| (span.start, span.end)).collect();
+        let casts = report.identity_casts.iter().map(|span| (span.start, span.end)).collect();
+        program_with_values =
+            rewritten(&program_with_values, None, &no_patterns, &[], &HashMap::new(), &referents, &casts);
+        report = analyze(&program_with_values);
+    }
     report.errors.extend(pattern_errors);
     (Cow::Owned(program_with_values), report)
 }

@@ -22,6 +22,8 @@ pub(super) enum ValueUse {
     FloatLiteral,
     /// The value is written `value as Type`.
     Cast,
+    /// `c[value]` of a 64-bit integer index, which takes any integer.
+    Index,
 }
 
 #[derive(Debug)]
@@ -221,6 +223,11 @@ impl Analyzer {
                         self.cast_is_allowed(&actual, &expected),
                         "S06",
                         format!("invalid cast from {actual} to {expected}"),
+                    ),
+                    ValueUse::Index => (
+                        Self::is_integer(&actual) || self.specialized_value_fits(&expected, &actual),
+                        "S01",
+                        format!("expected `{expected}`, got `{actual}`"),
                     ),
                 };
                 if !fits && rejected.insert((site.span.start, site.span.end)) {

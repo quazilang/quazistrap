@@ -220,6 +220,9 @@ Moves and borrows are checked in the same order, so
 of a moved value (S10). The fields of a struct literal are evaluated in the
 order the struct declares them.
 
+A function type names no parameters, so a call through a `fn` value takes
+positional arguments only: `f(n=4)` of `f: fn(i64) i64` is S09.
+
 ### Quazi variadics
 
 A typed final parameter `...values: T` collects additional arguments:
@@ -261,7 +264,12 @@ or stored where it outlives the call. A `...: Display` tail forwards into
 a `...: Display` call; a `...: str` tail only into one without a template
 (`fn vd(...ys: Display)`); forwarding `...xs` of `...xs: i64` is S08
 (format the values first). A callee without a template formats nothing:
-its first literal is an ordinary value, interpolated where it is written.
+its first literal is an ordinary value, interpolated where it is written. All
+of this holds for functions, methods and functions of a type alike
+(`L.mk("{}-{}", 9, 1)`), except a method called through its type: in
+`L.log(&l, "{} {}", 1, 2)` the template's empty `{}` is S01 (write
+`l.log("{} {}", 1, 2)`). A `dyn Display` value is shown through its own
+`to_string`.
 
 Bare `...` is reserved for C variadic `@api` declarations.
 
@@ -303,6 +311,13 @@ borrows `g`.
 const x: f64 = point.x;
 const name: str = user.name;
 ```
+
+A field that the type does not have is S04 wherever it is written, also as an
+assignment target (`n.a = 5` of `n: i64`), and so is an index into a type that
+has none (`d[0]` of `d: dyn Val`). Fields and the methods of a type's own `impl`
+are reached through any number of references (`r.a`, `r.me()` of `r: &&W`); a
+trait method of a `dyn` value or a bounded `T` through one. Parentheses
+around a place change nothing: `(p.a).b` moves and borrows as `p.a.b`.
 
 ## Method calls
 
@@ -425,8 +440,9 @@ Current closure limitations:
   adapt a function signature.
 - A `void` closure body may be an assignment (`|v| p.total = v`) or a call
   whose result is a plain `Copy` value, which is discarded
-  (`|| (|| n += 1)()`); an integer literal body takes the declared result
-  type (`fn() usize = || 0`).
+  (`|| (|| n += 1)()`); a body of number literals, also as array elements
+  or arms, takes the declared result type (`fn() usize = || 0`,
+  `fn() f64 = || 1`, `fn() [f64; 2] = || [1, 2]`).
 
 See [closures migration](../migrations/closures.md).
 
@@ -818,10 +834,11 @@ pointers. Handle and convert errors explicitly with `match` when needed.
 A closure has its own return context and cannot propagate to the enclosing
 function. Its return type must be known and compatible; wrapper-returning
 closures currently also fail the separate closure-result ownership gate.
-A qualified `Option` constructor such as `Option.Some(1)` may be a `?`
-operand; `Result.Ok(..)`/`Result.Err(..)` have no resolved result type yet and
-cannot. Use a typed local built with `Some`/`Ok`/`Err`/`None`, or a function
-with a declared wrapper return type.
+A constructor may be a `?` operand where its payload, or the type expected of
+the unwrapped value, tells its types: `Option.Some(1)?`, or `Some(None?)` in a
+function returning `Option[i32]`. `const n = None?;` leaves them open, and so
+does the error type of `Ok(1)?`. Use a typed local, or a function with a
+declared wrapper return type.
 Incompatible or unknown propagation emits `S14`.
 
 For example (fragment, requiring a `ParseError` type and `parse` method):

@@ -17,7 +17,7 @@ INVALID = {
     "generic_error": "fn bad[E, F](value: Result[i32, E]) Result[i32, F] { ret Ok(value?); }",
     "typed_closure": "fn bad() Result[i32, i32] { var f: fn() i32 = || failed()?; ret Ok(1); }",
     "inferred_closure": "fn bad() Result[i32, i32] { var f = || failed()?; ret Ok(1); }",
-    "untyped_constructor": "fn bad() Option[i32] { ret Some(Option.None?); }",
+    "untyped_constructor": "fn bad() Option[i32] { const value = Option.None?; ret Some(1); }",
 }
 
 PRELUDE = "fn failed() Result[i32, i32] { ret Err(7); }\n"
@@ -48,6 +48,10 @@ fn option_map(succeed: bool) Maybe[bool] {
     var scalar: fn() i32 = || 1;
     ret Some(optional(succeed)? > scalar());
 }
+fn constructed(succeed: bool) Maybe[i32] {
+    if succeed { ret Some(Option.Some(5)?); }
+    ret Some(None?);
+}
 struct Mapper {}
 impl Mapper {
     fn map(self: &Mapper, succeed: bool) Output {
@@ -68,6 +72,8 @@ fn many(fail: i32) Result[i32, i32] {
 ) + """    ret Ok(value47);
 }
 fn main() i32 {
+    if match constructed(true) { Some(value): value != 5, None: true, } { ret 11; }
+    if match constructed(false) { Some(_): true, None: false, } { ret 12; }
     if match many(-1) { Ok(value): value != 47, Err(error): true, } { ret 9; }
     if match many(40) { Ok(value): true, Err(error): error != 40, } { ret 10; }
     var success = mapped(true);

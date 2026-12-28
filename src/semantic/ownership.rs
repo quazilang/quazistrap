@@ -113,6 +113,7 @@ impl Analyzer {
             return true;
         }
         if !specialization_types_are_bounded(arguments) {
+            self.unbounded_specializations = true;
             self.push_error(span, "S14", format!(
                 "specialization `{callable}` exceeds the compiler's type nesting limit ({MAX_SPECIALIZATION_TYPE_DEPTH} levels / {MAX_SPECIALIZATION_TYPE_NODES} type nodes); recursive specialization must have a finite bounded expansion"
             ));
@@ -123,6 +124,7 @@ impl Analyzer {
             .map(|ty| self.resolve_type_aliases(ty))
             .collect::<Vec<_>>();
         if !specialization_types_are_bounded(&resolved) {
+            self.unbounded_specializations = true;
             self.push_error(span, "S14", format!(
                 "specialization `{callable}` exceeds the compiler's type nesting limit ({MAX_SPECIALIZATION_TYPE_DEPTH} levels / {MAX_SPECIALIZATION_TYPE_NODES} type nodes) after alias resolution"
             ));
@@ -688,7 +690,13 @@ impl Analyzer {
         let mut nodes = BTreeMap::new();
         let mut argument_budget = super::places::MAX_GRAPH_ARGUMENT_NODES;
         let mut argument_overflow = None;
-        while let Some((name, args)) = pending.pop_front() {
+        // Depth first: a call that builds new types without end meets the type
+        // nesting limit before its siblings multiply (plan C20ih). Nothing is
+        // scheduled after that.
+        let declared_limit = limit;
+        let mut limit = limit;
+        let mut unbounded: Option<(String, Vec<TypeKind>)> = None;
+        while let Some((name, args)) = pending.pop_back() {
             checkpoint()?;
             let args = args
                 .iter()
@@ -722,9 +730,15 @@ impl Analyzer {
                     let target = if let Some((callee, arguments)) = &site.target {
                         let arguments = arguments
                             .iter()
-                            .map(|ty| {
-                                self.resolve_type_aliases(&substitute_type_kind(ty, &substitution))
-                            })
+                            .map(|ty| substitute_type_kind(ty, &substitution))
+                            .collect::<Vec<_>>();
+                        if unbounded.is_none() && !specialization_types_are_bounded(&arguments) {
+                            limit = scheduled.len();
+                            unbounded = Some((callee.clone(), arguments.clone()));
+                        }
+                        let arguments = arguments
+                            .iter()
+                            .map(|ty| self.resolve_type_aliases(ty))
                             .collect::<Vec<_>>();
                         let target_id = self.ownership_callable_id(callee, &arguments);
                         if templates.get(callee.as_str()).is_some_and(|template| {
@@ -853,11 +867,14 @@ impl Analyzer {
                 },
             );
         }
-        if let Some(span) = overflow_span {
+        if let Some((callee, arguments)) = unbounded {
+            let span = self.resolve_symbol(&callee).map_or(Span::new(0, 0, 0, 0), |symbol| symbol.span);
+            self.validate_specialization_identity(&callee, &arguments, span);
+        } else if let Some(span) = overflow_span {
             self.push_error(
                 span,
                 "S14",
-                format!("ownership call graph exceeds its {limit}-callable compiler limit"),
+                format!("ownership call graph exceeds its {declared_limit}-callable compiler limit"),
             );
         }
         if let Some(span) = argument_overflow {

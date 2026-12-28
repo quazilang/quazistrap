@@ -227,7 +227,10 @@ model:
 
 `&T!` is an exclusive safe reference. It accepts `&value!` for a mutable
 local variable or parameter, or a field of one, and permits
-assignment through `*reference`. While the conservative local borrow checker
+assignment through `*reference`. `(*r).field`, `(*r)[i]` and `(*r).method()`
+of a reference mean `r.field`, `r[i]` and `r.method()`: they copy nothing out
+of it. A string placeholder does not take this form yet: write `"{r.field}"`,
+since `"{(*r).field}"` of a referent that is not `Copy` is S10. While the conservative local borrow checker
 tracks that exclusive loan, the owner cannot be read, moved, mutated, or
 borrowed again; a shared loan and an exclusive loan cannot overlap.
 
@@ -347,9 +350,10 @@ through `Bag[K]`; `const m = HashMap.new()` is S08). A `usize` result binds
 nothing, so `W.gsz[u8]()` is S08 and needs every argument. Explicit
 arguments win over the declared type: `const g: W[[i64; 3]] = W.mk[i64](..)`
 is a mismatch, not `W.mk[[i64; 3]]`. A module-qualified call
-`util.Bag.first[..](..)` takes the type's parameters from the arguments
-only, never from the declared type, so a parameter neither written nor
-inferred is S08 (pass every argument or import `Bag`). A call that is
+`util.Bag.first[..](..)` infers the same way (`const m:
+collections.HashMap[str, i64] = collections.HashMap.new()`). Aliases are seen
+through: `first(p)` of `fn first[T](p: [T; 2]) T` and `p: Pair` (`type Pair =
+[i64; 2]`) binds `T = i64`. A call that is
 already wrong (its arity, a named argument, an argument's type) reports only
 that error.
 Generic intrinsics keep their explicit form. The compiler monomorphizes each
@@ -358,6 +362,12 @@ concrete instantiation.
 A generic struct literal takes its type arguments from the declared type when
 there is one (`const h: Holder[i64] = Holder { item: 5 };`), so literal fields
 take the field type. Field values follow the assignment conversion rules.
+
+A literal or a `Type.function(..)` call that is only a part of the
+initialized expression (`[Bag.of(4)][0]`, `id(Bag.new()).tagged(5)`) takes a
+type argument from the declared type of the whole when it builds the same
+generic type and its own arguments leave the type open: a number literal,
+`None` or a call without arguments. Any other argument decides by itself.
 
 ### Trait bounds
 
@@ -488,10 +498,11 @@ objects takes a literal of concrete elements (`const d: [dyn Val; 1] = [K
 concrete type (`= a` of `a: [K; 1]`) keeps that layout and does not convert
 (S01). A concrete element or `match`/`if` arm beside trait objects converts
 too (`[x, K { a: 2 }]`, `if c { x } else { K { a: 1 } }` of `x: dyn Val`),
-while a trait object never becomes a concrete type. The element type of a
-literal comes from its first element, even with a declared `[dyn Val; 2]`:
-`[K { a: 2 }, x]` and `[K { a: 2 }, M { .. }]` are S01; put a trait object
-first (`[x, K { a: 2 }, M { .. }]`). A closure returning `[dyn Val; N]`
+while a trait object never becomes a concrete type. Where a `dyn Val` or a
+`[dyn Val; N]` is expected, the elements and arms may have different concrete
+types, in any order (`[K { a: 2 }, M { .. }]`, `if c { K { .. } } else { M {
+.. } }`). Without an expected type the first element decides: `[K { a: 2 },
+x]` is S01, `[x, K { a: 2 }]` is a `[dyn Val; 2]`. A closure returning `[dyn Val; N]`
 converts a literal body the same way (`|| [K { a: 3 }]`).
 
 ```quazi
