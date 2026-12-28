@@ -6958,6 +6958,7 @@ impl Analyzer {
                                         args,
                                         &arg_evals,
                                         expr.span,
+                                        false,
                                     );
                                 } else {
                                     // Implementations may name their parameters
@@ -8453,12 +8454,26 @@ impl Analyzer {
                             .ty
                             .as_ref()
                             .map(|ty| substitute_type_kind(ty, &substitution));
-                        if index_reads_value && !substitution.is_empty() {
-                            let type_args: Vec<TypeKind> = generic_params
-                                .iter()
-                                .filter_map(|param| substitution.get(param))
-                                .map(|argument| self.resolve_type_aliases(argument))
-                                .collect();
+                        // Like a method call, the specialization is named by the
+                        // receiver's type arguments: an impl for `Q[String]`
+                        // binds no parameters of its own (plan C20im).
+                        let receiver_arguments: Vec<TypeKind> = match &object_value_ty {
+                            Some(TypeKind::Named { type_args, .. }) => {
+                                type_args.iter().map(|argument| self.resolve_type_aliases(&argument.node)).collect()
+                            }
+                            _ => Vec::new(),
+                        };
+                        if index_reads_value && !(substitution.is_empty() && receiver_arguments.is_empty()) {
+                            let from_receiver = !receiver_arguments.is_empty();
+                            let type_args: Vec<TypeKind> = if from_receiver {
+                                receiver_arguments
+                            } else {
+                                generic_params
+                                    .iter()
+                                    .filter_map(|param| substitution.get(param))
+                                    .map(|argument| self.resolve_type_aliases(argument))
+                                    .collect()
+                            };
                             if !self
                                 .validate_specialization_identity(&mangled, &type_args, expr.span)
                             {
@@ -8472,7 +8487,7 @@ impl Analyzer {
                                 sym.variadic,
                                 expr.span,
                             );
-                            if type_args.len() == generic_params.len() {
+                            if from_receiver || type_args.len() == generic_params.len() {
                                 let mono_name = mangle_monomorphized(&mangled, &type_args);
                                 if !self.has_monomorphization(&mangled, &type_args, &mono_name) {
                                     self.monomorphizations.push(MonomorphizationInfo {
@@ -8506,6 +8521,7 @@ impl Analyzer {
                             indices,
                             &idx_evals,
                             expr.span,
+                            true,
                         );
                         result
                     } else {
@@ -11544,6 +11560,7 @@ impl Analyzer {
         args: &[Expr],
         evals: &[ExprEval],
         span: Span,
+        operator: bool,
     ) {
         let Some(signature) = self.bounded_generic_signature(receiver, method) else {
             return;
@@ -11562,6 +11579,18 @@ impl Analyzer {
             return;
         }
         for (index, ((argument, eval), expected)) in args.iter().zip(evals).zip(params).enumerate() {
+            // `c[i]`: any integer indexes a 64-bit integer parameter, as for
+            // a concrete receiver (plan C20gc).
+            if operator
+                && matches!(
+                    self.resolve_type_aliases(expected),
+                    TypeKind::Int64 | TypeKind::Uint64 | TypeKind::Isize | TypeKind::Usize
+                )
+                && eval.ty.as_ref().is_some_and(|actual| Self::is_integer(&self.resolve_type_aliases(actual)))
+                && crate::evaluation::integer_literal_value(argument).is_none()
+            {
+                continue;
+            }
             if let Some(actual) = &eval.ty
                 && !self.check_argument_compat(argument, expected, actual)
             {
@@ -14797,8 +14826,9 @@ impl Analyzer {
     }
 
     /// The binding whose own storage a field place `a.b.c` lies in: reached
-    /// through field accesses (and grouping) only, never through a value of
-    /// reference or pointer type (a write there goes through the pointer).
+    /// through field accesses, elements of arrays (`a[i].c`, plan C20io) and
+    /// grouping only, never through a value of reference or pointer type (a
+    /// write there goes through the pointer).
     fn field_place_root<'e>(&self, expr: &'e Expr) -> Option<&'e str> {
         if self.assignment_operand_type(expr).is_some_and(|ty| {
             matches!(
@@ -14810,10 +14840,64 @@ impl Analyzer {
         }
         match &expr.node {
             ExprKind::Ident(name) => Some(name.as_str()),
-            ExprKind::Group(inner) => self.field_place_root(inner),
+            ExprKind::Group(inner) | ExprKind::Cast { expr: inner, .. } => self.field_place_root(inner),
             ExprKind::Field { object, .. } => self.field_place_root(object),
+            ExprKind::Index { object, .. } if self.has_assignable_elements(object) => self.field_place_root(object),
             _ => None,
         }
+    }
+
+    /// Whether `object[i]` is a place in `object`: a fixed array or an
+    /// `Array`. A user `Index` returns a value of its own.
+    fn has_assignable_elements(&self, object: &Expr) -> bool {
+        self.assignment_operand_type(object).is_some_and(|ty| match self.resolve_type_aliases(&ty) {
+            TypeKind::Array { .. } => true,
+            TypeKind::Named { name, .. } => name == "Array",
+            _ => false,
+        })
+    }
+
+    /// S07 for an assignment to a `part` of `object` when that lies in a
+    /// `const` binding, as `&T!` method calls on it already are, or in the
+    /// value of a `match`, whose arm may yield a `const` or borrowed binding
+    /// (plan C20io). Paths through a dereference (`(*p).f`) are checked by
+    /// their pointer instead.
+    fn reject_immutable_place(&mut self, target: &Expr, object: &Expr, part: &str) {
+        if let Some(root) = self.field_place_root(object)
+            && let Some(symbol) = self.resolve_symbol(root)
+            && matches!(symbol.kind, SymbolKind::Variable { mutable: false })
+        {
+            self.push_error(target.span, "S07", format!("cannot assign to {part} of const '{root}'"));
+        }
+        if self.is_field_of_match(object) {
+            self.push_error(
+                target.span,
+                "S07",
+                format!(
+                    "cannot assign to {part} of a `match` or `if` value; assign inside its arms, or bind the value to a `var` first"
+                ),
+            );
+        }
+    }
+
+    /// Whether the field place `object` lies in the value of a `match` (an
+    /// `if` value is one), not behind a reference it yields.
+    fn is_field_of_match(&self, object: &Expr) -> bool {
+        let behind_reference = self.assignment_operand_type(object).is_some_and(|ty| {
+            matches!(
+                self.resolve_type_aliases(&ty),
+                TypeKind::Ref { .. } | TypeKind::MutRef { .. } | TypeKind::RawPtr { .. }
+            )
+        });
+        !behind_reference
+            && match &object.node {
+                ExprKind::Group(inner)
+                | ExprKind::Cast { expr: inner, .. }
+                | ExprKind::Field { object: inner, .. }
+                | ExprKind::Index { object: inner, .. } => self.is_field_of_match(inner),
+                ExprKind::Match { .. } => true,
+                _ => false,
+            }
     }
 
     pub(super) fn analyze_assign_target(&mut self, target: &Expr) {
@@ -14910,19 +14994,7 @@ impl Analyzer {
             },
             ExprKind::Field { object, name } => {
                 let object_ty = self.assignment_operand_type(object);
-                // A field of an immutable (`const`) binding is immutable too,
-                // as `&T!` method calls on it already are. Paths through a
-                // dereference (`(*p).f`) are checked by their pointer instead.
-                if let Some(root) = self.field_place_root(object)
-                    && let Some(symbol) = self.resolve_symbol(root)
-                    && matches!(symbol.kind, SymbolKind::Variable { mutable: false })
-                {
-                    self.push_error(
-                        target.span,
-                        "S07",
-                        format!("cannot assign to a field of const '{root}'"),
-                    );
-                }
+                self.reject_immutable_place(target, object, "a field");
                 // A `const` field is immutable after construction, also
                 // through `&T!` and in the type's own methods.
                 let aggregate_ty = object_ty.as_ref().map(|ty| match self.resolve_type_aliases(ty) {
@@ -14993,6 +15065,14 @@ impl Analyzer {
             ExprKind::Index { object, indices } => {
                 let object_ty = self.assignment_operand_type(object);
                 self.require_exclusive_receiver(object, object_ty.as_ref(), "set");
+                // An `Array` element is written by `Array.set`, whose receiver
+                // is checked above; a fixed array has no method to check.
+                if object_ty
+                    .as_ref()
+                    .is_some_and(|ty| matches!(self.resolve_type_aliases(ty), TypeKind::Array { .. }))
+                {
+                    self.reject_immutable_place(target, object, "an element");
+                }
                 let object_value_ty = object_ty
                     .as_ref()
                     .map(|ty| self.resolve_type_aliases(ty))

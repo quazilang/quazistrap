@@ -195,7 +195,7 @@ impl Display for str {
 }
 
 // Owned text exposes borrowed display views and explicit owned copies.
-impl String {
+impl Display for String {
     // An owned copy of the text.
     pub fn to_string(self: &String) String { ret String.from(self.as_str()); }
 }

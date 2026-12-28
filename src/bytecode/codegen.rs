@@ -3553,6 +3553,9 @@ struct ExpressionTemporary {
     binding: Option<BindingCopy>,
 }
 
+/// The ordinal of the copy an arm yields (`dying_arm_value`).
+const ARM_VALUE_COPY: usize = usize::MAX;
+
 /// The position in its pattern and the type of a copied arm binding.
 #[derive(Clone, PartialEq, Eq)]
 struct BindingCopy {
@@ -3595,6 +3598,19 @@ struct DropLocal {
     reg: u8,
     action: DropAction,
     initialized: u8,
+}
+
+/// A binding of a `match` arm that is not compiled yet.
+#[derive(Clone)]
+struct ArmBinding {
+    name: String,
+    /// The cleanup it will own its part by, if any.
+    action: Option<DropAction>,
+    /// Whether the storage it names is destroyed at the end of an arm: its
+    /// own part, or a part of a value destroyed whole.
+    dies: bool,
+    /// Whether a reference it holds may point into such storage.
+    borrows: bool,
 }
 
 /// Closure environment layout: the function at +0, an optional drop
@@ -4144,6 +4160,13 @@ impl<'a> FnCompiler<'a> {
         matches!(&ty.node, TypeKind::RawPtr { inner, .. }
             if matches!(&inner.node, TypeKind::Named { name, type_args }
                 if type_args.is_empty() && self.type_subst.contains_key(name)))
+    }
+
+    /// Whether `expr` is `*(p as *T)` of a type parameter `T`, which takes
+    /// the value out of raw storage (safety.md).
+    fn takes_raw_storage(&self, expr: &Expr) -> bool {
+        matches!(&strip_codegen_groups(expr).node, ExprKind::Unary { op: UnaryOpKind::Deref, expr: pointer }
+            if self.raw_pointer_to_type_parameter(pointer))
     }
 
     /// Resolve the physical access required by an explicit raw-pointer
@@ -6720,6 +6743,7 @@ impl<'a> FnCompiler<'a> {
     /// Field operations address the aggregate allocation, whereas a safe
     /// reference addresses the slot holding that allocation's handle.
     fn compile_aggregate_object(&mut self, object: &Expr) -> u8 {
+        self.note_lent_arms(object, &[]);
         let value = self.compile_expr(object);
         self.aggregate_handle(value, self.type_of_expr(object))
     }
@@ -6812,7 +6836,13 @@ impl<'a> FnCompiler<'a> {
     /// temporary whose enum type owns payloads. Places (fields, elements)
     /// and borrowed scrutinees are inspected without consuming them.
     fn consuming_match_type(&self, scrutinee: &Expr) -> Option<TypeKind> {
-        if !self.owned_scrutinee(scrutinee) {
+        self.consuming_match_type_in(scrutinee, &[])
+    }
+
+    /// `consuming_match_type` of a `match` inside the arms of others whose
+    /// bindings (`arms`, innermost last) are not compiled yet.
+    fn consuming_match_type_in(&self, scrutinee: &Expr, arms: &[ArmBinding]) -> Option<TypeKind> {
+        if !self.owned_scrutinee(scrutinee, arms) {
             return None;
         }
         let ty = self.type_of_expr(scrutinee)?;
@@ -6845,33 +6875,45 @@ impl<'a> FnCompiler<'a> {
     /// unconsumed freed it twice (`match (s as String) { t: take(t) }`,
     /// `match (P { .. }) { P { a, b }: take(a) }`) or leaked it (`match
     /// [x, y] { a: .. }`).
-    fn owned_scrutinee(&self, scrutinee: &Expr) -> bool {
+    fn owned_scrutinee(&self, scrutinee: &Expr, arms: &[ArmBinding]) -> bool {
         match &scrutinee.node {
-            ExprKind::Group(inner) | ExprKind::Cast { expr: inner, .. } => self.owned_scrutinee(inner),
-            ExprKind::Ident(name) => self.drop_local(name).is_some(),
+            ExprKind::Group(inner) | ExprKind::Cast { expr: inner, .. } => self.owned_scrutinee(inner, arms),
+            ExprKind::Ident(name) => self.owner_action(name, arms).is_some(),
             // A field of an owned local struct (`match h.e`): the match moves
             // the field out (the semantic pass treats it as moved), so the
             // local's cleanup must skip it while the arm owns the payload.
-            ExprKind::Field { .. } => self.field_of_owned_local(scrutinee),
+            ExprKind::Field { .. } => self.field_of_owned_local(scrutinee, arms),
             // A literal-index element of a local fixed array moves out
             // (D-048): its moved bit makes the array skip it.
-            ExprKind::Index { .. } => self.element_of_owned_local(scrutinee) || self.is_index_call_result(scrutinee),
-            ExprKind::Unary { .. } => false,
+            ExprKind::Index { .. } => {
+                self.element_of_owned_local(scrutinee, arms) || self.is_index_call_result(scrutinee)
+            }
+            ExprKind::Unary { .. } => self.takes_raw_storage(scrutinee),
             _ => true,
         }
     }
 
-    /// Whether `expr` is a field chain `root.a.b` of a local whose cleanup is
-    /// structural (so a moved field can be skipped through its drop mask).
-    fn element_of_owned_local(&self, expr: &Expr) -> bool {
+    /// The cleanup of the owned local `name`: a binding of the enclosing
+    /// `arms` hides a local of the same name, whether it owns its part or not.
+    fn owner_action<'b>(&'b self, name: &str, arms: &'b [ArmBinding]) -> Option<&'b DropAction> {
+        match arms.iter().rev().find(|binding| binding.name == name) {
+            Some(binding) => binding.action.as_ref(),
+            None => self.drop_local(name).map(|local| &local.action),
+        }
+    }
+
+    /// Whether `expr` is a literal-index element of an owned fixed array,
+    /// which can move out of it.
+    fn element_of_owned_local(&self, expr: &Expr, arms: &[ArmBinding]) -> bool {
         self.constant_element_of_local(expr).is_some_and(|(root, index)| {
-            self.drop_local(&root).is_some_and(|local| {
-                matches!(local.action, DropAction::FixedArray { len, .. } if index < u64::from(len) && index + 1 < 63)
-            })
+            matches!(self.owner_action(&root, arms),
+                Some(DropAction::FixedArray { len, .. }) if index < u64::from(*len) && index + 1 < 63)
         })
     }
 
-    fn field_of_owned_local(&self, expr: &Expr) -> bool {
+    /// Whether `expr` is a field chain `root.a.b` of a local whose cleanup is
+    /// structural (so a moved field can be skipped through its drop mask).
+    fn field_of_owned_local(&self, expr: &Expr, arms: &[ArmBinding]) -> bool {
         let mut root = expr;
         while let ExprKind::Field { object, .. } | ExprKind::Group(object) = &root.node {
             root = object;
@@ -6879,8 +6921,88 @@ impl<'a> FnCompiler<'a> {
         let ExprKind::Ident(name) = &root.node else {
             return false;
         };
-        self.drop_local(name)
-            .is_some_and(|local| matches!(local.action, DropAction::Structural(_)))
+        matches!(self.owner_action(name, arms), Some(DropAction::Structural(_)))
+    }
+
+    /// The bindings in scope in `arm` of a `match` over `scrutinee`: those of
+    /// the `enclosing` arms, then its own. `consumed`: the type the match
+    /// consumes (`consuming_match_type_in`).
+    fn bindings_in_arm(
+        &self,
+        scrutinee: &Expr,
+        arm: &MatchArm,
+        consumed: Option<&TypeKind>,
+        enclosing: &[ArmBinding],
+    ) -> Vec<ArmBinding> {
+        let mut bindings = self.arm_bindings(&arm.pattern, consumed);
+        let borrows = self.borrows_dying_place(scrutinee, enclosing);
+        if consumed.is_none() && (borrows || self.is_dying_place(scrutinee, enclosing)) {
+            // A copied binding lives as long as the expression.
+            let copied = self.arm_binding_copy_names(scrutinee, arm);
+            for binding in &mut bindings {
+                binding.dies = !copied.contains(&binding.name);
+            }
+        }
+        for binding in &mut bindings {
+            binding.borrows = borrows;
+        }
+        let mut in_scope = enclosing.to_vec();
+        in_scope.extend(bindings);
+        in_scope
+    }
+
+    /// The bindings of an arm matching `pattern`, each with the cleanup it
+    /// gets when the match consumes a value of type `consumed`, as
+    /// `consume_pattern` registers them.
+    fn arm_bindings(&self, pattern: &Pattern, consumed: Option<&TypeKind>) -> Vec<ArmBinding> {
+        let mut bindings: Vec<ArmBinding> =
+            crate::parser::ast::collect_pattern_bindings(std::slice::from_ref(pattern))
+                .into_iter()
+                .map(|name| ArmBinding { name, action: None, dies: consumed.is_some(), borrows: false })
+                .collect();
+        if let Some(ty) = consumed {
+            self.own_arm_bindings(pattern, ty, &mut bindings);
+        }
+        bindings
+    }
+
+    fn own_arm_bindings(&self, pattern: &Pattern, ty: &TypeKind, bindings: &mut [ArmBinding]) {
+        let Some(action) = self.drop_action_for_type(ty) else {
+            return;
+        };
+        match &pattern.node {
+            PatternKind::Bind(name) => {
+                if let Some(binding) = bindings.iter_mut().find(|binding| binding.name == *name) {
+                    binding.action = Some(action);
+                }
+            }
+            // A value with its own `free` hook is destroyed whole.
+            PatternKind::Variant { .. } if matches!(action, DropAction::Call(_)) => {}
+            PatternKind::Variant { sub_patterns, .. } => {
+                let payloads = self
+                    .match_pattern_tags
+                    .get(&(pattern.span.start, pattern.span.end))
+                    .and_then(|tag| self.enum_variant_payload_types(ty, *tag))
+                    .unwrap_or_default();
+                for (sub, payload) in sub_patterns.iter().zip(&payloads) {
+                    self.own_arm_bindings(sub, payload, bindings);
+                }
+            }
+            PatternKind::Struct { fields, .. } if matches!(action, DropAction::Structural(_)) => {
+                let Some((types, _)) = self.struct_field_layout(ty) else {
+                    return;
+                };
+                for (field, sub) in fields {
+                    if let Some(field_ty) = types.get(field) {
+                        self.own_arm_bindings(sub, field_ty, bindings);
+                    }
+                }
+            }
+            PatternKind::Struct { .. }
+            | PatternKind::RefBind(_)
+            | PatternKind::Wildcard
+            | PatternKind::Literal(_) => {}
+        }
     }
 
     /// Byte offset and register slots of each payload of variant `tag` of
@@ -8979,11 +9101,39 @@ impl<'a> FnCompiler<'a> {
             }
     }
 
+    /// The value under groups and casts to its own type (`(q.p as Pc)`), which
+    /// yield the same storage.
+    fn strip_value_wrappers<'e>(&self, expr: &'e Expr) -> &'e Expr {
+        match &expr.node {
+            ExprKind::Group(inner) => self.strip_value_wrappers(inner),
+            ExprKind::Cast { expr: inner, ty }
+                if matches!(self.resolve_type(&ty.node), TypeKind::Named { .. } | TypeKind::Array { .. })
+                    && self.type_of_expr(inner).is_some_and(|own| {
+                        self.resolve_type(&own).to_string() == self.resolve_type(&ty.node).to_string()
+                    }) =>
+            {
+                self.strip_value_wrappers(inner)
+            }
+            _ => expr,
+        }
+    }
+
+    /// Whether `expr` is the value of a `match`, wrapped or not.
+    fn is_match_value(&self, expr: &Expr) -> bool {
+        matches!(self.strip_value_wrappers(expr).node, ExprKind::Match { .. })
+    }
+
     /// The owner sites of a lent method receiver the full expression owns: a
     /// trait object, or what an arm of a `match` receiver takes out of a
-    /// pattern (`bound`: the bindings of the enclosing arms). An arm naming
-    /// a local lends it, and the local keeps its value (plans C20hx, C20ia).
-    fn lent_receiver_sites(&self, object: &Expr, bound: &[String], sites: &mut Vec<OwnerSite>) {
+    /// pattern. An arm naming a local, or a binding of the arms `enclosing`
+    /// the receiver, lends it: it keeps its value (plans C20hx, C20ia).
+    fn lent_receiver_sites(&self, object: &Expr, enclosing: &[ArmBinding], sites: &mut Vec<OwnerSite>) {
+        self.lent_arm_sites(object, enclosing, enclosing.len(), sites);
+    }
+
+    /// `lent_receiver_sites` of an arm of the receiver: the bindings of its
+    /// own patterns are those of `bound` from `own` on.
+    fn lent_arm_sites(&self, object: &Expr, bound: &[ArmBinding], own: usize, sites: &mut Vec<OwnerSite>) {
         // A conversion may be recorded for the group around the value.
         let mut object = object;
         while let ExprKind::Group(inner) = &object.node
@@ -8991,21 +9141,38 @@ impl<'a> FnCompiler<'a> {
         {
             object = inner;
         }
+        if !self.converts_to_dyn(object) {
+            object = self.strip_value_wrappers(object);
+        }
         let site = |action| ((object.span.start, object.span.end), action, true, false, false, false);
-        if let ExprKind::Match { arms, .. } = &object.node {
+        if let ExprKind::Match { scrutinee, arms } = &object.node {
+            // The bindings of a match that consumes its scrutinee own their
+            // parts, `Copy` ones included (plan C20ii). None of these matches
+            // is compiled yet: a scrutinee naming an enclosing binding is not
+            // the local of that name.
+            let consumed = self.consuming_match_type_in(scrutinee, bound);
             for arm in arms {
-                let mut bound = bound.to_vec();
-                bound.extend(crate::parser::ast::collect_pattern_bindings(std::slice::from_ref(&arm.pattern)));
-                self.lent_receiver_sites(&arm.expr, &bound, sites);
+                let bound = self.bindings_in_arm(scrutinee, arm, consumed.as_ref(), bound);
+                // An array an arm builds (`(match c { true: [a(), b()], .. })[1]`)
+                // has no owner; one used directly (`[a(), b()].len()`) is
+                // destroyed by its use.
+                let built = self.strip_value_wrappers(&arm.expr);
+                if self.is_fixed_array_temporary(built) {
+                    if let Some(action) = self.type_of_expr(built).and_then(|ty| self.drop_action_for_type(&ty)) {
+                        sites.push(((built.span.start, built.span.end), action, true, false, false, false));
+                    }
+                    continue;
+                }
+                self.lent_arm_sites(&arm.expr, &bound, own, sites);
             }
         } else if self.converts_to_dyn(object) {
             // Its value moves into the trait object `compile_expr` builds.
             sites.push(site(DropAction::DynObject));
         } else if self.is_dyn_temporary(object) {
             sites.push(site(DropAction::DynObject));
-        } else if self.is_part_of_binding(object, bound)
-            && let Some(ty @ (TypeKind::Dyn { .. } | TypeKind::Named { .. })) = self.type_of_expr(object)
-            && !self.is_copy_aggregate(&ty)
+        } else if self.is_part_of_binding(object, bound, own)
+            && let Some(ty @ (TypeKind::Dyn { .. } | TypeKind::Named { .. } | TypeKind::Array { .. })) =
+                self.type_of_expr(object)
             && let Some(action) = self.drop_action_for_type(&ty)
         {
             sites.push(site(action));
@@ -9014,14 +9181,18 @@ impl<'a> FnCompiler<'a> {
         }
     }
 
-    /// Whether `expr` is one of the pattern bindings `bound`, or a field that
-    /// moves out of one (a struct without a `free` hook).
-    fn is_part_of_binding(&self, expr: &Expr, bound: &[String]) -> bool {
-        let expr = strip_codegen_groups(expr);
+    /// Whether `expr` is one of the pattern bindings `bound`, from position
+    /// `own` on, that own their part, or a field that moves out of one (a
+    /// struct without a `free` hook).
+    fn is_part_of_binding(&self, expr: &Expr, bound: &[ArmBinding], own: usize) -> bool {
+        let expr = self.strip_value_wrappers(expr);
         match &expr.node {
-            ExprKind::Ident(name) => bound.contains(name),
+            ExprKind::Ident(name) => bound
+                .iter()
+                .rposition(|binding| binding.name == *name)
+                .is_some_and(|position| position >= own && bound[position].action.is_some()),
             ExprKind::Field { object, .. } => {
-                self.is_part_of_binding(object, bound)
+                self.is_part_of_binding(object, bound, own)
                     && self.type_of_expr(object).is_some_and(|ty| {
                         matches!(ty, TypeKind::Named { .. })
                             && !self.is_copy_aggregate(&ty)
@@ -9042,7 +9213,7 @@ impl<'a> FnCompiler<'a> {
     /// Record that the arms of the `match` receiver `object` naming locals
     /// (not bindings of its patterns) lend them.
     fn note_lent_arms(&mut self, object: &Expr, bound: &[String]) {
-        let object = strip_codegen_groups(object);
+        let object = self.strip_value_wrappers(object);
         if let ExprKind::Match { arms, .. } = &object.node {
             for arm in arms {
                 let mut bound = bound.to_vec();
@@ -9093,8 +9264,11 @@ impl<'a> FnCompiler<'a> {
         expr: &Expr,
         root: bool,
         transfer: bool,
+        enclosing: &[ArmBinding],
         sites: &mut Vec<OwnerSite>,
     ) {
+        // `enclosing`: the bindings of the arms around `expr`, which are not
+        // compiled yet, so that their names are not taken for locals.
         // The element selected from a fixed-array temporary (`mkt()[i].id`,
         // `"{mks()[0]}"`) is itself a temporary: the indexing destroys the
         // other elements (plan item 43).
@@ -9127,15 +9301,22 @@ impl<'a> FnCompiler<'a> {
             | ExprKind::Cast { expr: inner, .. }
             | ExprKind::Try { expr: inner }
             | ExprKind::IncDec { expr: inner, .. } => {
-                self.expression_owner_sites(inner, false, transfer, sites)
+                self.expression_owner_sites(inner, false, transfer, enclosing, sites);
+                // `?` reads a `Copy` operand in place.
+                if matches!(expr.node, ExprKind::Try { .. })
+                    && self.is_match_value(inner)
+                    && self.consuming_match_type_in(inner, enclosing).is_none()
+                {
+                    self.lent_receiver_sites(inner, enclosing, sites);
+                }
             }
             ExprKind::Binary { left, right, .. } => {
-                self.expression_owner_sites(left, false, false, sites);
-                self.expression_owner_sites(right, false, false, sites);
+                self.expression_owner_sites(left, false, false, enclosing, sites);
+                self.expression_owner_sites(right, false, false, enclosing, sites);
             }
             ExprKind::Assign { target, value } | ExprKind::CompoundAssign { target, value, .. } => {
-                self.expression_owner_sites(target, false, false, sites);
-                self.expression_owner_sites(value, false, true, sites);
+                self.expression_owner_sites(target, false, false, enclosing, sites);
+                self.expression_owner_sites(value, false, true, enclosing, sites);
             }
             ExprKind::Call {
                 callee,
@@ -9143,7 +9324,7 @@ impl<'a> FnCompiler<'a> {
                 named_args,
                 ..
             } => {
-                self.expression_owner_sites(callee, false, false, sites);
+                self.expression_owner_sites(callee, false, false, enclosing, sites);
                 let target = self
                     .resolved_fn_for_span(expr.span)
                     .or_else(|| match &callee.node {
@@ -9153,7 +9334,7 @@ impl<'a> FnCompiler<'a> {
                 let display = target.as_deref().filter(|name| self.is_display_variadic(name));
                 for (index, child) in self.declared_order_actuals(expr.span, args, named_args).into_iter().enumerate() {
                     let consuming = display.is_none_or(|name| self.display_call_consumes(name, 0, index));
-                    self.expression_owner_sites(child, false, consuming, sites);
+                    self.expression_owner_sites(child, false, consuming, enclosing, sites);
                     if consuming {
                         self.pending_array_argument_site(child, sites);
                     }
@@ -9170,61 +9351,75 @@ impl<'a> FnCompiler<'a> {
                     .as_ref()
                     .is_some_and(|name| self.has_consuming_receiver(name));
                 let display = target.as_deref().filter(|name| self.is_display_variadic(name));
-                self.expression_owner_sites(object, false, consuming_receiver, sites);
+                self.expression_owner_sites(object, false, consuming_receiver, enclosing, sites);
                 // `one().nx()`: the result may borrow from the trait object,
                 // so it lives to the end of the full expression (plan C20hv).
                 if !consuming_receiver {
-                    self.lent_receiver_sites(object, &[], sites);
+                    self.lent_receiver_sites(object, enclosing, sites);
                 }
                 for (index, child) in self.declared_order_actuals(expr.span, args, named_args).into_iter().enumerate() {
                     let consuming = display.is_none_or(|name| self.display_call_consumes(name, 1, index));
-                    self.expression_owner_sites(child, false, consuming, sites);
+                    self.expression_owner_sites(child, false, consuming, enclosing, sites);
                     if consuming {
                         self.pending_array_argument_site(child, sites);
                     }
                 }
             }
             ExprKind::Field { object, .. } => {
-                self.expression_owner_sites(object, false, false, sites)
+                self.expression_owner_sites(object, false, false, enclosing, sites);
+                // A field is read out of the arms' value in place.
+                if self.is_match_value(object) {
+                    self.lent_receiver_sites(object, enclosing, sites);
+                }
             }
             ExprKind::StructInit { fields, .. } => {
                 for (_, child) in fields {
-                    self.expression_owner_sites(child, false, true, sites);
+                    self.expression_owner_sites(child, false, true, enclosing, sites);
                     self.pending_array_argument_site(child, sites);
                 }
             }
             ExprKind::ArrayLit(values) => {
                 for child in values {
-                    self.expression_owner_sites(child, false, true, sites);
+                    self.expression_owner_sites(child, false, true, enclosing, sites);
                     self.pending_array_argument_site(child, sites);
                 }
             }
             ExprKind::Index { object, indices } => {
-                self.expression_owner_sites(object, false, false, sites);
+                self.expression_owner_sites(object, false, false, enclosing, sites);
+                if self.is_match_value(object) {
+                    self.lent_receiver_sites(object, enclosing, sites);
+                }
                 for child in indices {
-                    self.expression_owner_sites(child, false, false, sites);
+                    self.expression_owner_sites(child, false, false, enclosing, sites);
                 }
             }
             ExprKind::Match { scrutinee, arms } => {
-                self.expression_owner_sites(scrutinee, false, false, sites);
+                self.expression_owner_sites(scrutinee, false, false, enclosing, sites);
+                let consumed = self.consuming_match_type_in(scrutinee, enclosing);
+                if consumed.is_none() && self.is_match_value(scrutinee) {
+                    self.lent_receiver_sites(scrutinee, enclosing, sites);
+                }
                 // A unit variant (`None`) is allocated where it is evaluated,
                 // like a call result. A `Copy` enum (`Option[i64]`) is not
                 // consumed: its bindings and captures copy it, so the value
                 // itself is left to a temporary's slot, as a call result is
                 // (`qo wn(None, k())` binds it before the spawn, plan C20h).
-                // An owning enum moves on through the binding instead.
-                if self.is_unit_variant_value(scrutinee)
+                // An owning enum a match consumes moves on through the
+                // binding instead; `match F.Y` reads it (plan C20ii).
+                // So is a `Copy` value taken out of raw storage (plan C20gl).
+                if (self.is_unit_variant_value(scrutinee) || self.takes_raw_storage(scrutinee))
                     && let Some(ty) = self.type_of_expr(scrutinee)
-                    && self.is_copy_aggregate(&ty)
+                    && consumed.is_none()
                     && let Some(action) = self.drop_action_for_type(&ty)
                 {
                     sites.push(((scrutinee.span.start, scrutinee.span.end), action, true, false, false, false));
                 }
                 for arm in arms {
+                    let enclosing = self.bindings_in_arm(scrutinee, arm, consumed.as_ref(), enclosing);
                     if let Some(guard) = &arm.guard {
-                        self.expression_owner_sites(guard, false, false, sites);
+                        self.expression_owner_sites(guard, false, false, &enclosing, sites);
                     }
-                    self.expression_owner_sites(&arm.expr, false, transfer, sites);
+                    self.expression_owner_sites(&arm.expr, false, transfer, &enclosing, sites);
                 }
             }
             // Placeholders of a string literal are read like format-call
@@ -9234,8 +9429,8 @@ impl<'a> FnCompiler<'a> {
                     crate::parser::format::expand_format_call_args(std::slice::from_ref(expr))
                 {
                     for argument in &expanded.args {
-                        self.expression_owner_sites(argument, false, false, sites);
-                        self.display_text_site(argument, sites);
+                        self.expression_owner_sites(argument, false, false, enclosing, sites);
+                        self.display_text_site(argument, enclosing, sites);
                     }
                 }
             }
@@ -9270,7 +9465,7 @@ impl<'a> FnCompiler<'a> {
                 let offset = usize::from(matches!(expr.node, ExprKind::MethodCall { .. }));
                 for (index, argument) in self.declared_order_actuals(expr.span, args, named_args).into_iter().enumerate() {
                     if !self.display_call_fixed(target, offset, index) {
-                        self.display_text_site(argument, sites);
+                        self.display_text_site(argument, enclosing, sites);
                     }
                 }
             }
@@ -9284,7 +9479,8 @@ impl<'a> FnCompiler<'a> {
                 place = object;
             }
             !std::ptr::eq(place, expr)
-                && matches!(&place.node, ExprKind::Ident(root) if self.regs.contains_key(root))
+                && matches!(&place.node, ExprKind::Ident(root)
+                    if self.regs.contains_key(root) || enclosing.iter().any(|binding| binding.name == *root))
         };
         if !root
             && (producer
@@ -9393,8 +9589,8 @@ impl<'a> FnCompiler<'a> {
     /// `Display` (`compile_format_arguments`): the text exists before the
     /// later values run, and a `?` or an isolated panic (D-041) in one of
     /// them releases it.
-    fn display_text_site(&self, argument: &Expr, sites: &mut Vec<OwnerSite>) {
-        self.unit_variant_site(argument, sites);
+    fn display_text_site(&self, argument: &Expr, enclosing: &[ArmBinding], sites: &mut Vec<OwnerSite>) {
+        self.lent_receiver_sites(argument, enclosing, sites);
         if self.shows_through_to_string(argument)
             && let Some(ty) = &self.format_result_type
             && let Some(action) = self.drop_action_for_resolved_type(ty)
@@ -9426,7 +9622,7 @@ impl<'a> FnCompiler<'a> {
 
     fn begin_expression_temporaries(&mut self, expr: &Expr) {
         let mut sites = Vec::new();
-        self.expression_owner_sites(expr, true, false, &mut sites);
+        self.expression_owner_sites(expr, true, false, &[], &mut sites);
         let mut seen = HashSet::new();
         for (span, action, producer, synthetic_format, borrowed_dyn, display_text) in sites {
             // A value converted to `dyn` in place and the trait object
@@ -9459,7 +9655,7 @@ impl<'a> FnCompiler<'a> {
             });
         }
         let mut copies = Vec::new();
-        self.arm_binding_copies(expr, &mut copies);
+        self.arm_binding_copies(expr, &[], &mut copies);
         for (span, binding, action) in copies {
             let width = action.inline_slots().max(1);
             let slot = if width > 1 { self.reserve_reg_block(width) } else { self.alloc_reg() };
@@ -9490,7 +9686,12 @@ impl<'a> FnCompiler<'a> {
     /// (`match h.v { e: seth(&h!) + e.x }`, plan C20ei; `V { a, .. }` and
     /// `Some(e)`, plan C20gi). The copy lives as long as the full expression,
     /// so a part of it the arm yields stays valid.
-    fn arm_binding_copies(&self, expr: &Expr, copies: &mut Vec<((usize, usize), BindingCopy, DropAction)>) {
+    fn arm_binding_copies(
+        &self,
+        expr: &Expr,
+        enclosing: &[ArmBinding],
+        copies: &mut Vec<((usize, usize), BindingCopy, DropAction)>,
+    ) {
         match &expr.node {
             ExprKind::Group(inner)
             | ExprKind::Spread(inner)
@@ -9498,58 +9699,195 @@ impl<'a> FnCompiler<'a> {
             | ExprKind::Cast { expr: inner, .. }
             | ExprKind::Try { expr: inner }
             | ExprKind::IncDec { expr: inner, .. }
-            | ExprKind::Field { object: inner, .. } => self.arm_binding_copies(inner, copies),
+            | ExprKind::Field { object: inner, .. } => self.arm_binding_copies(inner, enclosing, copies),
             ExprKind::Binary { left, right, .. } => {
-                self.arm_binding_copies(left, copies);
-                self.arm_binding_copies(right, copies);
+                self.arm_binding_copies(left, enclosing, copies);
+                self.arm_binding_copies(right, enclosing, copies);
             }
             ExprKind::Assign { target, value } | ExprKind::CompoundAssign { target, value, .. } => {
-                self.arm_binding_copies(target, copies);
-                self.arm_binding_copies(value, copies);
+                self.arm_binding_copies(target, enclosing, copies);
+                self.arm_binding_copies(value, enclosing, copies);
             }
             ExprKind::Call { callee: head, args, named_args, .. }
             | ExprKind::MethodCall { object: head, args, named_args, .. } => {
-                self.arm_binding_copies(head, copies);
+                self.arm_binding_copies(head, enclosing, copies);
                 for argument in args.iter().chain(named_args.iter().map(|(_, argument)| argument)) {
-                    self.arm_binding_copies(argument, copies);
+                    self.arm_binding_copies(argument, enclosing, copies);
                 }
             }
             ExprKind::StructInit { fields, .. } => {
                 for (_, value) in fields {
-                    self.arm_binding_copies(value, copies);
+                    self.arm_binding_copies(value, enclosing, copies);
                 }
             }
             ExprKind::ArrayLit(values) => {
                 for value in values {
-                    self.arm_binding_copies(value, copies);
+                    self.arm_binding_copies(value, enclosing, copies);
                 }
             }
             ExprKind::Index { object, indices } => {
-                self.arm_binding_copies(object, copies);
+                self.arm_binding_copies(object, enclosing, copies);
                 for index in indices {
-                    self.arm_binding_copies(index, copies);
+                    self.arm_binding_copies(index, enclosing, copies);
                 }
             }
             ExprKind::Match { scrutinee, arms } => {
                 self.match_binding_copies(scrutinee, arms, copies);
-                self.arm_binding_copies(scrutinee, copies);
+                self.arm_binding_copies(scrutinee, enclosing, copies);
+                let consumed = self.consuming_match_type_in(scrutinee, enclosing);
                 for arm in arms {
+                    let enclosing = self.bindings_in_arm(scrutinee, arm, consumed.as_ref(), enclosing);
                     if let Some(guard) = &arm.guard {
-                        self.arm_binding_copies(guard, copies);
+                        self.arm_binding_copies(guard, &enclosing, copies);
                     }
-                    self.arm_binding_copies(&arm.expr, copies);
+                    if let Some(ty) = self.dying_arm_value(&arm.expr, &enclosing)
+                        && let Some(action) = self.drop_action_for_type(&ty)
+                    {
+                        let ty = self.resolve_type(&ty).to_string();
+                        let span = (arm.expr.span.start, arm.expr.span.end);
+                        copies.push((span, BindingCopy { ordinal: ARM_VALUE_COPY, ty }, action));
+                    }
+                    self.arm_binding_copies(&arm.expr, &enclosing, copies);
                 }
             }
             ExprKind::Literal(Literal::String(_)) => {
                 if let Some(expanded) = crate::parser::format::expand_format_call_args(std::slice::from_ref(expr)) {
                     for argument in &expanded.args {
-                        self.arm_binding_copies(argument, copies);
+                        self.arm_binding_copies(argument, enclosing, copies);
                     }
                 }
             }
             // A closure body is a function of its own.
             ExprKind::Closure { .. } | ExprKind::Ident(_) | ExprKind::Literal(_) => {}
         }
+    }
+
+    /// The bindings of `arm` that get their own copy (`copy_arm_bindings`).
+    fn arm_binding_copy_names(&self, scrutinee: &Expr, arm: &MatchArm) -> Vec<String> {
+        if self.is_fresh_scrutinee(scrutinee) || !self.arm_may_replace_storage(arm) {
+            return Vec::new();
+        }
+        let scrutinee_ty = self.referent_type_of(scrutinee);
+        self.copied_bindings(&arm.pattern, scrutinee_ty.as_ref())
+            .into_iter()
+            .map(|(name, _, _)| name)
+            .collect()
+    }
+
+    /// Whether `expr` names storage inside an arm binding that is destroyed
+    /// at the end of its arm. A place behind a reference the binding holds is
+    /// not inside it.
+    fn is_dying_place(&self, expr: &Expr, arms: &[ArmBinding]) -> bool {
+        let expr = self.strip_value_wrappers(expr);
+        match &expr.node {
+            ExprKind::Ident(name) => {
+                !self.is_reference_value(expr)
+                    && arms.iter().rev().find(|binding| binding.name == *name).is_some_and(|binding| binding.dies)
+            }
+            ExprKind::Field { object, .. } | ExprKind::Index { object, .. } if !self.is_index_call_result(expr) => {
+                if self.is_reference_value(object) {
+                    self.borrows_dying_place(object, arms)
+                } else {
+                    self.is_dying_place(object, arms)
+                }
+            }
+            ExprKind::Unary { op: UnaryOpKind::Deref, expr: reference } => self.borrows_dying_place(reference, arms),
+            ExprKind::Match { scrutinee, arms: inner } => {
+                let consumed = self.consuming_match_type_in(scrutinee, arms);
+                inner.iter().any(|arm| {
+                    self.is_dying_place(&arm.expr, &self.bindings_in_arm(scrutinee, arm, consumed.as_ref(), arms))
+                })
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a reference in the value of `expr` may point into storage that
+    /// `is_dying_place`: a call may return a reference into any of its
+    /// arguments, while a reference stored in a value points outside it.
+    fn borrows_dying_place(&self, expr: &Expr, arms: &[ArmBinding]) -> bool {
+        let expr = strip_codegen_groups(expr);
+        let reaches = |inner: &Expr| self.is_dying_place(inner, arms) || self.borrows_dying_place(inner, arms);
+        match &expr.node {
+            ExprKind::Ident(name) => {
+                arms.iter().rev().find(|binding| binding.name == *name).is_some_and(|binding| binding.borrows)
+            }
+            ExprKind::Unary { op: UnaryOpKind::Deref, expr: inner }
+            | ExprKind::Field { object: inner, .. }
+            | ExprKind::Cast { expr: inner, .. }
+            | ExprKind::Try { expr: inner } => self.borrows_dying_place(inner, arms),
+            ExprKind::Unary { expr: inner, .. } => reaches(inner),
+            ExprKind::Call { callee: head, args, named_args, .. }
+            | ExprKind::MethodCall { object: head, args, named_args, .. } => {
+                reaches(head) || args.iter().chain(named_args.iter().map(|(_, argument)| argument)).any(reaches)
+            }
+            ExprKind::Index { object, indices } => {
+                if self.is_index_call_result(expr) {
+                    reaches(object) || indices.iter().any(reaches)
+                } else {
+                    self.borrows_dying_place(object, arms)
+                }
+            }
+            ExprKind::StructInit { fields, .. } => fields.iter().any(|(_, value)| self.borrows_dying_place(value, arms)),
+            ExprKind::ArrayLit(values) => values.iter().any(|value| self.borrows_dying_place(value, arms)),
+            ExprKind::Match { scrutinee, arms: inner } => {
+                let consumed = self.consuming_match_type_in(scrutinee, arms);
+                inner.iter().any(|arm| {
+                    self.borrows_dying_place(&arm.expr, &self.bindings_in_arm(scrutinee, arm, consumed.as_ref(), arms))
+                })
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `expr` has a reference, raw pointer or slice for its value.
+    fn is_reference_value(&self, expr: &Expr) -> bool {
+        self.type_of_expr(expr).is_some_and(|ty| {
+            matches!(
+                self.resolve_type(&ty),
+                TypeKind::Ref { .. } | TypeKind::MutRef { .. } | TypeKind::RawPtr { .. } | TypeKind::Slice { .. }
+            )
+        })
+    }
+
+    /// The type of the `Copy` aggregate an arm yields out of storage its end
+    /// destroys, when the value does not move out of a binding: the arm
+    /// yields a copy that lives as long as the full expression (`(match
+    /// mk() { Hooked { p, s }: p }).a` read the freed part, plan C20in).
+    fn dying_arm_value(&self, expr: &Expr, arms: &[ArmBinding]) -> Option<TypeKind> {
+        // Each arm of a `match` yields its own value.
+        if arms.is_empty() || self.is_match_value(expr) {
+            return None;
+        }
+        let ty = self.type_of_expr(expr)?;
+        (self.is_copy_aggregate(&ty) && !self.is_part_of_binding(expr, arms, 0) && self.is_dying_place(expr, arms))
+            .then_some(ty)
+    }
+
+    /// Give an arm its own copy of a value its end destroys
+    /// (`dying_arm_value`), unless its consumer already has one.
+    fn copy_dying_arm_value(&mut self, expr: &Expr, value: u8) -> u8 {
+        let span = (expr.span.start, expr.span.end);
+        let Some(position) = self.expression_temporaries.iter().position(|temp| {
+            temp.span == span && temp.binding.as_ref().is_some_and(|binding| binding.ordinal == ARM_VALUE_COPY)
+        }) else {
+            return value;
+        };
+        let place = self.strip_value_wrappers(expr);
+        if self.copied_values.contains(&span) || self.copied_values.contains(&(place.span.start, place.span.end)) {
+            return value;
+        }
+        let Some(ty) = self.type_of_expr(expr) else {
+            return value;
+        };
+        let copy = self.emit_struct_copy(value, &ty);
+        let temp = &mut self.expression_temporaries[position];
+        temp.produced = true;
+        let (slot, width) = (temp.slot, temp.action.inline_slots().max(1));
+        self.emit_block_copy(slot, copy, width);
+        // The place keeps its own value.
+        self.copied_values.insert(span);
+        slot
     }
 
     /// The copies the arms of one `match` need (`arm_binding_copies`).
@@ -9609,7 +9947,7 @@ impl<'a> FnCompiler<'a> {
     /// Whether a `match` scrutinee certainly is a value of its own, which
     /// nothing but the match reaches. Anything else may be a place's storage.
     fn is_fresh_scrutinee(&self, scrutinee: &Expr) -> bool {
-        let scrutinee = strip_codegen_groups(scrutinee);
+        let scrutinee = self.strip_value_wrappers(scrutinee);
         (self.is_index_call_result(scrutinee)
             || matches!(
                 scrutinee.node,
@@ -9889,9 +10227,36 @@ impl<'a> FnCompiler<'a> {
         self.mark_consumed_binding(expr, value);
     }
 
+    /// The expression a place `root.a[i].b` starts from, when the storage it
+    /// names is always initialized: a binding, a call result, or a safe
+    /// exclusive reference (`rf(&w!).s`, `(*r).s`: plan C20ip). A raw pointer
+    /// may point at storage never written.
+    fn initialized_place_root<'e>(&self, place: &'e Expr) -> Option<&'e Expr> {
+        match &place.node {
+            ExprKind::Group(inner) => self.initialized_place_root(inner),
+            // `x[0].f = v`: a field of a fixed array element.
+            ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => self.initialized_place_root(object),
+            ExprKind::Ident(_) => Some(place),
+            ExprKind::Call { .. } | ExprKind::MethodCall { .. } => {
+                let ty = self.type_of_expr(place).map(|ty| self.resolve_type(&ty))?;
+                (!matches!(ty, TypeKind::RawPtr { .. })).then_some(place)
+            }
+            // Only a reference it yields is assigned through (S07 otherwise).
+            ExprKind::Match { .. } => {
+                let ty = self.type_of_expr(place).map(|ty| self.resolve_type(&ty))?;
+                matches!(ty, TypeKind::MutRef { .. }).then_some(place)
+            }
+            ExprKind::Unary { op: UnaryOpKind::Deref, expr: pointer } => {
+                let ty = self.type_of_expr(pointer).map(|ty| self.resolve_type(&ty))?;
+                matches!(ty, TypeKind::MutRef { .. }).then_some(place)
+            }
+            _ => None,
+        }
+    }
+
     /// The destruction a field assignment owes the field's previous value:
-    /// for a field chain rooted at a binding (`w.a`, `self.slots`) whose type
-    /// owns resources. Places reached through a dereference are left alone.
+    /// for a field chain rooted at initialized storage (`w.a`, `self.slots`)
+    /// whose type owns resources.
     fn replaced_field_drop(&self, target: &Expr) -> Option<DropAction> {
         let mut target = target;
         while let ExprKind::Group(inner) = &target.node {
@@ -9910,15 +10275,7 @@ impl<'a> FnCompiler<'a> {
         // replaces (moves out of elements are rejected, so it is always
         // initialized).
         if let ExprKind::Index { object, .. } = &target.node {
-            let mut root = object.as_ref();
-            loop {
-                match &root.node {
-                    ExprKind::Group(inner) => root = inner,
-                    ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => root = object,
-                    ExprKind::Ident(_) => break,
-                    _ => return None,
-                }
-            }
+            self.initialized_place_root(object)?;
             let container = self.type_of_expr(object).map(|ty| self.resolve_type(&ty));
             let element = match container {
                 Some(TypeKind::Array { elem_ty, .. }) => elem_ty.node,
@@ -9939,16 +10296,7 @@ impl<'a> FnCompiler<'a> {
         let ExprKind::Field { object, name: field } = &target.node else {
             return None;
         };
-        let mut root = object.as_ref();
-        loop {
-            match &root.node {
-                ExprKind::Group(inner) => root = inner,
-                // `x[0].f = v`: a field of a fixed array element.
-                ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => root = object,
-                ExprKind::Ident(_) => break,
-                _ => return None,
-            }
-        }
+        let root = self.initialized_place_root(object)?;
         // Inside a type's own `free` hook a field moved out of `self` has its
         // bit in the receiver's structural drop guard (D-028), so the
         // assignment destroys the old value only when it is still there
@@ -11667,7 +12015,7 @@ impl<'a> FnCompiler<'a> {
     /// Returns the index of the emitted jump instruction (caller must patch).
     fn compile_condition_jump(&mut self, expr: &Expr, jump_if_false: bool) -> usize {
         let mut owned_sites = Vec::new();
-        self.expression_owner_sites(expr, true, false, &mut owned_sites);
+        self.expression_owner_sites(expr, true, false, &[], &mut owned_sites);
         if owned_sites.iter().any(|(_, _, producer, _, _, _)| *producer) {
             let condition = self.compile_expr(expr);
             let zero = self.alloc_reg();
@@ -12277,6 +12625,7 @@ impl<'a> FnCompiler<'a> {
                 // A value shown through `Display.to_string` becomes its text
                 // right away, as in `compile_format_arguments` (plan C20ef).
                 Actual::Value(index) => {
+                    self.note_lent_arms(&values[index], &[]);
                     let value = self.argument_value(&values[index], false);
                     value_registers[index] = value;
                     if self.shows_through_to_string(&values[index]) {
@@ -12507,6 +12856,7 @@ impl<'a> FnCompiler<'a> {
         let mut values = vec![0u8; args.len()];
         let mut texts: Vec<Option<u8>> = vec![None; args.len()];
         for index in crate::parser::format::format_evaluation_order(args) {
+            self.note_lent_arms(&args[index], &[]);
             let value = self.argument_value(&args[index], false);
             values[index] = value;
             if self.shows_through_to_string(&args[index]) {
@@ -13009,8 +13359,7 @@ impl<'a> FnCompiler<'a> {
         // storage (a task result, a buffer slot), like `ptr::read`: copying
         // a `Copy` aggregate there leaked the storage left behind (plan C25).
         // A raw read of a concrete `Copy` type still copies.
-        let raw_read = matches!(&expr.node, ExprKind::Unary { op: UnaryOpKind::Deref, expr: pointer }
-            if self.raw_pointer_to_type_parameter(pointer));
+        let raw_read = self.takes_raw_storage(expr);
         let copied_place = consumed
             && !variant_constructor
             && !bare_constructor
@@ -15438,6 +15787,7 @@ impl<'a> FnCompiler<'a> {
                         self.consume_pattern(&arm.pattern, scr, ty);
                     }
                     let val = self.compile_expr(&arm.expr);
+                    let val = self.copy_dying_arm_value(&arm.expr, val);
                     if consumed_ty.is_some() {
                         if self
                             .type_of_expr(expr)

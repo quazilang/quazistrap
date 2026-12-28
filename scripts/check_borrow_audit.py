@@ -143,6 +143,318 @@ fn hk() Hk { ret Hk { s: String.from("hook"), n: 3 }; }
 fn w() W { ret W { h: hk(), t: String.from("tail") }; }
 fn main() void { io.println((match Some(hk()) { Some(Hk { s, n }): s, None: String.from("x") }).as_str()); }
 """, 'which has a `free` hook', "S10"),
+    # Batch 14: `[]` of an uncovered instance (C20im); a narrow index stays
+    # checked through a bound (C20gc).
+    "index_of_an_uncovered_instance": ("""import std.io;
+struct Q[T] { v: T }
+impl Index[usize, usize] for Q[String] { fn index(self: &Q[String], i: usize) usize { ret i + self.v.len(); } }
+fn gq[T](q: Q[T]) usize { ret q[1]; }
+fn main() void { io.println("{}", gq(Q { v: 5 as i64 })); }
+""", "but its impl is for", "S04"),
+    "narrow_index_through_a_bound": ("""struct G { k: i64 }
+impl Index[u8, i64] for G { fn index(self: &G, i: u8) i64 { ret i as i64; } }
+fn f[C: Index[u8, i64]](c: &C, i: i32) i64 { ret c[i]; }
+fn main() void { const a = G { k: 5 }; f(&a, 300); }
+""", "expected `u8`, found `i32`", "S01"),
+    # Batch 14 review: a `match` value or a `const` array lends no field to an
+    # assignment (C20io).
+    "assignment_to_a_field_of_a_match": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+@derive(Copy) struct Pi { i: Pc, k: i64 } struct Hp { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] } impl Hp { fn free(self: Hp) void { io.println("free hp"); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn opi() Option[Pi] { ret Some(Pi { i: Pc { a: 11, b: 12 }, k: 13 }); }
+fn pa(p: Pc) i64 { ret p.a; }
+impl Hp { fn pr(self: &Hp) &Pc { ret &self.p; } fn gi(self: &Hp) &Pi { ret &self.i; } fn fi(self: &Hp) Option[&Pc] { ret Some(&self.p); } }
+impl Np { fn pr(self: &Np) &Pc { ret &self.p; } fn gi(self: &Np) &Pi { ret &self.i; } fn fi(self: &Np) Option[&Pc] { ret Some(&self.p); } fn len(self: &Np) usize { ret self.s.len(); } }
+fn idr(p: &Pc) &Pc { ret p; }
+fn pi() Pi { ret Pi { i: Pc { a: 51, b: 52 }, k: 53 }; }
+fn onp() Option[Np] { ret Some(mnp()); }
+fn main() void { const c = true; const w = mnp(); (match c { true: w, _: mnp() }).p.a = 77; io.println("{w.p.a}"); (match c { true: w, _: mnp() }).s = String.from("rr"); io.println("{w.s}"); }
+""", 'cannot assign to a field of a `match` or `if` value', "S07"),
+    "compound_assignment_to_a_field_of_a_match": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+@derive(Copy) struct Pi { i: Pc, k: i64 } struct Hp { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] } impl Hp { fn free(self: Hp) void { io.println("free hp"); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn opi() Option[Pi] { ret Some(Pi { i: Pc { a: 11, b: 12 }, k: 13 }); }
+fn pa(p: Pc) i64 { ret p.a; }
+impl Hp { fn pr(self: &Hp) &Pc { ret &self.p; } fn gi(self: &Hp) &Pi { ret &self.i; } fn fi(self: &Hp) Option[&Pc] { ret Some(&self.p); } }
+impl Np { fn pr(self: &Np) &Pc { ret &self.p; } fn gi(self: &Np) &Pi { ret &self.i; } fn fi(self: &Np) Option[&Pc] { ret Some(&self.p); } fn len(self: &Np) usize { ret self.s.len(); } }
+fn idr(p: &Pc) &Pc { ret p; }
+fn pi() Pi { ret Pi { i: Pc { a: 51, b: 52 }, k: 53 }; }
+fn onp() Option[Np] { ret Some(mnp()); }
+fn main() void { const c = true; const w = mnp(); (match c { true: w, _: mnp() }).p.a += 1; }
+""", 'cannot assign to a field of a `match` or `if` value', "S07"),
+    "assignment_to_an_element_field_of_a_match": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+@derive(Copy) struct Pi { i: Pc, k: i64 } struct Hp { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] } impl Hp { fn free(self: Hp) void { io.println("free hp"); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn opi() Option[Pi] { ret Some(Pi { i: Pc { a: 11, b: 12 }, k: 13 }); }
+fn pa(p: Pc) i64 { ret p.a; }
+impl Hp { fn pr(self: &Hp) &Pc { ret &self.p; } fn gi(self: &Hp) &Pi { ret &self.i; } fn fi(self: &Hp) Option[&Pc] { ret Some(&self.p); } }
+impl Np { fn pr(self: &Np) &Pc { ret &self.p; } fn gi(self: &Np) &Pi { ret &self.i; } fn fi(self: &Np) Option[&Pc] { ret Some(&self.p); } fn len(self: &Np) usize { ret self.s.len(); } }
+fn idr(p: &Pc) &Pc { ret p; }
+fn pi() Pi { ret Pi { i: Pc { a: 51, b: 52 }, k: 53 }; }
+fn onp() Option[Np] { ret Some(mnp()); }
+fn main() void { const c = true; const w = mnp(); (match c { true: w.y, _: ya() })[0].a = 7; io.println("{w.y[0].a}"); }
+""", 'cannot assign to a field of a `match` or `if` value', "S07"),
+    "assignment_to_an_element_field_of_a_const": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+@derive(Copy) struct Pi { i: Pc, k: i64 } struct Hp { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] } impl Hp { fn free(self: Hp) void { io.println("free hp"); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn opi() Option[Pi] { ret Some(Pi { i: Pc { a: 11, b: 12 }, k: 13 }); }
+fn pa(p: Pc) i64 { ret p.a; }
+impl Hp { fn pr(self: &Hp) &Pc { ret &self.p; } fn gi(self: &Hp) &Pi { ret &self.i; } fn fi(self: &Hp) Option[&Pc] { ret Some(&self.p); } }
+impl Np { fn pr(self: &Np) &Pc { ret &self.p; } fn gi(self: &Np) &Pi { ret &self.i; } fn fi(self: &Np) Option[&Pc] { ret Some(&self.p); } fn len(self: &Np) usize { ret self.s.len(); } }
+fn idr(p: &Pc) &Pc { ret p; }
+fn pi() Pi { ret Pi { i: Pc { a: 51, b: 52 }, k: 53 }; }
+fn onp() Option[Np] { ret Some(mnp()); }
+fn main() void { const a = [Pc { a: 1, b: 1 }]; a[0].a = 5; io.println("{a[0].a}"); }
+""", "cannot assign to a field of const 'a'", "S07"),
+    "assignment_through_a_field_of_a_const": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+@derive(Copy) struct Pi { i: Pc, k: i64 } struct Hp { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] } impl Hp { fn free(self: Hp) void { io.println("free hp"); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn opi() Option[Pi] { ret Some(Pi { i: Pc { a: 11, b: 12 }, k: 13 }); }
+fn pa(p: Pc) i64 { ret p.a; }
+impl Hp { fn pr(self: &Hp) &Pc { ret &self.p; } fn gi(self: &Hp) &Pi { ret &self.i; } fn fi(self: &Hp) Option[&Pc] { ret Some(&self.p); } }
+impl Np { fn pr(self: &Np) &Pc { ret &self.p; } fn gi(self: &Np) &Pi { ret &self.i; } fn fi(self: &Np) Option[&Pc] { ret Some(&self.p); } fn len(self: &Np) usize { ret self.s.len(); } }
+fn idr(p: &Pc) &Pc { ret p; }
+fn pi() Pi { ret Pi { i: Pc { a: 51, b: 52 }, k: 53 }; }
+fn onp() Option[Np] { ret Some(mnp()); }
+fn main() void { const w = mnp(); w.y[0].a = 7; io.println("{w.y[0].a}"); }
+""", "cannot assign to a field of const 'w'", "S07"),
+    # Batch 14 review 2: elements of a `const`, also through a cast (C20io).
+    "assignment_to_an_element_of_a_const": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+@derive(Copy) struct Pi { i: Pc, k: i64 }
+@derive(Copy) enum Ec { X, Z(i64), P(Pc) }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } fn eat(self: Hk) i64 { ret self.id; } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Hp { p: Pc, s: String, i: Pi, o: Option[Pc], f: [Pc; 2], y: Array[Pc], e: Ec }
+impl Hp { fn free(self: Hp) void { io.println("free hp"); } fn pr(self: &Hp) &Pc { ret &self.p; } fn fi(self: &Hp) Option[&Pc] { ret Some(&self.p); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[Pc], f: [Pc; 2], y: Array[Pc], e: Ec }
+impl Np { fn pr(self: &Np) &Pc { ret &self.p; } fn fi(self: &Np) Option[&Pc] { ret Some(&self.p); } fn len(self: &Np) usize { ret self.s.len(); } fn eat(self: Np) i64 { ret self.p.a; } }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); y.push(Pc { a: 32, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(Pc { a: 21, b: 22 }), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya(), e: Ec.P(Pc { a: 61, b: 62 }) }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(Pc { a: 21, b: 22 }), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya(), e: Ec.P(Pc { a: 61, b: 62 }) }; }
+fn pz() Pc { ret Pc { a: 0, b: 0 }; }
+fn onp(b: bool) Option[Np] { if b { ret Some(mnp()); } ret None; }
+fn ohk(b: bool, n: i64) Option[Hk] { if b { ret Some(hk(n)); } ret None; }
+struct Wo { o: Option[Hk], h: Hk, k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), h: hk(2), k: 3 }; }
+fn ns(s: &str) String { ret String.from(s); }
+fn er(b: bool) Result[i64, String] { if b { ret Err(String.from("bad")); } ret Ok(3); }
+fn boom(b: bool) i64 { if b { panic("boom"); } ret 3; }
+struct Rw { r: [[i64; 2]; 2] } struct Hs { a: [String; 2] }
+fn main() void { const c = true; const t = [1, 2]; t[0] = 5; io.println("{t[0]}"); }
+""", "cannot assign to an element of const 't'", "S07"),
+    "assignment_to_a_nested_element_of_a_const": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+@derive(Copy) struct Pi { i: Pc, k: i64 } struct Hp { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] } impl Hp { fn free(self: Hp) void { io.println("free hp"); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn opi() Option[Pi] { ret Some(Pi { i: Pc { a: 11, b: 12 }, k: 13 }); }
+fn pa(p: Pc) i64 { ret p.a; }
+impl Hp { fn pr(self: &Hp) &Pc { ret &self.p; } fn gi(self: &Hp) &Pi { ret &self.i; } fn fi(self: &Hp) Option[&Pc] { ret Some(&self.p); } }
+impl Np { fn pr(self: &Np) &Pc { ret &self.p; } fn gi(self: &Np) &Pi { ret &self.i; } fn fi(self: &Np) Option[&Pc] { ret Some(&self.p); } fn len(self: &Np) usize { ret self.s.len(); } }
+fn idr(p: &Pc) &Pc { ret p; }
+fn pi() Pi { ret Pi { i: Pc { a: 51, b: 52 }, k: 53 }; }
+fn onp() Option[Np] { ret Some(mnp()); }
+struct Wn { h: Hk, t: Hk, a: [Hk; 2], s: String }
+fn mwn() Wn { ret Wn { h: hk(1), t: hk(2), a: [hk(3), hk(4)], s: String.from("wn") }; }
+fn h2() [Hk; 2] { ret [hk(7), hk(8)]; }
+fn er(b: bool) Result[i64, String] { if b { ret Err(String.from("bad")); } ret Ok(1); }
+fn main() void { const n = [[1, 2], [3, 4]]; n[1][0] = 8; }
+""", "cannot assign to an element of const 'n'", "S07"),
+    "assignment_to_an_element_of_a_field_of_a_const": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+@derive(Copy) struct Pi { i: Pc, k: i64 }
+@derive(Copy) enum Ec { X, Z(i64), P(Pc) }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } fn eat(self: Hk) i64 { ret self.id; } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Hp { p: Pc, s: String, i: Pi, o: Option[Pc], f: [Pc; 2], y: Array[Pc], e: Ec }
+impl Hp { fn free(self: Hp) void { io.println("free hp"); } fn pr(self: &Hp) &Pc { ret &self.p; } fn fi(self: &Hp) Option[&Pc] { ret Some(&self.p); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[Pc], f: [Pc; 2], y: Array[Pc], e: Ec }
+impl Np { fn pr(self: &Np) &Pc { ret &self.p; } fn fi(self: &Np) Option[&Pc] { ret Some(&self.p); } fn len(self: &Np) usize { ret self.s.len(); } fn eat(self: Np) i64 { ret self.p.a; } }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); y.push(Pc { a: 32, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(Pc { a: 21, b: 22 }), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya(), e: Ec.P(Pc { a: 61, b: 62 }) }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(Pc { a: 21, b: 22 }), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya(), e: Ec.P(Pc { a: 61, b: 62 }) }; }
+fn pz() Pc { ret Pc { a: 0, b: 0 }; }
+fn onp(b: bool) Option[Np] { if b { ret Some(mnp()); } ret None; }
+fn ohk(b: bool, n: i64) Option[Hk] { if b { ret Some(hk(n)); } ret None; }
+struct Wo { o: Option[Hk], h: Hk, k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), h: hk(2), k: 3 }; }
+fn ns(s: &str) String { ret String.from(s); }
+fn er(b: bool) Result[i64, String] { if b { ret Err(String.from("bad")); } ret Ok(3); }
+fn boom(b: bool) i64 { if b { panic("boom"); } ret 3; }
+struct Rw { r: [[i64; 2]; 2] } struct Hs { a: [String; 2] }
+fn main() void { const c = true; const w = mnp(); w.f[0] = pz(); const h = Hs { a: [ns("a"), ns("b")] }; h.a[0] = ns("zz"); io.println("{w.f[0].a} {h.a[0]}"); }
+""", "cannot assign to an element of const 'w'", "S07"),
+    "assignment_to_an_element_of_a_match": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+@derive(Copy) struct Pi { i: Pc, k: i64 }
+@derive(Copy) enum Ec { X, Z(i64), P(Pc) }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } fn eat(self: Hk) i64 { ret self.id; } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Hp { p: Pc, s: String, i: Pi, o: Option[Pc], f: [Pc; 2], y: Array[Pc], e: Ec }
+impl Hp { fn free(self: Hp) void { io.println("free hp"); } fn pr(self: &Hp) &Pc { ret &self.p; } fn fi(self: &Hp) Option[&Pc] { ret Some(&self.p); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[Pc], f: [Pc; 2], y: Array[Pc], e: Ec }
+impl Np { fn pr(self: &Np) &Pc { ret &self.p; } fn fi(self: &Np) Option[&Pc] { ret Some(&self.p); } fn len(self: &Np) usize { ret self.s.len(); } fn eat(self: Np) i64 { ret self.p.a; } }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); y.push(Pc { a: 32, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(Pc { a: 21, b: 22 }), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya(), e: Ec.P(Pc { a: 61, b: 62 }) }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(Pc { a: 21, b: 22 }), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya(), e: Ec.P(Pc { a: 61, b: 62 }) }; }
+fn pz() Pc { ret Pc { a: 0, b: 0 }; }
+fn onp(b: bool) Option[Np] { if b { ret Some(mnp()); } ret None; }
+fn ohk(b: bool, n: i64) Option[Hk] { if b { ret Some(hk(n)); } ret None; }
+struct Wo { o: Option[Hk], h: Hk, k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), h: hk(2), k: 3 }; }
+fn ns(s: &str) String { ret String.from(s); }
+fn er(b: bool) Result[i64, String] { if b { ret Err(String.from("bad")); } ret Ok(3); }
+fn boom(b: bool) i64 { if b { panic("boom"); } ret 3; }
+struct Nn { a: [Pc; 1] } struct Tt { a: [Pc; 2], y: Array[Pc], n: Nn, x: i64, z: [i64; 2] } fn mt() Tt { ret Tt { a: [pz(), pz()], y: ya(), n: Nn { a: [pz()] }, x: 1, z: [1, 2] }; } impl Pc { fn bump(self: &Pc!) void { self.a += 100; } } fn bp(p: &Pc!) void { p.a = 9; } fn pc(t: Tt) void { t.a[0].a = 4; io.println("{t.a[0].a}"); }
+fn main() void { const c = true; const t = mt(); (match c { true: t, _: mt() }).z[0] = 4; io.println("{t.z[0]}"); }
+""", 'cannot assign to an element of a `match` or `if` value', "S07"),
+    "assignment_to_a_field_of_a_cast_const": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+@derive(Copy) struct Pi { i: Pc, k: i64 }
+@derive(Copy) enum Ec { X, Z(i64), P(Pc) }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } fn eat(self: Hk) i64 { ret self.id; } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Hp { p: Pc, s: String, i: Pi, o: Option[Pc], f: [Pc; 2], y: Array[Pc], e: Ec }
+impl Hp { fn free(self: Hp) void { io.println("free hp"); } fn pr(self: &Hp) &Pc { ret &self.p; } fn fi(self: &Hp) Option[&Pc] { ret Some(&self.p); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[Pc], f: [Pc; 2], y: Array[Pc], e: Ec }
+impl Np { fn pr(self: &Np) &Pc { ret &self.p; } fn fi(self: &Np) Option[&Pc] { ret Some(&self.p); } fn len(self: &Np) usize { ret self.s.len(); } fn eat(self: Np) i64 { ret self.p.a; } }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); y.push(Pc { a: 32, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(Pc { a: 21, b: 22 }), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya(), e: Ec.P(Pc { a: 61, b: 62 }) }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(Pc { a: 21, b: 22 }), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya(), e: Ec.P(Pc { a: 61, b: 62 }) }; }
+fn pz() Pc { ret Pc { a: 0, b: 0 }; }
+fn onp(b: bool) Option[Np] { if b { ret Some(mnp()); } ret None; }
+fn ohk(b: bool, n: i64) Option[Hk] { if b { ret Some(hk(n)); } ret None; }
+struct Wo { o: Option[Hk], h: Hk, k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), h: hk(2), k: 3 }; }
+fn ns(s: &str) String { ret String.from(s); }
+fn er(b: bool) Result[i64, String] { if b { ret Err(String.from("bad")); } ret Ok(3); }
+fn boom(b: bool) i64 { if b { panic("boom"); } ret 3; }
+struct Nn { a: [Pc; 1] } struct Tt { a: [Pc; 2], y: Array[Pc], n: Nn, x: i64, z: [i64; 2] } fn mt() Tt { ret Tt { a: [pz(), pz()], y: ya(), n: Nn { a: [pz()] }, x: 1, z: [1, 2] }; } impl Pc { fn bump(self: &Pc!) void { self.a += 100; } } fn bp(p: &Pc!) void { p.a = 9; } fn pc(t: Tt) void { t.a[0].a = 4; io.println("{t.a[0].a}"); }
+fn main() void { const c = true; const t = mt(); (t as Tt).x = 9; io.println("{t.x}"); }
+""", "cannot assign to a field of const 't'", "S07"),
     # Batch 13: loops over slices of owning elements, `Display` of another
     # instance, impls of unnamed types (C20if, C20ic, C20id).
     "loop_over_a_slice_of_owning_elements": ("""import std.io;
@@ -2970,6 +3282,1364 @@ fn main() void {
     const c = (match Some(w()) { Some(v): v.h, None: hk() }).nm(); io.println("{c}");
 }
 """, "free\n3\nfree\n4\nfree\ntail\nfree\n4\n"),
+    # Batch 14: fields and format values of a `match`, `Copy` bindings and unit
+    # scrutinees (C20ii), concrete `Index` impls (C20im), `String` as
+    # `Display` (C20ij), integer indexes through a bound (C20gc).
+    "fields_of_a_match_result": ("""import std.io;
+struct St { s: String, k: i64 }
+impl St { fn g(self: &St) &str { ret self.s.as_str(); } }
+fn ns(t: &str) St { ret St { s: String.from(t), k: 5 }; }
+fn os(b: bool) Option[St] { if b { ret Some(ns("some")); } ret None; }
+fn rs(b: bool) Result[St, String] { if b { ret Ok(ns("okst")); } ret Err(String.from("bad")); }
+fn main() void { for c : [true, false] { const n = (match os(c) { Some(v): v, None: ns("none") }).k; io.println("{n}"); io.println((match os(c) { Some(v): v, None: ns("none") }).s.as_str()); const g = (match c { true: 1, _: 2 }); io.println("{g}"); } }
+""", '5\nsome\n1\n5\nnone\n2\n'),
+    "match_results_as_format_values": ("""import std.io;
+struct St { s: String, k: i64 }
+impl St { fn g(self: &St) &str { ret self.s.as_str(); } }
+fn ns(t: &str) St { ret St { s: String.from(t), k: 5 }; }
+fn os(b: bool) Option[St] { if b { ret Some(ns("some")); } ret None; }
+fn rs(b: bool) Result[St, String] { if b { ret Ok(ns("okst")); } ret Err(String.from("bad")); }
+fn main() void { for c : [true, false] { io.println("{(match rs(c) { Ok(v): v.s, Err(e): e })}"); io.println("{}", match rs(c) { Ok(v): v.s, Err(e): e }); const l = ns("loc"); const z = String.from("z"); io.println("{(match c { true: l.s, _: z })} {}", match c { true: z, _: l.s }); io.println("{l.s} {z}"); } }
+""", 'okst\nokst\nloc z\nloc z\nbad\nbad\nz loc\nloc z\n'),
+    "copy_binding_as_a_receiver": ("""import std.io;
+@derive(Copy) struct Pc { x: i64, y: i64 }
+impl Pc { fn sm(self: &Pc) i64 { ret self.x + self.y; } }
+fn mk() Option[Pc] { ret Some(Pc { x: 4, y: 1 }); }
+fn main() void { const a = (match mk() { Some(v): v, None: Pc { x: 0, y: 1 } }).sm(); io.println("{a}"); const o = mk(); const b = (match o { Some(v): v, None: Pc { x: 0, y: 1 } }).sm(); io.println("{b}"); }
+""", '5\n5\n'),
+    "unit_variants_as_scrutinees": ("""import std.io;
+enum Tw { P(String, String), Q }
+enum F { Y, N(String) }
+fn main() void { const z = match Tw.Q { P(a, b): a.len(), Q: 7 }; io.println("{z}"); const y = match F.Y { Y: 1, N(s): 2 }; io.println("{y}"); }
+""", '7\n1\n'),
+    "concrete_index_impls_in_generic_bodies": ("""import std.io;
+struct Q[T] { v: T }
+struct R[A, B] { a: A, b: B }
+impl Index[usize, usize] for Q[String] { fn index(self: &Q[String], i: usize) usize { ret i + self.v.len(); } }
+impl Index[usize, i64] for R[Y, X] { fn index(self: &R[Y, X], i: usize) i64 { ret i as i64; } }
+fn gq[T](q: Q[T]) usize { ret q[1]; }
+fn gr[A, B](r: &R[B, A]) i64 { ret r[4]; }
+fn main() void { io.println("{}", gq(Q { v: String.from("ab") })); const q = Q { v: String.from("abc") }; io.println("{q[1]}"); const r = R { a: String.from("x"), b: 2 }; io.println("{r[3]} {}", gr(&r)); }
+""", '3\n4\n3 4\n'),
+    "partly_concrete_index_impl": ("""import std.io;
+struct P[A, B: Copy] { a: A, b: B }
+impl Index[usize, V] for P[String, V] { fn index(self: &P[String, V], i: usize) V { ret self.b; } }
+fn gp[B: Copy](p: &P[String, B]) B { ret p[0]; }
+fn main() void { const p = P { a: String.from("x"), b: 2.5 }; io.println("{p[0]} {}", gp(&p)); }
+""", '2.5 2.5\n'),
+    "string_through_a_display_bound": ("""import std.io;
+struct Bx[T: Display] { v: T }
+impl Display for Bx[T] { fn to_string(self: &Bx[T]) String { ret "<{self.v}>"; } }
+fn sh[T: Display](x: T) String { ret "[{x}]"; }
+fn ts[T: Display](x: &T) String { ret x.to_string(); }
+fn main() void { const s = String.from("own"); io.println("{} {} {s}", ts(&s), sh(&s)); io.println(sh(String.from("o")).as_str()); const b = Bx { v: String.from("in") }; io.println("{b}"); const t = s.to_string(); io.println("{t} {}", t.to_string().len()); const d: dyn Display = String.from("dd"); io.println("{}", d.to_string()); }
+""", 'own [own] own\n[o]\n<in>\nown 3\ndd\n'),
+    "integer_index_through_a_bound": ("""import std.io;
+struct G { k: i64 }
+impl Index[usize, i64] for G { fn index(self: &G, i: usize) i64 { ret self.k + i as i64; } }
+struct N { k: i64 }
+impl Index[isize, i64] for N { fn index(self: &N, i: isize) i64 { ret self.k + i as i64; } }
+fn f[C: Index[usize, i64]](c: &C, i: i32, b: u8) i64 { ret c[i] * 100 + c[b]; }
+fn g[C: Index[isize, i64]](c: &C, i: i32) i64 { ret c[i]; }
+fn main() void { const a = G { k: 5 }; const n = N { k: 5 }; const m: i32 = -3; io.println("{} {}", f(&a, 2, 255), g(&n, m)); }
+""", '960 2\n'),
+    # Batch 14 review: nested matches resolve their scrutinee through the
+    # enclosing arms (C20ii), arms yield copies of parts their end destroys
+    # (C20in), assignments destroy what they replace behind a call (C20ip),
+    # and raw storage taken by a `match` (C20gl).
+    "inner_scrutinee_named_like_a_local": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+fn main() void { const o = Some(Pc { a: 1, b: 2 }); const s = Sf { o: Some(Pc { a: 3, b: 4 }), a: [None, None] }; const r = &s; const x = (match r.o { o: (match o { Some(v): v, None: Pc { a: 0, b: 0 } }) }).a; io.println("{x} {o.is_some()}"); }
+""", '3 true\n'),
+    "inner_scrutinee_of_an_owning_binding": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+fn main() void { const x = (match mwo() { Wo { o, k }: (match o { Some(v): v, None: hk(8) }) }).id; io.println("{x}"); const y = (match mwo() { Wo { o, k }: (match o { Some(v): v, None: hk(8) }) }).g().len(); io.println("{y}"); }
+""", 'free 1 hook\n1\nfree 1 hook\n4\n'),
+    "inner_scrutinee_strings": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+fn main() void { io.println("{(match mws() { Ws { o, a, n }: (match o { Some(v): v, None: n5() }) })}"); io.println((match mws() { Ws { o, a, n }: (match n.o { Some(v): v, None: n5() }) }).as_str()); io.println((match Some(Some(String.from("dd"))) { Some(o): (match o { Some(v): v, None: n5() }), None: n5() }).as_str()); }
+""", 'one\nin\ndd\n'),
+    "inner_scrutinee_elements": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+fn main() void { io.println((match mws() { Ws { o, a, n }: (match a[0] { Some(v): v, None: n5() }) }).as_str()); const a = [Some(String.from("out")), None]; io.println((match mws() { Ws { o, a, n }: (match a[1] { Some(v): v, None: n5() }) }).as_str()); io.println("{a[0].is_some()}"); }
+""", 'a0\nnone\ntrue\n'),
+    "inner_scrutinee_shadowing": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+fn main() void { const v = Pc { a: 9, b: 9 }; const o = Some(String.from("outer")); const x = (match mws() { Ws { o, a, n }: (match o { Some(o): (match Some(o) { Some(v): v, None: n5() }), None: n5() }) }).len(); io.println("{x} {v.a} {o.is_some()}"); }
+""", '3 9 true\n'),
+    "inner_scrutinee_of_a_copy_place": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+fn main() void { const s = Sf { o: Some(Pc { a: 3, b: 4 }), a: [None, None] }; const x = (match s.o { o: (match o { Some(v): v, None: Pc { a: 0, b: 0 } }) }).a; io.println("{x} {s.o.is_some()}"); }
+""", '3 true\n'),
+    "copy_part_of_a_hooked_value": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+fn main() void { const x = (match mcp() { Cp { p, s }: p }).is_some(); io.println("{x}"); const y = match mcp() { Cp { p, s }: p }; io.println("{match y { Some(v): v.a, None: 0 }}"); }
+""", 'free cp cp\ntrue\nfree cp cp\n6\n'),
+    "copy_part_of_a_hooked_value_nested": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+struct Hp { p: Pc, s: String } impl Hp { fn free(self: Hp) void { io.println("free hp"); } }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s") }; }
+fn main() void { const x = match mhp() { Hp { p, s }: p }; io.println("{x.a}"); const y = (match mhp() { Hp { p, s }: p }).a; io.println("{y}"); const z = match mhp() { q: q.p }; io.println("{z.a}"); const c = true; const w = match mhp() { Hp { p, s }: (match c { true: p, _: Pc { a: 1, b: 1 } }) }; io.println("{w.a}"); const u = match mhp() { Hp { p, s }: (match p { v: v }) }; io.println("{u.a}"); }
+""", 'free hp\n6\nfree hp\n6\nfree hp\n6\nfree hp\n6\nfree hp\n6\n'),
+    "copy_part_of_a_hooked_enum": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+enum He { A(Pc), B(Option[Pc]) } impl He { fn free(self: He) void { io.println("free he"); } }
+fn mhe() He { ret He.B(Some(Pc { a: 6, b: 7 })); }
+fn main() void { const w = match mhe() { He.A(p): p, He.B(o): (match o { Some(v): v, None: Pc { a: 1, b: 1 } }) }; io.println("{w.a}"); const u = (match mhe() { He.A(p): p, He.B(o): (match o { Some(v): v, None: Pc { a: 1, b: 1 } }) }).a; io.println("{u}"); const t = (match mhe() { He.A(p): Some(p), He.B(o): o }).is_some(); io.println("{t}"); }
+""", 'free he\n6\nfree he\n6\nfree he\ntrue\n'),
+    "copy_field_of_a_dying_binding": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+@derive(Copy) struct Pi { i: Pc, k: i64 } struct Hp { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] } impl Hp { fn free(self: Hp) void { io.println("free hp"); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn opi() Option[Pi] { ret Some(Pi { i: Pc { a: 11, b: 12 }, k: 13 }); }
+fn pa(p: Pc) i64 { ret p.a; }
+fn main() void { io.println("{(match mhp() { q: q.i.i }).a}"); io.println("{(match mnp() { q: q.i.i }).a}"); io.println("{(match opi() { Some(q): q.i, None: Pc { a: 1, b: 1 } }).a}"); io.println("{(match mhp() { q: q.y[0] }).a}"); io.println("{(match mnp() { q: q.y[0] }).a}"); }
+""", 'free hp\n11\n11\n11\nfree hp\n31\n31\n'),
+    "copy_array_element_of_a_dying_binding": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+@derive(Copy) struct Pi { i: Pc, k: i64 } struct Hp { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] } impl Hp { fn free(self: Hp) void { io.println("free hp"); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn opi() Option[Pi] { ret Some(Pi { i: Pc { a: 11, b: 12 }, k: 13 }); }
+fn pa(p: Pc) i64 { ret p.a; }
+fn main() void { io.println("{(match mhp() { q: q.f[1] }).a}"); io.println("{(match mnp() { q: q.f[1] }).a}"); io.println("{(match mhp() { q: q.f })[1].a}"); io.println("{(match mnp() { q: q.f })[1].a}"); io.println("{(match mnp() { Np { p, s, i, o, f, y }: f })[1].a}"); }
+""", 'free hp\n42\n42\nfree hp\n42\n42\n42\n'),
+    "match_value_as_a_scrutinee": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+@derive(Copy) struct Pi { i: Pc, k: i64 } struct Hp { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] } impl Hp { fn free(self: Hp) void { io.println("free hp"); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn opi() Option[Pi] { ret Some(Pi { i: Pc { a: 11, b: 12 }, k: 13 }); }
+fn pa(p: Pc) i64 { ret p.a; }
+fn main() void { io.println("{match (match mhp() { q: q.o }) { Some(v): v, None: 0 }}"); io.println("{match (match mnp() { q: q.o }) { Some(v): v, None: 0 }}"); io.println("{match (match mhp() { q: q.i }) { w: w.i.a }}"); io.println("{match (match mnp() { q: q.i }) { w: w.i.a }}"); io.println("{match (match opi() { Some(q): q, None: Pi { i: Pc { a: 1, b: 2 }, k: 1 } }) { w: w.i.a }}"); }
+""", 'free hp\n21\n21\nfree hp\n11\n11\n11\n'),
+    "match_value_as_a_try_operand": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+@derive(Copy) struct Pi { i: Pc, k: i64 } struct Hp { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] } impl Hp { fn free(self: Hp) void { io.println("free hp"); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn opi() Option[Pi] { ret Some(Pi { i: Pc { a: 11, b: 12 }, k: 13 }); }
+fn pa(p: Pc) i64 { ret p.a; }
+fn tr() Option[i64] { const a = (match mhp() { q: q.o })?; const b = (match mnp() { q: q.o })?; ret Some(a + b); }
+fn main() void { io.println("{tr().is_some()}"); io.println("{pa(match mhp() { q: q.i.i })}"); io.println("{pa(match opi() { Some(q): q.i, None: Pc { a: 1, b: 1 } })}"); for n : 0..2 { io.println("{(match mhp() { Hp { p, s, i, o, f, y }: (match i { Pi { i, k }: i }) }).a}"); } const c = true; io.println("{(match c { true: (match opi() { Some(q): q.i, None: Pc { a: 1, b: 1 } }), _: Pc { a: 2, b: 2 } }).a}"); }
+""", 'free hp\ntrue\nfree hp\n11\n11\nfree hp\n11\nfree hp\n11\n11\n'),
+    "match_receivers_inside_arms": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+@derive(Copy) struct Pi { i: Pc, k: i64 } struct Hp { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] } impl Hp { fn free(self: Hp) void { io.println("free hp"); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn opi() Option[Pi] { ret Some(Pi { i: Pc { a: 11, b: 12 }, k: 13 }); }
+fn pa(p: Pc) i64 { ret p.a; }
+fn main() void { io.println("{match mwo() { Wo { o, k }: (match o { Some(v): v, None: hk(8) }).g().len() }}"); const o = Some(Pc { a: 1, b: 2 }); const s = Sf { o: Some(Pc { a: 3, b: 4 }), a: [None, None] }; const r = &s; io.println("{match r.o { o: (match o { Some(v): v, None: Pc { a: 0, b: 0 } }).a }}"); io.println("{match r.o { o: match (match o { Some(v): v, None: Pc { a: 0, b: 0 } }) { w: w.b } }} {o.is_some()}"); }
+""", '4\nfree 1 hook\n3\n4 true\n'),
+    "match_value_indexed": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+@derive(Copy) struct Pi { i: Pc, k: i64 } struct Hp { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] } impl Hp { fn free(self: Hp) void { io.println("free hp"); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn opi() Option[Pi] { ret Some(Pi { i: Pc { a: 11, b: 12 }, k: 13 }); }
+fn pa(p: Pc) i64 { ret p.a; }
+fn main() void { io.println("{(match mws() { Ws { o, a, n }: a })[0].is_some()}"); io.println("{(match mnp() { Np { p, s, i, o, f, y }: y })[0].a}"); io.println("{(match mnp() { q: q.y })[0].a}"); io.println("{(match mhp() { Hp { p, s, i, o, f, y }: f })[1].a}"); }
+""", 'true\n31\n31\nfree hp\n42\n'),
+    "field_of_a_binding_pending_during_try": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+@derive(Copy) struct Pi { i: Pc, k: i64 } struct Hp { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] } impl Hp { fn free(self: Hp) void { io.println("free hp"); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn opi() Option[Pi] { ret Some(Pi { i: Pc { a: 11, b: 12 }, k: 13 }); }
+fn pa(p: Pc) i64 { ret p.a; }
+fn two(s: String, n: i64) i64 { ret s.len() as i64 + n; }
+fn er(b: bool) Result[i64, String] { if b { ret Err(String.from("bad")); } ret Ok(3); }
+fn go(b: bool) Result[i64, String] { const x = match mnp() { q: two(q.s, er(b)?) }; const y = match mnp() { Np { p, s, i, o, f, y }: two(s, er(b)?) + (match i { Pi { i, k }: i }).a }; ret Ok(x + y); }
+fn main() void { io.println("{go(false).is_ok()} {go(true).is_ok()}"); }
+""", 'true false\n'),
+    "dying_values_in_guards_and_closures": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+@derive(Copy) struct Pi { i: Pc, k: i64 } struct Hp { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] } impl Hp { fn free(self: Hp) void { io.println("free hp"); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn opi() Option[Pi] { ret Some(Pi { i: Pc { a: 11, b: 12 }, k: 13 }); }
+fn pa(p: Pc) i64 { ret p.a; }
+fn hg() i64 { ret (match mhp() { Hp { p, s, i, o, f, y }: p }).a + (match mhp() { Hp { p, s, i, o, f, y } if p.a > 5: (match i { Pi { i, k } if k > 100: i, w: w.i }), z: z.p }).b; }
+fn main() void { io.println("{hg()}"); const f = || (match mhp() { q: q.i.i }).a; io.println("{f()}"); var t = 0; t += (match mhp() { q: q.p }).b; io.println("{t}"); if (match mhp() { q: q.p }).a == 6 { io.println("six"); } const e = Pc { a: 6, b: 7 }; const g = [(match mhp() { q: q.p }), e]; io.println("{g[0].a}"); }
+""", 'free hp\nfree hp\n18\nfree hp\n11\nfree hp\n7\nfree hp\nsix\nfree hp\n6\n'),
+    "receiver_match_lends_an_outer_binding": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+@derive(Copy) struct Pi { i: Pc, k: i64 } struct Hp { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] } impl Hp { fn free(self: Hp) void { io.println("free hp"); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn opi() Option[Pi] { ret Some(Pi { i: Pc { a: 11, b: 12 }, k: 13 }); }
+fn pa(p: Pc) i64 { ret p.a; }
+impl Hp { fn pr(self: &Hp) &Pc { ret &self.p; } fn gi(self: &Hp) &Pi { ret &self.i; } fn fi(self: &Hp) Option[&Pc] { ret Some(&self.p); } }
+impl Np { fn pr(self: &Np) &Pc { ret &self.p; } fn gi(self: &Np) &Pi { ret &self.i; } fn fi(self: &Np) Option[&Pc] { ret Some(&self.p); } fn len(self: &Np) usize { ret self.s.len(); } }
+fn idr(p: &Pc) &Pc { ret p; }
+fn pi() Pi { ret Pi { i: Pc { a: 51, b: 52 }, k: 53 }; }
+fn onp() Option[Np] { ret Some(mnp()); }
+fn main() void { const c = true; io.println("{match onp() { Some(v): (match c { true: v, _: mnp() }).len(), None: 0 }}"); io.println("{match opi() { Some(v): (match c { true: v, _: pi() }).i.a + v.k, None: 0 }}"); const w = match onp() { Some(v): "{(match c { true: v.s, _: n5() })} {v.s}", None: n5() }; io.println("{w}"); }
+""", '1\n24\ns s\n'),
+    "outer_binding_moves_through_a_match": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+@derive(Copy) struct Pi { i: Pc, k: i64 } struct Hp { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] } impl Hp { fn free(self: Hp) void { io.println("free hp"); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn opi() Option[Pi] { ret Some(Pi { i: Pc { a: 11, b: 12 }, k: 13 }); }
+fn pa(p: Pc) i64 { ret p.a; }
+impl Hp { fn pr(self: &Hp) &Pc { ret &self.p; } fn gi(self: &Hp) &Pi { ret &self.i; } fn fi(self: &Hp) Option[&Pc] { ret Some(&self.p); } }
+impl Np { fn pr(self: &Np) &Pc { ret &self.p; } fn gi(self: &Np) &Pi { ret &self.i; } fn fi(self: &Np) Option[&Pc] { ret Some(&self.p); } fn len(self: &Np) usize { ret self.s.len(); } }
+fn idr(p: &Pc) &Pc { ret p; }
+fn pi() Pi { ret Pi { i: Pc { a: 51, b: 52 }, k: 53 }; }
+fn onp() Option[Np] { ret Some(mnp()); }
+fn main() void { const c = true; const x = match onp() { Some(v): (match c { true: v, _: mnp() }), None: mnp() }; io.println("{x.s}"); const y = match onp() { Some(v): match (match c { true: v.i, _: pi() }) { w: w.i.a + v.p.a }, None: 0 }; io.println("{y}"); const z = match onp() { Some(v): (match c { true: v.f, _: [Pc { a: 1, b: 1 }, Pc { a: 2, b: 1 }] })[1].a + v.f[0].a, None: 0 }; io.println("{z}"); }
+""", 's\n17\n83\n'),
+    "deref_into_a_dying_binding": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+@derive(Copy) struct Pi { i: Pc, k: i64 } struct Hp { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] } impl Hp { fn free(self: Hp) void { io.println("free hp"); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn opi() Option[Pi] { ret Some(Pi { i: Pc { a: 11, b: 12 }, k: 13 }); }
+fn pa(p: Pc) i64 { ret p.a; }
+impl Hp { fn pr(self: &Hp) &Pc { ret &self.p; } fn gi(self: &Hp) &Pi { ret &self.i; } fn fi(self: &Hp) Option[&Pc] { ret Some(&self.p); } }
+impl Np { fn pr(self: &Np) &Pc { ret &self.p; } fn gi(self: &Np) &Pi { ret &self.i; } fn fi(self: &Np) Option[&Pc] { ret Some(&self.p); } fn len(self: &Np) usize { ret self.s.len(); } }
+fn idr(p: &Pc) &Pc { ret p; }
+fn pi() Pi { ret Pi { i: Pc { a: 51, b: 52 }, k: 53 }; }
+fn onp() Option[Np] { ret Some(mnp()); }
+fn main() void { io.println("{(match mnp() { q: *q.pr() }).a}"); io.println("{(match mhp() { q: *q.pr() }).a}"); io.println("{(match mnp() { q: *idr(&q.p) }).a}"); }
+""", '6\nfree hp\n6\n6\n'),
+    "field_behind_a_reference_into_a_dying_binding": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+@derive(Copy) struct Pi { i: Pc, k: i64 } struct Hp { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] } impl Hp { fn free(self: Hp) void { io.println("free hp"); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn opi() Option[Pi] { ret Some(Pi { i: Pc { a: 11, b: 12 }, k: 13 }); }
+fn pa(p: Pc) i64 { ret p.a; }
+impl Hp { fn pr(self: &Hp) &Pc { ret &self.p; } fn gi(self: &Hp) &Pi { ret &self.i; } fn fi(self: &Hp) Option[&Pc] { ret Some(&self.p); } }
+impl Np { fn pr(self: &Np) &Pc { ret &self.p; } fn gi(self: &Np) &Pi { ret &self.i; } fn fi(self: &Np) Option[&Pc] { ret Some(&self.p); } fn len(self: &Np) usize { ret self.s.len(); } }
+fn idr(p: &Pc) &Pc { ret p; }
+fn pi() Pi { ret Pi { i: Pc { a: 51, b: 52 }, k: 53 }; }
+fn onp() Option[Np] { ret Some(mnp()); }
+fn main() void { io.println("{(match mnp() { q: q.gi().i }).a}"); io.println("{(match mhp() { q: q.gi().i }).a}"); io.println("{(match mnp() { q: q.gi().i }).b}"); }
+""", '11\nfree hp\n11\n12\n'),
+    "reference_payload_into_a_dying_binding": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+@derive(Copy) struct Pi { i: Pc, k: i64 } struct Hp { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] } impl Hp { fn free(self: Hp) void { io.println("free hp"); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn opi() Option[Pi] { ret Some(Pi { i: Pc { a: 11, b: 12 }, k: 13 }); }
+fn pa(p: Pc) i64 { ret p.a; }
+impl Hp { fn pr(self: &Hp) &Pc { ret &self.p; } fn gi(self: &Hp) &Pi { ret &self.i; } fn fi(self: &Hp) Option[&Pc] { ret Some(&self.p); } }
+impl Np { fn pr(self: &Np) &Pc { ret &self.p; } fn gi(self: &Np) &Pi { ret &self.i; } fn fi(self: &Np) Option[&Pc] { ret Some(&self.p); } fn len(self: &Np) usize { ret self.s.len(); } }
+fn idr(p: &Pc) &Pc { ret p; }
+fn pi() Pi { ret Pi { i: Pc { a: 51, b: 52 }, k: 53 }; }
+fn onp() Option[Np] { ret Some(mnp()); }
+fn main() void { io.println("{(match mnp() { q: (match q.fi() { Some(r): *r, None: Pc { a: 1, b: 1 } }) }).a}"); io.println("{(match mhp() { q: (match q.gi() { r: r.i }) }).a}"); io.println("{(match mhp() { q: idr(&q.i.i).a })}"); }
+""", '6\nfree hp\n11\nfree hp\n11\n'),
+    "field_of_a_match_over_a_dying_binding": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+@derive(Copy) struct Pi { i: Pc, k: i64 } struct Hp { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] } impl Hp { fn free(self: Hp) void { io.println("free hp"); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn opi() Option[Pi] { ret Some(Pi { i: Pc { a: 11, b: 12 }, k: 13 }); }
+fn pa(p: Pc) i64 { ret p.a; }
+impl Hp { fn pr(self: &Hp) &Pc { ret &self.p; } fn gi(self: &Hp) &Pi { ret &self.i; } fn fi(self: &Hp) Option[&Pc] { ret Some(&self.p); } }
+impl Np { fn pr(self: &Np) &Pc { ret &self.p; } fn gi(self: &Np) &Pi { ret &self.i; } fn fi(self: &Np) Option[&Pc] { ret Some(&self.p); } fn len(self: &Np) usize { ret self.s.len(); } }
+fn idr(p: &Pc) &Pc { ret p; }
+fn pi() Pi { ret Pi { i: Pc { a: 51, b: 52 }, k: 53 }; }
+fn onp() Option[Np] { ret Some(mnp()); }
+fn main() void { const c = true; io.println("{(match opi() { Some(q): (match c { true: q, _: pi() }).i, None: Pc { a: 1, b: 1 } }).a}"); io.println("{(match mhp() { q: (match c { true: q.i, _: pi() }).i }).a}"); }
+""", '11\nfree hp\n11\n'),
+    "stored_reference_outlives_its_binding": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+@derive(Copy) struct Pi { i: Pc, k: i64 } struct Hp { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] } impl Hp { fn free(self: Hp) void { io.println("free hp"); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn opi() Option[Pi] { ret Some(Pi { i: Pc { a: 11, b: 12 }, k: 13 }); }
+fn pa(p: Pc) i64 { ret p.a; }
+impl Hp { fn pr(self: &Hp) &Pc { ret &self.p; } fn gi(self: &Hp) &Pi { ret &self.i; } fn fi(self: &Hp) Option[&Pc] { ret Some(&self.p); } }
+impl Np { fn pr(self: &Np) &Pc { ret &self.p; } fn gi(self: &Np) &Pi { ret &self.i; } fn fi(self: &Np) Option[&Pc] { ret Some(&self.p); } fn len(self: &Np) usize { ret self.s.len(); } }
+fn idr(p: &Pc) &Pc { ret p; }
+fn pi() Pi { ret Pi { i: Pc { a: 51, b: 52 }, k: 53 }; }
+fn onp() Option[Np] { ret Some(mnp()); }
+struct Mr { m: &Pc!, k: i64 } fn go(m: &Pc!) i64 { const mr = Mr { m: m, k: 1 }; ret (match mr { q: *q.m }).a; } fn main() void { var p = Pc { a: 1, b: 2 }; io.println("{go(&p!)} {p.a}"); }
+""", '1 1\n'),
+    "match_values_as_operands": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+@derive(Copy) struct Pi { i: Pc, k: i64 } struct Hp { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] } impl Hp { fn free(self: Hp) void { io.println("free hp"); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn opi() Option[Pi] { ret Some(Pi { i: Pc { a: 11, b: 12 }, k: 13 }); }
+fn pa(p: Pc) i64 { ret p.a; }
+impl Hp { fn pr(self: &Hp) &Pc { ret &self.p; } fn gi(self: &Hp) &Pi { ret &self.i; } fn fi(self: &Hp) Option[&Pc] { ret Some(&self.p); } }
+impl Np { fn pr(self: &Np) &Pc { ret &self.p; } fn gi(self: &Np) &Pi { ret &self.i; } fn fi(self: &Np) Option[&Pc] { ret Some(&self.p); } fn len(self: &Np) usize { ret self.s.len(); } }
+fn idr(p: &Pc) &Pc { ret p; }
+fn pi() Pi { ret Pi { i: Pc { a: 51, b: 52 }, k: 53 }; }
+fn onp() Option[Np] { ret Some(mnp()); }
+impl Add[Pc] for Pc { fn add(self: Pc, o: Pc) Pc { ret Pc { a: self.a + o.a, b: 0 }; } }
+fn main() void { const w = (match mnp() { q: q.p }) + (match opi() { Some(q): q.i, None: Pc { a: 1, b: 1 } }); io.println("{w.a}"); const x = (match mhp() { q: q.p }) + (match mnp() { q: *q.pr() }); io.println("{x.a}"); }
+""", '17\nfree hp\n12\n'),
+    "loops_over_match_values": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+@derive(Copy) struct Pi { i: Pc, k: i64 } struct Hp { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] } impl Hp { fn free(self: Hp) void { io.println("free hp"); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn opi() Option[Pi] { ret Some(Pi { i: Pc { a: 11, b: 12 }, k: 13 }); }
+fn pa(p: Pc) i64 { ret p.a; }
+impl Hp { fn pr(self: &Hp) &Pc { ret &self.p; } fn gi(self: &Hp) &Pi { ret &self.i; } fn fi(self: &Hp) Option[&Pc] { ret Some(&self.p); } }
+impl Np { fn pr(self: &Np) &Pc { ret &self.p; } fn gi(self: &Np) &Pi { ret &self.i; } fn fi(self: &Np) Option[&Pc] { ret Some(&self.p); } fn len(self: &Np) usize { ret self.s.len(); } }
+fn idr(p: &Pc) &Pc { ret p; }
+fn pi() Pi { ret Pi { i: Pc { a: 51, b: 52 }, k: 53 }; }
+fn onp() Option[Np] { ret Some(mnp()); }
+fn main() void { for v : (match mnp() { q: q.f }) { io.println("{v.a}"); } for v : (match mhp() { q: q.f }) { io.println("{v.a}"); } for v : (match mnp() { q: q.y }) { io.println("{v.a}"); } }
+""", '41\n42\nfree hp\n41\n42\n31\n'),
+    "assignment_through_a_returned_reference": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+@derive(Copy) struct Pi { i: Pc, k: i64 } struct Hp { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] } impl Hp { fn free(self: Hp) void { io.println("free hp"); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn opi() Option[Pi] { ret Some(Pi { i: Pc { a: 11, b: 12 }, k: 13 }); }
+fn pa(p: Pc) i64 { ret p.a; }
+impl Hp { fn pr(self: &Hp) &Pc { ret &self.p; } fn gi(self: &Hp) &Pi { ret &self.i; } fn fi(self: &Hp) Option[&Pc] { ret Some(&self.p); } }
+impl Np { fn pr(self: &Np) &Pc { ret &self.p; } fn gi(self: &Np) &Pi { ret &self.i; } fn fi(self: &Np) Option[&Pc] { ret Some(&self.p); } fn len(self: &Np) usize { ret self.s.len(); } }
+fn idr(p: &Pc) &Pc { ret p; }
+fn pi() Pi { ret Pi { i: Pc { a: 51, b: 52 }, k: 53 }; }
+fn onp() Option[Np] { ret Some(mnp()); }
+struct Nq { n: Np } fn rf(p: &Nq!) &Nq! { ret p; } fn main() void { var w = Nq { n: mnp() }; rf(&w!).n.s = String.from("ok"); rf(&w!).n.p = Pc { a: 1, b: 1 }; io.println("{w.n.s}"); }
+""", 'ok\n'),
+    "element_assignment_through_a_returned_reference": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+@derive(Copy) struct Pi { i: Pc, k: i64 } struct Hp { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] } impl Hp { fn free(self: Hp) void { io.println("free hp"); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn opi() Option[Pi] { ret Some(Pi { i: Pc { a: 11, b: 12 }, k: 13 }); }
+fn pa(p: Pc) i64 { ret p.a; }
+impl Hp { fn pr(self: &Hp) &Pc { ret &self.p; } fn gi(self: &Hp) &Pi { ret &self.i; } fn fi(self: &Hp) Option[&Pc] { ret Some(&self.p); } }
+impl Np { fn pr(self: &Np) &Pc { ret &self.p; } fn gi(self: &Np) &Pi { ret &self.i; } fn fi(self: &Np) Option[&Pc] { ret Some(&self.p); } fn len(self: &Np) usize { ret self.s.len(); } }
+fn idr(p: &Pc) &Pc { ret p; }
+fn pi() Pi { ret Pi { i: Pc { a: 51, b: 52 }, k: 53 }; }
+fn onp() Option[Np] { ret Some(mnp()); }
+struct As { x: [String; 2], h: Hk } fn mas() As { ret As { x: [String.from("a"), String.from("b")], h: hk(5) }; } fn rf(p: &As!) &As! { ret p; } impl As { fn me(self: &As!) &As! { ret self; } }
+fn main() void { var w = mas(); rf(&w!).x[0] = String.from("cc"); rf(&w!).h = hk(6); w.me().h.s = String.from("dd"); w.me().x[1] = String.from("ee"); io.println("{w.x[0]} {w.x[1]}"); mas().x[0] = String.from("q"); mas().h = hk(9); }
+""", 'free 5 hook\ncc ee\nfree 5 hook\nfree 5 hook\nfree 9 hook\nfree 6 dd\n'),
+    "assignment_through_a_dereference": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+@derive(Copy) struct Pi { i: Pc, k: i64 } struct Hp { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] } impl Hp { fn free(self: Hp) void { io.println("free hp"); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn opi() Option[Pi] { ret Some(Pi { i: Pc { a: 11, b: 12 }, k: 13 }); }
+fn pa(p: Pc) i64 { ret p.a; }
+impl Hp { fn pr(self: &Hp) &Pc { ret &self.p; } fn gi(self: &Hp) &Pi { ret &self.i; } fn fi(self: &Hp) Option[&Pc] { ret Some(&self.p); } }
+impl Np { fn pr(self: &Np) &Pc { ret &self.p; } fn gi(self: &Np) &Pi { ret &self.i; } fn fi(self: &Np) Option[&Pc] { ret Some(&self.p); } fn len(self: &Np) usize { ret self.s.len(); } }
+fn idr(p: &Pc) &Pc { ret p; }
+fn pi() Pi { ret Pi { i: Pc { a: 51, b: 52 }, k: 53 }; }
+fn onp() Option[Np] { ret Some(mnp()); }
+fn go(r: &Pi!) void { (*r).i = Pc { a: 5, b: 5 }; (*r).i.a = 6; r.i = Pc { a: r.i.a + 1, b: 5 }; } fn main() void { var w = pi(); go(&w!); io.println("{w.i.a}"); var o = opi(); match &o! { Some(ref x): go(x), None: go(&w!) }; }
+""", '7\n'),
+    "assignment_through_a_returned_reference_and_try": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+@derive(Copy) struct Pi { i: Pc, k: i64 } struct Hp { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] } impl Hp { fn free(self: Hp) void { io.println("free hp"); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn opi() Option[Pi] { ret Some(Pi { i: Pc { a: 11, b: 12 }, k: 13 }); }
+fn pa(p: Pc) i64 { ret p.a; }
+impl Hp { fn pr(self: &Hp) &Pc { ret &self.p; } fn gi(self: &Hp) &Pi { ret &self.i; } fn fi(self: &Hp) Option[&Pc] { ret Some(&self.p); } }
+impl Np { fn pr(self: &Np) &Pc { ret &self.p; } fn gi(self: &Np) &Pi { ret &self.i; } fn fi(self: &Np) Option[&Pc] { ret Some(&self.p); } fn len(self: &Np) usize { ret self.s.len(); } }
+fn idr(p: &Pc) &Pc { ret p; }
+fn pi() Pi { ret Pi { i: Pc { a: 51, b: 52 }, k: 53 }; }
+fn onp() Option[Np] { ret Some(mnp()); }
+fn rf(p: &Np!) &Np! { ret p; } fn er(b: bool) Result[String, String] { if b { ret Err(String.from("bad")); } ret Ok(String.from("good")); } fn go(w: &Np!, b: bool) Result[i64, String] { rf(w).s = er(b)?; ret Ok(1); } fn main() void { var w = mnp(); io.println("{go(&w!, true).is_ok()} {w.s}"); io.println("{go(&w!, false).is_ok()} {w.s}"); }
+""", 'false s\ntrue good\n'),
+    "field_assignments_through_mutable_places": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+@derive(Copy) struct Pi { i: Pc, k: i64 } struct Hp { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] } impl Hp { fn free(self: Hp) void { io.println("free hp"); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn opi() Option[Pi] { ret Some(Pi { i: Pc { a: 11, b: 12 }, k: 13 }); }
+fn pa(p: Pc) i64 { ret p.a; }
+impl Hp { fn pr(self: &Hp) &Pc { ret &self.p; } fn gi(self: &Hp) &Pi { ret &self.i; } fn fi(self: &Hp) Option[&Pc] { ret Some(&self.p); } }
+impl Np { fn pr(self: &Np) &Pc { ret &self.p; } fn gi(self: &Np) &Pi { ret &self.i; } fn fi(self: &Np) Option[&Pc] { ret Some(&self.p); } fn len(self: &Np) usize { ret self.s.len(); } }
+fn idr(p: &Pc) &Pc { ret p; }
+fn pi() Pi { ret Pi { i: Pc { a: 51, b: 52 }, k: 53 }; }
+fn onp() Option[Np] { ret Some(mnp()); }
+fn rf(p: &Np!) &Np! { ret p; } fn pp(p: &Pc!) &Pc! { ret p; } fn wr(a: Array[Pc]) i64 { ret a[0].a; } fn main() void { var w = mnp(); rf(&w!).s = String.from("ok"); rf(&w!).p.a = 9; w.y[0].a = 5; w.f[1].b = 4; w.f[1].b += 4; pp(&w.p!).b = 8; var a = [Pc { a: 1, b: 1 }]; a[0].a = 6; for i : 0..1 { a[i].b = 7; } io.println("{w.s} {w.p.a} {w.p.b} {w.y[0].a} {w.f[1].b} {a[0].a} {a[0].b}"); const refs = [&w.p!]; refs[0].a = 3; io.println("{w.p.a}"); }
+""", 'ok 9 8 5 8 6 7\n3\n'),
+    "match_takes_a_copy_value_from_raw_storage": ("""import std.io;
+import std.core;
+@derive(Copy) struct P { a: i64, b: i64 }
+struct N { s: String, k: i64 }
+unsafe fn put[T](v: T) *u8 { const p: *u8 = core.malloc(64); *(p as *T!) = v; ret p; }
+unsafe fn a1[T](v: T) T { const p = put(v); const r = match *(p as *T) { e: e }; core.free(p); ret r; }
+unsafe fn a2[T](v: T) T { const p = put(v); const r: T = *(p as *T); core.free(p); ret r; }
+unsafe fn a3[T](v: T, w: T, c: bool) T { const p = put(v); const r = match *(p as *T) { e if c: e, _: w }; core.free(p); ret r; }
+fn main() void {
+    unsafe {
+        io.println("{a1(P { a: 1, b: 2 }).a}");
+        io.println("{a2(P { a: 3, b: 2 }).a}");
+        io.println("{a1(5 as i64)}");
+        io.println("{a1(Some(P { a: 6, b: 2 })).is_some()}");
+        io.println("{a1(Some(7 as i64)).is_some()}");
+        io.println("{a3(P { a: 8, b: 2 }, P { a: 9, b: 2 }, true).a}");
+        io.println("{a3(P { a: 8, b: 2 }, P { a: 9, b: 2 }, false).a}");
+    }
+}
+""", '1\n3\n5\ntrue\ntrue\n8\n9\n'),
+    "match_takes_an_owning_value_from_raw_storage": ("""import std.io;
+import std.core;
+struct N { s: String, k: i64 }
+unsafe fn put[T](v: T) *u8 { const p: *u8 = core.malloc(64); *(p as *T!) = v; ret p; }
+unsafe fn a1[T](v: T) T { const p = put(v); const r = match *(p as *T) { e: e }; core.free(p); ret r; }
+unsafe fn a4[T](v: T) i64 { const p = put(v); const r = match *(p as *T) { _: 5 }; core.free(p); ret r; }
+unsafe fn a5[T: Display](v: T) String { const p = put(v); const r = match *(p as *T) { e: e.to_string() }; core.free(p); ret r; }
+fn mk() N { ret N { s: String.from("nn"), k: 4 }; }
+fn main() void {
+    unsafe {
+        const x = a1(String.from("str")); io.println("{x}");
+        io.println("{a1(mk()).s}"); io.println("{a4(mk())} {a4(3 as i64)}"); const z = a5(String.from("disp")); io.println("{z}");
+        const y = a1(Some(String.from("s"))); io.println("{y.is_some()}");
+    }
+}
+""", 'str\nnn\n5 5\ndisp\ntrue\n'),
+    # Batch 14 review 2: casts of parts, arrays built by arms, references
+    # yielded by a `match` as assignment targets.
+    "cast_copy_part_of_a_dying_value": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+@derive(Copy) struct Pi { i: Pc, k: i64 }
+@derive(Copy) enum Ec { X, Z(i64), P(Pc) }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } fn eat(self: Hk) i64 { ret self.id; } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Hp { p: Pc, s: String, i: Pi, o: Option[Pc], f: [Pc; 2], y: Array[Pc], e: Ec }
+impl Hp { fn free(self: Hp) void { io.println("free hp"); } fn pr(self: &Hp) &Pc { ret &self.p; } fn fi(self: &Hp) Option[&Pc] { ret Some(&self.p); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[Pc], f: [Pc; 2], y: Array[Pc], e: Ec }
+impl Np { fn pr(self: &Np) &Pc { ret &self.p; } fn fi(self: &Np) Option[&Pc] { ret Some(&self.p); } fn len(self: &Np) usize { ret self.s.len(); } fn eat(self: Np) i64 { ret self.p.a; } }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); y.push(Pc { a: 32, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(Pc { a: 21, b: 22 }), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya(), e: Ec.P(Pc { a: 61, b: 62 }) }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(Pc { a: 21, b: 22 }), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya(), e: Ec.P(Pc { a: 61, b: 62 }) }; }
+fn pz() Pc { ret Pc { a: 0, b: 0 }; }
+fn onp(b: bool) Option[Np] { if b { ret Some(mnp()); } ret None; }
+fn ohk(b: bool, n: i64) Option[Hk] { if b { ret Some(hk(n)); } ret None; }
+struct Wo { o: Option[Hk], h: Hk, k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), h: hk(2), k: 3 }; }
+fn ns(s: &str) String { ret String.from(s); }
+fn er(b: bool) Result[i64, String] { if b { ret Err(String.from("bad")); } ret Ok(3); }
+fn boom(b: bool) i64 { if b { panic("boom"); } ret 3; }
+
+fn main() void { const c = true; io.println("{(match mhp() { q: q.p as Pc }).a}"); const x = (match mnp() { q: q.i as Pi }).i.a; io.println("{x}"); const y = match mhp() { q: q.o as Option[Pc] }; io.println("{y.is_some()}"); io.println("{(match mhp() { q: (q.i as Pi).i }).a}"); }
+""", 'free hp\n6\n11\nfree hp\ntrue\nfree hp\n11\n'),
+    "cast_parts_of_dying_values": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+@derive(Copy) struct Pi { i: Pc, k: i64 }
+@derive(Copy) enum Ec { X, Z(i64), P(Pc) }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } fn eat(self: Hk) i64 { ret self.id; } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Hp { p: Pc, s: String, i: Pi, o: Option[Pc], f: [Pc; 2], y: Array[Pc], e: Ec }
+impl Hp { fn free(self: Hp) void { io.println("free hp"); } fn pr(self: &Hp) &Pc { ret &self.p; } fn fi(self: &Hp) Option[&Pc] { ret Some(&self.p); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[Pc], f: [Pc; 2], y: Array[Pc], e: Ec }
+impl Np { fn pr(self: &Np) &Pc { ret &self.p; } fn fi(self: &Np) Option[&Pc] { ret Some(&self.p); } fn len(self: &Np) usize { ret self.s.len(); } fn eat(self: Np) i64 { ret self.p.a; } }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); y.push(Pc { a: 32, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(Pc { a: 21, b: 22 }), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya(), e: Ec.P(Pc { a: 61, b: 62 }) }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(Pc { a: 21, b: 22 }), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya(), e: Ec.P(Pc { a: 61, b: 62 }) }; }
+fn pz() Pc { ret Pc { a: 0, b: 0 }; }
+fn onp(b: bool) Option[Np] { if b { ret Some(mnp()); } ret None; }
+fn ohk(b: bool, n: i64) Option[Hk] { if b { ret Some(hk(n)); } ret None; }
+struct Wo { o: Option[Hk], h: Hk, k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), h: hk(2), k: 3 }; }
+fn ns(s: &str) String { ret String.from(s); }
+fn er(b: bool) Result[i64, String] { if b { ret Err(String.from("bad")); } ret Ok(3); }
+fn boom(b: bool) i64 { if b { panic("boom"); } ret 3; }
+fn tk(p: Pc, n: usize) i64 { ret p.a; }
+fn main() void { const c = true; const x = (match mhp() { q: q.i.i as Pc }).b + (match mhp() { q: q.f as [Pc; 2] })[1].a; io.println("{x}"); const z = (match mhp() { q: (match c { true: q.p as Pc, _: pz() }) }).a; io.println("{z}"); const w = tk(match mhp() { q: q.p as Pc }, mnp().len()); io.println("{w}"); const h = (match mwo() { Wo { o, h, k }: h as Hk }).id; io.println("{h}"); const s = (match mnp() { q: q.s as String }).len(); io.println("{s}"); }
+""", 'free hp\nfree hp\n54\nfree hp\n6\nfree hp\n6\nfree 1 hook\nfree 2 hook\n2\n1\n'),
+    "assignment_through_a_reference_from_a_match": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+@derive(Copy) struct Pi { i: Pc, k: i64 }
+@derive(Copy) enum Ec { X, Z(i64), P(Pc) }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } fn eat(self: Hk) i64 { ret self.id; } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Hp { p: Pc, s: String, i: Pi, o: Option[Pc], f: [Pc; 2], y: Array[Pc], e: Ec }
+impl Hp { fn free(self: Hp) void { io.println("free hp"); } fn pr(self: &Hp) &Pc { ret &self.p; } fn fi(self: &Hp) Option[&Pc] { ret Some(&self.p); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[Pc], f: [Pc; 2], y: Array[Pc], e: Ec }
+impl Np { fn pr(self: &Np) &Pc { ret &self.p; } fn fi(self: &Np) Option[&Pc] { ret Some(&self.p); } fn len(self: &Np) usize { ret self.s.len(); } fn eat(self: Np) i64 { ret self.p.a; } }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); y.push(Pc { a: 32, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(Pc { a: 21, b: 22 }), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya(), e: Ec.P(Pc { a: 61, b: 62 }) }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(Pc { a: 21, b: 22 }), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya(), e: Ec.P(Pc { a: 61, b: 62 }) }; }
+fn pz() Pc { ret Pc { a: 0, b: 0 }; }
+fn onp(b: bool) Option[Np] { if b { ret Some(mnp()); } ret None; }
+fn ohk(b: bool, n: i64) Option[Hk] { if b { ret Some(hk(n)); } ret None; }
+struct Wo { o: Option[Hk], h: Hk, k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), h: hk(2), k: 3 }; }
+fn ns(s: &str) String { ret String.from(s); }
+fn er(b: bool) Result[i64, String] { if b { ret Err(String.from("bad")); } ret Ok(3); }
+fn boom(b: bool) i64 { if b { panic("boom"); } ret 3; }
+impl Pc { fn bump(self: &Pc!) void { self.a += 100; } }
+fn main() void { const c = true; var w = mnp(); var v = mnp(); (match c { true: &w!, _: &v! }).p.a = 5; (match c { true: &w!, _: &v! }).s = ns("new"); (match c { true: &w!, _: &v! }).y[0].a = 8; io.println("{w.p.a} {v.p.a} {w.s} {v.s} {w.y[0].a}"); (match c { true: &w.p!, _: &v.p! }).a += 5; *(match c { true: &w.p!, _: &v.p! }) = Pc { a: 70, b: 2 }; io.println("{w.p.a} {w.p.b}"); }
+""", '5 6 new s 8\n70 2\n'),
+    "cast_arms_of_a_receiver": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+@derive(Copy) struct Pi { i: Pc, k: i64 } struct Hp { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] } impl Hp { fn free(self: Hp) void { io.println("free hp"); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn opi() Option[Pi] { ret Some(Pi { i: Pc { a: 11, b: 12 }, k: 13 }); }
+fn pa(p: Pc) i64 { ret p.a; }
+impl Hp { fn pr(self: &Hp) &Pc { ret &self.p; } fn gi(self: &Hp) &Pi { ret &self.i; } fn fi(self: &Hp) Option[&Pc] { ret Some(&self.p); } }
+impl Np { fn pr(self: &Np) &Pc { ret &self.p; } fn gi(self: &Np) &Pi { ret &self.i; } fn fi(self: &Np) Option[&Pc] { ret Some(&self.p); } fn len(self: &Np) usize { ret self.s.len(); } }
+fn idr(p: &Pc) &Pc { ret p; }
+fn pi() Pi { ret Pi { i: Pc { a: 51, b: 52 }, k: 53 }; }
+fn onp() Option[Np] { ret Some(mnp()); }
+struct Wn { h: Hk, t: Hk, a: [Hk; 2], s: String }
+fn mwn() Wn { ret Wn { h: hk(1), t: hk(2), a: [hk(3), hk(4)], s: String.from("wn") }; }
+fn h2() [Hk; 2] { ret [hk(7), hk(8)]; }
+fn er(b: bool) Result[i64, String] { if b { ret Err(String.from("bad")); } ret Ok(1); }
+fn main() void { const c = true; const l = hk(9); io.println("{(match c { true: l as Hk, _: hk(3) }).id} {l.id}"); const y = (match mwn() { q: (q.h as Hk) }).g().len(); io.println("{y}"); }
+""", '9 9\nfree 3 hook\nfree 4 hook\nfree 2 hook\nfree 1 hook\n4\nfree 9 hook\n'),
+    "arrays_built_by_arms_indexed": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+@derive(Copy) struct Pi { i: Pc, k: i64 } struct Hp { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] } impl Hp { fn free(self: Hp) void { io.println("free hp"); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn opi() Option[Pi] { ret Some(Pi { i: Pc { a: 11, b: 12 }, k: 13 }); }
+fn pa(p: Pc) i64 { ret p.a; }
+impl Hp { fn pr(self: &Hp) &Pc { ret &self.p; } fn gi(self: &Hp) &Pi { ret &self.i; } fn fi(self: &Hp) Option[&Pc] { ret Some(&self.p); } }
+impl Np { fn pr(self: &Np) &Pc { ret &self.p; } fn gi(self: &Np) &Pi { ret &self.i; } fn fi(self: &Np) Option[&Pc] { ret Some(&self.p); } fn len(self: &Np) usize { ret self.s.len(); } }
+fn idr(p: &Pc) &Pc { ret p; }
+fn pi() Pi { ret Pi { i: Pc { a: 51, b: 52 }, k: 53 }; }
+fn onp() Option[Np] { ret Some(mnp()); }
+struct Wn { h: Hk, t: Hk, a: [Hk; 2], s: String }
+fn mwn() Wn { ret Wn { h: hk(1), t: hk(2), a: [hk(3), hk(4)], s: String.from("wn") }; }
+fn h2() [Hk; 2] { ret [hk(7), hk(8)]; }
+fn er(b: bool) Result[i64, String] { if b { ret Err(String.from("bad")); } ret Ok(1); }
+fn main() void { const c = true; const n = (match c { true: h2(), _: [hk(3), hk(4)] })[0].id; io.println("{n}"); const m = (match mwn() { q: q.a as [Hk; 2] })[1].id; io.println("{m}"); }
+""", 'free 7 hook\nfree 8 hook\n7\nfree 2 hook\nfree 1 hook\nfree 3 hook\nfree 4 hook\n4\n'),
+    "arrays_lent_and_built_by_arms": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+@derive(Copy) struct Pi { i: Pc, k: i64 } struct Hp { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] } impl Hp { fn free(self: Hp) void { io.println("free hp"); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn opi() Option[Pi] { ret Some(Pi { i: Pc { a: 11, b: 12 }, k: 13 }); }
+fn pa(p: Pc) i64 { ret p.a; }
+impl Hp { fn pr(self: &Hp) &Pc { ret &self.p; } fn gi(self: &Hp) &Pi { ret &self.i; } fn fi(self: &Hp) Option[&Pc] { ret Some(&self.p); } }
+impl Np { fn pr(self: &Np) &Pc { ret &self.p; } fn gi(self: &Np) &Pi { ret &self.i; } fn fi(self: &Np) Option[&Pc] { ret Some(&self.p); } fn len(self: &Np) usize { ret self.s.len(); } }
+fn idr(p: &Pc) &Pc { ret p; }
+fn pi() Pi { ret Pi { i: Pc { a: 51, b: 52 }, k: 53 }; }
+fn onp() Option[Np] { ret Some(mnp()); }
+struct Wn { h: Hk, t: Hk, a: [Hk; 2], s: String }
+fn mwn() Wn { ret Wn { h: hk(1), t: hk(2), a: [hk(3), hk(4)], s: String.from("wn") }; }
+fn h2() [Hk; 2] { ret [hk(7), hk(8)]; }
+fn er(b: bool) Result[i64, String] { if b { ret Err(String.from("bad")); } ret Ok(1); }
+fn main() void { const c = true; const l = [hk(1), hk(2)]; const n = (match c { true: l, _: h2() })[1].id; io.println("{n} {l[0].id}"); const f = (match c { false: l, _: h2() })[1].id; io.println("{f}"); }
+""", '2 1\nfree 7 hook\nfree 8 hook\n8\nfree 1 hook\nfree 2 hook\n'),
+    "arrays_built_by_arms_and_try": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+@derive(Copy) struct Pi { i: Pc, k: i64 } struct Hp { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] } impl Hp { fn free(self: Hp) void { io.println("free hp"); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn opi() Option[Pi] { ret Some(Pi { i: Pc { a: 11, b: 12 }, k: 13 }); }
+fn pa(p: Pc) i64 { ret p.a; }
+impl Hp { fn pr(self: &Hp) &Pc { ret &self.p; } fn gi(self: &Hp) &Pi { ret &self.i; } fn fi(self: &Hp) Option[&Pc] { ret Some(&self.p); } }
+impl Np { fn pr(self: &Np) &Pc { ret &self.p; } fn gi(self: &Np) &Pi { ret &self.i; } fn fi(self: &Np) Option[&Pc] { ret Some(&self.p); } fn len(self: &Np) usize { ret self.s.len(); } }
+fn idr(p: &Pc) &Pc { ret p; }
+fn pi() Pi { ret Pi { i: Pc { a: 51, b: 52 }, k: 53 }; }
+fn onp() Option[Np] { ret Some(mnp()); }
+struct Wn { h: Hk, t: Hk, a: [Hk; 2], s: String }
+fn mwn() Wn { ret Wn { h: hk(1), t: hk(2), a: [hk(3), hk(4)], s: String.from("wn") }; }
+fn h2() [Hk; 2] { ret [hk(7), hk(8)]; }
+fn er(b: bool) Result[i64, String] { if b { ret Err(String.from("bad")); } ret Ok(1); }
+fn go(b: bool) Result[i64, String] { const c = true; ret Ok((match c { true: [hk(1), hk(2)], _: h2() })[er(b)? as usize].id + er(b)?); } fn main() void { io.println("{go(false).is_ok()}"); io.println("{go(true).is_ok()}"); }
+""", 'free 1 hook\nfree 2 hook\ntrue\nfree 1 hook\nfree 2 hook\nfalse\n'),
+    "arrays_built_by_arms_bound": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+@derive(Copy) struct Pi { i: Pc, k: i64 } struct Hp { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] } impl Hp { fn free(self: Hp) void { io.println("free hp"); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn opi() Option[Pi] { ret Some(Pi { i: Pc { a: 11, b: 12 }, k: 13 }); }
+fn pa(p: Pc) i64 { ret p.a; }
+impl Hp { fn pr(self: &Hp) &Pc { ret &self.p; } fn gi(self: &Hp) &Pi { ret &self.i; } fn fi(self: &Hp) Option[&Pc] { ret Some(&self.p); } }
+impl Np { fn pr(self: &Np) &Pc { ret &self.p; } fn gi(self: &Np) &Pi { ret &self.i; } fn fi(self: &Np) Option[&Pc] { ret Some(&self.p); } fn len(self: &Np) usize { ret self.s.len(); } }
+fn idr(p: &Pc) &Pc { ret p; }
+fn pi() Pi { ret Pi { i: Pc { a: 51, b: 52 }, k: 53 }; }
+fn onp() Option[Np] { ret Some(mnp()); }
+struct Wn { h: Hk, t: Hk, a: [Hk; 2], s: String }
+fn mwn() Wn { ret Wn { h: hk(1), t: hk(2), a: [hk(3), hk(4)], s: String.from("wn") }; }
+fn h2() [Hk; 2] { ret [hk(7), hk(8)]; }
+fn er(b: bool) Result[i64, String] { if b { ret Err(String.from("bad")); } ret Ok(1); }
+fn main() void { const c = true; const a = match c { true: [hk(1), hk(2)], _: h2() }; io.println("{a[0].id}"); const s = (match c { true: [n5(), n5()], _: [n5(), n5()] })[0].len(); io.println("{s}"); }
+""", '1\n4\nfree 1 hook\nfree 2 hook\n'),
+    "copy_arrays_built_by_arms": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+@derive(Copy) struct Pi { i: Pc, k: i64 } struct Hp { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] } impl Hp { fn free(self: Hp) void { io.println("free hp"); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn opi() Option[Pi] { ret Some(Pi { i: Pc { a: 11, b: 12 }, k: 13 }); }
+fn pa(p: Pc) i64 { ret p.a; }
+impl Hp { fn pr(self: &Hp) &Pc { ret &self.p; } fn gi(self: &Hp) &Pi { ret &self.i; } fn fi(self: &Hp) Option[&Pc] { ret Some(&self.p); } }
+impl Np { fn pr(self: &Np) &Pc { ret &self.p; } fn gi(self: &Np) &Pi { ret &self.i; } fn fi(self: &Np) Option[&Pc] { ret Some(&self.p); } fn len(self: &Np) usize { ret self.s.len(); } }
+fn idr(p: &Pc) &Pc { ret p; }
+fn pi() Pi { ret Pi { i: Pc { a: 51, b: 52 }, k: 53 }; }
+fn onp() Option[Np] { ret Some(mnp()); }
+struct Wn { h: Hk, t: Hk, a: [Hk; 2], s: String }
+fn mwn() Wn { ret Wn { h: hk(1), t: hk(2), a: [hk(3), hk(4)], s: String.from("wn") }; }
+fn h2() [Hk; 2] { ret [hk(7), hk(8)]; }
+fn er(b: bool) Result[i64, String] { if b { ret Err(String.from("bad")); } ret Ok(1); }
+fn main() void { const c = true; const p = [Pc { a: 1, b: 2 }, Pc { a: 3, b: 4 }]; const n = (match c { true: p, _: [Pc { a: 1, b: 2 }, Pc { a: 3, b: 4 }] })[1]; io.println("{n.a} {p[1].a}"); const k = (match c { false: p, _: [Pc { a: 5, b: 2 }, Pc { a: 6, b: 4 }] })[1].a; io.println("{k}"); const z = (match c { true: [1, 2], _: [3, 4] })[1]; io.println("{z}"); }
+""", '3 3\n6\n2\n'),
+    "element_assignments_to_mutable_places": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+@derive(Copy) struct Pi { i: Pc, k: i64 } struct Hp { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] } impl Hp { fn free(self: Hp) void { io.println("free hp"); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn opi() Option[Pi] { ret Some(Pi { i: Pc { a: 11, b: 12 }, k: 13 }); }
+fn pa(p: Pc) i64 { ret p.a; }
+impl Hp { fn pr(self: &Hp) &Pc { ret &self.p; } fn gi(self: &Hp) &Pi { ret &self.i; } fn fi(self: &Hp) Option[&Pc] { ret Some(&self.p); } }
+impl Np { fn pr(self: &Np) &Pc { ret &self.p; } fn gi(self: &Np) &Pi { ret &self.i; } fn fi(self: &Np) Option[&Pc] { ret Some(&self.p); } fn len(self: &Np) usize { ret self.s.len(); } }
+fn idr(p: &Pc) &Pc { ret p; }
+fn pi() Pi { ret Pi { i: Pc { a: 51, b: 52 }, k: 53 }; }
+fn onp() Option[Np] { ret Some(mnp()); }
+struct Wn { h: Hk, t: Hk, a: [Hk; 2], s: String }
+fn mwn() Wn { ret Wn { h: hk(1), t: hk(2), a: [hk(3), hk(4)], s: String.from("wn") }; }
+fn h2() [Hk; 2] { ret [hk(7), hk(8)]; }
+fn er(b: bool) Result[i64, String] { if b { ret Err(String.from("bad")); } ret Ok(1); }
+fn f(a: [i64; 2]) i64 { a[0] = 9; ret a[0]; } fn main() void { var a = [1, 2]; a[1] = 7; for i : 0..2 { a[i] += 1; } var w = mnp(); w.f[0] = Pc { a: 3, b: 3 }; var n = [[1, 2], [3, 4]]; n[1][0] = 8; io.println("{f(a)} {a[0]} {a[1]} {w.f[0].a} {n[1][0]}"); const r = &a!; r[0] = 50; (*r)[1] = 51; io.println("{a[0]} {a[1]}"); }
+""", '9 2 8 3 8\n50 51\n'),
+    # Batch 14: an array used directly is destroyed once, by its use.
+    "array_lengths_of_temporaries": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+@derive(Copy) struct Pi { i: Pc, k: i64 } struct Hp { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] } impl Hp { fn free(self: Hp) void { io.println("free hp"); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn opi() Option[Pi] { ret Some(Pi { i: Pc { a: 11, b: 12 }, k: 13 }); }
+fn pa(p: Pc) i64 { ret p.a; }
+impl Hp { fn pr(self: &Hp) &Pc { ret &self.p; } fn gi(self: &Hp) &Pi { ret &self.i; } fn fi(self: &Hp) Option[&Pc] { ret Some(&self.p); } }
+impl Np { fn pr(self: &Np) &Pc { ret &self.p; } fn gi(self: &Np) &Pi { ret &self.i; } fn fi(self: &Np) Option[&Pc] { ret Some(&self.p); } fn len(self: &Np) usize { ret self.s.len(); } }
+fn idr(p: &Pc) &Pc { ret p; }
+fn pi() Pi { ret Pi { i: Pc { a: 51, b: 52 }, k: 53 }; }
+fn onp() Option[Np] { ret Some(mnp()); }
+struct Wn { h: Hk, t: Hk, a: [Hk; 2], s: String }
+fn mwn() Wn { ret Wn { h: hk(1), t: hk(2), a: [hk(3), hk(4)], s: String.from("wn") }; }
+fn h2() [Hk; 2] { ret [hk(7), hk(8)]; }
+fn er(b: bool) Result[i64, String] { if b { ret Err(String.from("bad")); } ret Ok(1); }
+fn main() void { const c = true; const n = [hk(1), hk(2)].len(); io.println("{n}"); const m = (match c { true: [hk(3), hk(4)], _: h2() }).len(); io.println("{m}"); const k = h2().len(); io.println("{k} {[hk(5), hk(6)][0].id} {h2()[1].id}"); }
+""", 'free 1 hook\nfree 2 hook\n2\nfree 3 hook\nfree 4 hook\n2\nfree 7 hook\nfree 8 hook\nfree 6 hook\nfree 7 hook\n2 5 8\nfree 8 hook\nfree 5 hook\n'),
+    "array_lengths_of_arms": ("""import std.io;
+@derive(Copy) struct Pc { a: i64, b: i64 }
+struct Sf { o: Option[Pc], a: [Option[Pc]; 2] }
+struct Hk { s: String, id: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.id} {self.s}"); } fn g(self: &Hk) &str { ret self.s.as_str(); } }
+fn hk(n: i64) Hk { ret Hk { s: String.from("hook"), id: n }; }
+struct Wo { o: Option[Hk], k: i64 }
+fn mwo() Wo { ret Wo { o: Some(hk(1)), k: 2 }; }
+struct Ws { o: Option[String], a: [Option[String]; 2], n: Inn }
+struct Inn { o: Option[String] }
+fn mws() Ws { ret Ws { o: Some(String.from("one")), a: [Some(String.from("a0")), None], n: Inn { o: Some(String.from("in")) } }; }
+fn n5() String { ret String.from("none"); }
+enum F { Y, N(String) }
+impl F { fn nm(self: &F) i64 { ret match self { F.Y: 0, F.N(ref s): s.len() as i64 }; } }
+fn take(f: F) i64 { ret f.nm(); }
+struct Cp { p: Option[Pc], s: String }
+impl Cp { fn free(self: Cp) void { io.println("free cp {self.s}"); } }
+fn mcp() Cp { ret Cp { p: Some(Pc { a: 6, b: 7 }), s: String.from("cp") }; }
+@derive(Copy) struct Pi { i: Pc, k: i64 } struct Hp { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] } impl Hp { fn free(self: Hp) void { io.println("free hp"); } }
+struct Np { p: Pc, s: String, i: Pi, o: Option[i64], f: [Pc; 2], y: Array[Pc] }
+fn ya() Array[Pc] { var y: Array[Pc] = Array.new(); y.push(Pc { a: 31, b: 1 }); ret y; }
+fn mhp() Hp { ret Hp { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc { a: 11, b: 12 }, k: 13 }, o: Some(21), f: [Pc { a: 41, b: 1 }, Pc { a: 42, b: 1 }], y: ya() }; }
+fn opi() Option[Pi] { ret Some(Pi { i: Pc { a: 11, b: 12 }, k: 13 }); }
+fn pa(p: Pc) i64 { ret p.a; }
+impl Hp { fn pr(self: &Hp) &Pc { ret &self.p; } fn gi(self: &Hp) &Pi { ret &self.i; } fn fi(self: &Hp) Option[&Pc] { ret Some(&self.p); } }
+impl Np { fn pr(self: &Np) &Pc { ret &self.p; } fn gi(self: &Np) &Pi { ret &self.i; } fn fi(self: &Np) Option[&Pc] { ret Some(&self.p); } fn len(self: &Np) usize { ret self.s.len(); } }
+fn idr(p: &Pc) &Pc { ret p; }
+fn pi() Pi { ret Pi { i: Pc { a: 51, b: 52 }, k: 53 }; }
+fn onp() Option[Np] { ret Some(mnp()); }
+struct Wn { h: Hk, t: Hk, a: [Hk; 2], s: String }
+fn mwn() Wn { ret Wn { h: hk(1), t: hk(2), a: [hk(3), hk(4)], s: String.from("wn") }; }
+fn h2() [Hk; 2] { ret [hk(7), hk(8)]; }
+fn er(b: bool) Result[i64, String] { if b { ret Err(String.from("bad")); } ret Ok(1); }
+fn main() void { const c = true; const n = (match mwn() { q: q.a }).len(); io.println("{n}"); const l = h2(); const m = (match c { true: l, _: [hk(3), hk(4)] }).len(); io.println("{m} {l.len()}"); const j = (match c { true: (match c { false: h2(), _: [hk(5), hk(6)] }), _: h2() })[0].id; io.println("{j}"); }
+""", 'free 2 hook\nfree 1 hook\nfree 3 hook\nfree 4 hook\n2\n2 2\nfree 5 hook\nfree 6 hook\n5\nfree 7 hook\nfree 8 hook\n'),
     # Batch 12 review: hooked types, fields and parenthesised conversions in
     # receiver arms.
     "receiver_arm_yields_a_hooked_binding": ("""import std.io;

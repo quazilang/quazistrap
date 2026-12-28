@@ -51,6 +51,11 @@ body. See [initialization migration](../migrations/source-initialization.md).
 count = count + 1;
 ```
 
+A field or element of a `const` binding cannot be assigned, at any depth
+(`w.items[0].n = 1`), and neither can a field of a `match` or `if` value
+(`(match c { true: w, _: v }).n = 1`): its arms may yield a `const` or a
+borrowed binding. Both are S07.
+
 Compound assignments: `+=`, `-=`, `*=`, `/=`, `%=`.
 
 Increment and decrement: `count++`, `++count`, `count--`, `--count`.

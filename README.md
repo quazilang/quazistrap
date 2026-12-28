@@ -67,9 +67,9 @@ counts come from the current plan of borrow-checker and soundness fixes.
 
 | Measure | Status |
 | --- | --- |
-| Tasks | **267 done, 25 open, 292 total** in the current plan (open: 4 smaller defects, 20 false rejections, the full borrow-checker audit) |
+| Tasks | **275 done, 26 open, 301 total** in the current plan (open: 1 smaller defect, 24 false rejections, the full borrow-checker audit) |
 | Implementation | Original compiler checklist complete except the borrow checker plan item ([D-038](docs/decisions/borrow-checker-completion.md)): 52/54 D-038 items closed (open: 11 full audit, 53 remaining "not yet" diagnostics) |
-| Verification | Every closed task has positive and negative regressions and passes the full suite: `cargo test` 1263, 88 `scripts/check_*.py`, std tests 111 (also under valgrind), borrow audit 593 unsafe programs rejected and 271 safe ones exact; native Windows (tiny11 VM) and NetBSD runs of the std suite. The independent borrow-checker audit (D-038 item 11) is in progress; its rounds and reviews are logged in [docs/STATUS.md](docs/STATUS.md#borrow-checker-audit-log) |
+| Verification | Every closed task has positive and negative regressions and passes the full suite: `cargo test` 1263, 88 `scripts/check_*.py`, std tests 111 (also under valgrind), borrow audit 605 unsafe programs rejected and 324 safe ones exact; native Windows (tiny11 VM) and NetBSD runs of the std suite. The independent borrow-checker audit (D-038 item 11) is in progress; its rounds and reviews are logged in [docs/STATUS.md](docs/STATUS.md#borrow-checker-audit-log) |
 | Production-readiness blockers | Borrow checker not fully audited (D-038 item 11). No confirmed memory-safety hole is open, but every review round so far found new ones, so more are likely |
 
 Detailed notes and port reports: [docs/STATUS.md](docs/STATUS.md).
