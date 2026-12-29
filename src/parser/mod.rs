@@ -2149,7 +2149,7 @@ impl Parser {
         if let TokenKind::Int(n) = tok.kind {
             self.advance();
             return Ok(Spanned::new(
-                PatternKind::Literal(LiteralValue::Int(n)),
+                PatternKind::Literal(LiteralValue::Int(n.into())),
                 to_ast_span(tok_span),
             ));
         }

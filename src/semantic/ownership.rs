@@ -416,7 +416,7 @@ impl Analyzer {
         }
     }
 
-    fn mentions_unknown_type_name(&self, ty: &TypeKind) -> bool {
+    pub(super) fn mentions_unknown_type_name(&self, ty: &TypeKind) -> bool {
         match self.resolve_type_aliases(ty) {
             TypeKind::Named { name, type_args } => {
                 (type_args.is_empty()

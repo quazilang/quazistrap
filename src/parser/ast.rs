@@ -203,7 +203,8 @@ pub type Expr = Spanned<ExprKind>;
 
 #[derive(Debug, Clone)]
 pub enum LiteralValue {
-    Int(u64),
+    /// Negative only for a constant's 64 bits (`resolve_compile_time_constants`).
+    Int(i128),
     Float(f64),
     Str(String),
     Bool(bool),

@@ -251,7 +251,7 @@ fn constant_value(report: &SemanticReport, name: &str) -> Option<ConstValue> {
 fn literal(value: ConstValue) -> LiteralValue {
     match value {
         // A negative integer compares by its 64-bit pattern.
-        ConstValue::Int(raw) => LiteralValue::Int(raw as u64),
+        ConstValue::Int(raw) => LiteralValue::Int(raw.into()),
         ConstValue::Float(value) => LiteralValue::Float(value),
         ConstValue::Bool(value) => LiteralValue::Bool(value),
         ConstValue::String(text) => LiteralValue::Str(text),

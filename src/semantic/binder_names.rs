@@ -2,20 +2,21 @@
 // Copyright (c) 2026 quazilang
 // SPDX-License-Identifier: 0BSD
 
-//! Keep type parameters apart from type aliases of the same name.
+//! Keep type parameters apart from declared types of the same name.
 //!
 //! Aliases share one table, so a program's `type T = i64;` was taken for the
 //! `T` of every generic declaration whose signature is read outside its own
-//! scope (`Array.new()` returned `Array[i64]`, plan C20hm). A type parameter
-//! is a name of its item only: renaming it there changes no meaning.
+//! scope (`Array.new()` returned `Array[i64]`, plan C20hm). A `struct T` was
+//! taken for the parameter in turn: `U = T` beside `T = i64` substituted to
+//! `i64`, so the value was never destroyed, and `T = &T` had no end (plan
+//! C20kk). A type parameter is a name of its item only: renaming it there
+//! changes no meaning.
 use super::*;
-use crate::lexer::Lexer;
-use crate::lexer::token::{Token, TokenKind};
-use crate::parser::ast::{AttrArg, AttrVal, ForLoop, Literal, Pattern, PatternKind, Type};
-use crate::parser::format::{placeholder_close, split_placeholder_spec};
-use crate::parser::visit::{MutVisitor, walk_expr, walk_item, walk_pattern, walk_stmt, walk_type};
+use crate::parser::ast::{AttrArg, AttrVal, ForIter, ForLoop, Literal, Pattern, PatternKind, Type};
+use crate::parser::format::{parse_inline_format_expr, placeholder_close, split_placeholder_spec};
+use crate::parser::visit::{MutVisitor, walk_block, walk_expr, walk_item, walk_pattern, walk_stmt, walk_type};
 
-/// A program whose type parameters share no name with an alias.
+/// A program whose type parameters share no name with a declared type.
 pub(crate) struct SeparatedParameters {
     pub program: Program,
     /// Each new parameter name and the one the source spells.
@@ -55,18 +56,51 @@ fn is_word_character(character: char) -> bool {
     character.is_alphanumeric() || character == '_'
 }
 
-/// Rename the type parameters that share the name of an alias; `None` when
-/// there is none. `sources` tells which files see an alias.
+/// The name of the type or trait that `node` declares.
+fn declared_type_name(node: &ItemKind) -> Option<&str> {
+    match node {
+        ItemKind::Struct { name, .. }
+        | ItemKind::Enum { name, .. }
+        | ItemKind::Trait { name, .. }
+        | ItemKind::TypeAlias { name, .. } => Some(name),
+        ItemKind::Fn { .. }
+        | ItemKind::Impl { .. }
+        | ItemKind::Import(_)
+        | ItemKind::ForeignGlobal { .. }
+        | ItemKind::Const { .. } => None,
+    }
+}
+
+/// Whether some item gives a type parameter a name of `types`. An argument of
+/// an impl target may be a parameter named like one of `aliases`; one named
+/// like another type is the type, unless the target's declaration repeats it.
+fn repeats_type_name(items: &[Item], types: &HashSet<&str>, aliases: &HashSet<&str>) -> bool {
+    let repeats = |names: &[String], types: &HashSet<&str>| names.iter().any(|name| types.contains(name.as_str()));
+    items.iter().any(|item| {
+        repeats(declared_parameters(&item.node), types)
+            || match &item.node {
+                ItemKind::Impl { for_ty, methods, .. } => {
+                    let built_in = matches!(&for_ty.node, TypeKind::Named { name, .. } if name == "Option" || name == "Result");
+                    repeats(&impl_generic_parameters(&for_ty.node), if built_in { types } else { aliases })
+                        || repeats_type_name(methods, types, aliases)
+                }
+                ItemKind::Trait { methods, .. } => methods.iter().any(|method| repeats(&method.generic_params, types)),
+                _ => false,
+            }
+    })
+}
+
+/// Rename the type parameters that share the name of a declared type; `None`
+/// when there is none. `sources` tells which files see an alias.
 pub(crate) fn separate_type_parameters(program: &Program, sources: &[SourceFile]) -> Option<SeparatedParameters> {
-    let aliases: Vec<(&str, Span)> = program
+    let types: HashSet<&str> = program.items.iter().filter_map(|item| declared_type_name(&item.node)).collect();
+    let aliases: HashSet<&str> = program
         .items
         .iter()
-        .filter_map(|item| match &item.node {
-            ItemKind::TypeAlias { name, .. } => Some((name.as_str(), item.span)),
-            _ => None,
-        })
+        .filter(|item| matches!(item.node, ItemKind::TypeAlias { .. }))
+        .filter_map(|item| declared_type_name(&item.node))
         .collect();
-    if aliases.is_empty() {
+    if !repeats_type_name(&program.items, &types, &aliases) {
         return None;
     }
     let mut renamed = program.clone();
@@ -74,36 +108,50 @@ pub(crate) fn separate_type_parameters(program: &Program, sources: &[SourceFile]
     for item in &mut renamed.items {
         used.visit_item(item);
     }
+    let mut repeated: Vec<&str> = types.iter().copied().filter(|name| used.parameters.contains(*name)).collect();
+    repeated.sort_unstable();
     let mut renames: HashMap<String, String> = HashMap::new();
-    for (alias, _) in &aliases {
-        if !used.parameters.contains(*alias) || renames.contains_key(*alias) {
-            continue;
-        }
-        let fresh = unused_name(alias, &used.names);
+    for name in repeated {
+        let fresh = unused_name(name, &used.names);
         used.names.insert(fresh.clone());
-        renames.insert(alias.to_string(), fresh);
+        renames.insert(name.to_string(), fresh);
     }
-    if renames.is_empty() {
-        return None;
-    }
-    let targets: HashMap<&str, &[String]> = program
-        .items
-        .iter()
-        .filter_map(|item| match &item.node {
+    // `Option` and `Result` are built in: no item declares them.
+    let built_in = [("Option", vec!["T".to_string()]), ("Result", vec!["T".to_string(), "E".to_string()])];
+    let targets: HashMap<&str, &[String]> = (built_in.iter().map(|(name, parameters)| (*name, parameters.as_slice())))
+        .chain(program.items.iter().filter_map(|item| match &item.node {
             ItemKind::Struct { name, generic_params, .. } | ItemKind::Enum { name, generic_params, .. } => {
                 Some((name.as_str(), generic_params.as_slice()))
             }
             _ => None,
-        })
+        }))
         .collect();
-    let sees_alias = |name: &str, span: Span| {
-        sources.iter().find(|source| source.contains(span)).is_none_or(|source| {
-            aliases.iter().any(|(alias, declared)| *alias == name && source.contains(*declared))
-                || source.type_imports.iter().any(|import| import.source_name == name)
+    // A struct, an enum or a trait is that type in every impl target that does
+    // not repeat it as a parameter; an alias or a private type only where the
+    // file sees it.
+    let public: HashSet<&str> = program
+        .items
+        .iter()
+        .filter(|item| {
+            matches!(
+                item.node,
+                ItemKind::Struct { public: true, .. } | ItemKind::Enum { public: true, .. } | ItemKind::Trait { public: true, .. }
+            )
         })
+        .filter_map(|item| declared_type_name(&item.node))
+        .collect();
+    let sees_type = |name: &str, span: Span| {
+        public.contains(name)
+            || sources.iter().find(|source| source.contains(span)).is_none_or(|source| {
+                program
+                    .items
+                    .iter()
+                    .any(|item| declared_type_name(&item.node) == Some(name) && source.contains(item.span))
+                    || source.type_imports.iter().any(|import| import.source_name == name)
+            })
     };
     for item in &mut renamed.items {
-        let mut renamer = Renamer { renames: &renames, active: Vec::new(), values: HashSet::new() };
+        let mut renamer = Renamer { renames: &renames, active: Vec::new(), values: Vec::new(), variants: &used.variants, places: Vec::new() };
         // An argument of an impl target is a type parameter when it repeats
         // one of the target's declaration, or names no type in this file.
         if let ItemKind::Impl { for_ty, .. } = &item.node
@@ -112,21 +160,21 @@ pub(crate) fn separate_type_parameters(program: &Program, sources: &[SourceFile]
             let declared = targets.get(target.rsplit('.').next().unwrap_or(target));
             let mut parameters = impl_generic_parameters(&for_ty.node);
             parameters.retain(|name| {
-                declared.is_some_and(|declared| declared.contains(name)) || !sees_alias(name, item.span)
+                declared.is_some_and(|declared| declared.contains(name)) || !sees_type(name, item.span)
             });
             renamer.enter(&parameters);
         }
         renamer.visit_item(item);
     }
-    let spelled = renames.into_iter().map(|(alias, fresh)| (fresh, alias)).collect();
+    let spelled = renames.into_iter().map(|(name, fresh)| (fresh, name)).collect();
     Some(SeparatedParameters { program: renamed, spelled })
 }
 
-/// A name that `names` does not hold, as long as `alias`: string placeholders
+/// A name that `names` does not hold, as long as `name`: string placeholders
 /// name type parameters too, and their spans count the literal's characters.
 /// Words that messages use (`A`, `I`, `T`) are not taken.
-fn unused_name(alias: &str, names: &HashSet<String>) -> String {
-    let stem: String = alias.chars().take(alias.chars().count().saturating_sub(1)).collect();
+fn unused_name(name: &str, names: &HashSet<String>) -> String {
+    let stem: String = name.chars().take(name.chars().count().saturating_sub(1)).collect();
     let uppercase = |range: std::ops::RangeInclusive<char>| range.filter(|c| c.is_uppercase());
     ('B'..='Z')
         .rev()
@@ -183,6 +231,7 @@ fn declared_parameters(node: &ItemKind) -> &[String] {
 struct UsedNames {
     names: HashSet<String>,
     parameters: HashSet<String>,
+    variants: HashSet<String>,
 }
 
 impl MutVisitor for UsedNames {
@@ -192,10 +241,23 @@ impl MutVisitor for UsedNames {
                 self.names.insert(name.clone());
                 self.names.extend(fields.iter().map(|field| field.name.clone()));
             }
-            ItemKind::Trait { name, .. }
-            | ItemKind::Enum { name, .. }
-            | ItemKind::TypeAlias { name, .. }
-            | ItemKind::Fn { name, .. }
+            ItemKind::Enum { name, variants, .. } => {
+                self.names.insert(name.clone());
+                self.names.extend(variants.iter().map(|variant| variant.name.clone()));
+                self.variants.extend(variants.iter().map(|variant| variant.name.clone()));
+            }
+            ItemKind::Fn { name, params, .. } => {
+                self.names.insert(name.clone());
+                self.names.extend(params.iter().map(|param| param.name.clone()));
+            }
+            ItemKind::Trait { name, methods, .. } => {
+                self.names.insert(name.clone());
+                for method in methods {
+                    self.names.insert(method.name.clone());
+                    self.names.extend(method.param_names.iter().cloned());
+                }
+            }
+            ItemKind::TypeAlias { name, .. }
             | ItemKind::Const { name, .. }
             | ItemKind::ForeignGlobal { name, .. } => {
                 self.names.insert(name.clone());
@@ -231,6 +293,7 @@ impl MutVisitor for UsedNames {
             ExprKind::StructInit { fields, .. } => {
                 self.names.extend(fields.iter().map(|(name, _)| name.clone()));
             }
+            ExprKind::Closure { params, .. } => self.names.extend(params.iter().cloned()),
             ExprKind::Literal(Literal::String(text)) => {
                 for range in placeholder_texts(text) {
                     self.names
@@ -241,46 +304,22 @@ impl MutVisitor for UsedNames {
         }
         walk_expr(self, expr);
     }
-}
-
-/// The names an item's body and parameters give to values.
-#[derive(Default)]
-struct ValueNames(HashSet<String>);
-
-impl MutVisitor for ValueNames {
-    fn visit_item(&mut self, item: &mut Item) {
-        if let ItemKind::Fn { params, .. } = &item.node {
-            self.0.extend(params.iter().map(|param| param.name.clone()));
-        }
-        walk_item(self, item);
-    }
 
     fn visit_stmt(&mut self, stmt: &mut Stmt) {
         match &stmt.node {
             StmtKind::Var { name, .. } | StmtKind::Const { name, .. } => {
-                self.0.insert(name.clone());
+                self.names.insert(name.clone());
             }
-            StmtKind::For { kind: ForLoop::Each { vars, .. }, .. } => self.0.extend(vars.iter().cloned()),
+            StmtKind::For { kind: ForLoop::Each { vars, .. }, .. } => self.names.extend(vars.iter().cloned()),
             _ => {}
         }
         walk_stmt(self, stmt);
     }
 
-    fn visit_expr(&mut self, expr: &mut Expr) {
-        if let ExprKind::Closure { params, .. } = &expr.node {
-            self.0.extend(params.iter().cloned());
-        }
-        walk_expr(self, expr);
-    }
-
     fn visit_pattern(&mut self, pattern: &mut Pattern) {
         match &pattern.node {
-            PatternKind::Bind(name) | PatternKind::RefBind(name) => {
-                self.0.insert(name.clone());
-            }
-            // An upper-case name binds a value when it names no variant.
-            PatternKind::Variant { enum_name: None, variant, sub_patterns } if sub_patterns.is_empty() => {
-                self.0.insert(variant.clone());
+            PatternKind::Bind(name) | PatternKind::RefBind(name) | PatternKind::Variant { variant: name, .. } => {
+                self.names.insert(name.clone());
             }
             _ => {}
         }
@@ -288,13 +327,37 @@ impl MutVisitor for ValueNames {
     }
 }
 
+/// The names that `pattern` binds. An upper-case name without payload binds a
+/// value only when it names none of `variants`.
+fn bound_names(pattern: &Pattern, variants: &HashSet<String>, names: &mut Vec<String>) {
+    match &pattern.node {
+        PatternKind::Bind(name) | PatternKind::RefBind(name) => names.push(name.clone()),
+        PatternKind::Variant { enum_name: None, variant, sub_patterns } if sub_patterns.is_empty() => {
+            if !variants.contains(variant) {
+                names.push(variant.clone());
+            }
+        }
+        PatternKind::Variant { sub_patterns, .. } => {
+            sub_patterns.iter().for_each(|inner| bound_names(inner, variants, names));
+        }
+        PatternKind::Struct { fields, .. } => {
+            fields.iter().for_each(|(_, inner)| bound_names(inner, variants, names));
+        }
+        PatternKind::Wildcard | PatternKind::Literal(_) => {}
+    }
+}
+
 struct Renamer<'a> {
     renames: &'a HashMap<String, String>,
     /// The type parameters in scope that are renamed.
     active: Vec<String>,
-    /// The names of values in the item: in an expression such a name is the
-    /// value, not the type parameter.
-    values: HashSet<String>,
+    /// The names of the values in scope, innermost last: in an expression
+    /// such a name is the value, not the type parameter.
+    values: Vec<String>,
+    /// The variant names of the program's enums.
+    variants: &'a HashSet<String>,
+    /// Where the source names a renamed parameter, as far as it is told.
+    places: Vec<usize>,
 }
 
 impl Renamer<'_> {
@@ -309,64 +372,65 @@ impl Renamer<'_> {
         }
     }
 
-    /// Whether the token at `index` stands in the brackets of a call's type
-    /// arguments (`id[T](x)`), not of an index (`xs[T]`, `fs[T](x)`).
-    fn is_type_argument(&self, tokens: &[Token], index: usize) -> bool {
-        let close = |from: usize| {
-            let mut depth = 1;
-            (from..tokens.len()).find(|&at| {
-                match tokens[at].kind {
-                    TokenKind::LBracket => depth += 1,
-                    TokenKind::RBracket => depth -= 1,
-                    _ => {}
-                }
-                depth == 0
-            })
-        };
-        (1..index).any(|open| {
-            matches!(tokens[open].kind, TokenKind::LBracket)
-                && matches!(&tokens[open - 1].kind, TokenKind::Ident(callee) if !self.values.contains(callee.as_str()))
-                && close(open + 1).is_some_and(|end| {
-                    end > index && matches!(tokens.get(end + 1).map(|token| &token.kind), Some(TokenKind::LParen))
-                })
-        })
+    fn is_value(&self, name: &str) -> bool {
+        self.values.iter().any(|value| value == name)
     }
 
-    /// Rename in the expression text of a placeholder, whose own syntax tree
-    /// is built later. A name after a `.` or before a `:` is a field or
-    /// method, one before a `=` an argument name; one that the item also
-    /// gives to a value is a type only after `as` or among type arguments.
-    fn rename_in_text(&self, text: &str) -> String {
-        let characters: Vec<char> = text.chars().collect();
-        let mut renamed = characters.clone();
-        let tokens = Lexer::new(text).tokenize();
-        for (index, token) in tokens.iter().enumerate() {
-            let before = index.checked_sub(1).map(|index| &tokens[index].kind);
-            let after = tokens.get(index + 1).map(|token| &token.kind);
-            if let TokenKind::Ident(name) = &token.kind
-                && !matches!(before, Some(TokenKind::Dot))
-                && !matches!(after, Some(TokenKind::Colon | TokenKind::Eq))
-                && (matches!(before, Some(TokenKind::As))
-                    || !self.values.contains(name)
-                    || self.is_type_argument(&tokens, index))
-                && self.active.contains(name)
-            {
-                let place = token.span.start..token.span.end;
-                if characters.get(place.clone()).is_some_and(|spelled| spelled.iter().copied().eq(name.chars())) {
-                    renamed.splice(place, self.renames[name.as_str()].chars());
+    /// The characters of the string literal `text` at which a placeholder
+    /// names a renamed parameter. Its expression is parsed again later, from
+    /// the text.
+    fn places_in_text(&self, text: &str) -> Vec<usize> {
+        let mut places = Vec::new();
+        for range in placeholder_texts(text) {
+            let expression = &text[range.clone()];
+            if !expression.split(|c| !is_word_character(c)).any(|word| self.active.iter().any(|name| name == word)) {
+                continue;
+            }
+            let start = text[..range.start].chars().count();
+            let span = Span::new(1, 1, start, start + expression.chars().count());
+            if let Some(mut parsed) = parse_inline_format_expr(expression, span) {
+                let mut renamer = Renamer {
+                    renames: self.renames,
+                    active: self.active.clone(),
+                    values: self.values.clone(),
+                    variants: self.variants,
+                    places: Vec::new(),
+                };
+                renamer.visit_expr(&mut parsed);
+                places.append(&mut renamer.places);
+            }
+        }
+        places
+    }
+
+    /// Rename the parameters that the placeholders of the literal `text` at
+    /// `span` name. The new names are as long as the old ones: positions hold.
+    fn rename_in_text(&mut self, text: &mut String, span: Span) {
+        let mut characters: Vec<char> = text.chars().collect();
+        // The span of a literal with escapes counts more characters.
+        let exact = span.end.saturating_sub(span.start) == characters.len() + 2;
+        for place in self.places_in_text(text) {
+            let length = characters[place..].iter().take_while(|c| is_word_character(**c)).count();
+            let name: String = characters[place..place + length].iter().collect();
+            if let Some(fresh) = self.renames.get(&name).filter(|_| self.active.contains(&name)) {
+                characters.splice(place..place + length, fresh.chars());
+                if exact {
+                    self.places.push(span.start + 1 + place);
                 }
             }
         }
-        renamed.into_iter().collect()
+        *text = characters.into_iter().collect();
     }
 }
 
 impl MutVisitor for Renamer<'_> {
     fn visit_item(&mut self, item: &mut Item) {
         let outer = self.active.len();
-        let mut values = ValueNames::default();
-        values.visit_item(item);
-        let outer_values = std::mem::replace(&mut self.values, values.0);
+        let values = match &item.node {
+            ItemKind::Fn { params, .. } => params.iter().map(|param| param.name.clone()).collect(),
+            _ => Vec::new(),
+        };
+        let outer_values = std::mem::replace(&mut self.values, values);
         self.enter(&declared_parameters(&item.node).to_vec());
         if let ItemKind::Trait { methods, attributes, .. } = &mut item.node {
             // Each method has type parameters of its own.
@@ -388,7 +452,17 @@ impl MutVisitor for Renamer<'_> {
                 self.visit_attribute(attribute);
             }
         } else {
+            // `impl V for Pair[K, V]` implements the trait `V`.
+            let implemented = match &item.node {
+                ItemKind::Impl { trait_ty: Some(Type { node: TypeKind::Named { name, .. }, .. }), .. } => Some(name.clone()),
+                _ => None,
+            };
             walk_item(self, item);
+            if let ItemKind::Impl { trait_ty: Some(Type { node: TypeKind::Named { name, .. }, .. }), .. } = &mut item.node
+                && let Some(implemented) = implemented
+            {
+                *name = implemented;
+            }
         }
         match &mut item.node {
             ItemKind::Fn { generic_params, .. }
@@ -409,45 +483,99 @@ impl MutVisitor for Renamer<'_> {
     fn visit_type(&mut self, ty: &mut Type) {
         if let TypeKind::Named { name, type_args } = &mut ty.node
             && type_args.is_empty()
+            && self.active.contains(name)
         {
+            self.places.push(ty.span.start);
             self.rename(name);
         }
         walk_type(self, ty);
     }
 
+    fn visit_block(&mut self, block: &mut Block) {
+        let outer = self.values.len();
+        walk_block(self, block);
+        self.values.truncate(outer);
+    }
+
+    fn visit_stmt(&mut self, stmt: &mut Stmt) {
+        let outer = self.values.len();
+        match &mut stmt.node {
+            StmtKind::For { kind: ForLoop::Each { vars, iter, .. }, body } => {
+                match iter {
+                    ForIter::Range { start, end, .. } => {
+                        self.visit_expr(start);
+                        self.visit_expr(end);
+                    }
+                    ForIter::Iter(expr) => self.visit_expr(expr),
+                }
+                self.values.extend(vars.iter().cloned());
+                self.visit_block(body);
+                self.values.truncate(outer);
+            }
+            StmtKind::For { .. } => {
+                walk_stmt(self, stmt);
+                self.values.truncate(outer);
+            }
+            _ => walk_stmt(self, stmt),
+        }
+        if let StmtKind::Var { name, .. } | StmtKind::Const { name, .. } = &stmt.node {
+            self.values.push(name.clone());
+        }
+    }
+
     fn visit_expr(&mut self, expr: &mut Expr) {
         // `T.from_json(text)` calls through a type parameter.
-        if let ExprKind::MethodCall { object, .. } | ExprKind::Field { object, .. } = &mut expr.node
+        if let ExprKind::MethodCall { object, .. } = &mut expr.node
             && let ExprKind::Ident(name) = &mut object.node
-            && !self.values.contains(name)
+            && !self.is_value(name)
+            && self.active.contains(name)
         {
+            self.places.push(object.span.start);
             self.rename(name);
+        }
+        let outer = self.values.len();
+        match &mut expr.node {
+            ExprKind::Closure { params, body, .. } => {
+                self.values.extend(params.iter().cloned());
+                self.visit_expr(body);
+                self.values.truncate(outer);
+                return;
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                self.visit_expr(scrutinee);
+                for arm in arms {
+                    bound_names(&arm.pattern, self.variants, &mut self.values);
+                    self.visit_pattern(&mut arm.pattern);
+                    if let Some(guard) = &mut arm.guard {
+                        self.visit_expr(guard);
+                    }
+                    self.visit_expr(&mut arm.expr);
+                    self.values.truncate(outer);
+                }
+                return;
+            }
+            _ => {}
         }
         if let ExprKind::Literal(Literal::String(text)) = &mut expr.node
             && !self.active.is_empty()
         {
-            // The new names are as long as the old ones: positions hold.
-            let mut renamed = String::with_capacity(text.len());
-            let mut done = 0;
-            for range in placeholder_texts(text) {
-                renamed.push_str(&text[done..range.start]);
-                renamed.push_str(&self.rename_in_text(&text[range.clone()]));
-                done = range.end;
-            }
-            renamed.push_str(&text[done..]);
-            *text = renamed;
+            self.rename_in_text(text, expr.span);
         }
         walk_expr(self, expr);
     }
 
     fn visit_attribute(&mut self, attribute: &mut Attribute) {
-        for argument in &mut attribute.args {
+        for (index, argument) in attribute.args.iter_mut().enumerate() {
             match argument {
                 // `@bound(T, AsRef[T])`, written by the parser for `[T: ..]`.
+                // The bound itself is a trait, also in `[E: E]`.
                 AttrArg::Positional(AttrVal::Str(text)) if attribute.name == "bound" => {
-                    *text = replace_words(text, |word| {
-                        self.renames.get(word).filter(|_| self.active.iter().any(|name| name == word))
-                    });
+                    let kept = if index == 0 { 0 } else { text.find('[').unwrap_or(text.len()) };
+                    let (bound, arguments) = text.split_at(kept);
+                    *text = bound.to_string()
+                        + &replace_words(arguments, |word| {
+                            self.renames.get(word).filter(|_| self.active.iter().any(|name| name == word))
+                        });
                 }
                 // `@contiguous_elements(element=T, ..)`.
                 AttrArg::KeyValue(key, AttrVal::Ident(name))
@@ -458,5 +586,60 @@ impl MutVisitor for Renamer<'_> {
                 _ => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lexer::Lexer;
+    use crate::parser::Parser;
+
+    fn separated(source: &str) -> Option<SeparatedParameters> {
+        let program = Parser::new(Lexer::new(source).tokenize()).parse().expect("the program parses");
+        separate_type_parameters(&program, &[])
+    }
+
+    fn function<'a>(program: &'a Program, wanted: &str) -> (&'a [String], Vec<String>) {
+        program
+            .items
+            .iter()
+            .find_map(|item| match &item.node {
+                ItemKind::Fn { name, generic_params, params, .. } if name == wanted => {
+                    Some((generic_params.as_slice(), params.iter().map(|param| param.ty.node.to_string()).collect()))
+                }
+                _ => None,
+            })
+            .expect("the function exists")
+    }
+
+    /// Plan C20kk: `U = T` (the struct) beside `T = i64` substituted to
+    /// `i64`, and `T = &T` had no end.
+    #[test]
+    fn a_struct_and_a_parameter_of_one_name_are_apart() {
+        let source = "struct T { n: i64 }\nenum E { A, B }\nfn two[T, U](x: T, y: U, z: &T) void {}\nfn main() void { two(1, T { n: 1 }, &1); }\n";
+        let renamed = separated(source).expect("`T` is renamed").program;
+        let (parameters, types) = function(&renamed, "two");
+        assert_ne!(parameters[0], "T");
+        assert_eq!(parameters[1], "U");
+        assert_eq!(types, [parameters[0].clone(), "U".to_string(), format!("&{}", parameters[0])]);
+    }
+
+    #[test]
+    fn a_bound_keeps_naming_its_trait() {
+        let source = "trait E { fn name(self: &Self) i64; }\nfn call[E: E](x: &E) i64 { ret x.name(); }\nfn main() void {}\n";
+        let renamed = separated(source).expect("`E` is renamed").program;
+        let (parameters, _) = function(&renamed, "call");
+        let bounds = renamed.items.iter().find_map(|item| match &item.node {
+            ItemKind::Fn { name, attributes, .. } if name == "call" => Some(bound_attributes(attributes)),
+            _ => None,
+        });
+        assert_eq!(bounds, Some(vec![(parameters[0].clone(), "E".to_string())]));
+    }
+
+    #[test]
+    fn a_concrete_impl_target_is_no_parameter() {
+        let source = "struct Holder[X] { v: X }\nstruct Item { n: i64 }\nimpl Holder[Item] { fn n(self: &Holder[Item]) i64 { ret self.v.n; } }\nfn main() void {}\n";
+        assert!(separated(source).is_none());
     }
 }

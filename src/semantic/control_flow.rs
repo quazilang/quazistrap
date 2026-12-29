@@ -1383,7 +1383,7 @@ where
             && self
                 .analyzer
                 .retention_annotation(expression)
-                .and_then(|annotation| annotation.resolved_fn.as_deref())
+                .and_then(|annotation| annotation.declared_fn())
                 .and_then(|name| self.analyzer.resolve_symbol(name))
                 .is_some_and(|symbol| self.analyzer.is_runtime_panic(&symbol))
     }
@@ -1396,7 +1396,7 @@ where
             && self
                 .analyzer
                 .retention_annotation(expression)
-                .and_then(|annotation| annotation.resolved_fn.as_deref())
+                .and_then(|annotation| annotation.declared_fn())
                 .and_then(|name| self.analyzer.resolve_symbol(name))
                 .is_some_and(|symbol| {
                     let attribute = |wanted: &str| symbol.attributes.iter().any(|a| a == wanted);

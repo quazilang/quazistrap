@@ -17,7 +17,8 @@ Integer `+`, `-`, `*`, unary `-`, `/` and `%` are checked, like `**`
   operation will overflow"), and an integer literal must fit the type it
   initializes (`var y: u8 = 300;` is S06).
 - Expressions made only of literals are computed exactly (`1 << 40` is
-  2^40); a literal operand takes the type of the other operand (`1 + x`).
+  2^40, an `i64`); a literal operand takes the type of the other operand
+  (`1 + x`) and must fit it.
 - Wrapping is explicit: every integer type has `wrapping_add`,
   `wrapping_sub`, `wrapping_mul` and `wrapping_neg`. Shifts keep the low bits
   of their type and `as` truncates (D-021), neither panics.
@@ -25,7 +26,8 @@ Integer `+`, `-`, `*`, unary `-`, `/` and `%` are checked, like `**`
 ## Implementation
 
 Narrow types compute the exact result in the 64-bit slot and compare it with
-the value re-extended from the type width. 64-bit types use sign tests (signed
+the value re-extended from the type width; beside a 64-bit operand the 64-bit
+check comes first. 64-bit types use sign tests (signed
 `+`/`-`), unsigned comparisons, and the hardware overflow flag of `imul`/`mul`
 (compiler-private intrinsics 64/65). `wrapping_*` use intrinsics 66-68.
 

@@ -23,6 +23,10 @@ pub(super) enum ArithmeticOp {
     /// integer `T` it fits is that integer, and `0` is the null pointer or
     /// callback (plan C20gf).
     IntegerLiteral(i128),
+    /// An integer literal beside a bare type parameter (`300 / x` of `x: T`):
+    /// an integer `T` must hold it. What the operator takes for any other `T`
+    /// (`p + 1` of a pointer) is checked with the operator (plan C20kc).
+    LiteralOperand(i128),
 }
 
 impl ArithmeticOp {
@@ -52,7 +56,7 @@ impl ArithmeticOp {
             Self::Compound(CompoundAssignOp::Mul) => "*=",
             Self::Compound(CompoundAssignOp::Div) => "/=",
             Self::Compound(CompoundAssignOp::Mod) => "%=",
-            Self::IntegerLiteral(_) => "an integer literal",
+            Self::IntegerLiteral(_) | Self::LiteralOperand(_) => "an integer literal",
         }
     }
 
@@ -76,6 +80,7 @@ impl ArithmeticOp {
         !matches!(
             self,
             Self::IntegerLiteral(_)
+                | Self::LiteralOperand(_)
                 | Self::Binary(
                 BinOpKind::BitAnd
                     | BinOpKind::BitOr
@@ -89,7 +94,7 @@ impl ArithmeticOp {
         matches!(self, Self::Ordering(_))
     }
     fn requirements(&self) -> &'static str {
-        if matches!(self, Self::IntegerLiteral(_)) {
+        if matches!(self, Self::IntegerLiteral(_) | Self::LiteralOperand(_)) {
             "integer type arguments (write a value of the parameter's type instead)"
         } else if self.is_ordering() {
             "integer pairs, float pairs or supported strings"
@@ -107,6 +112,8 @@ impl ArithmeticOp {
 enum Operand {
     // Only integer/float primitive leaves are retained here, never a type tree.
     Number(TypeKind),
+    /// An integer literal: a value of any integer type it fits in.
+    Literal,
     Pointer,
     StringView,
     OwnedString,
@@ -118,6 +125,7 @@ impl Operand {
     fn description(&self) -> String {
         match self {
             Self::Number(ty) => ty.to_string(),
+            Self::Literal => "an integer literal".into(),
             Self::Pointer => "raw pointer".into(),
             Self::StringView => "str".into(),
             Self::OwnedString => "String".into(),
@@ -272,6 +280,18 @@ impl Analyzer {
         target: Option<&TypeKind>,
         value: Option<&TypeKind>,
     ) {
+        self.check_arithmetic_operands(span, kind, (target, false), (value, false));
+    }
+
+    /// `check_arithmetic_op` of operands that may be integer literals: each
+    /// is given with whether it is one.
+    pub(super) fn check_arithmetic_operands(
+        &mut self,
+        span: Span,
+        kind: ArithmeticOp,
+        (target, literal_target): (Option<&TypeKind>, bool),
+        (value, literal_value): (Option<&TypeKind>, bool),
+    ) {
         let parameters = self
             .current_function
             .last()
@@ -326,7 +346,12 @@ impl Analyzer {
             // Existing inference checks concrete numeric compatibility.
             return;
         }
-        self.record_arithmetic_site(span, kind, target, value);
+        let literal = |operand: Operand, literal: bool| match operand {
+            Operand::Number(ty) if literal && Self::is_integer(&ty) => Operand::Literal,
+            operand => operand,
+        };
+        let value = value.map(|value| literal(value, literal_value));
+        self.record_arithmetic_site(span, kind, literal(target, literal_target), value);
     }
 
     /// Defers the integer literal `value` at `span`, taken as a value of
@@ -336,6 +361,14 @@ impl Analyzer {
             return;
         };
         self.record_arithmetic_site(span, ArithmeticOp::IntegerLiteral(value), Operand::Parameter(slot), None);
+    }
+
+    /// The integer literal `value` stands beside a value of the type
+    /// parameter `parameter`.
+    pub(super) fn defer_literal_operand(&mut self, span: Span, parameter: &str, value: i128) {
+        if let Some(slot) = self.specialization_argument_index(parameter) {
+            self.record_arithmetic_site(span, ArithmeticOp::LiteralOperand(value), Operand::Parameter(slot), None);
+        }
     }
 
     /// The index, among a specialization's type arguments, of the current
@@ -429,7 +462,11 @@ impl Analyzer {
                     break 'specializations;
                 }
                 work -= 1;
-                if let (ArithmeticOp::IntegerLiteral(value), Operand::Parameter(slot)) = (&site.kind, &site.target) {
+                if let (
+                    ArithmeticOp::IntegerLiteral(value) | ArithmeticOp::LiteralOperand(value),
+                    Operand::Parameter(slot),
+                ) = (&site.kind, &site.target)
+                {
                     // The template already rejected this literal (`var t: T
                     // = 0`, `ret 1`).
                     if self.errors.iter().any(|error| error.span.start <= site.span.start && site.span.end <= error.span.end) {
@@ -445,6 +482,9 @@ impl Analyzer {
                         {
                             diagnostics.push(SemanticError { span: site.span, code: "S06", message: format!("specialization `{}`: integer literal {value} does not fit in `{actual}` (range {min}..={max})", mono.mangled_name) });
                         }
+                        continue;
+                    }
+                    if matches!(site.kind, ArithmeticOp::LiteralOperand(_)) {
                         continue;
                     }
                     // `0` is the null pointer or callback.
@@ -509,6 +549,18 @@ impl Analyzer {
                         Ok(Some(Operand::StringView | Operand::OwnedString)),
                     ) => site.kind.permits_string_views(),
                     (Ok(Operand::Bool), Ok(Some(Operand::Bool))) => site.kind.permits_bool(),
+                    (Ok(Operand::Number(number)), Ok(Some(Operand::Literal)))
+                    | (Ok(Operand::Literal), Ok(Some(Operand::Number(number)))) => Self::is_integer(number),
+                    // Concrete code rejects mixed signedness as well: `x <
+                    // limit` of a `u32` and an `i64` compared their bits.
+                    (Ok(Operand::Number(left)), Ok(Some(Operand::Number(right))))
+                        if Self::is_integer(left)
+                            && Self::is_integer(right)
+                            && !matches!(site.kind, ArithmeticOp::Binary(BinOpKind::Shl | BinOpKind::Shr))
+                            && Self::is_unsigned_integer(left) != Self::is_unsigned_integer(right) =>
+                    {
+                        false
+                    }
                     (Ok(Operand::Number(left)), Ok(Some(Operand::Number(right)))) => {
                         // An integer and a float never combine: the integer
                         // would be added as float bits (`y * x` of `y: f64`
@@ -531,6 +583,7 @@ impl Analyzer {
                     (Ok(Operand::Pointer), Ok(Some(Operand::Number(right)))) => {
                         site.kind.permits_offset() && Self::is_integer(right)
                     }
+                    (Ok(Operand::Pointer), Ok(Some(Operand::Literal))) => site.kind.permits_offset(),
                     _ => false,
                 };
                 if !valid && rejected.insert((site.span.start, site.span.end)) {
@@ -545,7 +598,7 @@ impl Analyzer {
                         "S14"
                     } else if matches!(
                         (&target, &value),
-                        (Ok(Operand::Number(_)), Ok(Some(Operand::Number(_))))
+                        (Ok(Operand::Number(_) | Operand::Literal), Ok(Some(Operand::Number(_) | Operand::Literal)))
                     ) && !site.kind.is_ordering()
                     {
                         "S01"

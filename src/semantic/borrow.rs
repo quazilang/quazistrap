@@ -385,11 +385,16 @@ impl MoveEnv {
             .insert(self.scopes.len().saturating_sub(1));
     }
 
-    fn mark_reference_borrowed(&mut self, name: &str, at: Span, exclusive: bool, field: Option<u64>) {
+    fn reference_loan_depth(&self) -> usize {
         let mut depth = self.scopes.len().saturating_sub(1);
         while self.observation_scopes.contains(&depth) {
             depth = depth.saturating_sub(1);
         }
+        depth
+    }
+
+    fn mark_reference_borrowed(&mut self, name: &str, at: Span, exclusive: bool, field: Option<u64>) {
+        let depth = self.reference_loan_depth();
         if exclusive {
             self.mark_exclusive_borrowed_field(name, at, field);
         } else {
@@ -1597,10 +1602,20 @@ fn strip_casts(mut expr: &Expr) -> &Expr {
 }
 
 /// Where the value of an expression may live (`bc_yielded_storage`).
-#[derive(Default)]
+/// An argument whose reference a call result may hold.
+struct LentArgument<'e> {
+    argument: &'e Expr,
+    exclusive: bool,
+    /// The method call or user `index` that borrows `argument` implicitly.
+    receiver_of: Option<&'e Expr>,
+}
+
+#[derive(Clone, Default)]
 struct YieldedStorage<'e> {
     /// The variables whose own storage it may be.
     roots: Vec<&'e str>,
+    /// The variables that calls it is read out of took references from.
+    lenders: Vec<&'e str>,
     /// Whether it may be a value ending with the full expression.
     temporary: bool,
 }
@@ -2296,7 +2311,11 @@ impl Analyzer {
         env: &mut MoveEnv,
     ) {
         // A shared receiver cannot store arguments through itself.
-        let receiver_may_store = |call: &Expr| !self.bc_has_explicit_shared_receiver(call);
+        let receiver_may_store = |call: &Expr| {
+            !self.bc_has_explicit_shared_receiver(call)
+                && !matches!(&call.node, ExprKind::MethodCall { object, method, .. }
+                    if self.bc_dynamic_receiver_is(object, method, false))
+        };
         let closed_function_value = |ty: &TypeKind| {
             self.closed_function_value_targets(ty)
                 .is_some_and(|targets| targets.closures.is_empty() && !targets.callees.is_empty())
@@ -2690,6 +2709,18 @@ impl Analyzer {
         }
     }
 
+    /// Whether `ty` refers to a slot that holds a text or a shared reference
+    /// (`&str!`, `&T!` with `T = &i64`): what is copied out of the slot never
+    /// points into it.
+    fn bc_is_view_slot(&self, ty: &TypeKind) -> bool {
+        match self.resolve_type_aliases(ty) {
+            TypeKind::Ref { inner } | TypeKind::MutRef { inner } => {
+                matches!(self.resolve_type_aliases(&inner.node), TypeKind::Ref { .. } | TypeKind::Str)
+            }
+            _ => false,
+        }
+    }
+
     /// What a declared parameter `name` of type `ty` reaches outside the
     /// call: the caller's storage, when it is a reference or may hold views.
     fn bc_parameter_origins(&self, name: &str, ty: &TypeKind, slot: usize, closure: bool, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
@@ -2705,16 +2736,10 @@ impl Analyzer {
         let mut origins = BTreeSet::new();
         if views || reference {
             // A `str` copied out of `&str!` points at text, never into the
-            // slot it is copied from. `&str` is a `str`, so a reference to one
-            // is no different (`swap[&str]`, plan C20je).
-            let text_slot = match &resolved {
-                TypeKind::Ref { inner } | TypeKind::MutRef { inner } => {
-                    matches!(self.resolve_type_aliases(&inner.node), TypeKind::Ref { inner }
-                        if matches!(self.resolve_type_aliases(&inner.node), TypeKind::Str))
-                }
-                _ => false,
-            };
-            let reference_root = (reference && !text_slot && !self.bc_is_string_view(&resolved))
+            // slot it is copied from. Neither does a reference copied out of a
+            // slot of references (`swap[&str]`, `swap[&i64]`, plans C20je and
+            // C20km); a reference to the slot itself has its own loan.
+            let reference_root = (reference && !self.bc_is_view_slot(&resolved) && !self.bc_is_string_view(&resolved))
                 .then(|| env.owner_root(name).expect("declared parameter"));
             origins.insert(ViewOrigin::Parameter {
                 slot,
@@ -2796,13 +2821,13 @@ impl Analyzer {
     fn bc_yielded_storage<'e>(
         &self,
         expr: &'e Expr,
-        bound: &mut Vec<(String, Vec<&'e str>)>,
+        bound: &mut Vec<(String, YieldedStorage<'e>)>,
         yielded: &mut YieldedStorage<'e>,
     ) {
         let mut base = expr;
         loop {
             base = match &base.node {
-                _ if self.bc_is_index_value(base) => break,
+                _ if self.bc_is_index_value(base) || self.bc_is_element_copy(base) => break,
                 ExprKind::Group(inner)
                 | ExprKind::Cast { expr: inner, .. }
                 | ExprKind::Unary { op: UnaryOpKind::Deref, expr: inner }
@@ -2814,7 +2839,8 @@ impl Analyzer {
         match &base.node {
             ExprKind::Ident(name) => match bound.iter().rev().find(|(binding, _)| binding == name) {
                 Some((_, matched)) => {
-                    yielded.roots.extend(matched.iter().copied());
+                    yielded.roots.extend(matched.roots.iter().copied());
+                    yielded.lenders.extend(matched.lenders.iter().copied());
                     yielded.temporary = true;
                 }
                 None => yielded.roots.push(name),
@@ -2828,13 +2854,57 @@ impl Analyzer {
                     }
                     let outer = bound.len();
                     for name in pattern_all_bindings(&arm.pattern) {
-                        bound.push((name, matched.roots.clone()));
+                        bound.push((name, matched.clone()));
                     }
                     self.bc_yielded_storage(&arm.expr, bound, yielded);
                     bound.truncate(outer);
                 }
             }
-            _ => yielded.temporary = true,
+            _ if self.bc_is_text_element_copy(base) => {}
+            _ => {
+                yielded.temporary = true;
+                // A result that holds no borrow (`first(&a)` giving a `P`)
+                // was taken from nobody.
+                let borrows = self.bc_annotated_type(base).is_none_or(|ty| {
+                    self.bc_may_hold_storage_reference(&ty) || self.bc_may_hold_borrowed_views(&ty)
+                });
+                if borrows {
+                    self.bc_yielded_lenders(base, bound, yielded);
+                }
+            }
+        }
+    }
+
+    /// The locals that the call `result` got its reference from, as far as
+    /// its operands name them (`a` of `a.get_ref(0)`).
+    fn bc_yielded_lenders<'e>(
+        &self,
+        result: &'e Expr,
+        bound: &mut Vec<(String, YieldedStorage<'e>)>,
+        yielded: &mut YieldedStorage<'e>,
+    ) {
+        let operands: Vec<&Expr> = match &result.node {
+            ExprKind::Call { args, named_args, .. } => {
+                args.iter().chain(named_args.iter().map(|(_, value)| value)).collect()
+            }
+            ExprKind::MethodCall { object, args, named_args, .. } => std::iter::once(object.as_ref())
+                .chain(args)
+                .chain(named_args.iter().map(|(_, value)| value))
+                .collect(),
+            ExprKind::Try { expr } => vec![expr],
+            _ => return,
+        };
+        for operand in operands {
+            let place = match &strip_groups(operand).node {
+                ExprKind::Unary { op: UnaryOpKind::Ref | UnaryOpKind::RefMut, expr } => expr,
+                _ => operand,
+            };
+            if self.bc_annotated_type(operand).is_some_and(|ty| is_scalar_kind(&self.resolve_type_aliases(&ty))) {
+                continue;
+            }
+            let mut lent = YieldedStorage::default();
+            self.bc_yielded_storage(place, bound, &mut lent);
+            yielded.lenders.extend(lent.roots.into_iter().chain(lent.lenders));
         }
     }
 
@@ -3320,12 +3390,25 @@ impl Analyzer {
                 let mut roots = self.bc_narrow_to_element(self.bc_element_origins(object, env), expr, env);
                 // Unless the implementation's result retention excludes its
                 // index slot (plan C20dt: `index` returning `self.v`).
-                if self.bc_user_index_retains_index(object) {
+                if self.bc_user_index_retains(object, 1) {
                     for index in indices {
                         roots.extend(self.bc_borrowed_argument_origins(index, env));
                     }
                 }
                 roots
+            }
+            // A function value moves out of a local fixed array (`ret a[0]`,
+            // D-048): it holds what it captured, never the array (plan C20kn).
+            ExprKind::Index { object, .. }
+                if element_place(expr).is_some()
+                    && self
+                        .bc_annotated_type(expr)
+                        .is_some_and(|ty| matches!(self.resolve_type_aliases(&ty), TypeKind::Fn { .. }))
+                    && self
+                        .bc_annotated_type(object)
+                        .is_some_and(|ty| matches!(self.resolve_type_aliases(&ty), TypeKind::Array { .. })) =>
+            {
+                self.bc_narrow_to_element(self.bc_view_origins(object, env), expr, env)
             }
             ExprKind::Index { object, .. } => {
                 self.bc_narrow_to_element(self.bc_element_origins(object, env), expr, env)
@@ -3586,6 +3669,11 @@ impl Analyzer {
                     })
                     .collect();
                 referent.extend(self.bc_scrutinee_origins(scrutinee, env, true));
+                // `match &g { Some(ref p): .. }` points into `g` also when
+                // `g` is `Copy` and owns no storage.
+                if matches!(strip_groups(scrutinee).node, ExprKind::Unary { op: UnaryOpKind::Ref | UnaryOpKind::RefMut, .. }) {
+                    referent.extend(self.bc_referent_view_origins(scrutinee, env));
+                }
                 referent
             } else if plain_copy {
                 BTreeSet::new()
@@ -3615,6 +3703,56 @@ impl Analyzer {
             }
         }
         arm_env
+    }
+
+    /// An arm destroys what its pattern moved out of the scrutinee, so its
+    /// value cannot view that: `match o { Some(x): x.as_str(), .. }` read the
+    /// freed text of `x` (batch 19 review). References are rejected with the
+    /// match's type (`arm_lends_its_binding`).
+    fn bc_reject_view_of_arm_binding(&mut self, arm: &MatchArm, arm_env: &MoveEnv) {
+        if self.bc_annotated_type(&arm.expr).is_some_and(|ty| !self.bc_may_hold_borrowed_views(&ty)) {
+            return;
+        }
+        // `Some(t): t.text` copies out a view or reference `t` stores, which
+        // never points into `t` itself (batch 20 review).
+        let value = strip_casts(&arm.expr);
+        if matches!(projection_base(value).node, ExprKind::Ident(_))
+            && matches!(value.node, ExprKind::Field { .. } | ExprKind::Index { .. })
+            && !self.bc_projects_user_index(value)
+            && self.bc_annotated_type(value).is_some_and(|ty| {
+                matches!(self.resolve_type_aliases(&ty), TypeKind::Str | TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+            })
+        {
+            return;
+        }
+        let depth = arm_env.scopes.len() - 1;
+        let mut origins = self.bc_view_origins(&arm.expr, arm_env);
+        origins.extend(self.bc_borrowed_argument_origins(&arm.expr, arm_env));
+        let viewed = origins.iter().filter_map(ViewOrigin::storage_root).find(|root| {
+            root.scope_depth == depth
+                && arm_env.root(root).is_some_and(|binding| {
+                    binding.ty.as_ref().is_some_and(|ty| {
+                        self.bc_is_move_type(ty) && self.bc_contains_owned_storage(ty, &mut HashSet::new(), &mut 4096)
+                    })
+                })
+        });
+        if let Some(root) = viewed {
+            let message = format!(
+                "this arm would yield a string view or reference into its own binding `{0}`, which is destroyed with the arm; yield an owned value, or keep the matched value in a local and match a reference to it (`&value`) with `ref {0}`",
+                root.name
+            );
+            self.push_error(arm.expr.span, "S10", message);
+        }
+    }
+
+    /// Whether the place `expr` goes through a user `index`.
+    fn bc_projects_user_index(&self, expr: &Expr) -> bool {
+        match &expr.node {
+            ExprKind::Group(inner) => self.bc_projects_user_index(inner),
+            ExprKind::Field { object, .. } => self.bc_projects_user_index(object),
+            ExprKind::Index { object, .. } => self.bc_is_user_index(expr) || self.bc_projects_user_index(object),
+            _ => false,
+        }
     }
 
     /// The checked type of the local `name` declared at `span`, from any
@@ -3712,6 +3850,9 @@ impl Analyzer {
             && let ExprKind::Unary { expr: inner, .. } = &strip_groups(argument).node
         {
             return self.bc_view_origins(inner, env);
+        }
+        if self.bc_reads_stored_reference(argument) {
+            return self.bc_referent_view_origins(argument, env);
         }
         self.bc_borrowed_argument_origins(argument, env)
     }
@@ -3944,6 +4085,9 @@ impl Analyzer {
     fn bc_borrowed_argument_origins_inner(&self, expr: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
         if let ExprKind::Spread(inner) = &strip_groups(expr).node {
             return self.bc_spread_origins(inner, env);
+        }
+        if let ExprKind::Assign { value, .. } = &strip_groups(expr).node {
+            return self.bc_borrowed_argument_origins(value, env);
         }
         if let Some(origins) = self.bc_array_slice_copy_origins(expr, env) {
             return origins;
@@ -4236,6 +4380,24 @@ impl Analyzer {
         origins
     }
 
+    /// `bc_argument_owner_origins`, except that a reference read out of a
+    /// container (`k.pick(a[0])`) is what the element refers to, not a loan
+    /// of `a`.
+    fn bc_passed_reference_origins(&self, argument: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
+        if self.bc_reads_stored_reference(argument) {
+            return self.bc_referent_view_origins(argument, env);
+        }
+        self.bc_argument_owner_origins(argument, env)
+    }
+
+    /// Whether `expr` reads a reference out of a field or an element.
+    fn bc_reads_stored_reference(&self, expr: &Expr) -> bool {
+        matches!(strip_groups(expr).node, ExprKind::Field { .. } | ExprKind::Index { .. })
+            && self.bc_annotated_type(expr).is_some_and(|ty| {
+                matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+            })
+    }
+
     fn bc_owner_origins(&self, expr: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
         let _query = OriginQuery::begin(&self.scrutinee_origins);
         match &expr.node {
@@ -4335,6 +4497,10 @@ impl Analyzer {
                 }
                 return roots;
             }
+            // `g[&w].me()`: the receiver is the reference `index` returned.
+            ExprKind::Index { .. } if self.bc_is_user_index_reference(expr) => {
+                return self.bc_referent_view_origins(expr, env);
+            }
             ExprKind::Index { object, .. } if self.bc_is_fixed_array_temporary(object) => {
                 let mut roots = self.bc_view_origins(object, env);
                 if self.bc_annotated_type(expr).is_some_and(|ty| {
@@ -4384,6 +4550,32 @@ impl Analyzer {
                     })
                     .collect();
             }
+            // The value of `(p = &w)` is the assigned one.
+            ExprKind::Assign { value, .. } => return self.bc_owner_origins(value, env),
+            // A reference returned by a method points into what its receiver
+            // or any argument lends (`k.pick(&w)` returning `w`, plan C20ju);
+            // with result-retention facts, only into the retained ones.
+            ExprKind::MethodCall { object, args, named_args, .. }
+                if !matches!(&strip_groups(object).node, ExprKind::Ident(name) if env.lookup(name).is_none())
+                    && self.bc_annotated_type(expr).is_some_and(|ty| {
+                        matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+                    }) =>
+            {
+                let retained = self.bc_result_retained_arguments(expr);
+                let kept = |argument: &Expr| {
+                    retained.as_ref().is_none_or(|kept| kept.iter().any(|kept| std::ptr::eq(*kept, argument)))
+                };
+                let mut origins = self.bc_view_origins(expr, env);
+                if kept(object) {
+                    origins.extend(self.bc_lent_receiver_origins(expr, object, env));
+                }
+                for argument in args.iter().chain(named_args.iter().map(|(_, argument)| argument)) {
+                    if kept(argument) {
+                        origins.extend(self.bc_passed_reference_origins(argument, env));
+                    }
+                }
+                return origins;
+            }
             _ => {}
         }
         let retained = self.bc_view_origins(expr, env);
@@ -4411,16 +4603,20 @@ impl Analyzer {
                         .flat_map(|arg| self.bc_argument_owner_origins(arg, env))
                         .collect()
                 }
-                ExprKind::MethodCall { object, .. } => self.bc_lent_receiver_origins(expr, object, env),
                 ExprKind::Call {
                     callee, args, named_args, ..
-                } => args
-                    .iter()
-                    .chain(named_args.iter().map(|(_, arg)| arg))
-                    .flat_map(|arg| self.bc_argument_owner_origins(arg, env))
-                    // `f()` of a closure `|| &k` points into its environment.
-                    .chain(self.bc_function_value_callee_origins(expr, callee, env))
-                    .collect(),
+                } => {
+                    let retained = self.bc_result_retained_arguments(expr);
+                    args.iter()
+                        .chain(named_args.iter().map(|(_, arg)| arg))
+                        .filter(|arg| {
+                            retained.as_ref().is_none_or(|kept| kept.iter().any(|kept| std::ptr::eq(*kept, *arg)))
+                        })
+                        .flat_map(|arg| self.bc_passed_reference_origins(arg, env))
+                        // `f()` of a closure `|| &k` points into its environment.
+                        .chain(self.bc_function_value_callee_origins(expr, callee, env))
+                        .collect()
+                }
                 _ => BTreeSet::new(),
             },
             _ => BTreeSet::new(),
@@ -4538,12 +4734,33 @@ impl Analyzer {
             .lookup(name)
             .and_then(|variable| variable.ty.as_ref())
             .is_some_and(|ty| matches!(self.resolve_type_aliases(ty), TypeKind::MutRef { .. }));
+        // So does one read out of what a call returned (`hold(&w).r`). A
+        // shared one keeps what the part it reads borrows; the loans of a
+        // call result itself are `bc_loan_reference_result`'s, which knows
+        // the arguments it retains (`pick(&x, &y)`, plan C20kl).
         if is_reference
-            && exclusive_binding
-            && matches!(strip_groups(value).node, ExprKind::Call { .. } | ExprKind::MethodCall { .. })
+            && matches!(
+                projection_base(value).node,
+                ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Try { .. }
+            )
         {
-            for root in &exclusive {
-                env.extend_holder_loan(root, true, value.span, binding_depth);
+            if exclusive_binding {
+                for root in &exclusive {
+                    env.extend_holder_loan(root, true, value.span, binding_depth);
+                }
+            } else if matches!(strip_groups(value).node, ExprKind::Field { .. } | ExprKind::Index { .. }) {
+                for root in roots.iter().filter_map(ViewOrigin::storage_root) {
+                    env.extend_holder_loan(root, false, value.span, binding_depth);
+                }
+            } else if self
+                .bc_annotated_type(value)
+                .is_some_and(|ty| matches!(self.resolve_type_aliases(&ty), TypeKind::MutRef { .. }))
+            {
+                // `const y: &W = ex(&w!)` lends what the exclusive result
+                // held, as a shared loan (batch 20 review: `w` was free).
+                for root in &exclusive {
+                    env.extend_holder_loan(root, false, value.span, binding_depth);
+                }
             }
         }
         let holder_kind = if env
@@ -5145,6 +5362,7 @@ impl Analyzer {
                 matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
             })
             || self.bc_reads_reference_from_temporary(value)
+            || matches!(strip_casts(value).node, ExprKind::Try { .. })
         {
             origins.extend(self.bc_referent_view_origins(value, env));
         }
@@ -5167,6 +5385,63 @@ impl Analyzer {
         }
     }
 
+    /// Whether a value of the type of `value` is a scalar or a plain block:
+    /// loading it copies all of it.
+    fn bc_is_plain_value(&self, value: &Expr) -> bool {
+        self.bc_annotated_type(value).is_some_and(|ty| {
+            let ty = self.resolve_type_aliases(&ty);
+            !matches!(
+                ty,
+                TypeKind::Str
+                    | TypeKind::Bytes
+                    | TypeKind::Ref { .. }
+                    | TypeKind::MutRef { .. }
+                    | TypeKind::Slice { .. }
+            ) && crate::runtime_layout::runtime_move_kind(&ty) == crate::runtime_layout::MoveKind::Plain
+        })
+    }
+
+    /// `bc_loan_observation` of a place that is written, not loaded: a plain
+    /// block in it (`w.arr` of `w.arr[0] = eat(w)`) lies in the storage of
+    /// what holds it (batch 20 review: the write went into the freed `w`).
+    fn bc_loan_place(&self, place: &Expr, env: &mut MoveEnv) {
+        let mut holder = strip_groups(place);
+        if !self.bc_is_plain_value(holder) {
+            return self.bc_loan_observation(place, env);
+        }
+        let saved = env.field_access;
+        while self.bc_is_plain_value(holder) {
+            let (outer, field) = match &holder.node {
+                ExprKind::Field { object, name } => {
+                    let object = strip_groups(object);
+                    let field = match &object.node {
+                        ExprKind::Ident(root) => Some(self.bc_field_bit(env, root, name)),
+                        _ => None,
+                    };
+                    (object, field)
+                }
+                ExprKind::Index { object, indices } => {
+                    let object = strip_groups(object);
+                    let field = match &object.node {
+                        ExprKind::Ident(root) => self.bc_element_bit(env, root, indices),
+                        _ => None,
+                    };
+                    (object, field)
+                }
+                ExprKind::Unary { op: UnaryOpKind::Deref, expr: reference } => (strip_groups(reference), None),
+                // A plain local keeps its address in the frame.
+                _ => {
+                    env.field_access = saved;
+                    return;
+                }
+            };
+            holder = outer;
+            env.field_access = field;
+        }
+        self.bc_loan_observation(holder, env);
+        env.field_access = saved;
+    }
+
     /// Retain storage needed by an evaluated operand until its surrounding
     /// operation commits. The caller supplies a synthetic evaluation scope;
     /// these loans do not imply that an opaque callee retains no references.
@@ -5180,18 +5455,7 @@ impl Analyzer {
         {
             return;
         }
-        if self.bc_annotated_type(value).is_some_and(|ty| {
-            let ty = self.resolve_type_aliases(&ty);
-            !matches!(
-                ty,
-                TypeKind::Str
-                    | TypeKind::Bytes
-                    | TypeKind::Ref { .. }
-                    | TypeKind::MutRef { .. }
-                    | TypeKind::Slice { .. }
-            ) && crate::runtime_layout::runtime_move_kind(&ty)
-                == crate::runtime_layout::MoveKind::Plain
-        }) {
+        if self.bc_is_plain_value(value) {
             return; // Loaded scalars and plain blocks no longer need their owner.
         }
         self.bc_loan_view_argument(value, env);
@@ -5425,7 +5689,10 @@ impl Analyzer {
         env.field_access = saved;
     }
 
+    /// The place an assignment writes: its address is taken before the value
+    /// runs, so the storage that holds it must stay.
     fn bc_place_observation(&mut self, target: &Expr, env: &mut MoveEnv) {
+        self.bc_note_lent_place(target);
         match &target.node {
             ExprKind::Group(inner) => self.bc_place_observation(inner, env),
             ExprKind::Ident(_) => {}
@@ -5436,7 +5703,7 @@ impl Analyzer {
                     ExprKind::Ident(root) => Some(self.bc_field_bit(env, root, name)),
                     _ => None,
                 };
-                self.bc_loan_observation(object, env);
+                self.bc_loan_place(object, env);
                 env.field_access = saved;
             }
             ExprKind::Index { object, indices } => {
@@ -5446,7 +5713,7 @@ impl Analyzer {
                     _ => None,
                 };
                 self.bc_expr(object, env, false);
-                self.bc_loan_observation(object, env);
+                self.bc_loan_place(object, env);
                 env.field_access = saved;
                 for index in indices {
                     self.bc_expr(index, env, false);
@@ -5500,6 +5767,19 @@ impl Analyzer {
     }
 
     fn bc_reject_view_escape(&mut self, value: &Expr, env: &MoveEnv, destination: &str) {
+        self.bc_reject_origin_escape(value, &BTreeSet::new(), env, destination);
+    }
+
+    /// `bc_reject_view_escape`, with the origins of the reference `value`
+    /// (`bc_referent_view_origins`): a plain reference to a temporary holds
+    /// no view that would name it (`a.r = mk().me()`, plan C20jt).
+    fn bc_reject_origin_escape(
+        &mut self,
+        value: &Expr,
+        referents: &BTreeSet<ViewOrigin>,
+        env: &MoveEnv,
+        destination: &str,
+    ) {
         // Parameter slots remain symbolic in source helpers. Their callers
         // instantiate retained slots with actual roots and extend lexical loans.
         // Local/temporary/unverified roots cannot escape through this boundary.
@@ -5507,6 +5787,7 @@ impl Analyzer {
         let escaping: Vec<String> = self
             .bc_view_origins(value, env)
             .iter()
+            .chain(referents.iter().filter(|origin| matches!(origin, ViewOrigin::Temporary | ViewOrigin::UnverifiedCall)))
             .filter_map(|origin| match origin {
                 ViewOrigin::Parameter { .. } => None,
                 ViewOrigin::Temporary => Some("a temporary".to_string()),
@@ -5689,7 +5970,10 @@ impl Analyzer {
             StmtKind::ExprStmt(expr) => {
                 // A discarded `match` result is destroyed at the statement:
                 // an arm yielding an outer owner moves it (as in codegen).
-                self.bc_expr(expr, env, matches!(expr.node, ExprKind::Match { .. }));
+                let discarded = matches!(expr.node, ExprKind::Match { .. }).then_some((expr.span.start, expr.span.end));
+                let previous = std::mem::replace(&mut self.discarded_match_span, discarded);
+                self.bc_expr(expr, env, discarded.is_some());
+                self.discarded_match_span = previous;
             }
             StmtKind::If {
                 condition,
@@ -5875,6 +6159,15 @@ impl Analyzer {
                     // an outer holder's shared borrow will look unchanged at
                     // the back edge.
                     if !is_place_expr(iterable) {
+                        // The temporaries of the iterable are destroyed before
+                        // the first iteration.
+                        if self.bc_borrowed_argument_origins(iterable, &loop_env).contains(&ViewOrigin::Temporary) {
+                            self.push_error(
+                                iterable.span,
+                                "S10",
+                                "cannot iterate over views of a temporary owner; keep the owner in a local binding".to_string(),
+                            );
+                        }
                         let depth = loop_env.scopes.len() - 1;
                         let exclusive_roots = self.bc_exclusive_roots(&[iterable], &loop_env);
                         for root in &exclusive_roots {
@@ -6231,7 +6524,16 @@ impl Analyzer {
         {
             env.end_dead_loans(frame.depth, point, &frame.later);
         }
-        self.bc_expr_node(expr, env, consumed);
+        // What is read out of a call's result (`first(&a)?.n`, `a.get_ref(0).cp()`)
+        // and holds no borrow ends the loans that result needed. A place that
+        // is lent keeps them.
+        if !self.bc_lent_places.contains(&(expr.span.start, expr.span.end)) && self.bc_reads_owned_value(expr) {
+            env.enter_scope();
+            self.bc_expr_node(expr, env, consumed);
+            env.exit_scope();
+        } else {
+            self.bc_expr_node(expr, env, consumed);
+        }
         // A call result is a temporary that cleanup may destroy (discarded,
         // matched or moved into a binding): its destructor is a root like a
         // local's, so a generic owner's specialized hook is compiled
@@ -6251,6 +6553,67 @@ impl Analyzer {
         {
             self.bc_loan_reference_result(expr, env);
         }
+        // `first(&a)?` keeps what the reference it yields refers to, like
+        // `.unwrap()` (batch 20 review: `const y = first(&a)?;` left `a`
+        // unborrowed).
+        if matches!(expr.node, ExprKind::Try { .. })
+            && let Some(ty) = self.bc_annotated_type(expr)
+        {
+            match self.resolve_type_aliases(&ty) {
+                TypeKind::Ref { inner } if !matches!(inner.node, TypeKind::Str) => {
+                    self.bc_loan_held_references(expr, false, expr.span, env);
+                }
+                // An exclusive one hands its capability to the binding that
+                // takes it, as `.unwrap()` does.
+                _ => {}
+            }
+        }
+    }
+
+    /// Record that `place` is used where it is, not copied out: so are the
+    /// places it is a part of, and the arms it is chosen from.
+    fn bc_note_lent_place(&mut self, place: &Expr) {
+        // The value that a call returns is a temporary, no place in what its
+        // operands borrow (`a.get_ref(0).pt().add(grow(&a!))`).
+        if matches!(place.node, ExprKind::Call { .. } | ExprKind::MethodCall { .. }) {
+            return;
+        }
+        self.bc_lent_places.insert((place.span.start, place.span.end));
+        match &place.node {
+            ExprKind::Group(inner)
+            | ExprKind::Field { object: inner, .. }
+            | ExprKind::Index { object: inner, .. }
+            | ExprKind::Cast { expr: inner, .. }
+            | ExprKind::Unary { op: UnaryOpKind::Deref, expr: inner } => self.bc_note_lent_place(inner),
+            ExprKind::Match { arms, .. } => {
+                for arm in arms {
+                    self.bc_note_lent_place(&arm.expr);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether `expr` takes a value that holds no borrow out of the result of
+    /// a call: a field, an element, the referent, or what a method with fully
+    /// described effects returns.
+    fn bc_reads_owned_value(&self, expr: &Expr) -> bool {
+        let read = match &expr.node {
+            ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => object,
+            ExprKind::Unary { op: UnaryOpKind::Deref, expr: reference } => reference,
+            ExprKind::MethodCall { object, .. }
+                if !self.bc_is_dynamic_receiver(object) && self.bc_resolved_direct_call(expr) =>
+            {
+                object
+            }
+            _ => return false,
+        };
+        matches!(
+            projection_base(read).node,
+            ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Try { .. }
+        ) && self
+            .bc_annotated_type(expr)
+            .is_some_and(|ty| !self.bc_may_hold_storage_reference(&ty) && !self.bc_may_hold_borrowed_views(&ty))
     }
 
     /// `b[i]` lowered to a user `impl Index` (`fn index(self: &Self, ..)`):
@@ -6258,7 +6621,7 @@ impl Analyzer {
     /// C20l: a reference result left `b` unborrowed).
     /// Whether the concrete `Type.index` behind `object[i]` may return what
     /// its index argument (slot 1) borrows; unknown implementations may.
-    fn bc_user_index_retains_index(&self, object: &Expr) -> bool {
+    fn bc_user_index_retains(&self, object: &Expr, slot: usize) -> bool {
         let name = self.bc_annotated_type(object).and_then(|ty| match self.resolve_type_aliases(&ty) {
             TypeKind::Named { name, .. } => Some(name),
             TypeKind::Ref { inner } | TypeKind::MutRef { inner } => match self.resolve_type_aliases(&inner.node) {
@@ -6268,7 +6631,7 @@ impl Analyzer {
             _ => None,
         });
         name.and_then(|name| self.result_retention.get(&format!("{name}.index")))
-            .is_none_or(|slots| slots.contains(&1))
+            .is_none_or(|slots| slots.contains(&slot))
     }
 
     /// The operands of `[]`: a user `index` takes them as arguments, so an
@@ -6312,6 +6675,12 @@ impl Analyzer {
         })
     }
 
+    /// `g[i]` of a user `index` that returns a reference.
+    fn bc_is_user_index_reference(&self, expr: &Expr) -> bool {
+        let expr = strip_groups(expr);
+        self.bc_is_user_index(expr) && !self.bc_is_index_value(expr)
+    }
+
     fn bc_is_user_index(&self, expr: &Expr) -> bool {
         let ExprKind::Index { object, .. } = &expr.node else {
             return false;
@@ -6330,20 +6699,30 @@ impl Analyzer {
     /// flow-sensitive, each such argument's root stays borrowed for the rest
     /// of the enclosing scope, in the argument's own mode.
     fn bc_loan_reference_result(&mut self, expr: &Expr, env: &mut MoveEnv) {
-        let mut borrowed: Vec<(&Expr, bool)> = Vec::new();
+        let mut borrowed: Vec<LentArgument> = Vec::new();
         let arguments: Vec<&Expr> = match &expr.node {
             ExprKind::Call { args, named_args, .. } => {
                 args.iter().chain(named_args.iter().map(|(_, arg)| arg)).collect()
             }
             ExprKind::MethodCall { object, args, named_args, .. } => {
                 if !self.bc_has_consuming_receiver(expr) {
-                    borrowed.push((object.as_ref(), self.bc_has_explicit_exclusive_receiver(expr)));
+                    borrowed.push(LentArgument {
+                        argument: object,
+                        exclusive: self.bc_has_explicit_exclusive_receiver(expr),
+                        receiver_of: Some(expr),
+                    });
                 }
                 args.iter().chain(named_args.iter().map(|(_, arg)| arg)).collect()
             }
-            ExprKind::Index { object, .. } => {
-                borrowed.push((object.as_ref(), false));
-                Vec::new()
+            ExprKind::Index { object, indices } => {
+                if self.bc_user_index_retains(object, 0) {
+                    borrowed.push(LentArgument { argument: object, exclusive: false, receiver_of: Some(expr) });
+                }
+                if self.bc_user_index_retains(object, 1) {
+                    indices.iter().collect()
+                } else {
+                    Vec::new()
+                }
             }
             _ => Vec::new(),
         };
@@ -6354,7 +6733,7 @@ impl Analyzer {
         let held = |argument: &Expr| {
             retained.as_ref().is_none_or(|kept| kept.iter().any(|kept| std::ptr::eq(*kept, argument)))
         };
-        borrowed.retain(|(receiver, _)| held(receiver));
+        borrowed.retain(|receiver| held(receiver.argument));
         // A consumed receiver hands over the references it carries
         // (`f(&h).unwrap()` of an `Option[&String]`, plan C20ct: the
         // unwrapped reference left `h` unborrowed).
@@ -6369,16 +6748,23 @@ impl Analyzer {
                 self.bc_collect_argument_references(argument, &mut borrowed);
             }
         }
-        for (argument, exclusive) in borrowed {
+        for LentArgument { argument, exclusive, receiver_of } in borrowed {
             let mut place = argument;
-            // `&q[0]` lends the array it is an element of (plan C20jk); the
-            // element `refs[0]` passed as it is lends only its referent.
-            let mut addressed = false;
+            // `&q[0]` lends the array it is an element of (plan C20jk), and
+            // so does the receiver of `q[0].me()`, of `q[0].opt().unwrap()`
+            // and of a user `q[0][i]` (batch 20 review); the element
+            // `refs[0]` passed as it is lends only its referent.
+            let mut addressed = receiver_of.is_some_and(|call| {
+                self.bc_is_implicit_receiver_borrow(call, argument)
+                    && self.bc_result_may_address_receiver(call, argument)
+                    && !self.bc_is_array_index_copy(strip_groups(argument))
+            });
             loop {
                 match &place.node {
                     ExprKind::Group(inner) => place = inner,
                     ExprKind::Field { object, .. } => place = object,
-                    ExprKind::Index { object, .. } if addressed => place = object,
+                    // `id(g[&w])` may also refer to what the operand does.
+                    ExprKind::Index { object, .. } if addressed && !self.bc_is_user_index(place) => place = object,
                     ExprKind::Unary { op: UnaryOpKind::Ref | UnaryOpKind::RefMut, expr: inner } => {
                         addressed = true;
                         place = inner;
@@ -6400,6 +6786,41 @@ impl Analyzer {
                     _ => None,
                 };
                 env.mark_reference_borrowed(name, expr.span, exclusive, field);
+                continue;
+            }
+            // Any other value (`id(id(&w))`, `id(k.opt(&w).unwrap())`,
+            // `B { r: &w }.get()`) lends what it holds: the loans its own
+            // operands made ended with them (batch 19 review: `two(id(id(&w)),
+            // eat(w))` read a freed `w`).
+            if matches!(strip_casts(argument).node, ExprKind::Ident(_)) {
+                continue;
+            }
+            self.bc_loan_held_references(argument, exclusive, expr.span, env);
+            // `(if c { a } else { b }).me()` borrows the place of either arm.
+            if let Some(call) = receiver_of {
+                let depth = env.reference_loan_depth();
+                for origin in self.bc_lent_receiver_origins(call, argument, env) {
+                    if let Some(root) = origin.storage_root() {
+                        env.extend_holder_loan(root, exclusive, expr.span, depth);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Keep what the reference `value` refers to borrowed for the enclosing
+    /// scope.
+    fn bc_loan_held_references(&self, value: &Expr, exclusive: bool, at: Span, env: &mut MoveEnv) {
+        let depth = env.reference_loan_depth();
+        let capabilities = if exclusive { self.bc_exclusive_roots(&[value], env) } else { BTreeSet::new() };
+        for root in &capabilities {
+            env.extend_holder_loan(root, true, at, depth);
+        }
+        for origin in self.bc_referent_view_origins(value, env) {
+            if let Some(root) = origin.storage_root()
+                && !capabilities.iter().any(|capability| capability.binding == root.binding)
+            {
+                env.extend_holder_loan(root, false, at, depth);
             }
         }
     }
@@ -6407,26 +6828,35 @@ impl Analyzer {
     /// The references a call argument passes: the argument itself when it is
     /// a reference, else those inside an aggregate built in place
     /// (`take(R { r: &x })`, `first([&a, &b])`, `get(Some(&x))`), which the
-    /// result may hold as well. `bool`: exclusive.
-    fn bc_collect_argument_references<'e>(&self, argument: &'e Expr, borrowed: &mut Vec<(&'e Expr, bool)>) {
+    /// result may hold as well.
+    fn bc_collect_argument_references<'e>(&self, argument: &'e Expr, borrowed: &mut Vec<LentArgument<'e>>) {
+        let lent = |exclusive| LentArgument { argument, exclusive, receiver_of: None };
         match self.bc_annotated_type(argument).map(|ty| self.resolve_type_aliases(&ty)) {
             Some(TypeKind::Ref { inner }) if !matches!(inner.node, TypeKind::Str) => {
-                borrowed.push((argument, false));
+                borrowed.push(lent(false));
                 return;
             }
             Some(TypeKind::MutRef { .. }) => {
-                borrowed.push((argument, true));
+                borrowed.push(lent(true));
                 return;
             }
             Some(ty) if is_scalar_kind(&ty) => return,
             _ => {}
         }
+        // With retention facts, only what the nested result may hold.
+        let retained = match &argument.node {
+            ExprKind::Call { .. } | ExprKind::MethodCall { .. } => self.bc_result_retained_arguments(argument),
+            _ => None,
+        };
+        let held = |nested: &Expr| {
+            retained.as_ref().is_none_or(|kept| kept.iter().any(|kept| std::ptr::eq(*kept, nested)))
+        };
         match &argument.node {
             ExprKind::Group(inner) | ExprKind::Cast { expr: inner, .. } => {
                 self.bc_collect_argument_references(inner, borrowed)
             }
-            ExprKind::Unary { op: UnaryOpKind::Ref, .. } => borrowed.push((argument, false)),
-            ExprKind::Unary { op: UnaryOpKind::RefMut, .. } => borrowed.push((argument, true)),
+            ExprKind::Unary { op: UnaryOpKind::Ref, .. } => borrowed.push(lent(false)),
+            ExprKind::Unary { op: UnaryOpKind::RefMut, .. } => borrowed.push(lent(true)),
             ExprKind::StructInit { fields, .. } => {
                 for (_, field) in fields {
                     self.bc_collect_argument_references(field, borrowed);
@@ -6440,7 +6870,7 @@ impl Analyzer {
             // An enum constructor or a call whose result may carry its
             // arguments' references.
             ExprKind::Call { args, named_args, .. } => {
-                for nested in args.iter().chain(named_args.iter().map(|(_, arg)| arg)) {
+                for nested in args.iter().chain(named_args.iter().map(|(_, arg)| arg)).filter(|nested| held(nested)) {
                     self.bc_collect_argument_references(nested, borrowed);
                 }
             }
@@ -6448,12 +6878,17 @@ impl Analyzer {
             // hands over what it carries): `Some(f(&h)).unwrap().unwrap()`
             // and `x.m(&h).unwrap()` (plan C20ct review).
             ExprKind::MethodCall { object, args, named_args, .. } => {
-                if self.bc_has_consuming_receiver(argument) {
+                if !held(object) {
+                } else if self.bc_has_consuming_receiver(argument) {
                     self.bc_collect_argument_references(object, borrowed);
                 } else {
-                    borrowed.push((object.as_ref(), self.bc_has_explicit_exclusive_receiver(argument)));
+                    borrowed.push(LentArgument {
+                        argument: object,
+                        exclusive: self.bc_has_explicit_exclusive_receiver(argument),
+                        receiver_of: Some(argument),
+                    });
                 }
-                for nested in args.iter().chain(named_args.iter().map(|(_, arg)| arg)) {
+                for nested in args.iter().chain(named_args.iter().map(|(_, arg)| arg)).filter(|nested| held(nested)) {
                     self.bc_collect_argument_references(nested, borrowed);
                 }
             }
@@ -6824,7 +7259,7 @@ impl Analyzer {
                     for origin in &origins {
                         match origin {
                             ViewOrigin::Temporary | ViewOrigin::UnverifiedCall => {
-                                self.bc_reject_view_escape(value, env, "store");
+                                self.bc_reject_origin_escape(value, &origins, env, "store");
                                 escaped = true;
                                 break;
                             }
@@ -6864,9 +7299,20 @@ impl Analyzer {
                     // D-037: a view stored in a field or element of a local
                     // aggregate keeps its owner borrowed while the aggregate
                     // lives; an owner in a deeper scope would not outlive it.
-                    let origins = self.bc_referent_view_origins(value, env);
+                    let mut origins = self.bc_referent_view_origins(value, env);
                     let depth = env.binding_depth(&root).unwrap_or(0);
                     let container = env.owner_root(&root).map(|owner| owner.binding);
+                    // One error for a temporary, not one more of the record
+                    // below.
+                    if origins.remove(&ViewOrigin::Temporary) {
+                        self.push_error(
+                            value.span,
+                            "S10",
+                            format!(
+                                "cannot store a string view or reference to a temporary owner in `{root}`; keep the owner in a local binding"
+                            ),
+                        );
+                    }
                     for origin in &origins {
                         match origin {
                             // `s.r = &s.a`: writing `s.a` (or moving `s`) later
@@ -6876,8 +7322,8 @@ impl Analyzer {
                                 "S10",
                                 format!("cannot store a view of or reference to `{root}` inside `{root}` itself"),
                             ),
-                            ViewOrigin::Temporary | ViewOrigin::UnverifiedCall => {
-                                self.bc_reject_view_escape(value, env, "store");
+                            ViewOrigin::UnverifiedCall => {
+                                self.bc_reject_origin_escape(value, &origins, env, "store");
                                 break;
                             }
                             ViewOrigin::Owner(owner) if owner.scope_depth > depth => self.push_error(
@@ -6892,7 +7338,7 @@ impl Analyzer {
                     // holds (a branch merge may have added origins).
                     let attributed = env.lookup(&root).and_then(OwnedVar::exact_field_origins);
                     let parts = self.bc_value_field_origins(value, env);
-                    self.bc_record_stored_views(target, origins, &[value], env);
+                    self.bc_record_views_in(target, origins, &[value], true, env);
                     // `h.f = value` replaces what `h.f` held: what no other
                     // field of `h` holds is released (D-038 item 6), also
                     // through nested fields (`h.i.s`, plan C20cc).
@@ -6939,17 +7385,25 @@ impl Analyzer {
                                 owner.name
                             ),
                         ),
-                        Some(_) => self.bc_reject_view_escape(value, env, "store"),
+                        Some(_) => self.bc_reject_origin_escape(value, &origins, env, "store"),
                         None => {}
                     }
                     // `s.r = &s.a` through `s: &S!` (or `self`): the value would
                     // point into itself. Only a view or reference read back out
                     // of the parameter (`s.r = s.other_r`) carries what it
                     // borrows rather than its own storage.
+                    // What an earlier store left in it is not its own storage
+                    // (`a.r = w; a.r = w;`, plan C20kp), and a slot of texts
+                    // or references takes back what was copied out of it
+                    // (`const x = *a; *a = x;`, plan C20km).
                     if let Some(name) = projection_root_ident(target)
-                        && let Some(own) = env.lookup(name).map(|variable| variable.view_origins.clone())
+                        && let Some(variable) = env.lookup(name)
+                        && !variable.ty.as_ref().is_some_and(|ty| self.bc_is_view_slot(ty))
+                        && let binding = variable.binding
+                        && let own = variable.view_origins.clone()
                         && origins.iter().any(|origin| {
-                            matches!(origin, ViewOrigin::Parameter { .. })
+                            matches!(origin, ViewOrigin::Parameter { reference_root, .. }
+                                if reference_root.as_ref().is_none_or(|root| root.binding == binding))
                                 && own.iter().any(|owned| same_origin_any_field(owned, origin))
                         })
                     {
@@ -7196,6 +7650,12 @@ impl Analyzer {
                 if consuming_receiver {
                     self.bc_reject_moved_holder_capability(object, env);
                 }
+                // `a.get_ref(0).p.add(k)` with `self: &P` hands `add` the
+                // address of `p` in the array, also of a `Copy` `p` (batch 20
+                // review: `k` freed the element).
+                if !consuming_receiver {
+                    self.bc_note_lent_place(object);
+                }
                 self.bc_expr(object, env, consuming_receiver);
                 if saved_receiver.is_some() {
                     env.destructor_receiver = saved_receiver;
@@ -7439,20 +7899,7 @@ impl Analyzer {
                 {
                     self.bc_reject_partial_move(expr);
                 }
-                // `*a.get_ref(0)` of a primitive scalar copies the value out:
-                // the reference result is a temporary whose loan ends here,
-                // not at the end of the enclosing call or statement.
-                let copied_out = self
-                    .bc_annotated_type(expr)
-                    .is_some_and(|ty| is_primitive_scalar(&self.resolve_type_aliases(&ty)))
-                    && matches!(strip_groups(inner).node, ExprKind::Call { .. } | ExprKind::MethodCall { .. });
-                if copied_out {
-                    env.enter_scope();
-                    self.bc_expr(inner, env, false);
-                    env.exit_scope();
-                } else {
-                    self.bc_expr(inner, env, false);
-                }
+                self.bc_expr(inner, env, false);
             }
 
             ExprKind::Unary { expr: inner, .. } => {
@@ -7935,6 +8382,9 @@ impl Analyzer {
                     // stays with its target.
                     let arm_consumed = consumed && !crate::parser::ast::is_assignment_arm(&arm.expr);
                     self.bc_expr(&arm.expr, &mut arm_env, arm_consumed);
+                    if self.discarded_match_span != Some((expr.span.start, expr.span.end)) {
+                        self.bc_reject_view_of_arm_binding(arm, &arm_env);
+                    }
                     arm_env.exit_scope();
                     env.apply_branch_moves(&arm_env);
                     arm_states.push(arm_env);
@@ -8450,7 +8900,7 @@ impl Analyzer {
 
     fn bc_resolved_call_name(&self, expr: &Expr) -> Option<&str> {
         self.retention_annotation(expr)
-            .and_then(|annotation| annotation.resolved_fn.as_deref())
+            .and_then(|annotation| annotation.declared_fn())
             .or_else(|| self.bc_specialized_bound_call(expr))
     }
 
@@ -8867,7 +9317,9 @@ impl Analyzer {
                 let aliased = operands.iter().enumerate().any(|(other, candidate)| {
                     let mut names = Vec::new();
                     super::typecheck::collect_expr_identifiers(candidate, &mut names);
-                    other != position && names.iter().any(|name| *name == root.name)
+                    other != position
+                        && names.iter().any(|name| *name == root.name)
+                        && !self.bc_borrows_other_fields(candidate, &root, env)
                 });
                 if aliased {
                     self.push_error(
@@ -8881,6 +9333,43 @@ impl Analyzer {
                     return;
                 }
             }
+        }
+    }
+
+    /// Whether `operand` reaches `root` only by fields or elements beside the
+    /// one `root` names (`two(idm(&q[0]!), idm(&q[1]!))`, `two(idm(&p.a!)?,
+    /// &p.b)`).
+    fn bc_borrows_other_fields(&self, operand: &Expr, root: &OwnerRoot, env: &MoveEnv) -> bool {
+        let mut names = Vec::new();
+        super::typecheck::collect_expr_identifiers(operand, &mut names);
+        if names.iter().all(|name| *name != root.name) {
+            return true;
+        }
+        match &operand.node {
+            ExprKind::Group(inner)
+            | ExprKind::Cast { expr: inner, .. }
+            | ExprKind::Try { expr: inner }
+            | ExprKind::Unary { expr: inner, .. } => self.bc_borrows_other_fields(inner, root, env),
+            ExprKind::Field { object, .. } if !matches!(projection_base(operand).node, ExprKind::Ident(_)) => {
+                self.bc_borrows_other_fields(object, root, env)
+            }
+            ExprKind::Field { .. } | ExprKind::Index { .. } => {
+                names.len() == 1
+                    && matches!(&projection_base(operand).node, ExprKind::Ident(_))
+                    && matches!((root.field, self.bc_root_field(operand, env)), (Some(held), Some(other)) if held & other == 0)
+            }
+            ExprKind::Call { callee, args, named_args, .. } => {
+                matches!(&callee.node, ExprKind::Ident(name) if *name != root.name)
+                    && args
+                        .iter()
+                        .chain(named_args.iter().map(|(_, argument)| argument))
+                        .all(|argument| self.bc_borrows_other_fields(argument, root, env))
+            }
+            ExprKind::MethodCall { object, args, named_args, .. } => std::iter::once(object.as_ref())
+                .chain(args)
+                .chain(named_args.iter().map(|(_, argument)| argument))
+                .all(|argument| self.bc_borrows_other_fields(argument, root, env)),
+            _ => false,
         }
     }
 
@@ -9343,7 +9832,10 @@ impl Analyzer {
                         roots.extend(self.bc_held_exclusive_roots(name, env));
                     }
                 }
-                ExprKind::Group(inner) | ExprKind::Cast { expr: inner, .. } => pending.push(inner),
+                ExprKind::Group(inner)
+                | ExprKind::Cast { expr: inner, .. }
+                | ExprKind::Try { expr: inner }
+                | ExprKind::Assign { value: inner, .. } => pending.push(inner),
                 ExprKind::StructInit { fields, .. } => pending.extend(fields.iter().map(|(_, value)| value)),
                 ExprKind::ArrayLit(elements) => pending.extend(elements.iter()),
                 // A closure capturing `p: &T!` holds its capability like
@@ -9400,9 +9892,12 @@ impl Analyzer {
                         args.iter()
                             .chain(named_args.iter().map(|(_, value)| value))
                             .filter(|argument| {
-                                retained
-                                    .as_ref()
-                                    .is_none_or(|kept| kept.iter().any(|kept| std::ptr::eq(*kept, *argument)))
+                                // A text copied out of `&s!` of a `str` never
+                                // points into `s` (plan C20km).
+                                !self.bc_str_result_through_str_reference(expr, argument)
+                                    && retained
+                                        .as_ref()
+                                        .is_none_or(|kept| kept.iter().any(|kept| std::ptr::eq(*kept, *argument)))
                             }),
                     );
                     if let ExprKind::MethodCall { object, .. } = &expr.node
@@ -9436,11 +9931,13 @@ impl Analyzer {
                     // A callee keeping a parameter's exclusive capability
                     // (`fn dup(self: &W!) W { ret W { r: self.r }; }`) moves
                     // it out of the argument (`w.dup()` freezes `w`).
+                    // Only the field or element it was given (`idm(&p.x!)`
+                    // leaves `p.y` free, plan C20kl).
                     for argument in self.bc_capturing_arguments(expr) {
                         if let ExprKind::Ident(name) = &projection_base(argument).node
                             && let Some(owner) = env.owner_root(name)
                         {
-                            roots.insert(owner);
+                            roots.insert(OwnerRoot { field: self.bc_root_field(argument, env), ..owner });
                         }
                     }
                 }
@@ -9706,8 +10203,17 @@ impl Analyzer {
     /// `expr` reads a reference out of a field or element of a temporary.
     fn bc_reads_reference_from_temporary(&self, expr: &Expr) -> bool {
         let expr = strip_groups(expr);
+        // The value a user `Index` returned is a temporary (`g[0].r`); a
+        // reference it returned is handled as a call result.
+        let mut object = expr;
+        let mut index_value = false;
+        while let ExprKind::Field { object: inner, .. } | ExprKind::Index { object: inner, .. } = &object.node {
+            object = strip_groups(inner);
+            index_value |= self.bc_is_index_value(object);
+        }
         matches!(expr.node, ExprKind::Field { .. } | ExprKind::Index { .. })
-            && !matches!(projection_base(expr).node, ExprKind::Ident(_))
+            && !self.bc_is_user_index(expr)
+            && (index_value || !matches!(projection_base(expr).node, ExprKind::Ident(_)))
             && self.bc_annotated_type(expr).is_some_and(|ty| {
                 matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
             })
@@ -9733,7 +10239,7 @@ impl Analyzer {
         let (ExprKind::Field { object, .. } | ExprKind::Index { object, .. }) = &part.node else {
             return vec![(part, true)];
         };
-        if self.bc_projects_through_reference(object) {
+        if self.bc_projects_through_reference(object) || self.bc_is_user_index(part) {
             return vec![(part, true)];
         }
         let mut operands = Vec::new();
@@ -9803,6 +10309,18 @@ impl Analyzer {
                     return origins;
                 }
             }
+            // `(p = &w)` yields the assigned reference (plan C20jv).
+            ExprKind::Assign { value, .. } => {
+                origins.extend(self.bc_referent_view_origins(value, env));
+                return origins;
+            }
+            // `o?` yields what the `Option` or `Result` holds (batch 19
+            // review: `a.push(o?)` stored a reference with no loan).
+            ExprKind::Try { expr: inner } => {
+                origins.extend(self.bc_view_origins(inner, env));
+                origins.extend(self.bc_borrowed_argument_origins(inner, env));
+                return origins;
+            }
             _ => argument,
         };
         // A reference chosen by an `if` or `match` (`if c { &a } else { &b }`)
@@ -9860,6 +10378,25 @@ impl Analyzer {
             match (variable.exact_field_origins().filter(|_| !capability), self.bc_field_path(argument)) {
                 (Some(map), Some((_, path))) => origins.extend(field_origins_at(&map, &path)),
                 _ => origins.extend(variable.view_origins.iter().cloned()),
+            }
+        }
+        // A reference returned by a user `Index` (`g[0]`) may point into `g`,
+        // like the result of a method (plan C20jw).
+        // Its result retention says whether it may, or whether it returns an
+        // operand (`g[&w]`, batch 19 review).
+        if self.bc_is_user_index_reference(argument)
+            && let ExprKind::Index { object, indices } = &strip_groups(argument).node
+        {
+            if self.bc_user_index_retains(object, 0) {
+                origins.extend(self.bc_owner_origins(object, env));
+                if self.bc_user_index_may_address(object) {
+                    origins.extend(self.bc_lent_storage_origin(object, env));
+                }
+            }
+            if self.bc_user_index_retains(object, 1) {
+                for index in indices {
+                    origins.extend(self.bc_passed_reference_origins(index, env));
+                }
             }
         }
         // A reference read out of a temporary (`B { r: &w.n }.r`, `[&n][0]`,
@@ -10165,6 +10702,19 @@ impl Analyzer {
         sources: &[&Expr],
         env: &mut MoveEnv,
     ) {
+        self.bc_record_views_in(target, origins, sources, false, env);
+    }
+
+    /// `bc_record_stored_views`; `replaced`: the store replaces the value of
+    /// `target` (`b.r = &w`) and does not go behind it (`b.r.push(&w)`).
+    fn bc_record_views_in(
+        &mut self,
+        target: &Expr,
+        origins: BTreeSet<ViewOrigin>,
+        sources: &[&Expr],
+        replaced: bool,
+        env: &mut MoveEnv,
+    ) {
         if origins.is_empty() {
             return;
         }
@@ -10198,7 +10748,8 @@ impl Analyzer {
         let mut through_reference = false;
         let mut root = target;
         loop {
-            through_reference |= self.bc_reaches_storage_indirectly(root, true);
+            through_reference |=
+                !(replaced && std::ptr::eq(root, target)) && self.bc_reaches_storage_indirectly(root, true);
             match &root.node {
                 ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => root = object,
                 ExprKind::Unary { op: UnaryOpKind::Deref, expr: inner } => {
@@ -10373,7 +10924,7 @@ impl Analyzer {
     fn bc_has_explicit_exclusive_receiver(&self, expr: &Expr) -> bool {
         let resolved = self
             .latest_annotation(expr.span)
-            .and_then(|annotation| annotation.resolved_fn.as_deref());
+            .and_then(|annotation| annotation.declared_fn());
         resolved.is_some_and(|name| self.explicit_exclusive_receiver_methods.contains(name))
             // A `dyn` call has no implementation to resolve: its trait's
             // signature decides (`self: &Self!` writes; plan C20u).
@@ -10384,8 +10935,9 @@ impl Analyzer {
 
     /// `source` is the receiver of the method call `call`, which borrows
     /// it implicitly (`d.reg(..)` with `self: &P` on an owned `d`).
+    /// So does `b[i]` of a user `index`.
     fn bc_is_implicit_receiver_borrow(&self, call: &Expr, source: &Expr) -> bool {
-        let ExprKind::MethodCall { object, .. } = &call.node else {
+        let (ExprKind::MethodCall { object, .. } | ExprKind::Index { object, .. }) = &call.node else {
             return false;
         };
         std::ptr::eq(object.as_ref(), source)
@@ -10398,14 +10950,113 @@ impl Analyzer {
             })
     }
 
+    /// Whether the reference a method call returns can point into the storage
+    /// of its receiver: a `&W` never points into a struct with no `W` in it
+    /// (`q[0].get()` of `R { r: &W }` returns what `r` refers to).
+    fn bc_result_may_address_receiver(&self, call: &Expr, object: &Expr) -> bool {
+        let (Some(result), Some(receiver)) = (self.bc_annotated_type(call), self.bc_annotated_type(object)) else {
+            return true;
+        };
+        self.bc_reference_may_address(&result, &receiver)
+    }
+
+    /// `bc_result_may_address_receiver` for `object[..]` of a user `Index`.
+    fn bc_user_index_may_address(&self, object: &Expr) -> bool {
+        let Some(container) = self.bc_annotated_type(object) else {
+            return true;
+        };
+        let owner = match self.resolve_type_aliases(&container) {
+            TypeKind::Ref { inner } | TypeKind::MutRef { inner } => self.resolve_type_aliases(&inner.node),
+            other => other,
+        };
+        let TypeKind::Named { name, .. } = &owner else {
+            return true;
+        };
+        self.resolve_symbol(&format!("{name}.index"))
+            .and_then(|symbol| symbol.ty)
+            .is_none_or(|result| self.bc_reference_may_address(&result, &owner))
+    }
+
+    /// Whether a reference of type `result` can point into the storage of a
+    /// `receiver` value.
+    fn bc_reference_may_address(&self, result: &TypeKind, receiver: &TypeKind) -> bool {
+        let (TypeKind::Ref { inner } | TypeKind::MutRef { inner }) = self.resolve_type_aliases(result) else {
+            return true;
+        };
+        let referent = self.resolve_type_aliases(&inner.node);
+        // An open type (`&U` of a generic body) or a trait object may be any
+        // part of the receiver (batch 20 review: `a.push(o.pick(t))` of an
+        // `Array[&U]` kept a dead `o`).
+        let mut element = &referent;
+        while let TypeKind::Array { elem_ty, .. } | TypeKind::Slice { elem_ty } = element {
+            element = &elem_ty.node;
+        }
+        if matches!(element, TypeKind::Dyn { .. }) || self.mentions_unknown_type_name(element) {
+            return true;
+        }
+        self.bc_storage_may_contain(receiver, &referent, &mut HashSet::new(), &mut 4096)
+    }
+
+    /// Whether the storage of a `container` value, or storage it owns, may
+    /// hold a `wanted` value. Unknown types may.
+    fn bc_storage_may_contain(
+        &self,
+        container: &TypeKind,
+        wanted: &TypeKind,
+        visiting: &mut HashSet<String>,
+        budget: &mut usize,
+    ) -> bool {
+        if *budget == 0 {
+            return true;
+        }
+        *budget -= 1;
+        let container = self.resolve_type_aliases(container);
+        if container.to_string() == wanted.to_string() {
+            return true;
+        }
+        match &container {
+            // A reference or view field is an address: what it points at is
+            // no part of the value.
+            TypeKind::Ref { .. } | TypeKind::MutRef { .. } => false,
+            ty if is_scalar_kind(ty) => false,
+            TypeKind::Array { elem_ty, .. } => self.bc_storage_may_contain(&elem_ty.node, wanted, visiting, budget),
+            TypeKind::Named { name, type_args } if name == "Option" || name == "Result" => {
+                type_args.iter().any(|argument| self.bc_storage_may_contain(&argument.node, wanted, visiting, budget))
+            }
+            TypeKind::Named { name, type_args } => {
+                let (Some(fields), true) = (self.struct_defs.get(name), type_args.is_empty()) else {
+                    return true;
+                };
+                if !visiting.insert(name.clone()) {
+                    return false;
+                }
+                fields.iter().any(|(_, field)| self.bc_storage_may_contain(field, wanted, visiting, budget))
+            }
+            _ => true,
+        }
+    }
+
     /// What the result of the method call `call` may borrow from its receiver
     /// `object`. A `&self` method lends the receiver's own storage even when
     /// that is a `Copy` value (`e.a.xr()` returning `&self.x`), which owns
     /// nothing a view could point into and so has no owner origin of its own
     /// (plan C20ho: the reference outlived `e`).
     fn bc_lent_receiver_origins(&self, call: &Expr, object: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
+        if self.bc_reads_stored_reference(object) {
+            return self.bc_referent_view_origins(object, env);
+        }
         let mut origins = self.bc_owner_origins(object, env);
+        // `(&p).me()`: the reference itself says what it borrows (batch 19
+        // review: `p` of a `Copy` type owns nothing and was left out).
+        if !matches!(strip_casts(object).node, ExprKind::Ident(_))
+            && self.bc_annotated_type(object).is_some_and(|ty| {
+                matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+            })
+        {
+            origins.extend(self.bc_referent_view_origins(object, env));
+        }
         if self.bc_is_implicit_receiver_borrow(call, object)
+            && self.bc_result_may_address_receiver(call, object)
             && self.bc_annotated_type(call).is_none_or(|ty| {
                 // A closure may hold the receiver too (`ret || self.x`).
                 self.bc_may_hold_storage_reference(&ty)
@@ -10433,7 +11084,12 @@ impl Analyzer {
                 return BTreeSet::new();
             }
             base = match &base.node {
-                _ if self.bc_is_index_value(base) => return BTreeSet::from([ViewOrigin::Temporary]),
+                // The copy of a text is the same view; what it borrows is the
+                // value's origin, not the place's.
+                _ if self.bc_is_text_element_copy(base) => return BTreeSet::new(),
+                _ if self.bc_is_index_value(base) || self.bc_is_element_copy(base) => {
+                    return BTreeSet::from([ViewOrigin::Temporary]);
+                }
                 ExprKind::Group(inner) => inner,
                 ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => object,
                 _ => break,
@@ -10457,6 +11113,68 @@ impl Analyzer {
                     .collect()
             }
         }
+    }
+
+    /// A field or element that only a copy of it can be borrowed from: one of
+    /// an `Array`, or a C field narrower than a word (batch 20 review: the
+    /// copy's register outlived `cc.x.me()`).
+    fn bc_is_element_copy(&self, expr: &Expr) -> bool {
+        self.bc_is_array_index_copy(expr) || self.bc_is_narrow_c_field(expr)
+    }
+
+    fn bc_is_text_element_copy(&self, expr: &Expr) -> bool {
+        self.bc_is_array_index_copy(expr)
+            && self.bc_annotated_type(expr).is_some_and(|ty| matches!(self.resolve_type_aliases(&ty), TypeKind::Str))
+    }
+
+    fn bc_is_narrow_c_field(&self, expr: &Expr) -> bool {
+        let ExprKind::Field { object, name } = &expr.node else {
+            return false;
+        };
+        let owner = self.bc_annotated_type(object).map(|ty| match self.resolve_type_aliases(&ty) {
+            TypeKind::Ref { inner } | TypeKind::MutRef { inner } | TypeKind::RawPtr { inner, .. } => {
+                self.resolve_type_aliases(&inner.node)
+            }
+            other => other,
+        });
+        let Some(TypeKind::Named { name: owner, .. }) = owner else {
+            return false;
+        };
+        if !self.repr_c_structs.contains(&owner) {
+            return false;
+        }
+        let word = self.bc_annotated_type(expr).is_some_and(|ty| {
+            !matches!(
+                self.resolve_type_aliases(&ty),
+                TypeKind::Bool
+                    | TypeKind::Int8
+                    | TypeKind::Int16
+                    | TypeKind::Int32
+                    | TypeKind::Uint8
+                    | TypeKind::Uint16
+                    | TypeKind::Uint32
+                    | TypeKind::Float16
+                    | TypeKind::Float32
+                    | TypeKind::Array { .. }
+            )
+        });
+        let widths = self.struct_field_bit_widths.get(&owner).into_iter().flatten();
+        !word || widths.into_iter().any(|(field, width)| field == name && width.is_some())
+    }
+
+    /// `q[i]` of an `Array[T]`: `[]` copies the element out, so a borrow of
+    /// it is one of the copy (plan C20jx); `get_ref` lends the element.
+    fn bc_is_array_index_copy(&self, expr: &Expr) -> bool {
+        let ExprKind::Index { object, .. } = &expr.node else {
+            return false;
+        };
+        self.bc_annotated_type(object).is_some_and(|ty| {
+            let container = match self.resolve_type_aliases(&ty) {
+                TypeKind::Ref { inner } | TypeKind::MutRef { inner } => self.resolve_type_aliases(&inner.node),
+                other => other,
+            };
+            matches!(container, TypeKind::Named { name, .. } if name == "Array")
+        })
     }
 
     /// The trait method a call on a `dyn Trait` receiver (also through a
@@ -10610,7 +11328,7 @@ impl Analyzer {
     fn bc_has_consuming_receiver(&self, expr: &Expr) -> bool {
         let resolved = self
             .latest_annotation(expr.span)
-            .and_then(|annotation| annotation.resolved_fn.as_deref());
+            .and_then(|annotation| annotation.declared_fn());
         resolved.is_some_and(|name| self.consuming_receiver_methods.contains(name))
             || self
                 .consuming_bound_calls
@@ -10896,8 +11614,14 @@ impl Analyzer {
         if matches!(projection_base(object).node, ExprKind::Match { .. }) && !self.bc_is_safe_reference_expr(object) {
             let mut yielded = YieldedStorage::default();
             self.bc_yielded_storage(object, &mut Vec::new(), &mut yielded);
-            for name in yielded.roots {
+            let depth = env.reference_loan_depth();
+            for name in yielded.roots.into_iter().chain(yielded.lenders) {
                 env.mark_shared_borrowed_field(name, at, None);
+                // Through a reference the place lies in its referent.
+                let referents = env.lookup(name).map(|variable| variable.view_origins.clone()).unwrap_or_default();
+                for root in referents.iter().filter_map(ViewOrigin::storage_root) {
+                    env.extend_holder_loan(root, false, at, depth);
+                }
             }
         }
     }
@@ -11271,9 +11995,20 @@ impl Analyzer {
     /// arguments: the receiver must still be available and not borrowed by
     /// anything that lives into the call.
     fn bc_activate_exclusive_receiver(&mut self, object: &Expr, env: &mut MoveEnv, at: Span) {
+        // A field moved out leaves the fields beside it in place
+        // (`z.q.take(1); z.r.bump(1)`).
+        let receiver = self.bc_field_path(object).map(|(_, path)| path);
+        let within = |inner: &str, outer: &str| inner == outer || inner.starts_with(&format!("{outer}."));
         if let Some(name) = projection_root_ident(object)
             && let Some(moved_at) = env.lookup(name).and_then(|var| {
-                var.moved_at.or_else(|| var.moved_fields.first().map(|(_, moved_at)| *moved_at))
+                var.moved_at.or_else(|| {
+                    var.moved_fields
+                        .iter()
+                        .find(|(moved, _)| {
+                            receiver.as_ref().is_none_or(|path| within(path, moved) || within(moved, path))
+                        })
+                        .map(|(_, moved_at)| *moved_at)
+                })
             })
         {
             self.push_error(

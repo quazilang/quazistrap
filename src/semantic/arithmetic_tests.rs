@@ -469,7 +469,12 @@ fn operator_requirements_close_generic_ordering_categories() {
         "S06",
     );
     assert_valid(
-        "fn compare[A,B](a:A,b:B)bool{ret a<b;}fn main()void{compare[i32,u64](1,2);compare[f32,f64](1.5,2.5);}",
+        "fn compare[A,B](a:A,b:B)bool{ret a<b;}fn main()void{compare[i32,i64](1,2);compare[f32,f64](1.5,2.5);}",
+    );
+    // The bits of `-1` and `18446744073709551615` are the same.
+    assert_error(
+        "fn compare[A,B](a:A,b:B)bool{ret a<b;}fn main()void{compare[i32,u64](1,2);}",
+        "S06",
     );
     assert_error(
         "fn compare[A,B](a:A,b:B)bool{ret a<b;}fn main()void{compare[i32,f64](1,2.5);}",

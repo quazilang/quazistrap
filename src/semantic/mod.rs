@@ -176,6 +176,9 @@ pub struct Analyzer {
     /// Release points of the statements being borrow-checked, innermost
     /// last (`borrow::ReleasePoints`).
     bc_release_points: Vec<borrow::ReleasePoints>,
+    /// Spans of the places used where they are, not copied out
+    /// (`bc_note_lent_place`).
+    bc_lent_places: HashSet<(usize, usize)>,
     /// `(top_expr_span, live_after)` for the currently checked statement in
     /// enclosing blocks (plans C20di, C20dm, C20dn).
     bc_stmt_liveness: Vec<(Option<Span>, BTreeSet<String>)>,
@@ -192,6 +195,9 @@ pub struct Analyzer {
     pub(super) binding_declarations: Vec<BindingDeclaration>,
     pub(super) binding_imports: Vec<BindingImport>,
     pub(super) constant_evaluations: Vec<ConstantEvaluation>,
+    /// Literal-only integer expressions whose exact value no integer type
+    /// holds, unless a larger expression around them has a value that fits.
+    pub(super) wide_constants: Vec<(Span, Option<i128>)>,
     /// Module constants whose initializer needs compile-time evaluation of
     /// function calls (D-032), evaluated after function bodies are checked.
     pub(super) deferred_module_constants: Vec<const_eval::DeferredConstant>,
@@ -2959,6 +2965,7 @@ impl Analyzer {
             errors: Vec::new(),
             bc_loop_exits: Vec::new(),
             bc_release_points: Vec::new(),
+            bc_lent_places: HashSet::new(),
             bc_stmt_liveness: Vec::new(),
             alias_resolution_errors: std::cell::RefCell::new(std::collections::BTreeMap::new()),
             symbolic_specialization_names: HashSet::new(),
@@ -2972,6 +2979,7 @@ impl Analyzer {
             binding_declarations: Vec::new(),
             binding_imports: Vec::new(),
             constant_evaluations: Vec::new(),
+            wide_constants: Vec::new(),
             deferred_module_constants: Vec::new(),
             compile_time_functions: BTreeSet::new(),
             inline_candidates: Vec::new(),
@@ -3458,7 +3466,7 @@ impl Analyzer {
         let mut seen = HashSet::new();
         let mut violations = Vec::new();
         for annotation in &self.annotated_exprs {
-            let Some(name) = annotation.resolved_fn.as_deref() else {
+            let Some(name) = annotation.declared_fn() else {
                 continue;
             };
             let Some(declared) = self.private_inherent_methods.get(name) else {
@@ -3654,6 +3662,8 @@ impl Analyzer {
         // resolved callee in its source call graph has the same property.
         // QZI and other opaque boundaries stay outside this source-only proof.
         self.refresh_source_ownership_effects();
+
+        self.reject_wide_constants();
 
         // Pass 3: unused symbol/import analysis.
         checkpoint()?;
@@ -4138,6 +4148,7 @@ impl Analyzer {
         self.binding_declarations.clear();
         self.binding_imports.clear();
         self.constant_evaluations.clear();
+        self.wide_constants.clear();
         self.deferred_module_constants.clear();
         self.compile_time_functions.clear();
         self.inline_candidates.clear();
@@ -5106,10 +5117,9 @@ impl Analyzer {
         // generic body) stays opaque.
         let mut targets: HashMap<(usize, usize), Option<String>> = HashMap::new();
         for annotation in &self.annotated_exprs {
-            let Some(target) = annotation.resolved_fn.as_ref() else {
+            let Some(base) = annotation.declared_fn().map(str::to_string) else {
                 continue;
             };
-            let base = target.split('<').next().unwrap_or(target).to_string();
             targets
                 .entry((annotation.span.start, annotation.span.end))
                 .and_modify(|known| {
@@ -7778,6 +7788,21 @@ fn main() void {
                 .iter()
                 .any(|w| w.message.contains("unused function 'helper'"))
         );
+    }
+
+    /// Plan C20ko: the symbols of a scope are a hash map, whose order changed
+    /// the order of the warnings from run to run.
+    #[test]
+    fn unused_warnings_follow_the_source() {
+        let names = ["gamma", "alpha", "eta", "beta", "zeta", "delta", "theta", "epsilon"];
+        let functions: String = names.iter().map(|name| format!("fn {name}() void {{ }}\n")).collect();
+        let locals: String = names.iter().map(|name| format!("    const {name}1 = 1;\n")).collect();
+        let report = analyze(&format!("{functions}fn main() void {{\n{locals}}}\n"));
+        let messages = |code: &str| -> Vec<String> {
+            report.warnings.iter().filter(|w| w.code == code).map(|w| w.message.clone()).collect()
+        };
+        assert_eq!(messages("W03"), names.map(|name| format!("unused function '{name}'")));
+        assert_eq!(messages("W01"), names.map(|name| format!("unused const '{name}1'")));
     }
 
     /// Maintainer report 2026-12-01: a `free` hook runs from generated

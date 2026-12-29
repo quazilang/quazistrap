@@ -18,6 +18,7 @@ for operator, name in [("&", "and"), ("|", "or"), ("^", "xor"), ("<<", "shl"), (
 for operator, name in [("<", "lt"), ("<=", "le"), (">", "gt"), (">=", "ge")]:
     INVALID[f"generic_owner_{name}"] = (f"struct Owner{{value:i32,}}fn calc[T](a:T,b:T)bool{{ret a{operator}b;}}fn main()void{{calc[i32](1,2);calc[Owner](Owner{{value:1}},Owner{{value:2}});}}", "S06")
     INVALID[f"generic_bool_{name}"] = (f"fn calc[T](a:T,b:T)bool{{ret a{operator}b;}}fn main()void{{calc[bool](true,false);}}", "S06")
+    INVALID[f"mixed_signedness_{name}"] = (f"fn calc[A,B](a:A,b:B)bool{{ret a{operator}b;}}fn main()void{{calc[i32,u64](1,2);}}", "S06")
     INVALID[f"mixed_numbers_{name}"] = (f"fn calc[A,B](a:A,b:B)bool{{ret a{operator}b;}}fn main()void{{calc[i32,f64](1,2.5);}}", "S06")
 INVALID.update({
     "bool_shl": ("fn calc[T](a:T,b:T)T{ret a<<b;}fn main()void{calc[bool](true,false);}", "S06"),
@@ -45,7 +46,7 @@ fn compare[String](a:String,b:String)bool{ret a<b;}
 fn bits()bool{ret bitand[i32](5,3)==1&&bitor[i32](5,3)==7&&bitxor[i32](5,3)==6;}
 fn bools()bool{var value=true;var reference=&value;ret bitand[bool](true,true)&&!bitand[bool](true,false)&&bitor[bool](false,true)&&bitxor[bool](true,false)&&and_ref[bool](reference,true)&&or_ref[bool](false,reference);}
 fn shifts()bool{var value:i64=-8;var reference=&value;ret shl[i64](3,2)==12&&shr[i64](-8,2)==-2&&shr[u64](18446744073709551615,1)==9223372036854775807&&shift_ref[i32](reference,2)==-2;}
-fn ordering()bool{var value=1.5;var reference=&value;ret lt[i32,u64](1,2)&&le[f64](2.5,2.5)&&gt[u64](18446744073709551615,9223372036854775807)&&ge[i32](2,2)&&less_ref[f64](reference,2.5)&&compare[i32](1,2);}
+fn ordering()bool{var value=1.5;var reference=&value;ret lt[i32,i64](1,2)&&le[f64](2.5,2.5)&&gt[u64](18446744073709551615,9223372036854775807)&&ge[i32](2,2)&&less_ref[f64](reference,2.5)&&compare[i32](1,2);}
 fn views()bool{var value:str="a";var exclusive=&value!;ret lt[str,str]("a","b")&&less_view[str](exclusive,"b");}
 fn main()i32{if !bits(){ret 1;}if !bools(){ret 2;}if !shifts(){ret 3;}if !ordering(){ret 4;}if !views(){ret 5;}ret 0;}
 '''

@@ -96,6 +96,12 @@ impl Analyzer {
         include_functions: bool,
         include_imports: bool,
     ) {
+        // A scope is a hash map: warn in source order, the same in every run
+        // (plan C20ko).
+        let mut symbols = symbols;
+        symbols.sort_by(|(left_name, left), (right_name, right)| {
+            (left.span.start, left_name).cmp(&(right.span.start, right_name))
+        });
         for (name, symbol) in symbols {
             if symbol.used {
                 continue;

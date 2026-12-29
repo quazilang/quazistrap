@@ -22,6 +22,8 @@ impl Sq {
     pub fn open(self: &Sq) i32 { ret self.secret() + 1; }
     fn make() Sq { ret Sq { n: 9 }; }
     pub fn made() Sq { ret Sq.make(); }
+    fn hidden[T](self: &Sq, value: &T) i32 { ret self.n * 3; }
+    pub fn shown[T](self: &Sq, value: &T) i32 { ret self.hidden(value) + 1; }
 }
 impl Bx[T] {
     pub fn wrap(v: T) Bx[T] { ret Bx { v: v }; }
@@ -39,6 +41,7 @@ MAIN = "import std.io.println;\nimport shapes.{{Sq, Bx, Area, Res}};\nfn main() 
 # name: (main body, expected output)
 VALID = {
     "public_methods": ('const s = Sq.new(3); println("{s.open()} {Sq.made().open()}");', "7 19\n"),
+    "generic_method": ('const s = Sq.new(3); const f = true; println("{s.shown(&f)}");', "10\n"),
     "trait_methods": ('const s = Sq.new(4); println("{s.area()}");', "16\n"),
     "generic_public": ('const b = Bx.wrap(5); println("{b.v}");', "5\n"),
     "free_hook_runs": ('const r = Res.open_res(7); println("made");', "made\nfree 7\n"),
@@ -49,6 +52,7 @@ REJECTED = {
     "instance_call": ("const s = Sq.new(3); const x = s.secret();", "Sq.secret"),
     "static_call": ("const s = Sq.make();", "Sq.make"),
     "generic_call": ("const b = Bx.wrap(5); const p = b.peek();", "Bx.peek"),
+    "generic_method_call": ("const s = Sq.new(3); const f = true; const x = s.hidden(&f);", "Sq.hidden"),
     "explicit_free": ("const r = Res.open_res(1); r.free();", "Res.free"),
 }
 

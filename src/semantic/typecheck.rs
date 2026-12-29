@@ -2798,11 +2798,31 @@ impl Analyzer {
                                     );
                                 }
                                 // `0..n` counts in the type of `n`: a literal
-                                // bound takes the other bound's type.
-                                if crate::evaluation::is_integer_literal_expression(start) {
-                                    end_eval.ty.or(start_eval.ty).unwrap_or(TypeKind::Int32)
-                                } else {
-                                    start_eval.ty.or(end_eval.ty).unwrap_or(TypeKind::Int32)
+                                // bound takes the other bound's type, which it
+                                // must fit; of two values one type must hold
+                                // the other's (`m8(250)..300` counted a `u8`
+                                // to 299, plan C20kf).
+                                match (start_eval.ty, end_eval.ty) {
+                                    (Some(first), Some(last)) => {
+                                        let joined = self.joined_integer_type(
+                                            (&first, self.integer_source(start)),
+                                            (&last, self.integer_source(end)),
+                                        );
+                                        if joined.is_none() && self.integers_differ(&first, &last) {
+                                            self.push_error(
+                                                end.span,
+                                                "S01",
+                                                format!(
+                                                    "for range bounds have different types {first} and {last}; convert one explicitly with `as`"
+                                                ),
+                                            );
+                                        }
+                                        let counter = joined.unwrap_or(first);
+                                        self.type_untyped_integer(start, &counter);
+                                        self.type_untyped_integer(end, &counter);
+                                        counter
+                                    }
+                                    (first, last) => first.or(last).unwrap_or(TypeKind::Int32),
                                 }
                             }
                             ForIter::Iter(expr) => {
@@ -4024,11 +4044,11 @@ impl Analyzer {
                     self.type_check_template_placeholders(expr, reachable);
                 }
                 let ty = match lit {
-                    // A literal above i64::MAX can only be a u64 value; typing
-                    // it as i32 made constant folding and codegen treat it as a
-                    // negative signed operand.
-                    Literal::Int(value) if *value > i64::MAX as u64 => TypeKind::Uint64,
-                    Literal::Int(_) => TypeKind::Int32,
+                    // A literal above `i32::MAX` is an `i64`, above
+                    // `i64::MAX` a `u64`: an `i32` cannot hold it (plan C20ke).
+                    Literal::Int(value) => {
+                        Self::literal_integer_type(i128::from(*value)).unwrap_or(TypeKind::Int32)
+                    }
                     Literal::Float(_) => TypeKind::Float64,
                     Literal::String(_) => TypeKind::Ref {
                         inner: Box::new(Spanned::new(TypeKind::Str, expr.span)),
@@ -4201,7 +4221,10 @@ impl Analyzer {
                 }
             }
             ExprKind::Group(inner) => {
-                let eval = self.type_check_expr(inner, reachable);
+                // What is expected of `(None)` is expected of `None` (plan
+                // C20jp).
+                let expected = self.known_expected_type().cloned();
+                let eval = self.type_check_expr_expected(inner, reachable, expected.as_ref());
                 initialization_condition = Some(self.take_initialization_condition(inner, &eval));
                 eval
             }
@@ -4504,7 +4527,27 @@ impl Analyzer {
                 // An operand not built as the target still guesses by it
                 // (`id(Bag.of(4)) as Bag[i64]`).
                 self.contextual_expected_types.push(target_ty.clone());
-                let inner_eval = self.type_check_part(inner, reachable, context);
+                // `(1 << n) as u64` shifts a `u64` (plan C20ke).
+                let shift_ty = (context.is_none() && crate::evaluation::literal_operand_value(inner).is_none())
+                    .then(|| self.cast_shift_type(inner, &target_ty))
+                    .flatten();
+                let mut inner_eval = match context.as_ref().or(shift_ty.as_ref()) {
+                    Some(context) => self.type_check_expr_expected(inner, reachable, Some(context)),
+                    None => self.type_check_part(inner, reachable, None),
+                };
+                // Which arms diverge is known only now
+                // (`(if c { 1 << n } else { panic("no") }) as u64`).
+                let shift_ty = shift_ty.or_else(|| {
+                    (context.is_none() && crate::evaluation::literal_operand_value(inner).is_none())
+                        .then(|| self.cast_shift_type(inner, &target_ty))
+                        .flatten()
+                });
+                if let Some(shift_ty) = shift_ty
+                    && self.is_untyped_integer(inner)
+                {
+                    inner_eval.const_value = self.type_untyped_integer(inner, &shift_ty);
+                    inner_eval.ty = Some(shift_ty);
+                }
                 self.contextual_expected_types.pop();
                 if matches!(inner_eval.ty, Some(TypeKind::Bool))
                     && matches!(target_ty, TypeKind::Bool)
@@ -4566,7 +4609,16 @@ impl Analyzer {
                         "casting a raw C function pointer requires unsafe context".to_string(),
                     );
                 }
+                // `(18446744073709551615 + 1) as u8` names the type itself.
+                let wide = crate::evaluation::literal_operand_value(inner)
+                    .filter(|value| (Self::is_integer(&target_ty) || Self::is_float(&target_ty)) && Self::literal_integer_type(*value).is_none());
+                if wide.is_some() {
+                    self.forget_wide_constants(inner.span);
+                }
                 let const_value = match (inner_eval.const_value, inner_eval.ty.as_ref()) {
+                    _ if let Some(value) = wide.filter(|_| Self::is_float(&target_ty)) => {
+                        Self::const_numeric_cast(ConstValue::Float(value as f64), &TypeKind::Float64, &target_ty)
+                    }
                     (Some(value), Some(source)) => {
                         Self::const_numeric_cast(value, &self.resolve_type_aliases(source), &target_ty)
                     }
@@ -4630,9 +4682,23 @@ impl Analyzer {
 
                 let mut left_eval = left_eval;
                 let mut right_eval = right_eval;
-                if matches!(op, BinOpKind::BitAnd | BinOpKind::BitOr | BinOpKind::BitXor) {
-                    self.integer_literal_beside_integer(left, &mut left_eval, right, &right_eval);
-                    self.integer_literal_beside_integer(right, &mut right_eval, left, &left_eval);
+                if matches!(op, BinOpKind::Shl | BinOpKind::Shr) {
+                    // The literal of `1 << n` takes the type expected of the
+                    // shift (`const y: u64 = 1 << n`), plan C20ke.
+                    if let Some(value) = Self::shifted_literal(expr)
+                        && let Some(expected) = self.known_expected_type().cloned()
+                        && let expected = self.resolve_type_aliases(&expected)
+                    {
+                        if Self::is_integer(&expected) {
+                            self.check_integer_literal_range(left, value, &expected);
+                            left_eval.ty = Some(expected);
+                        } else if self.is_bare_type_parameter(&expected) {
+                            self.defer_integer_literals_for_type_parameter(left, &expected);
+                            left_eval.ty = Some(expected);
+                        }
+                    }
+                } else if !matches!(op, BinOpKind::Pow | BinOpKind::AndAnd | BinOpKind::OrOr) {
+                    self.type_integers_beside_each_other(op, (left, &mut left_eval), (right, &mut right_eval));
                 }
                 self.check_binary_signedness(expr.span, op, left, right, &left_eval, &right_eval);
                 let requirement = match op {
@@ -4651,12 +4717,13 @@ impl Analyzer {
                     }
                     _ => None,
                 };
+                let literal = |operand: &Expr| crate::evaluation::literal_operand_value(operand).is_some();
                 if let Some(requirement) = requirement {
-                    self.check_arithmetic_op(
+                    self.check_arithmetic_operands(
                         expr.span,
                         requirement,
-                        left_eval.ty.as_ref(),
-                        right_eval.ty.as_ref(),
+                        (left_eval.ty.as_ref(), literal(left)),
+                        (right_eval.ty.as_ref(), literal(right)),
                     );
                     self.mark_arithmetic_operand_autoderef(left, left_eval.ty.as_ref());
                     self.mark_arithmetic_operand_autoderef(right, right_eval.ty.as_ref());
@@ -4789,13 +4856,17 @@ impl Analyzer {
                             let (name, exact) = match op {
                                 BinOpKind::Add => ("`+`", a.checked_add(b)),
                                 BinOpKind::Sub => ("`-`", a.checked_sub(b)),
-                                BinOpKind::Mul => ("`*`", a.checked_mul(b)),
+                                BinOpKind::Mul => ("`*`", Some(a.saturating_mul(b))),
                                 BinOpKind::Div if b != 0 => ("`/`", a.checked_div(b)),
                                 _ => ("", None),
                             };
                             self.check_constant_overflow(expr.span, name, exact, Some(&result_ty));
                         }
-                        Self::const_from_binary(op, lhs, rhs, signedness.or(left_eval.ty.as_ref()))
+                        // `type U = u64` divides and compares as unsigned
+                        // (plan C20kg).
+                        let signedness =
+                            signedness.or(left_eval.ty.as_ref()).map(|ty| self.resolve_type_aliases(ty));
+                        Self::const_from_binary(op, lhs, rhs, signedness.as_ref())
                             .map(|value| match width_operand {
                                 Some(_) => self.wrap_const_integer(value, ty.as_ref()),
                                 None => value,
@@ -4994,8 +5065,10 @@ impl Analyzer {
                 let deref_callee = matches!(callee_place.node, ExprKind::Unary { op: UnaryOpKind::Deref, .. })
                     .then_some((callee_place.span.start, callee_place.span.end));
                 let previous_callee = std::mem::replace(&mut self.deref_callee_span, deref_callee);
+                // The type expected of the call is not its callee's
+                // (`const n: i64 = (if c { inc } else { dec })(4)`).
                 let indirect_callee = (!matches!(callee.node, ExprKind::Ident(_)))
-                    .then(|| self.type_check_expr(callee, reachable));
+                    .then(|| self.type_check_apart(callee, reachable));
                 self.deref_callee_span = previous_callee;
                 let contextual_signature = if let ExprKind::Ident(name) = &callee.node {
                     if let Some(resolved) = self.resolve_bare_fn_name(name) {
@@ -5064,7 +5137,7 @@ impl Analyzer {
                 let generic_closure_call = template_callee
                     .as_deref()
                     .filter(|_| type_args.is_empty() && named_args.is_empty())
-                    .filter(|_| args.iter().any(|arg| matches!(arg.node, ExprKind::Closure { .. })))
+                    .filter(|_| args.iter().any(|arg| matches!(strip_expr_groups(arg).node, ExprKind::Closure { .. })))
                     .and_then(|name| self.resolve_symbol(name))
                     .filter(|symbol| !symbol.generic_params.is_empty())
                     .map(|symbol| (symbol.params.clone(), symbol.generic_params.clone()));
@@ -7054,18 +7127,17 @@ impl Analyzer {
                                 type_args,
                                 args.len(),
                             ),
-                            "abs" => match &object_eval.ty {
-                                Some(t) if Self::is_integer(t) || Self::is_float(t) => {
-                                    object_eval.ty.clone()
-                                }
-                                _ => None,
-                            },
-                            "min" | "max" => match &object_eval.ty {
-                                Some(t) if Self::is_integer(t) || Self::is_float(t) => {
-                                    object_eval.ty.clone()
-                                }
-                                _ => None,
-                            },
+                            // The prelude declares these for some number types
+                            // only: `u8.max` is reported below, not left to
+                            // code generation (plan C20kj).
+                            "abs" | "min" | "max"
+                                if !object_eval
+                                    .ty
+                                    .as_ref()
+                                    .is_some_and(|ty| Self::is_integer(&self.resolve_type_aliases(ty))) =>
+                            {
+                                object_eval.ty.clone().filter(Self::is_float)
+                            }
                             "sqrt" | "floor" | "ceil" | "round" => match &object_eval.ty {
                                 Some(t) if Self::is_float(t) => object_eval.ty.clone(),
                                 _ => None,
@@ -7708,6 +7780,7 @@ impl Analyzer {
                 // While every arm so far is an integer literal (or diverges),
                 // a float arm makes the result that float (C20fq).
                 let mut integer_literal_arms_only = true;
+                let mut arms_source = IntegerSource::Literal;
                 // The arms that gave a value so far.
                 let mut valued_arms: Vec<(&Expr, TypeKind)> = Vec::new();
 
@@ -8004,7 +8077,13 @@ impl Analyzer {
                                 (&current_resolved, &arm_resolved),
                                 (TypeKind::Dyn { .. }, TypeKind::Named { .. })
                             ) || (self.array_holds_dyn(current) && !self.array_holds_dyn(&arm_ty))
-                                || (self.array_holds_float(current) && !self.array_holds_float(&arm_ty));
+                                || (self.array_holds_float(current) && !self.array_holds_float(&arm_ty))
+                                // An arm must be a value of the expected
+                                // integer type (`const r: u8 = if c { w }
+                                // else { 1 }` of `w: u32`, plan C20kb).
+                                || (arm_expected.is_some()
+                                    && (self.integers_differ(current, &arm_ty)
+                                        || (Self::is_float(&current_resolved) && Self::is_float(&arm_resolved))));
                             let current = current.clone();
                             // Integer literal arms so far, then a float arm
                             // (`if c { 1 } else { 2.5 }` with no expected
@@ -8016,7 +8095,22 @@ impl Analyzer {
                                 && Self::is_float(&arm_resolved)
                             {
                                 result_ty = Some(arm_ty.clone());
-                            } else if integer_literal_arms_only
+                            } else if arm_expected.is_none()
+                                && let Some(joined) = self.joined_integer_type(
+                                    (&current, arms_source),
+                                    (&arm_ty, self.integer_source(&arm.expr)),
+                                )
+                            {
+                                result_ty = Some(joined);
+                            } else if arm_expected.is_none() && self.integers_differ(&current, &arm_ty) {
+                                self.push_error(
+                                    arm.span,
+                                    "S01",
+                                    format!(
+                                        "match arm type mismatch: expected {current}, got {arm_ty}; convert one explicitly with `as`"
+                                    ),
+                                );
+                            } else if arms_source != IntegerSource::Value
                                 && Self::is_integer(&current_resolved)
                                 && self.is_bare_type_parameter(&arm_ty)
                             {
@@ -8025,6 +8119,12 @@ impl Analyzer {
                                     self.defer_integer_literals_for_type_parameter(&literal.expr, &arm_ty);
                                 }
                                 result_ty = Some(arm_ty.clone());
+                            } else if arm_expected.is_none()
+                                && self.is_bare_type_parameter(&current)
+                                && crate::evaluation::integer_literal_value(&arm.expr).is_none()
+                                && self.is_untyped_integer(&arm.expr)
+                            {
+                                // `1 << n` beside `x: T` is typed below.
                             } else if !(if lends || converts {
                                 self.check_expr_compat(&arm.expr, &current, &arm_ty)
                             } else {
@@ -8055,6 +8155,9 @@ impl Analyzer {
 
                     if !(arm_diverges || self.is_integer_literal_value(&arm.expr)) {
                         integer_literal_arms_only = false;
+                    }
+                    if !arm_diverges {
+                        arms_source = arms_source.max(self.integer_source(&arm.expr));
                     }
                     arm_infos.push(arm_info);
                 }
@@ -8106,9 +8209,12 @@ impl Analyzer {
                     }
                 }
                 // A literal arm beside a `u8` one is a `u8` (plan C20gb).
-                if !integer_literal_arms_only && let Some(result) = &result_ty {
+                if let Some(result) = &result_ty {
                     for arm in arms {
-                        self.check_literal_parts_range(&arm.expr, result);
+                        if !integer_literal_arms_only {
+                            self.check_literal_parts_range(&arm.expr, result);
+                        }
+                        self.type_untyped_integer(&arm.expr, result);
                     }
                 }
                 // Integer literal arms of a float result are that float (C20fq).
@@ -8193,15 +8299,18 @@ impl Analyzer {
                     }
                     break 'compound eval;
                 }
-                self.check_arithmetic_op(
+                let mut value_eval = value_eval;
+                let literal = crate::evaluation::literal_operand_value(value).is_some();
+                self.integer_beside_integer(&bin_op, value, &mut value_eval, target, &target_eval);
+                self.check_arithmetic_operands(
                     expr.span,
                     ArithmeticOp::Compound(op.clone()),
-                    target_eval.ty.as_ref(),
-                    value_eval.ty.as_ref(),
+                    (target_eval.ty.as_ref(), false),
+                    (value_eval.ty.as_ref(), literal),
                 );
                 // `x += 2` of `x: f64` adds the float 2; `x += n` of `n: i64`
                 // is S01 (C20fq).
-                let mut value_eval = value_eval;
+                self.check_binary_signedness(expr.span, &bin_op, target, value, &target_eval, &value_eval);
                 let ty = match self.integer_operand_as_float(value, &mut value_eval, target_eval.ty.as_ref()) {
                     Ok(()) => self.infer_binary_type(expr.span, &bin_op, &target_eval.ty, &value_eval.ty),
                     Err(float_ty) => {
@@ -8266,7 +8375,7 @@ impl Analyzer {
                 let mut diverging = false;
                 // A bare `None` (`[Some(&s), None]`) takes its payload type
                 // from the other elements: it is checked after them.
-                let bare_none = |elem: &Expr| match &elem.node {
+                let bare_none = |elem: &Expr| match &strip_expr_groups(elem).node {
                     ExprKind::Ident(name) => name == "None",
                     ExprKind::Field { object, name: field, .. } => {
                         field == "None" && matches!(&object.node, ExprKind::Ident(name) if name == "Option")
@@ -8282,6 +8391,7 @@ impl Analyzer {
                 // diverges), a float element makes the element type that
                 // float (`[1, 2.5]`); the literals are retyped below (C20fq).
                 let mut integer_literal_elements_only = true;
+                let mut elements_source = IntegerSource::Literal;
                 // The elements that gave a value so far.
                 let mut valued: Vec<(&Expr, TypeKind)> = Vec::new();
                 for elem in ordered {
@@ -8386,11 +8496,50 @@ impl Analyzer {
                             (TypeKind::Dyn { .. }, TypeKind::Named { .. })
                         ) || (self.array_holds_dyn(&expected) && !self.array_holds_dyn(&got))
                             || (self.array_holds_float(&expected) && !self.array_holds_float(&got));
-                        if integer_literal_elements_only
+                        if (integer_literal_elements_only
                             && Self::is_integer(&expected_resolved)
-                            && (Self::is_float(&got_resolved) || self.is_bare_type_parameter(&got))
+                            && Self::is_float(&got_resolved))
+                            || (elements_source != IntegerSource::Value
+                                && Self::is_integer(&expected_resolved)
+                                && self.is_bare_type_parameter(&got))
                         {
                             elem_ty = Some(got.clone());
+                        } else if let Some(joined) = self.joined_integer_type(
+                            (&expected, elements_source),
+                            (&got, self.integer_source(elem)),
+                        ) {
+                            // A literal takes the declared type, unless the
+                            // value beside it does not fit there.
+                            let value = match (elements_source, self.integer_source(elem)) {
+                                (IntegerSource::Value, IntegerSource::Value) => Some(None),
+                                (IntegerSource::Value, _) => Some(self.innermost_integer(&expected)),
+                                (_, IntegerSource::Value) => Some(self.innermost_integer(&got)),
+                                _ => None,
+                            };
+                            let declared = expected_elem_ty.clone().filter(|ty| {
+                                self.innermost_integer(ty).is_some_and(|declared| match &value {
+                                    None => true,
+                                    Some(value) => value.as_ref().is_some_and(|value| Self::integer_widens(value, &declared)),
+                                })
+                            });
+                            elem_ty = Some(declared.unwrap_or(joined));
+                        } else if self.is_bare_type_parameter(&expected)
+                            && crate::evaluation::integer_literal_value(elem).is_none()
+                            && self.is_untyped_integer(elem)
+                        {
+                            // `1 << n` beside `x: T` is typed below.
+                        } else if self.integers_differ(&expected, &got) {
+                            // Elements of a declared array are compared
+                            // with its element type instead.
+                            if !expected_elem_ty.as_ref().is_some_and(|ty| self.innermost_is_integer(ty)) {
+                                self.push_error(
+                                    elem.span,
+                                    "S01",
+                                    format!(
+                                        "array element type mismatch: expected {expected}, got {got}; convert one explicitly with `as`"
+                                    ),
+                                );
+                            }
                         } else if !(if lends || converts {
                             self.check_expr_compat(elem, &expected, &got)
                         } else {
@@ -8427,6 +8576,9 @@ impl Analyzer {
                     if !(diverges || self.is_integer_literal_value(elem)) {
                         integer_literal_elements_only = false;
                     }
+                    if !diverges {
+                        elements_source = elements_source.max(self.integer_source(elem));
+                    }
                 }
                 // The element type is the first element's, so a literal
                 // before a `T` element (`[1, x]`) is deferred too.
@@ -8439,9 +8591,12 @@ impl Analyzer {
                     }
                 }
                 // A literal beside a `u8` value is a `u8` (`[x, 300]`).
-                if !integer_literal_elements_only && let Some(element) = &elem_ty {
+                if let Some(element) = &elem_ty {
                     for elem in elems {
-                        self.check_literal_parts_range(elem, element);
+                        if !integer_literal_elements_only {
+                            self.check_literal_parts_range(elem, element);
+                        }
+                        self.type_untyped_integer(elem, element);
                     }
                 }
                 // Integer literal elements of a float array are that float.
@@ -8882,6 +9037,48 @@ impl Analyzer {
         self.initialization_condition =
             initialization_condition.map(|condition| (expr.span, condition));
         self.reject_nested_owned_function_expression(expr, &result);
+        // `-2147483648` is an `i32`, `1 << 40` an `i64`: literals are
+        // computed exactly (D-022), also where a step needs more than 64 bits
+        // (`18446744073709551615 * 2 / 2`).
+        let mut result = result;
+        if matches!(&expr.node, ExprKind::Unary { op: UnaryOpKind::Neg, .. } | ExprKind::Binary { .. })
+            && result.ty.as_ref().is_some_and(Self::is_integer)
+            && crate::evaluation::is_integer_literal_expression(expr)
+        {
+            self.forget_wide_constants(expr.span);
+            // `**` is typed by its base (D-016), arithmetic on it is exact.
+            let power = matches!(&expr.node, ExprKind::Binary { op: BinOpKind::Pow, .. });
+            let exact = if power {
+                crate::evaluation::integer_literal_value(expr)
+            } else {
+                crate::evaluation::literal_operand_value(expr)
+            };
+            if let Some(value) = exact {
+                match Self::literal_integer_type(value) {
+                    Some(ty) => result.ty = Some(ty),
+                    None => self.wide_constants.push((expr.span, Some(value))),
+                }
+                result.const_value = Some(ConstValue::Int(value as i64));
+            } else if crate::evaluation::integer_literal_is_unrepresentable(expr) {
+                self.wide_constants.push((expr.span, None));
+            }
+        }
+        // Two literals compare by their exact values: read as an `i64`,
+        // `18446744073709551615` was less than 1.
+        if let ExprKind::Binary { left, op, right } = &expr.node
+            && let Some(ordering) = crate::evaluation::compare_literals(left, right)
+            && let Some(holds) = match op {
+                BinOpKind::Lt => Some(ordering.is_lt()),
+                BinOpKind::Gt => Some(ordering.is_gt()),
+                BinOpKind::LtEq => Some(ordering.is_le()),
+                BinOpKind::GtEq => Some(ordering.is_ge()),
+                BinOpKind::EqEq => Some(ordering.is_eq()),
+                BinOpKind::NotEq => Some(ordering.is_ne()),
+                _ => None,
+            }
+        {
+            result.const_value = Some(ConstValue::Bool(holds));
+        }
         self.annotate_expr(expr, &result, reachable, resolved_method);
         if shared_exclusive_read && let Some(annotation) = self.annotated_exprs.last_mut() {
             annotation.shared_exclusive_read = true;
@@ -9562,6 +9759,16 @@ impl Analyzer {
         slot: Option<(usize, usize)>,
         callee: Option<&str>,
     ) -> ExprEval {
+        // An `if` or `match` for an `Option[T]` whose `T` this argument is to
+        // tell has its arms' own type (`has(if c { some(1) } else { some(2) })`).
+        let chosen = matches!(strip_expr_groups(arg).node, ExprKind::Match { .. });
+        if chosen
+            && let (Some(expected), Some(callee)) = (expected, callee)
+            && !matches!(expected, TypeKind::Error)
+            && (type_contains_error(expected) || type_mentions_any(expected, &self.generic_params_for_function(callee)))
+        {
+            return self.type_check_part(arg, reachable, None);
+        }
         if expected.is_some_and(|ty| !matches!(ty, TypeKind::Error)) {
             return self.type_check_expr_expected(arg, reachable, expected);
         }
@@ -10018,7 +10225,7 @@ impl Analyzer {
         let mut substitution = std::collections::HashMap::new();
         let mut result = vec![ExprEval::default(); args.len()];
         for (index, arg) in args.iter().enumerate() {
-            if matches!(arg.node, ExprKind::Closure { .. }) {
+            if matches!(strip_expr_groups(arg).node, ExprKind::Closure { .. }) {
                 continue;
             }
             let expected = parameter(index)
@@ -10029,7 +10236,7 @@ impl Analyzer {
             }
         }
         for (index, arg) in args.iter().enumerate() {
-            if !matches!(arg.node, ExprKind::Closure { .. }) {
+            if !matches!(strip_expr_groups(arg).node, ExprKind::Closure { .. }) {
                 continue;
             }
             let expected = parameter(index).map(|param| contextual_call_parameter(param, binders, &substitution));
@@ -11328,13 +11535,7 @@ impl Analyzer {
         {
             return;
         }
-        let unsigned = |ty: &TypeKind| {
-            matches!(
-                ty,
-                TypeKind::Uint8 | TypeKind::Uint16 | TypeKind::Uint32 | TypeKind::Uint64 | TypeKind::Usize
-            )
-        };
-        if unsigned(&left_ty) != unsigned(&right_ty) {
+        if Self::is_unsigned_integer(&left_ty) != Self::is_unsigned_integer(&right_ty) {
             self.push_error(
                 span,
                 "S01",
@@ -11835,10 +12036,7 @@ impl Analyzer {
                 ExprKind::Ident(name) => self.resolved_binding_for_name(name),
                 _ => None,
             });
-        let foldable = self
-            .can_elide_expression(expr)
-            .then(|| eval.const_value.clone())
-            .flatten();
+        let foldable = eval.const_value.clone().filter(|_| self.can_elide_expression(expr));
         if self.current_generic_params.iter().any(|scope| !scope.is_empty()) {
             let binders = self.current_generic_params.iter().flatten().cloned().collect();
             self.annotation_binders
@@ -12717,7 +12915,9 @@ impl Analyzer {
         let name = self.resolve_bare_fn_name("__slice_copy").unwrap_or_else(|| "__slice_copy".to_string());
         let symbol = self.resolve_symbol(&name)?.clone();
         let type_args = vec![element.clone()];
-        let subst: HashMap<String, TypeKind> = HashMap::from([("E".to_string(), element.clone())]);
+        // Its parameter is not always spelled `E` (plan C20kk).
+        let parameter = symbol.generic_params.first()?.clone();
+        let subst: HashMap<String, TypeKind> = HashMap::from([(parameter, element.clone())]);
         let params: Vec<TypeKind> = symbol.params.iter().map(|param| substitute_type_kind(param, &subst)).collect();
         let result = symbol.ty.as_ref().map(|ty| substitute_type_kind(ty, &subst))?;
         self.record_fn_value_layout(&name, &type_args, &params, Some(&result), false, span);
@@ -13521,6 +13721,7 @@ impl Analyzer {
     }
 
     fn retype_float_literals(&mut self, expr: &Expr, float_ty: &TypeKind) {
+        self.forget_wide_constants(expr.span);
         match &expr.node {
             ExprKind::Match { arms, .. } => {
                 for arm in arms {
@@ -13711,6 +13912,10 @@ impl Analyzer {
         }
     }
 
+    pub(super) fn is_unsigned_integer(ty: &TypeKind) -> bool {
+        Self::integer_range(ty).is_some_and(|(min, _)| min == 0)
+    }
+
     pub(super) fn integer_range(ty: &TypeKind) -> Option<(i128, i128)> {
         Some(match ty {
             TypeKind::Int8 => (i8::MIN.into(), i8::MAX.into()),
@@ -13758,7 +13963,9 @@ impl Analyzer {
                 span,
                 "S06",
                 format!(
-                    "this arithmetic operation will overflow: {op} gives {exact}, outside `{ty}` ({min}..={max})"
+                    "this arithmetic operation will overflow: {op} gives {}, outside `{ty}` ({min}..={max})",
+                    // The product of two `u64` may not fit an `i128`.
+                    if exact == i128::MAX { "a larger value".to_string() } else { exact.to_string() }
                 ),
             );
         }
@@ -13782,10 +13989,448 @@ impl Analyzer {
         }
     }
 
-    /// The integer literal `literal` beside the integer `other` in `&`, `|`
-    /// or `^` takes the type of `other`, which it must fit: nothing checks
-    /// the result at run time (`m(1) | 256` of a `u8` was 257, plan C20jm).
-    fn integer_literal_beside_integer(&mut self, literal: &Expr, eval: &mut ExprEval, other: &Expr, other_eval: &ExprEval) {
+    /// The constants within `span` are operands of a constant with a value of
+    /// its own, or take another type there.
+    fn forget_wide_constants(&mut self, span: Span) {
+        self.wide_constants
+            .retain(|(constant, _)| !(span.start <= constant.start && constant.end <= span.end));
+    }
+
+    /// Report the constants whose value no integer type holds.
+    pub(super) fn reject_wide_constants(&mut self) {
+        for (span, value) in std::mem::take(&mut self.wide_constants) {
+            let reported = self
+                .errors
+                .iter()
+                .any(|error| error.code == "S06" && error.span.start <= span.end && span.start <= error.span.end);
+            if !reported {
+                let value = value.map(|value| format!(" {value}")).unwrap_or_default();
+                self.push_error(
+                    span,
+                    "S06",
+                    format!("integer constant{value} does not fit in any integer type; use a value in range"),
+                );
+            }
+        }
+    }
+
+    /// The type of an integer literal that nothing else types: `i32`, or the
+    /// `i64` or `u64` that its value needs (`5000000000`, plan C20ke).
+    fn literal_integer_type(value: i128) -> Option<TypeKind> {
+        [TypeKind::Int32, TypeKind::Int64, TypeKind::Uint64]
+            .into_iter()
+            .find(|ty| Self::integer_range(ty).is_some_and(|(min, max)| (min..=max).contains(&value)))
+    }
+
+    /// The integer type under every array level of `ty`.
+    fn innermost_integer(&self, ty: &TypeKind) -> Option<TypeKind> {
+        let mut innermost = self.resolve_type_aliases(ty);
+        while let TypeKind::Array { elem_ty, .. } = innermost {
+            innermost = self.resolve_type_aliases(&elem_ty.node);
+        }
+        Self::is_integer(&innermost).then_some(innermost)
+    }
+
+    fn innermost_is_integer(&self, ty: &TypeKind) -> bool {
+        self.innermost_integer(ty).is_some()
+    }
+
+    /// Whether two integers, or two arrays of integers, have different
+    /// integer types: `types_compatible` takes any integer for any other.
+    fn integers_differ(&self, left: &TypeKind, right: &TypeKind) -> bool {
+        match (self.innermost_integer(left), self.innermost_integer(right)) {
+            (Some(left), Some(right)) => std::mem::discriminant(&left) != std::mem::discriminant(&right),
+            _ => false,
+        }
+    }
+
+    /// The integer type of two arms or elements of different integer types,
+    /// each with where it comes from: a literal takes the type of the other,
+    /// and of two values one type must hold the other's (`u32` of `[a, w]`
+    /// with `a: u8`, `w: u32`, plan C20kb). None when neither does, or when
+    /// both types are the same.
+    fn joined_integer_type(
+        &self,
+        left: (&TypeKind, IntegerSource),
+        right: (&TypeKind, IntegerSource),
+    ) -> Option<TypeKind> {
+        let (left_ty, right_ty) = (self.resolve_type_aliases(left.0), self.resolve_type_aliases(right.0));
+        if !self.integers_differ(&left_ty, &right_ty) || !self.array_lengths_match(&left_ty, &right_ty) {
+            return None;
+        }
+        let (left_integer, right_integer) = (self.innermost_integer(&left_ty)?, self.innermost_integer(&right_ty)?);
+        let untyped = (left.1 != IntegerSource::Value, right.1 != IntegerSource::Value);
+        // The elements of an array value do not convert.
+        let converts = Self::is_integer(&left_ty) || (untyped.0 && untyped.1);
+        match untyped {
+            (true, false) if left.1 == IntegerSource::Computed && Self::extends_integer(&left_integer, &right_integer) => {
+                Some(left.0.clone())
+            }
+            (false, true) if right.1 == IntegerSource::Computed && Self::extends_integer(&right_integer, &left_integer) => {
+                Some(right.0.clone())
+            }
+            (true, false) => Some(right.0.clone()),
+            (false, true) => Some(left.0.clone()),
+            _ if converts && Self::integer_widens(&left_integer, &right_integer) => Some(right.0.clone()),
+            _ if converts && Self::integer_widens(&right_integer, &left_integer) => Some(left.0.clone()),
+            // `[1, 18446744073709551615]`: only the `u64` may hold both.
+            (true, true) if matches!(left_integer, TypeKind::Uint64) => Some(left.0.clone()),
+            (true, true) => Some(right.0.clone()),
+            _ => None,
+        }
+    }
+
+    /// Whether `ty` holds every value of `narrow`, which has fewer bits and
+    /// the same signedness.
+    fn extends_integer(ty: &TypeKind, narrow: &TypeKind) -> bool {
+        Self::is_unsigned_integer(ty) == Self::is_unsigned_integer(narrow)
+            && Self::integer_widens(narrow, ty)
+            && !Self::integer_widens(ty, narrow)
+    }
+
+    fn integer_source(&self, expr: &Expr) -> IntegerSource {
+        fn computes(expr: &Expr) -> bool {
+            match &expr.node {
+                _ if crate::evaluation::literal_operand_value(expr).is_some() => false,
+                ExprKind::Group(inner) | ExprKind::Unary { expr: inner, .. } => computes(inner),
+                ExprKind::Match { arms, .. } => arms.iter().any(|arm| computes(&arm.expr)),
+                ExprKind::ArrayLit(elems) => elems.iter().any(computes),
+                ExprKind::Binary { .. } => true,
+                _ => false,
+            }
+        }
+        if !self.is_untyped_integer(expr) {
+            IntegerSource::Value
+        } else if computes(expr) {
+            IntegerSource::Computed
+        } else {
+            IntegerSource::Literal
+        }
+    }
+
+    /// Whether the integer `expr` still takes the type its place needs: a
+    /// literal, `1 << n`, an operation on such integers alone (`(1 << n) -
+    /// 1`), an `if` or `match` of them, or an array literal of them. A shift
+    /// that its context already gave a type is a value of that type.
+    fn is_untyped_integer(&self, expr: &Expr) -> bool {
+        if crate::evaluation::literal_operand_value(expr).is_some() {
+            return true;
+        }
+        match &expr.node {
+            ExprKind::Group(inner) => self.is_untyped_integer(inner),
+            ExprKind::Unary { op: UnaryOpKind::Neg | UnaryOpKind::Not, expr: inner } => self.is_untyped_integer(inner),
+            ExprKind::Match { arms, .. } => {
+                arms.iter().any(|arm| self.is_untyped_integer(&arm.expr))
+                    && arms.iter().all(|arm| self.expr_diverges(&arm.expr) || self.is_untyped_integer(&arm.expr))
+            }
+            ExprKind::ArrayLit(elems) => !elems.is_empty() && elems.iter().all(|elem| self.is_untyped_integer(elem)),
+            ExprKind::Binary { left, op: BinOpKind::Shl | BinOpKind::Shr, .. } => {
+                self.is_untyped_integer(left) && self.has_literal_type(expr, left)
+            }
+            ExprKind::Binary { left, op, right } => {
+                matches!(
+                    op,
+                    BinOpKind::Add
+                        | BinOpKind::Sub
+                        | BinOpKind::Mul
+                        | BinOpKind::Div
+                        | BinOpKind::Mod
+                        | BinOpKind::BitAnd
+                        | BinOpKind::BitOr
+                        | BinOpKind::BitXor
+                ) && self.is_untyped_integer(left)
+                    && self.is_untyped_integer(right)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the shift `shift` of the untyped integer `shifted` has the
+    /// type that its literal has for want of another.
+    fn has_literal_type(&self, shift: &Expr, shifted: &Expr) -> bool {
+        let own = crate::evaluation::literal_operand_value(shifted)
+            .and_then(Self::literal_integer_type)
+            .or_else(|| self.annotated_type_at(shifted.span));
+        match (self.annotated_type_at(shift.span), own) {
+            (Some(shift), Some(own)) => std::mem::discriminant(&shift) == std::mem::discriminant(&own),
+            _ => false,
+        }
+    }
+
+    /// Give the untyped integer `expr` (`is_untyped_integer`) the integer
+    /// type or type parameter `ty`, or an array of one: the operations in it
+    /// compute in that type and its literals must fit it. `x + (1 << n)` of
+    /// an `i64` shifted an `i32`, and `(if c { 100 } else { 50 }) + x` of a
+    /// `u8` was checked as one (batch 20 review). Returns its constant.
+    fn type_untyped_integer(&mut self, expr: &Expr, ty: &TypeKind) -> Option<ConstValue> {
+        let resolved = self.resolve_type_aliases(ty);
+        if self.innermost_integer(&resolved).is_none() && !self.is_bare_type_parameter(&resolved) {
+            return None;
+        }
+        self.is_untyped_integer(expr).then(|| self.type_integer_parts(expr, &resolved)).flatten()
+    }
+
+    fn type_integer_parts(&mut self, expr: &Expr, ty: &TypeKind) -> Option<ConstValue> {
+        let parameter = self.is_bare_type_parameter(ty);
+        if let Some(value) = crate::evaluation::literal_operand_value(expr) {
+            if parameter {
+                self.defer_integer_literals_for_type_parameter(expr, ty);
+            } else if !self.errors.iter().any(|error| error.code == "S06" && error.span == expr.span) {
+                self.check_integer_literal_range(expr, value, ty);
+            }
+            self.set_annotated_integer(expr.span, ty, None);
+            return Some(ConstValue::Int(value as i64));
+        }
+        let value = match &expr.node {
+            ExprKind::Group(inner) => self.type_integer_parts(inner, ty),
+            ExprKind::Match { arms, .. } => {
+                for arm in arms {
+                    if !self.expr_diverges(&arm.expr) {
+                        self.type_integer_parts(&arm.expr, ty);
+                    }
+                }
+                None
+            }
+            ExprKind::ArrayLit(elems) => {
+                let TypeKind::Array { elem_ty, .. } = ty else {
+                    return None;
+                };
+                let element = self.resolve_type_aliases(&elem_ty.node);
+                for elem in elems {
+                    self.type_integer_parts(elem, &element);
+                }
+                None
+            }
+            ExprKind::Unary { op, expr: inner } => {
+                let inner_value = self.type_integer_parts(inner, ty);
+                if matches!(op, UnaryOpKind::Neg) {
+                    self.check_arithmetic_op(expr.span, ArithmeticOp::Negate, Some(ty), None);
+                    if let Some(value) = &inner_value {
+                        let exact = Self::exact_integer_constant(value, ty).map(|value| -value);
+                        self.check_constant_overflow(expr.span, "unary `-`", exact, Some(ty));
+                    }
+                }
+                inner_value
+                    .and_then(|value| Self::const_from_unary(op, value))
+                    .map(|value| self.wrap_const_integer(value, Some(ty)))
+            }
+            ExprKind::Binary { left, op, right } => {
+                let shifts = matches!(op, BinOpKind::Shl | BinOpKind::Shr);
+                let left_value = self.type_integer_parts(left, ty);
+                let (right_value, right_ty) = if shifts {
+                    let count = self.latest_annotation(right.span);
+                    (count.and_then(|count| count.const_value.clone()), count.and_then(|count| count.ty.clone()))
+                } else {
+                    (self.type_integer_parts(right, ty), Some(ty.clone()))
+                };
+                self.check_arithmetic_op(expr.span, ArithmeticOp::Binary(op.clone()), Some(ty), right_ty.as_ref());
+                match (&left_value, &right_value) {
+                    (Some(lhs), Some(rhs)) if !parameter => self.constant_of_integers(expr.span, op, lhs, rhs, ty),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        let value = value.filter(|_| !parameter);
+        self.set_annotated_integer(expr.span, ty, Some(value.clone()));
+        value
+    }
+
+    /// The value of `lhs op rhs` computed in the integer type `ty`; one that
+    /// overflows is an error.
+    fn constant_of_integers(
+        &mut self,
+        span: Span,
+        op: &BinOpKind,
+        lhs: &ConstValue,
+        rhs: &ConstValue,
+        ty: &TypeKind,
+    ) -> Option<ConstValue> {
+        if let (Some(a), Some(b)) = (Self::exact_integer_constant(lhs, ty), Self::exact_integer_constant(rhs, ty)) {
+            let (name, exact) = match op {
+                BinOpKind::Add => ("`+`", a.checked_add(b)),
+                BinOpKind::Sub => ("`-`", a.checked_sub(b)),
+                BinOpKind::Mul => ("`*`", Some(a.saturating_mul(b))),
+                BinOpKind::Div if b != 0 => ("`/`", a.checked_div(b)),
+                _ => ("", None),
+            };
+            self.check_constant_overflow(span, name, exact, Some(ty));
+        }
+        Self::const_from_binary(op, lhs, rhs, Some(ty)).map(|value| self.wrap_const_integer(value, Some(ty)))
+    }
+
+    /// Record `ty` for the integer expression at `span`, and its constant
+    /// when `value` tells one.
+    fn set_annotated_integer(&mut self, span: Span, ty: &TypeKind, value: Option<Option<ConstValue>>) {
+        let Some(position) = self.latest_annotation_position(span) else {
+            return;
+        };
+        let annotation = &mut self.annotated_exprs[position];
+        annotation.ty = Some(ty.clone());
+        let Some(value) = value else {
+            return;
+        };
+        let value = value.filter(|_| annotation.const_value.is_some());
+        annotation.const_value = value.clone();
+        if let Some(evaluation) = self.constant_evaluations.iter().rposition(|evaluation| evaluation.span == span) {
+            match value {
+                Some(value) => self.constant_evaluations[evaluation].value = value,
+                None => {
+                    self.constant_evaluations.remove(evaluation);
+                }
+            }
+        }
+    }
+
+    /// The value of the literal that `1 << n` or `256 >> n` shifts by a count
+    /// that is no literal.
+    fn shifted_literal(shift: &Expr) -> Option<i128> {
+        let ExprKind::Binary { left, op: BinOpKind::Shl | BinOpKind::Shr, right } = &shift.node else {
+            return None;
+        };
+        crate::evaluation::integer_literal_value(left)
+            .filter(|_| crate::evaluation::integer_literal_value(right).is_none())
+    }
+
+    /// The type in which the cast `inner as target` computes shifts of
+    /// literals. `(1 << n) as u8` keeps the low bits, which are the same in
+    /// every type, so it shifts a `u8`. Arithmetic on shifts needs all bits:
+    /// `((1 << n) - 1) as u32` is computed in `i64`, for a target of 64 bits
+    /// in that type unless an operand does not fit it (`-(1 << n)` as a
+    /// `u64`). For a target that is no integer type (`f64`) it is `i64`.
+    fn cast_shift_type(&self, inner: &Expr, target: &TypeKind) -> Option<TypeKind> {
+        let wide = |ty: &TypeKind| Self::integer_range(ty).is_some_and(|(_, max)| max > i128::from(u32::MAX));
+        let shift = matches!(
+            &strip_expr_groups(inner).node,
+            ExprKind::Binary { left, op: BinOpKind::Shl | BinOpKind::Shr, .. }
+                if crate::evaluation::integer_literal_value(left).is_some()
+        );
+        let own = Self::integer_range(target).is_some() && (shift || wide(target));
+        own.then(|| target.clone())
+            .into_iter()
+            .chain([TypeKind::Int64])
+            .find(|ty| self.shifts_literals_of(inner, ty))
+    }
+
+    /// Whether `expr` is a shift of a literal that fits `ty`, or arithmetic
+    /// on, or a choice of, such shifts and literals.
+    fn shifts_literals_of(&self, expr: &Expr, ty: &TypeKind) -> bool {
+        let Some((min, max)) = Self::integer_range(ty) else {
+            return false;
+        };
+        let expr = strip_expr_groups(expr);
+        if let Some(value) = crate::evaluation::literal_operand_value(expr) {
+            return (min..=max).contains(&value);
+        }
+        match &expr.node {
+            ExprKind::Binary { left, op: BinOpKind::Shl | BinOpKind::Shr, .. } => self.shifts_literals_of(left, ty),
+            ExprKind::Binary {
+                left,
+                op:
+                    BinOpKind::Add
+                    | BinOpKind::Sub
+                    | BinOpKind::Mul
+                    | BinOpKind::Div
+                    | BinOpKind::Mod
+                    | BinOpKind::BitAnd
+                    | BinOpKind::BitOr
+                    | BinOpKind::BitXor,
+                right,
+            } => self.shifts_literals_of(left, ty) && self.shifts_literals_of(right, ty),
+            ExprKind::Unary { op: UnaryOpKind::Neg, expr: inner } => min < 0 && self.shifts_literals_of(inner, ty),
+            ExprKind::Unary { op: UnaryOpKind::Not, expr: inner } => self.shifts_literals_of(inner, ty),
+            ExprKind::Match { arms, .. } => {
+                arms.iter().any(|arm| self.shifts_literals_of(&arm.expr, ty))
+                    && arms.iter().all(|arm| self.expr_diverges(&arm.expr) || self.shifts_literals_of(&arm.expr, ty))
+            }
+            _ => false,
+        }
+    }
+
+    /// Type the operands of an operator on two integers: an untyped one takes
+    /// the type of the other, and two of them one that holds both.
+    fn type_integers_beside_each_other(&mut self, op: &BinOpKind, left: (&Expr, &mut ExprEval), right: (&Expr, &mut ExprEval)) {
+        let (left, left_eval) = left;
+        let (right, right_eval) = right;
+        let constant = |expr: &Expr| crate::evaluation::literal_operand_value(expr).is_some();
+        if self.is_untyped_integer(left) && self.is_untyped_integer(right) {
+            if !(constant(left) && constant(right))
+                && let (Some(left_ty), Some(right_ty)) = (&left_eval.ty, &right_eval.ty)
+                && let Some(joined) =
+                    self.joined_integer_type((left_ty, IntegerSource::Computed), (right_ty, IntegerSource::Computed))
+            {
+                for (operand, eval) in [(left, left_eval), (right, right_eval)] {
+                    eval.const_value = self.type_untyped_integer(operand, &joined);
+                    eval.ty = Some(joined.clone());
+                }
+            }
+            return;
+        }
+        if !self.computes_more_than(left, left_eval, right_eval) {
+            self.integer_beside_integer(op, left, left_eval, right, right_eval);
+        }
+        if !self.computes_more_than(right, right_eval, left_eval) {
+            self.integer_beside_integer(op, right, right_eval, left, left_eval);
+        }
+    }
+
+    /// Whether `expr` is computed from literals in a type that holds every
+    /// value of the other operand's: `x < (1 << n)` of an `i16` compares as
+    /// `i32`, where the shift keeps its bits.
+    fn computes_more_than(&self, expr: &Expr, eval: &ExprEval, other: &ExprEval) -> bool {
+        let own = eval.ty.as_ref().map(|ty| self.resolve_type_aliases(ty));
+        let beside = other.ty.as_ref().map(|ty| self.referent_type(ty));
+        own.zip(beside).is_some_and(|(own, beside)| Self::extends_integer(&own, &beside))
+            && self.integer_source(expr) == IntegerSource::Computed
+    }
+
+    /// `ty` without aliases, and the type that a reference refers to.
+    fn referent_type(&self, ty: &TypeKind) -> TypeKind {
+        match self.resolve_type_aliases(ty) {
+            TypeKind::Ref { inner } | TypeKind::MutRef { inner } => self.resolve_type_aliases(&inner.node),
+            ty => ty,
+        }
+    }
+
+    /// The untyped integer `untyped` beside the integer `other` takes its
+    /// type (`x + (1 << n)`, `m += 1 << n`, `x + 300`).
+    fn integer_beside_integer(
+        &mut self,
+        op: &BinOpKind,
+        untyped: &Expr,
+        eval: &mut ExprEval,
+        other: &Expr,
+        other_eval: &ExprEval,
+    ) {
+        if crate::evaluation::literal_operand_value(untyped).is_some() || !self.is_untyped_integer(untyped) {
+            self.integer_literal_beside_integer(op, untyped, eval, other, other_eval);
+            return;
+        }
+        let Some(ty) = &other_eval.ty else {
+            return;
+        };
+        let ty = match self.resolve_type_aliases(ty) {
+            TypeKind::Ref { inner } | TypeKind::MutRef { inner } => self.resolve_type_aliases(&inner.node),
+            ty => ty,
+        };
+        if Self::is_integer(&ty) || self.is_bare_type_parameter(&ty) {
+            eval.const_value = self.type_untyped_integer(untyped, &ty);
+            eval.ty = Some(ty);
+        }
+    }
+
+    /// The integer literal `literal` beside the integer `other` of an
+    /// operator takes the type of `other`, which it must fit: `m(1) | 256` of
+    /// a `u8` was 257 (plan C20jm), `300 / x` was 300 and `n > -1` of a `u64`
+    /// false (plan C20kc).
+    fn integer_literal_beside_integer(
+        &mut self,
+        op: &BinOpKind,
+        literal: &Expr,
+        eval: &mut ExprEval,
+        other: &Expr,
+        other_eval: &ExprEval,
+    ) {
         let mut parts = Vec::new();
         if !Self::integer_literal_parts(literal, &mut parts) || Self::integer_literal_parts(other, &mut Vec::new()) {
             return;
@@ -13804,11 +14449,20 @@ impl Analyzer {
             eval.ty = Some(ty);
         } else if self.is_bare_type_parameter(&ty)
             && let TypeKind::Named { name, .. } = &ty
+            // `==` and `!=` defer theirs with the comparison.
+            && !matches!(op, BinOpKind::EqEq | BinOpKind::NotEq)
         {
+            let bitwise = matches!(op, BinOpKind::BitAnd | BinOpKind::BitOr | BinOpKind::BitXor);
             for (part, value) in parts {
-                self.defer_integer_literal(part.span, name, value);
+                if bitwise {
+                    self.defer_integer_literal(part.span, name, value);
+                } else {
+                    self.defer_literal_operand(part.span, name, value);
+                }
             }
-            eval.ty = Some(ty);
+            if bitwise {
+                eval.ty = Some(ty);
+            }
         }
     }
 
@@ -14324,6 +14978,17 @@ impl Analyzer {
             self.check_integer_literal_range(expr, value, &expected_resolved);
             return true;
         }
+        // `f(1 << n)` and `R { a: x, b: 1 << n }` compute the argument or
+        // field in its own type.
+        if self.innermost_is_integer(&actual_resolved)
+            && (self.innermost_is_integer(&expected_resolved) || self.is_bare_type_parameter(&expected_resolved))
+            && crate::evaluation::integer_literal_value(expr).is_none()
+            && self.is_untyped_integer(expr)
+            && self.array_lengths_match(&expected_resolved, &actual_resolved)
+        {
+            self.type_untyped_integer(expr, &expected_resolved);
+            return true;
+        }
         if Self::is_integer(&actual_resolved) {
             self.check_literal_parts_range(expr, &expected_resolved);
         }
@@ -14430,6 +15095,16 @@ impl Analyzer {
                 }
                 return compatible;
             }
+            return false;
+        }
+        // The elements of an array value convert no more than a number does:
+        // `[u32; 2]` is no `[u8; 2]` (plan C20kb).
+        if matches!((&expected_resolved, &actual_resolved), (TypeKind::Array { .. }, TypeKind::Array { .. }))
+            && !matches!(strip_expr_groups(expr).node, ExprKind::Match { .. })
+            && let (Some(expected_number), Some(actual_number)) =
+                (self.innermost_integer(&expected_resolved), self.innermost_integer(&actual_resolved))
+            && !Self::integer_widens(&actual_number, &expected_number)
+        {
             return false;
         }
         if let (Some(expected_kind), Some(actual_kind)) =
@@ -14966,6 +15641,17 @@ impl Analyzer {
                     pattern.span,
                     "S01",
                     "literal pattern is incompatible with the scrutinee type".to_string(),
+                );
+            }
+            // A constant's value was checked as a constant pattern.
+            if let (LiteralValue::Int(value @ 0..), Some(ty)) = (literal, scrutinee_ty)
+                && let Some((min, max)) = Self::integer_range(ty)
+                && *value > max
+            {
+                self.push_error(
+                    pattern.span,
+                    "S06",
+                    format!("integer literal {value} does not fit in `{ty}` (range {min}..={max}): this pattern never matches"),
                 );
             }
         }
@@ -15764,7 +16450,8 @@ impl Analyzer {
                 op: UnaryOpKind::Deref,
                 expr: inner,
             } => {
-                let inner_ty = self.assignment_operand_type(inner);
+                // `*m = 3` of `m: M` with `type M = &i64!` (plan C20ki).
+                let inner_ty = self.assignment_operand_type(inner).map(|ty| self.resolve_type_aliases(&ty));
                 match &inner_ty {
                     Some(TypeKind::RawPtr { .. }) => {
                         if self.unsafe_depth == 0 {
@@ -16631,6 +17318,19 @@ fn builtin_constructor_kind(name: &str, symbol: &Symbol) -> Option<&'static str>
         "Err" => Some("Err"),
         _ => None,
     }
+}
+
+/// Where an integer gets its type from, in the order in which arms or
+/// elements together count as one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum IntegerSource {
+    /// A literal, or a choice of literals: the type of its place.
+    Literal,
+    /// Computed from literals (`1 << n`): the type of its place, unless its
+    /// own type holds every value of that one.
+    Computed,
+    /// It has a type.
+    Value,
 }
 
 /// The parameter a hidden `qo` argument is passed to (`parse_qo`): its
@@ -17959,7 +18659,13 @@ fn is_lexical_reference_expr(expr: &Expr) -> bool {
         ExprKind::Group(inner) => is_lexical_reference_expr(inner),
         // A reference stored in a field or element of a named place (`t.r`,
         // `refs[0]`, D-038): it borrows what the holder borrows.
-        ExprKind::Field { .. } => addressable_place_root(expr).is_some(),
+        // Also one read out of what a lexical call returned (`d.get_ref(0).r`,
+        // `hold(&x).r`, plan C20kl).
+        ExprKind::Field { object, .. } => {
+            addressable_place_root(expr).is_some()
+                || matches!(strip_expr_groups(object).node, ExprKind::Call { .. } | ExprKind::MethodCall { .. })
+                    && is_lexical_reference_expr(object)
+        }
         ExprKind::Index { object, .. } => addressable_place_root(object).is_some(),
         // The reference stored behind a reference (`*rr` of `&&T`).
         ExprKind::Unary { op: UnaryOpKind::Deref, expr: inner } => is_lexical_reference_expr(inner),
@@ -17984,13 +18690,7 @@ fn is_lexical_reference_expr(expr: &Expr) -> bool {
         ExprKind::Unary {
             op: UnaryOpKind::Ref | UnaryOpKind::RefMut,
             expr: inner,
-        } => {
-            let mut place = strip_expr_groups(inner);
-            while let ExprKind::Index { object, .. } = &place.node {
-                place = strip_expr_groups(object);
-            }
-            addressable_place_root(place).is_some()
-        }
+        } => is_named_place_element(inner),
         // A reference returned by a call derives from its reference
         // arguments; their roots must be named places so the ownership pass
         // can keep them borrowed.
@@ -18002,7 +18702,8 @@ fn is_lexical_reference_expr(expr: &Expr) -> bool {
         // a lexical call returned.
         ExprKind::Try { expr: inner } => is_lexical_reference_expr(inner),
         ExprKind::MethodCall { object, args, named_args, .. } => {
-            (addressable_place_root(object).is_some()
+            // The receiver may be an element: `q[0].me()` (plan C20kl).
+            (is_named_place_element(object)
                 // `(&w!).n_mut()`: an explicit borrow of a named place as the
                 // receiver is the same as the automatic one of `w.n_mut()`.
                 || matches!(
@@ -18018,6 +18719,15 @@ fn is_lexical_reference_expr(expr: &Expr) -> bool {
         }
         _ => false,
     }
+}
+
+/// A named place or an element of one (`q`, `t.f`, `q[0]`, `t.f[1][2]`).
+fn is_named_place_element(expr: &Expr) -> bool {
+    let mut place = strip_expr_groups(expr);
+    while let ExprKind::Index { object, .. } = &place.node {
+        place = strip_expr_groups(object);
+    }
+    addressable_place_root(place).is_some()
 }
 
 fn is_simple_call_argument(expr: &Expr) -> bool {

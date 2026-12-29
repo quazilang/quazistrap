@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 
 use super::instruction::{
     FLOAT_FLAG, MemWidth, NEGATED_COMPARE_FLAG, UNSIGNED_FLAG, call_c_reg, field_load,
-    field_load_typed, field_store, field_store_typed, mem_lea_block, mem_load, mem_load_w,
+    field_load_typed, field_load_w, field_store, field_store_typed, field_store_w, mem_lea_block, mem_load, mem_load_w,
     mem_store, mem_store_w, ri16, rrr, rrr_f,
 };
 use super::{Chunk, ConstPoolEntry, Opcode, QziCallRelocation};
@@ -4599,8 +4599,10 @@ impl<'a> FnCompiler<'a> {
     /// Integer `+ - *` are checked (like `**`, D-016): a result outside the
     /// operand type panics with Rust's message. Narrow types compare the
     /// exact 64-bit result with its value re-extended from the type width;
-    /// 64-bit types use sign tests, unsigned comparisons or the multiply
+    /// 64-bit types, and narrow ones beside a 64-bit operand
+    /// (`wide_operand`), use sign tests, unsigned comparisons or the multiply
     /// overflow flag. Returns the (canonical) result.
+    #[allow(clippy::too_many_arguments)]
     fn emit_overflow_checked(
         &mut self,
         op: OverflowOp,
@@ -4608,6 +4610,7 @@ impl<'a> FnCompiler<'a> {
         right: u8,
         result: u8,
         key: (usize, usize),
+        wide_operand: bool,
         span: Span,
     ) -> u8 {
         let Some(NumericKind::Integer { bits, signed }) =
@@ -4624,71 +4627,81 @@ impl<'a> FnCompiler<'a> {
             OverflowOp::Mul => "attempt to multiply with overflow",
             OverflowOp::Negate => "attempt to negate with overflow",
         };
+        // A 64-bit operand beside a narrow one can leave 64 bits as well:
+        // `u8 + u64::MAX` was 254 (plan C20kh).
+        if bits == 64 || wide_operand {
+            let fits = match (op, signed) {
+                (OverflowOp::Mul, _) => {
+                    let probe = self.alloc_reg();
+                    let second = self.alloc_reg();
+                    debug_assert_eq!(second, probe + 1, "consecutive intrinsic arguments");
+                    self.chunk.emit(rrr(Opcode::Mov, probe, left, 0));
+                    self.chunk.emit(rrr(Opcode::Mov, second, right, 0));
+                    let mut overflows = ri16(
+                        Opcode::Intrinsic,
+                        probe,
+                        if signed {
+                            crate::bytecode::instruction::integer_arithmetic::SIGNED_MUL_OVERFLOWS
+                        } else {
+                            crate::bytecode::instruction::integer_arithmetic::UNSIGNED_MUL_OVERFLOWS
+                        },
+                    );
+                    overflows.flags = 2;
+                    self.chunk.emit(overflows);
+                    self.chunk.emit(ri16(Opcode::Jz, probe, 0))
+                }
+                (OverflowOp::Add | OverflowOp::Sub | OverflowOp::Negate, true) => {
+                    // Signed overflow: the result's sign differs from the sign
+                    // both operands share (add) or from the minuend's when the
+                    // operands' signs differ (sub).
+                    let first = self.alloc_reg();
+                    let second = self.alloc_reg();
+                    if matches!(op, OverflowOp::Add) {
+                        self.chunk.emit(rrr(Opcode::Xor, first, left, result));
+                        self.chunk.emit(rrr(Opcode::Xor, second, right, result));
+                    } else {
+                        self.chunk.emit(rrr(Opcode::Xor, first, left, right));
+                        self.chunk.emit(rrr(Opcode::Xor, second, left, result));
+                    }
+                    self.chunk.emit(rrr(Opcode::And, first, first, second));
+                    let zero = self.alloc_reg();
+                    self.chunk.emit(ri16(Opcode::MovI, zero, 0));
+                    self.chunk.emit(rrr(Opcode::Cmp, 0, first, zero));
+                    self.chunk.emit(ri16(Opcode::Jge, 0, 0))
+                }
+                (OverflowOp::Add, false) => {
+                    self.chunk.emit(rrr(Opcode::Cmp, 0, result, left));
+                    let mut jump = ri16(Opcode::Jge, 0, 0);
+                    jump.flags |= UNSIGNED_FLAG;
+                    self.chunk.emit(jump)
+                }
+                (OverflowOp::Sub | OverflowOp::Negate, false) => {
+                    self.chunk.emit(rrr(Opcode::Cmp, 0, left, right));
+                    let mut jump = ri16(Opcode::Jge, 0, 0);
+                    jump.flags |= UNSIGNED_FLAG;
+                    self.chunk.emit(jump)
+                }
+            };
+            self.emit_language_panic(span, message);
+            self.chunk.patch_jump(fits, self.chunk.len() as u16);
+        }
         if bits < 64 {
             let narrowed = self.emit_integer_narrowing(result, bits, signed);
             self.chunk.emit(rrr(Opcode::Cmp, 0, result, narrowed));
             let fits = self.chunk.emit(ri16(Opcode::Je, 0, 0));
             self.emit_language_panic(span, message);
             self.chunk.patch_jump(fits, self.chunk.len() as u16);
-            self.release_scratch_registers(mark);
-            return result;
         }
-        let fits = match (op, signed) {
-            (OverflowOp::Mul, _) => {
-                let probe = self.alloc_reg();
-                let second = self.alloc_reg();
-                debug_assert_eq!(second, probe + 1, "consecutive intrinsic arguments");
-                self.chunk.emit(rrr(Opcode::Mov, probe, left, 0));
-                self.chunk.emit(rrr(Opcode::Mov, second, right, 0));
-                let mut overflows = ri16(
-                    Opcode::Intrinsic,
-                    probe,
-                    if signed {
-                        crate::bytecode::instruction::integer_arithmetic::SIGNED_MUL_OVERFLOWS
-                    } else {
-                        crate::bytecode::instruction::integer_arithmetic::UNSIGNED_MUL_OVERFLOWS
-                    },
-                );
-                overflows.flags = 2;
-                self.chunk.emit(overflows);
-                self.chunk.emit(ri16(Opcode::Jz, probe, 0))
-            }
-            (OverflowOp::Add | OverflowOp::Sub | OverflowOp::Negate, true) => {
-                // Signed overflow: the result's sign differs from the sign
-                // both operands share (add) or from the minuend's when the
-                // operands' signs differ (sub).
-                let first = self.alloc_reg();
-                let second = self.alloc_reg();
-                if matches!(op, OverflowOp::Add) {
-                    self.chunk.emit(rrr(Opcode::Xor, first, left, result));
-                    self.chunk.emit(rrr(Opcode::Xor, second, right, result));
-                } else {
-                    self.chunk.emit(rrr(Opcode::Xor, first, left, right));
-                    self.chunk.emit(rrr(Opcode::Xor, second, left, result));
-                }
-                self.chunk.emit(rrr(Opcode::And, first, first, second));
-                let zero = self.alloc_reg();
-                self.chunk.emit(ri16(Opcode::MovI, zero, 0));
-                self.chunk.emit(rrr(Opcode::Cmp, 0, first, zero));
-                self.chunk.emit(ri16(Opcode::Jge, 0, 0))
-            }
-            (OverflowOp::Add, false) => {
-                self.chunk.emit(rrr(Opcode::Cmp, 0, result, left));
-                let mut jump = ri16(Opcode::Jge, 0, 0);
-                jump.flags |= UNSIGNED_FLAG;
-                self.chunk.emit(jump)
-            }
-            (OverflowOp::Sub | OverflowOp::Negate, false) => {
-                self.chunk.emit(rrr(Opcode::Cmp, 0, left, right));
-                let mut jump = ri16(Opcode::Jge, 0, 0);
-                jump.flags |= UNSIGNED_FLAG;
-                self.chunk.emit(jump)
-            }
-        };
-        self.emit_language_panic(span, message);
-        self.chunk.patch_jump(fits, self.chunk.len() as u16);
         self.release_scratch_registers(mark);
         result
+    }
+
+    /// Whether `operand` is an integer of 64 bits.
+    fn is_wide_integer(&self, operand: &Expr) -> bool {
+        matches!(
+            self.type_of_span((operand.span.start, operand.span.end)).as_ref().and_then(NumericKind::of),
+            Some(NumericKind::Integer { bits: 64, .. })
+        ) && !crate::evaluation::is_integer_literal_expression(operand)
     }
 
     /// Hand back the registers that a `match` arm or an array element used,
@@ -5638,7 +5651,7 @@ impl<'a> FnCompiler<'a> {
                     let block_length = array_length
                         .map(|length| self.fixed_array_block_length(length))
                         .unwrap_or(0);
-                    let base = self.compile_expr(object);
+                    let base = self.compile_expr(strip_array_casts(object));
                     if let ExprKind::Literal(Literal::Int(n)) = &index.node
                         && *n <= u8::MAX as u64
                     {
@@ -5814,7 +5827,7 @@ impl<'a> FnCompiler<'a> {
     /// A local (or by-value parameter) whose fixed-array value lives in its
     /// own registers.
     fn is_register_fixed_array_local(&self, object: &Expr) -> bool {
-        let ExprKind::Ident(name) = &strip_codegen_groups(object).node else {
+        let ExprKind::Ident(name) = &strip_array_casts(object).node else {
             return false;
         };
         self.regs.contains_key(name.as_str())
@@ -5843,7 +5856,7 @@ impl<'a> FnCompiler<'a> {
                     return None;
                 }
                 let total = usize::try_from(len).ok()?.checked_mul(element_slots)?;
-                (self.compile_expr(object), FlatIndex::Literal(0), total)
+                (self.compile_expr(strip_array_casts(object)), FlatIndex::Literal(0), total)
             }
         };
         let step = match &index.node {
@@ -6378,6 +6391,21 @@ impl<'a> FnCompiler<'a> {
         {
             return self.load_string_view_chain(receiver, ty);
         }
+        // `&str` and `str` are the same two words: an exclusive method takes
+        // the address of the slot that holds them, not the text they point at
+        // (batch 19 review: `q[i].put()` wrote into the text). A `&str!` is
+        // that address already.
+        if let Some(ty) = &receiver_ty
+            && is_string_view_type(&self.resolve_type(ty))
+            && !matches!(self.resolve_type(ty), TypeKind::MutRef { .. })
+        {
+            return place.unwrap_or_else(|| {
+                let slots = self.str_slots() as u8;
+                let reference = self.alloc_reg();
+                self.chunk.emit(mem_lea_block(receiver, reference, 0, slots));
+                reference
+            });
+        }
         // A specialization with `T = &W` borrows a `&T` receiver as `&&W`:
         // the levels beyond the method's own are loaded (plan C20es: `x.up()`
         // of `x: &T!` changed the pointer, `c[2]` of `c: &C` read it as `G`).
@@ -6421,6 +6449,11 @@ impl<'a> FnCompiler<'a> {
         if let ExprKind::Group(inner) = &object.node {
             return self.compile_receiver_object(inner);
         }
+        if let ExprKind::Cast { expr: inner, .. } = &object.node
+            && self.is_identity_cast(object)
+        {
+            return self.compile_receiver_object(inner);
+        }
         // A consuming receiver (`o.inner.eat()` with `eat(self: Inner)`)
         // moves the field out: `compile_expr` records that place-level move
         // in the owner's drop guard, so the owner no longer destroys it. The
@@ -6431,51 +6464,574 @@ impl<'a> FnCompiler<'a> {
         if !consumed
             && self.exclusive_view_lend((object.span.start, object.span.end)).is_none()
             && let ExprKind::Field { object: base, name } = &object.node
-            && let Some(TypeKind::Named {
-                name: aggregate, ..
-            }) = self.aggregate_type_of_span((base.span.start, base.span.end))
-            && self
-                .struct_defs
-                .get(&aggregate)
-                .is_some_and(|fields| fields.iter().any(|(field, _)| field == name))
+            && self.is_word_field(base, name)
+            && !matches!(self.type_of_expr(object), Some(TypeKind::FlexibleArray { .. }))
         {
-            let (width, _, float32) = self.ffi_field_access(base, name);
-            if width == MemWidth::Qword
-                && !float32
-                && self.bit_field_layout(base, name).is_none()
-                && !matches!(
-                    self.type_of_expr(object),
-                    Some(TypeKind::FlexibleArray { .. })
-                )
-            {
-                let handle = self.compile_aggregate_object(base);
-                let offset = self.field_offset(base, name);
-                // A multi-slot field (a fat `str`) loads every word; its
-                // place is a tagged ascending reference
-                // (`fixed_array_reference_layout`).
-                let slots = self.value_slot_count(object).max(1);
-                let value = self.emit_inline_load(handle, offset, slots);
-                let address = if offset == 0 && slots == 1 {
-                    handle
-                } else {
-                    let offset = self.emit_u64_constant(offset as u64);
-                    let address = self.alloc_reg();
-                    self.chunk.emit(rrr(Opcode::Add, address, handle, offset));
-                    if slots > 1 {
-                        let tag = self.emit_u64_constant(1);
-                        self.chunk.emit(rrr(Opcode::Or, address, address, tag));
-                    }
-                    address
-                };
-                return (value, Some(address));
-            }
+            let handle = self.compile_aggregate_object(base);
+            let offset = self.field_offset(base, name);
+            // A multi-slot field (a fat `str`) loads every word; its
+            // place is a tagged ascending reference
+            // (`fixed_array_reference_layout`).
+            let slots = self.value_slot_count(object).max(1);
+            let value = self.emit_inline_load(handle, offset, slots);
+            let address = if offset == 0 && slots == 1 {
+                handle
+            } else {
+                let offset = self.emit_u64_constant(offset as u64);
+                let address = self.alloc_reg();
+                self.chunk.emit(rrr(Opcode::Add, address, handle, offset));
+                if slots > 1 {
+                    let tag = self.emit_u64_constant(1);
+                    self.chunk.emit(rrr(Opcode::Or, address, address, tag));
+                }
+                address
+            };
+            return (value, Some(address));
+        }
+        if !consumed
+            && self.exclusive_view_lend((object.span.start, object.span.end)).is_none()
+            && let Some(address) = self.receiver_address(object)
+        {
+            let slots = self.value_slot_count(object).max(1);
+            let value = if slots == 1 {
+                let value = self.alloc_reg();
+                self.chunk.emit(mem_load(address, value, 0));
+                value
+            } else {
+                self.emit_reference_block_load(address, slots)
+            };
+            return (value, Some(address));
         }
         (self.compile_expr(object), None)
     }
 
+    /// The address of the borrowed receiver `object` when it is an element or
+    /// an `if`/`match` that yields a place. What its computation used is
+    /// released: a sum of ten `q[i].get()` stays within the frame.
+    fn receiver_address(&mut self, object: &Expr) -> Option<u8> {
+        let mark = self.next_reg;
+        let result = self.alloc_reg();
+        let address = match &object.node {
+            ExprKind::Match { scrutinee, arms }
+                if !self.type_of_expr(object).is_some_and(|ty| {
+                    matches!(self.resolve_type(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+                }) && self.yields_receiver_place(object, &mut Vec::new()) =>
+            {
+                Some(self.compile_match(object, scrutinee, arms, true))
+            }
+            _ => self.receiver_element_address(object),
+        };
+        let Some(address) = address else {
+            // Nothing was emitted: the element is no place.
+            self.next_reg = mark;
+            return None;
+        };
+        self.chunk.emit(rrr(Opcode::Mov, result, address, 0));
+        self.release_part_registers(mark + 1);
+        Some(result)
+    }
+
+    /// The address of the receiver `q[i]` in its fixed array or slice: a
+    /// `&self!` method writes there, and a returned `&self` points there
+    /// (plan C20js: both used a register copy of the element). `None` for an
+    /// element that is no place, and for one that literal indexes already
+    /// name in the array's own registers.
+    fn receiver_element_address(&mut self, element: &Expr) -> Option<u8> {
+        let ExprKind::Index { object, indices } = &element.node else {
+            return None;
+        };
+        let [index] = indices.as_slice() else {
+            return None;
+        };
+        if self.is_index_call_result(element) || self.is_register_element(element) {
+            return None;
+        }
+        let object = strip_codegen_groups(object);
+        let sequence = self.receiver_value_type(object);
+        if let Some(TypeKind::Slice { elem_ty }) = &sequence {
+            // An erased `...values: Display` element is a text, not a value.
+            if matches!(self.resolve_type(&elem_ty.node), TypeKind::Named { name, .. } if name == "Display") {
+                return None;
+            }
+            return Some(self.slice_element_address(object, index));
+        }
+        if !self.is_fixed_array_storage(object) {
+            return None;
+        }
+        self.fixed_array_element_address(&UnaryOpKind::RefMut, object, index)
+    }
+
+    /// The address of the element `object[index]` of a slice, whose words lie
+    /// in descending slots; bounds-checked.
+    fn slice_element_address(&mut self, object: &Expr, index: &Expr) -> u8 {
+        let sequence = self.receiver_value_type(object);
+        let slots = self.sequence_element_slots(sequence.as_ref());
+        let ptr = self.compile_value(object);
+        let ptr = self.load_reference_value(ptr, self.type_of_expr(object));
+        let idx = self.compile_value(index);
+        self.emit_bounds_guard(idx, ptr + 1, index.span);
+        let stride = self.emit_u64_constant(8 * slots as u64);
+        let offset = self.alloc_reg();
+        self.chunk.emit(rrr(Opcode::Mul, offset, idx, stride));
+        let address = self.alloc_reg();
+        self.chunk.emit(rrr(Opcode::Sub, address, ptr, offset));
+        address
+    }
+
+    /// `q[0]` or `q[1][0]` of a local fixed array: literal indexes name the
+    /// element's own registers.
+    fn is_register_element(&self, element: &Expr) -> bool {
+        let mut place = strip_codegen_groups(element);
+        while let ExprKind::Index { object, indices } = &place.node {
+            if !matches!(indices.as_slice(), [index] if matches!(index.node, ExprKind::Literal(Literal::Int(_)))) {
+                return false;
+            }
+            if self.is_register_fixed_array_local(object) {
+                return true;
+            }
+            if !matches!(self.receiver_value_type(object), Some(TypeKind::Array { .. }))
+                || self.referenced_fixed_array(object).is_some()
+            {
+                return false;
+            }
+            place = strip_codegen_groups(object);
+        }
+        false
+    }
+
+    /// Whether the fixed array `array` lies in storage of its own, not in a
+    /// temporary: a local, the referent of a reference, or a whole-word field
+    /// or an element of such an array.
+    fn is_fixed_array_storage(&self, array: &Expr) -> bool {
+        let array = strip_array_casts(array);
+        if self.referenced_fixed_array(array).is_some() {
+            return true;
+        }
+        if !matches!(self.type_of_expr(array).map(|ty| self.resolve_type(&ty)), Some(TypeKind::Array { .. })) {
+            return false;
+        }
+        match &array.node {
+            ExprKind::Ident(_) => self.is_register_fixed_array_local(array),
+            ExprKind::Unary { op: UnaryOpKind::Deref, expr: reference } => {
+                self.referenced_fixed_array(reference).is_some()
+            }
+            // A row of a slice of rows lies in the slice's storage.
+            ExprKind::Index { object, .. } => {
+                !self.is_index_call_result(array)
+                    && (matches!(self.receiver_value_type(object), Some(TypeKind::Slice { .. }))
+                        || self.is_fixed_array_storage(object))
+            }
+            ExprKind::Match { .. } => self.yields_receiver_place(array, &mut Vec::new()),
+            ExprKind::Field { object, name } => {
+                self.bit_field_layout(object, name).is_none()
+                    && self.ffi_field_access(object, name).0 == MemWidth::Qword
+                    && !matches!(
+                        self.aggregate_type_of_span((object.span.start, object.span.end)),
+                        Some(TypeKind::Named { name: owner, .. }) if self.repr_c_structs.contains(&owner)
+                    )
+            }
+            _ => false,
+        }
+    }
+
+    /// Lower an `if`/`match` expression to the registers of its value. With
+    /// `places`, to the address of the place the chosen arm yields
+    /// (`yields_receiver_place`).
+    fn compile_match(&mut self, expr: &Expr, scrutinee: &Expr, arms: &[MatchArm], places: bool) -> u8 {
+        // A by-value match of an enum that owns payloads consumes it
+        // (D-021 В10А): bindings own their payloads, the rest is
+        // destroyed when the arm is chosen.
+        let consumed_ty = self.consuming_match_type(scrutinee);
+        if consumed_ty.is_some() {
+            self.mark_consumed_expr(scrutinee);
+        }
+        let evaluated = self.compile_value(scrutinee);
+        if consumed_ty.is_some() {
+            self.mark_consumed_value(scrutinee, evaluated);
+        }
+        let scr = if self.match_scrutinee_needs_load(scrutinee) {
+            // The referenced value, all its slots (`&str!` points at
+            // a two-word str).
+            let scrutinee_ty = self.type_of_expr(scrutinee);
+            self.load_reference_value(evaluated, scrutinee_ty)
+        } else {
+            evaluated
+        };
+        let result_slots = if places { 1 } else { self.value_slot_count(expr) };
+        let dst = self.reserve_reg_block(result_slots);
+        let mut end_jumps: Vec<usize> = Vec::new();
+        let mut guard_fail_jumps: Vec<usize> = Vec::new();
+        let outer_regs = self.regs.clone();
+        let outer_types = self.local_types.clone();
+        let arm_mark = self.next_reg;
+        let mut kept_end = arm_mark;
+        for arm in arms {
+            self.regs = outer_regs.clone();
+            self.local_types = outer_types.clone();
+            // Patch guard-fail jumps from the previous arm to this arm's start.
+            for j in &guard_fail_jumps {
+                self.chunk.patch_jump(*j, self.chunk.len() as u16);
+            }
+            guard_fail_jumps.clear();
+
+            // Compile pattern: collect jumps that skip to the next arm on mismatch.
+            let mut skip_patches: Vec<usize> = Vec::new();
+            let scrutinee_ty = self.referent_type_of(scrutinee);
+            let outer_exclusive = self.exclusive_ref_bindings;
+            self.exclusive_ref_bindings = matches!(
+                self.type_of_expr(scrutinee).map(|ty| self.resolve_type(&ty)),
+                Some(TypeKind::MutRef { .. })
+            );
+            if let PatternKind::RefBind(name) = &arm.pattern.node {
+                // `ref x` of the whole value is the scrutinee's own
+                // reference (D-047).
+                let slots = self.value_slot_count(scrutinee);
+                let bound = self.reserve_reg_block(slots.max(1));
+                self.regs.insert(name.clone(), bound);
+                for slot in 0..slots.max(1) {
+                    self.chunk
+                        .emit(rrr(Opcode::Mov, bound + slot as u8, evaluated + slot as u8, 0));
+                }
+            }
+            self.compile_pattern_match(&arm.pattern, scr, scrutinee_ty.as_ref(), &mut skip_patches);
+            self.exclusive_ref_bindings = outer_exclusive;
+            let copied = if consumed_ty.is_none() {
+                self.copy_arm_bindings(scrutinee, arm, scrutinee_ty.as_ref())
+            } else {
+                Vec::new()
+            };
+
+            // Optional guard: failed guard → try next arm.
+            if let Some(guard) = &arm.guard {
+                // A consumed scrutinee is owned by the `match` while
+                // the guard runs: a `?` (or a panic) in the guard
+                // destroys it (plan C20bf). The normal path leaves
+                // this scope without cleanup.
+                let guarded_owner = consumed_ty.as_ref().and_then(|ty| self.drop_action_for_type(ty));
+                if let Some(action) = guarded_owner.clone() {
+                    self.drop_scopes.push(Vec::new());
+                    let name = format!("$scrutinee{}", scrutinee.span.start);
+                    self.register_drop_action(&name, scr, action, true);
+                }
+                let guard_val = self.compile_expr(guard);
+                if guarded_owner.is_some() {
+                    self.drop_scopes.pop();
+                    self.refresh_pad();
+                }
+                let zero = self.alloc_reg();
+                self.chunk.emit(ri16(Opcode::MovI, zero, 0));
+                self.chunk.emit(rrr(Opcode::Cmp, 0, guard_val, zero));
+                if copied.is_empty() {
+                    guard_fail_jumps.push(self.chunk.emit(ri16(Opcode::Je, 0, 0)));
+                } else {
+                    let pass = self.chunk.emit(ri16(Opcode::Jne, 0, 0));
+                    self.release_arm_bindings(&copied);
+                    guard_fail_jumps.push(self.chunk.emit(ri16(Opcode::Jmp, 0, 0)));
+                    self.chunk.patch_jump(pass, self.chunk.len() as u16);
+                }
+            }
+
+            // Arm body. A consumed scrutinee hands its parts to the
+            // arm's bindings, which the arm scope destroys unless the
+            // body moves them on.
+            if let Some(ty) = &consumed_ty {
+                self.drop_scopes.push(Vec::new());
+                self.consume_pattern(&arm.pattern, scr, ty);
+            }
+            let diverges = matches!(self.type_of_expr(&arm.expr), Some(TypeKind::Never));
+            let val = if places && !diverges {
+                self.compile_receiver_place(&arm.expr)
+            } else {
+                let val = self.compile_expr(&arm.expr);
+                self.copy_dying_arm_value(&arm.expr, val)
+            };
+            if consumed_ty.is_some() {
+                // An arm's place is only lent.
+                if !places
+                    && self
+                        .type_of_expr(expr)
+                        .is_some_and(|ty| self.drop_action_for_type(&ty).is_some())
+                {
+                    self.mark_consumed_binding(&arm.expr, val);
+                }
+                self.emit_scope_cleanup();
+                self.drop_scopes.pop();
+                self.refresh_pad();
+            }
+            if val != dst && !(places && diverges) {
+                self.emit_block_copy(dst, val, result_slots);
+            }
+
+            end_jumps.push(self.chunk.emit(ri16(Opcode::Jmp, 0, 0)));
+
+            // Patch all skip_patches to the start of the next arm.
+            let next_arm_start = self.chunk.len() as u16;
+            for p in skip_patches {
+                self.chunk.patch_jump(p, next_arm_start);
+            }
+            // One arm runs, so the next may take the registers this one
+            // keeps for the addresses in its value.
+            if !places && self.keeps_register_addresses(&arm.expr) {
+                kept_end = kept_end.max(self.next_reg);
+            }
+            self.release_part_registers(arm_mark);
+        }
+        self.next_reg = self.next_reg.max(kept_end);
+
+        self.regs = outer_regs;
+        self.local_types = outer_types;
+        let unmatched = self.chunk.len() as u16;
+        for j in guard_fail_jumps {
+            self.chunk.patch_jump(j, unmatched);
+        }
+        // Every normally produced value comes from an executed arm.
+        // Unknown/legacy enum coverage must never expose an unwritten dst.
+        if !matches!(self.type_of_expr(expr), Some(TypeKind::Void)) {
+            self.chunk.emit(rrr(Opcode::Trap, 0, 0, 0));
+        }
+        let end = self.chunk.len() as u16;
+        for j in end_jumps {
+            self.chunk.patch_jump(j, end);
+        }
+        dst
+    }
+
+    /// Whether a borrowed receiver that is an `if` or `match` names a place
+    /// in every arm that yields a value, not a temporary or a binding of the
+    /// arm: `(if c { a[0] } else { b }).me()` returns a reference into `a` or
+    /// `b` (batch 19 review: it pointed at a register copy). An arm that is
+    /// read by value (an `Array` element, a narrow C field) is none: the
+    /// address of its register outlived it (batch 20 review).
+    fn yields_receiver_place(&self, expr: &Expr, bound: &mut Vec<String>) -> bool {
+        let place = strip_codegen_groups(expr);
+        match &place.node {
+            ExprKind::Match { arms, .. } => arms.iter().all(|arm| {
+                let outer = bound.len();
+                bound.extend(crate::parser::ast::pattern_all_bindings(&arm.pattern));
+                let yields = matches!(self.type_of_expr(&arm.expr), Some(TypeKind::Never))
+                    || self.yields_receiver_place(&arm.expr, bound);
+                bound.truncate(outer);
+                yields
+            }),
+            ExprKind::Field { object, name } => {
+                self.is_word_field(object, name)
+                    && !matches!(self.type_of_expr(place), Some(TypeKind::FlexibleArray { .. }))
+                    && self.names_storage(object, bound)
+            }
+            ExprKind::Cast { expr: inner, .. } => {
+                self.is_identity_cast(place) && self.yields_receiver_place(inner, bound)
+            }
+            // A dereferenced text or trait object is a value in registers.
+            ExprKind::Unary { op: UnaryOpKind::Deref, .. }
+                if self.type_of_expr(place).is_some_and(|ty| {
+                    let ty = self.resolve_type(&ty);
+                    is_string_view_type(&ty) || matches!(ty, TypeKind::Dyn { .. } | TypeKind::Slice { .. })
+                }) =>
+            {
+                false
+            }
+            _ => self.names_storage(place, bound),
+        }
+    }
+
+    /// Whether `place` names storage that outlives the expression: a local,
+    /// the referent of a reference held in one, or a field or element of
+    /// such storage. `bound` holds the bindings of the arms around it.
+    fn names_storage(&self, place: &Expr, bound: &mut Vec<String>) -> bool {
+        let place = strip_codegen_groups(place);
+        match &place.node {
+            ExprKind::Ident(name) => {
+                self.regs.contains_key(name.as_str())
+                    && !bound.contains(name)
+                    && !self.autoderef_map.contains_key(&(place.span.start, place.span.end))
+            }
+            ExprKind::Unary { op: UnaryOpKind::Deref, expr: reference } => {
+                matches!(
+                    self.type_of_expr(reference).map(|ty| self.resolve_type(&ty)),
+                    Some(TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+                ) && self.names_storage(reference, bound)
+            }
+            ExprKind::Field { object, name } => {
+                self.is_struct_field(object, name) && self.names_storage(object, bound)
+            }
+            ExprKind::Index { object, .. } => {
+                !self.is_index_call_result(place)
+                    && (matches!(self.receiver_value_type(object), Some(TypeKind::Slice { .. }))
+                        || self.is_register_element(place)
+                        || self.is_fixed_array_storage(object))
+                    && self.names_storage(object, bound)
+            }
+            ExprKind::Cast { expr: inner, .. } => self.is_identity_cast(place) && self.names_storage(inner, bound),
+            ExprKind::Match { .. } => self.yields_receiver_place(place, bound),
+            _ => false,
+        }
+    }
+
+    fn is_struct_field(&self, object: &Expr, name: &str) -> bool {
+        matches!(
+            self.aggregate_type_of_span((object.span.start, object.span.end)),
+            Some(TypeKind::Named { name: aggregate, .. })
+                if self.struct_defs.get(&aggregate).is_some_and(|fields| fields.iter().any(|(field, _)| field == name))
+        )
+    }
+
+    /// Whether the field `name` of `object` fills whole words of its struct,
+    /// so that its slot has an address.
+    fn is_word_field(&self, object: &Expr, name: &str) -> bool {
+        let (width, _, float32) = self.ffi_field_access(object, name);
+        self.is_struct_field(object, name)
+            && width == MemWidth::Qword
+            && !float32
+            && self.bit_field_layout(object, name).is_none()
+    }
+
+    /// The address of the place `expr`, an arm of a receiver
+    /// `yields_receiver_place` accepts.
+    fn compile_receiver_place(&mut self, expr: &Expr) -> u8 {
+        if let ExprKind::Unary { op: UnaryOpKind::Deref, expr: reference } = &strip_codegen_groups(expr).node {
+            return self.compile_value(reference);
+        }
+        let (value, place) = self.compile_receiver_object(expr);
+        place.unwrap_or_else(|| {
+            let slots = self.value_slot_count(expr).max(1);
+            let slots = self.qzi_u8(slots, "borrowed receiver slot count");
+            let address = self.alloc_reg();
+            self.chunk.emit(mem_lea_block(value, address, 0, slots));
+            address
+        })
+    }
+
+    /// Whether the value of `expr`, a part of an array literal or an arm, may
+    /// hold the address of a register its evaluation used: those registers
+    /// then stay (`f([mk(1).me(), mk(3).me()])` passed the second value
+    /// twice, batch 20 review).
+    fn keeps_register_addresses(&self, expr: &Expr) -> bool {
+        !self.creates_no_storage(expr)
+            && self.type_of_expr(expr).is_none_or(|ty| self.may_hold_address(&ty, &mut Vec::new()))
+    }
+
+    /// Reads and borrows of named places, literals, and aggregates of them:
+    /// nothing in them borrows a register.
+    fn creates_no_storage(&self, expr: &Expr) -> bool {
+        match &expr.node {
+            // A closure's environment is allocated.
+            ExprKind::Literal(_) | ExprKind::Ident(_) | ExprKind::Closure { .. } => true,
+            ExprKind::Group(inner) | ExprKind::Cast { expr: inner, .. } => self.creates_no_storage(inner),
+            ExprKind::Unary { op: UnaryOpKind::Ref | UnaryOpKind::RefMut, expr: place } => {
+                let mut root = strip_codegen_groups(place);
+                while let ExprKind::Field { object, .. } = &root.node {
+                    root = strip_codegen_groups(object);
+                }
+                matches!(root.node, ExprKind::Ident(_))
+            }
+            ExprKind::Unary { expr: inner, .. } => self.creates_no_storage(inner),
+            ExprKind::Field { object, .. } => self.creates_no_storage(object),
+            ExprKind::StructInit { fields, .. } => fields.iter().all(|(_, value)| self.creates_no_storage(value)),
+            ExprKind::ArrayLit(elems) => elems.iter().all(|elem| self.creates_no_storage(elem)),
+            ExprKind::Call { callee, args, named_args, .. } => {
+                let ExprKind::Ident(name) = &callee.node else {
+                    return false;
+                };
+                if matches!(name.as_str(), "Some" | "Ok" | "Err") {
+                    return named_args.is_empty() && args.iter().all(|arg| self.creates_no_storage(arg));
+                }
+                // The tail of a variadic call is an array of its own.
+                let target = self.resolved_fn_for_span(expr.span).unwrap_or_else(|| name.clone());
+                self.variadic_info_for(&target).is_none()
+                    && !self.is_display_variadic(&target)
+                    && args.iter().chain(named_args.iter().map(|(_, arg)| arg)).all(|arg| self.passes_named_storage(arg))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a call argument can lend the callee only named storage. An
+    /// aggregate built in place may be passed by its address.
+    fn passes_named_storage(&self, argument: &Expr) -> bool {
+        let argument = strip_codegen_groups(argument);
+        match &argument.node {
+            ExprKind::Ident(_) => true,
+            ExprKind::Unary { op: UnaryOpKind::Ref | UnaryOpKind::RefMut, .. } => self.creates_no_storage(argument),
+            _ => {
+                self.creates_no_storage(argument)
+                    && self.type_of_expr(argument).is_some_and(|ty| NumericKind::of(&self.resolve_type(&ty)).is_some())
+            }
+        }
+    }
+
+    /// Whether a value of type `ty` may hold an address of a register: a
+    /// reference, slice or closure, also inside an aggregate. A text's
+    /// address is that of its bytes. `seen` holds the types being looked
+    /// into.
+    fn may_hold_address(&self, ty: &TypeKind, seen: &mut Vec<String>) -> bool {
+        match self.resolve_type(ty) {
+            TypeKind::Ref { inner } => {
+                !is_string_view_type(&self.resolve_type(&inner.node))
+            }
+            TypeKind::MutRef { .. }
+            | TypeKind::RawPtr { .. }
+            | TypeKind::Slice { .. }
+            | TypeKind::Fn { .. }
+            | TypeKind::Dyn { .. } => true,
+            TypeKind::Array { elem_ty, .. } => self.may_hold_address(&elem_ty.node, seen),
+            TypeKind::Named { name, type_args } => {
+                if type_args.iter().any(|argument| self.may_hold_address(&argument.node, seen)) {
+                    return true;
+                }
+                if seen.contains(&name) {
+                    return false;
+                }
+                seen.push(name.clone());
+                let fields = self.struct_defs.get(&name).into_iter().flatten().map(|(_, ty)| ty);
+                let payloads = self.enum_payloads.get(&name).into_iter().flat_map(|(_, payloads)| payloads.iter().flatten());
+                fields.chain(payloads).any(|ty| self.may_hold_address(ty, seen))
+            }
+            _ => false,
+        }
+    }
+
+    /// `receiver` was prepared from the address `place` of an element, whose
+    /// value lies in the registers after it (`receiver_address`): the call
+    /// takes the address alone, so the other registers are free again.
+    fn settle_receiver_address(&mut self, receiver: u8, value: u8, place: Option<u8>) -> u8 {
+        let Some(place) = place.filter(|&place| {
+            value == place.wrapping_add(1) && receiver > value && !self.regs.values().any(|&local| local >= place)
+        }) else {
+            return receiver;
+        };
+        self.chunk.emit(rrr(Opcode::Mov, place, receiver, 0));
+        self.release_scratch_registers(place as u16 + 1);
+        place
+    }
+
+    /// `x as T` of an `x` that is a `T` already names the same place.
+    fn is_identity_cast(&self, expr: &Expr) -> bool {
+        let ExprKind::Cast { expr: inner, .. } = &strip_codegen_groups(expr).node else {
+            return false;
+        };
+        let (Some(from), Some(to)) = (self.type_of_expr(inner), self.type_of_expr(expr)) else {
+            return false;
+        };
+        self.resolve_type(&from).to_string() == self.resolve_type(&to).to_string()
+    }
+
     fn compile_method_receiver(&mut self, object: &Expr, target: &str) -> u8 {
-        let (value, place) = self.compile_receiver_object(object);
+        let (value, place) = if self.takes_text_view(object, target) {
+            (self.compile_expr(object), None)
+        } else {
+            self.compile_receiver_object(object)
+        };
         self.prepare_method_receiver_at(value, self.type_of_expr(object), target, place)
+    }
+
+    /// Whether the method `target` takes the text `object` as a view: a
+    /// `&str` is the view itself, so the text needs no address.
+    fn takes_text_view(&self, object: &Expr, target: &str) -> bool {
+        self.explicit_shared_receiver_methods.contains(target.split('<').next().unwrap_or(target))
+            && self
+                .type_of_expr(object)
+                .map(|ty| self.resolve_type(&ty))
+                .is_some_and(|ty| is_string_view_type(&ty) && !matches!(ty, TypeKind::MutRef { .. }))
     }
 
     /// Slot count of the value a safe reference type (`&T`, `&T!`) points
@@ -6511,9 +7067,21 @@ impl<'a> FnCompiler<'a> {
     fn compile_place_address(&mut self, op: &UnaryOpKind, inner: &Expr) -> u8 {
         if let ExprKind::Index { object, indices } = &inner.node
             && let [index] = indices.as_slice()
-            && let Some(address) = self.fixed_array_element_address(op, object, index)
         {
-            return address;
+            if let Some(address) = self.fixed_array_element_address(op, object, index) {
+                return address;
+            }
+            // A row of a slice of rows (`xs[i][j].me()`).
+            if matches!(self.type_of_expr(inner).map(|ty| self.resolve_type(&ty)), Some(TypeKind::Array { .. }))
+                && matches!(self.receiver_value_type(object), Some(TypeKind::Slice { .. }))
+            {
+                return self.slice_element_address(strip_codegen_groups(object), index);
+            }
+        }
+        if let ExprKind::Match { scrutinee, arms } = &inner.node
+            && self.yields_receiver_place(inner, &mut Vec::new())
+        {
+            return self.compile_match(inner, scrutinee, arms, true);
         }
         if matches!(&inner.node, ExprKind::Field { .. })
             && (matches!(op, UnaryOpKind::RefMut)
@@ -6575,6 +7143,13 @@ impl<'a> FnCompiler<'a> {
     /// own reference (a register block descends, heap storage ascends with
     /// the low tag bit, `fixed_array_reference_layout`); bounds-checked.
     fn fixed_array_element_address(&mut self, op: &UnaryOpKind, object: &Expr, index: &Expr) -> Option<u8> {
+        // `(*r)[i]` is an element of the referent, like `r[i]`.
+        let mut object = strip_array_casts(object);
+        if let ExprKind::Unary { op: UnaryOpKind::Deref, expr: reference } = &object.node
+            && self.referenced_fixed_array(reference).is_some()
+        {
+            object = reference;
+        }
         let object_ty = self.type_of_expr(object).map(|ty| self.resolve_type(&ty))?;
         let (array_ty, through_reference) = match object_ty {
             TypeKind::Ref { inner } | TypeKind::MutRef { inner } => (self.resolve_type(&inner.node), true),
@@ -6697,10 +7272,7 @@ impl<'a> FnCompiler<'a> {
                 return None;
             };
             let index = indices.first()?;
-            let mut object: &Expr = object;
-            while let ExprKind::Group(inner) = &object.node {
-                object = inner;
-            }
+            let object = strip_array_casts(object);
             let (array, reference) = if let Some(array) = self.referenced_fixed_array(object) {
                 (array, Some(object))
             } else if let ExprKind::Unary { op: UnaryOpKind::Deref, expr: inner } = &object.node
@@ -6936,11 +7508,19 @@ impl<'a> FnCompiler<'a> {
             // A field of an owned local struct (`match h.e`): the match moves
             // the field out (the semantic pass treats it as moved), so the
             // local's cleanup must skip it while the arm owns the payload.
-            ExprKind::Field { .. } => self.field_of_owned_local(scrutinee, arms),
+            // A field of a struct temporary (`mh().o?`) is a temporary
+            // itself: the projection took it out (plan C20jy: `?` freed its
+            // payload twice).
+            ExprKind::Field { .. } => {
+                self.field_of_owned_local(scrutinee, arms) || self.struct_temporary_field_drop(scrutinee).is_some()
+            }
             // A literal-index element of a local fixed array moves out
-            // (D-048): its moved bit makes the array skip it.
+            // (D-048): its moved bit makes the array skip it. So does an
+            // element of an array temporary (`ma()[0]?`).
             ExprKind::Index { .. } => {
-                self.element_of_owned_local(scrutinee, arms) || self.is_index_call_result(scrutinee)
+                self.element_of_owned_local(scrutinee, arms)
+                    || self.is_index_call_result(scrutinee)
+                    || self.fixed_array_temporary_element_drop(scrutinee).is_some()
             }
             ExprKind::Unary { .. } => self.takes_raw_storage(scrutinee),
             _ => true,
@@ -7359,8 +7939,8 @@ impl<'a> FnCompiler<'a> {
                 match lit {
                     LiteralValue::Int(n) => {
                         let tag_reg = self.alloc_reg();
-                        if *n <= u16::MAX as u64 {
-                            self.chunk.emit(ri16(Opcode::MovI, tag_reg, *n as u16));
+                        if let Ok(small) = u16::try_from(*n) {
+                            self.chunk.emit(ri16(Opcode::MovI, tag_reg, small));
                         } else {
                             let idx = self.chunk.add_constant(ConstPoolEntry::Int(*n as i64));
                             self.chunk.emit(ri16(Opcode::MovConst, tag_reg, idx));
@@ -9010,9 +9590,11 @@ impl<'a> FnCompiler<'a> {
     fn expr_has_retained_storage(&self, expr: &Expr) -> bool {
         match &expr.node {
             ExprKind::Ident(name) => self.regs.contains_key(name),
-            ExprKind::Group(inner)
-            | ExprKind::Cast { expr: inner, .. }
-            | ExprKind::Try { expr: inner } => self.expr_has_retained_storage(inner),
+            ExprKind::Group(inner) | ExprKind::Cast { expr: inner, .. } => self.expr_has_retained_storage(inner),
+            // `?` takes the payload out of an owned operand and copies that
+            // of a `Copy` one: discarding the result (`o?;`) destroys it
+            // (plan C20jz).
+            ExprKind::Try { .. } => false,
             // A field belongs to its object: a place (`(c.f)()`, `c.name;`),
             // a referent (`(get(&c).f)()`) or a temporary struct, which is
             // destroyed as a whole (`mkc().f;`). An owned field moved out of
@@ -9340,7 +9922,8 @@ impl<'a> FnCompiler<'a> {
                 | ExprKind::Closure { .. }
         ) || self.is_index_call_result(expr)
             || self.fixed_array_temporary_element_drop(expr).is_some()
-            || self.struct_temporary_field_drop(expr).is_some()
+            // The field owns it, not a group around the field as well.
+            || (matches!(expr.node, ExprKind::Field { .. }) && self.struct_temporary_field_drop(expr).is_some())
             || (matches!(expr.node, ExprKind::Literal(Literal::String(_)))
                 && self
                     .annotated_exprs
@@ -9594,7 +10177,15 @@ impl<'a> FnCompiler<'a> {
         expr: &Expr,
         sites: &mut Vec<OwnerSite>,
     ) {
-        let producer = matches!(expr.node, ExprKind::Call { .. } | ExprKind::MethodCall { .. });
+        // The element an indexing selects from an array temporary
+        // (`m2()[1]`) is a temporary of its own.
+        // A group or cast (`two((wa()), no()?)`) is the same array.
+        let expr = strip_array_casts(expr);
+        let producer = match &expr.node {
+            ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Try { .. } => true,
+            ExprKind::Index { object, indices } => indices.len() == 1 && self.is_fixed_array_temporary(object),
+            _ => false,
+        };
         // A fixed-array field moved out of a local (`twoa(q.arr, chk(f)?)`,
         // `Q2 { arr: q.arr, y: chk(f)? }`): its moved bit is already set in
         // the local's drop guard (plan C20ay).
@@ -9610,10 +10201,10 @@ impl<'a> FnCompiler<'a> {
         if (producer
             || local_field
             || matches!(
-                strip_codegen_groups(expr).node,
+                expr.node,
                 ExprKind::Ident(_) | ExprKind::ArrayLit(_) | ExprKind::Assign { .. } | ExprKind::Match { .. }
             ))
-            && let Some(ty @ TypeKind::Array { .. }) = self.type_of_expr(expr).or_else(|| match &strip_codegen_groups(expr).node {
+            && let Some(ty @ TypeKind::Array { .. }) = self.type_of_expr(expr).or_else(|| match &expr.node {
                 ExprKind::Assign { value, .. } => self.type_of_expr(value),
                 _ => None,
             })
@@ -10303,6 +10894,22 @@ impl<'a> FnCompiler<'a> {
         }
     }
 
+    /// Hand the value of `operand` over to the aggregate, payload or place it
+    /// was stored in. A reference moves no owner: `&g.w` of a temporary `g`
+    /// is the address of `g` itself when `w` is its first field, and handing
+    /// that over leaked `g`.
+    fn transfer_operand(&mut self, operand: &Expr, value: u8) {
+        if !self.type_of_expr(operand).is_some_and(|ty| self.owns_nothing(&ty)) {
+            self.transfer_expression_temporary(value);
+        }
+    }
+
+    /// A reference, or an aggregate of them like `[&K; 2]`: its first word
+    /// may be the address of a temporary, which it does not own.
+    fn owns_nothing(&self, ty: &TypeKind) -> bool {
+        is_address_type(&self.resolve_type(ty)) || self.drop_action_for_type(ty).is_none()
+    }
+
     fn mark_consumed_value(&mut self, expr: &Expr, value: u8) {
         self.transfer_expression_temporary(value);
         self.mark_consumed_binding(expr, value);
@@ -10315,8 +10922,12 @@ impl<'a> FnCompiler<'a> {
     fn initialized_place_root<'e>(&self, place: &'e Expr) -> Option<&'e Expr> {
         match &place.node {
             ExprKind::Group(inner) => self.initialized_place_root(inner),
+            // A cast target is a cast to its own type.
+            ExprKind::Cast { expr: inner, .. } if self.is_identity_cast(place) => self.initialized_place_root(inner),
             // `x[0].f = v`: a field of a fixed array element.
             ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => self.initialized_place_root(object),
+            // `(&x!).f = v`: only a place in full use is lent.
+            ExprKind::Unary { op: UnaryOpKind::RefMut, expr: place } => self.initialized_place_root(place),
             ExprKind::Ident(_) => Some(place),
             ExprKind::Call { .. } | ExprKind::MethodCall { .. } => {
                 let ty = self.type_of_expr(place).map(|ty| self.resolve_type(&ty))?;
@@ -10870,8 +11481,15 @@ impl<'a> FnCompiler<'a> {
     /// address): `(env, [sret], param slots...)`. Returns the result's first
     /// register (`dst`, or a new block for a multi-slot result).
     fn emit_indirect_call(&mut self, dst: u8, callee_reg: u8, arg_regs: &[u8], fn_ty: Option<&TypeKind>) -> u8 {
-        for &reg in arg_regs {
-            self.transfer_expression_temporary(reg);
+        let parameters = match fn_ty.map(|ty| self.resolve_type(ty)) {
+            Some(TypeKind::Fn { params, .. }) => params,
+            _ => Vec::new(),
+        };
+        for (index, &reg) in arg_regs.iter().enumerate() {
+            // A reference argument moves no owner (`transfer_operand`).
+            if !parameters.get(index).is_some_and(|ty| self.owns_nothing(&ty.node)) {
+                self.transfer_expression_temporary(reg);
+            }
         }
         let (param_slots, result_slots) = self.fn_type_slots(fn_ty);
         // All fn-ptr values use env struct representation: {fn_ptr at offset 0, captures...}.
@@ -11380,8 +11998,11 @@ impl<'a> FnCompiler<'a> {
                             }
                             let loop_top = self.chunk.len() as u16;
                             self.chunk.emit(rrr(Opcode::Cmp, 0, r_i, r_end));
-                            let exit_opcode = if *inclusive { Opcode::Jg } else { Opcode::Jge };
-                            let jump_exit = self.chunk.emit(ri16(exit_opcode, 0, 0));
+                            let mut exit = ri16(if *inclusive { Opcode::Jg } else { Opcode::Jge }, 0, 0);
+                            if [start, end].iter().any(|bound| self.is_unsigned_span((bound.span.start, bound.span.end))) {
+                                exit.flags |= UNSIGNED_FLAG;
+                            }
+                            let jump_exit = self.chunk.emit(exit);
                             self.loop_stack
                                 .push(LoopFrame::new(self.drop_scopes.len()));
                             self.compile_block(body);
@@ -13769,9 +14390,12 @@ impl<'a> FnCompiler<'a> {
             .struct_size_for(&name, &type_args)
             .unwrap_or(fields.len() * 8);
         let size = u16::try_from(size).unwrap_or(0);
-        let repr_c = self.repr_c_structs.contains(&name);
         let copy = self.alloc_reg();
         self.chunk.emit(ri16(Opcode::New, copy, size));
+        if self.repr_c_structs.contains(&name) {
+            self.emit_c_struct_copy(src, copy, size);
+            return copy;
+        }
         for (field, field_ty) in fields {
             let offset = offsets
                 .iter()
@@ -13779,17 +14403,33 @@ impl<'a> FnCompiler<'a> {
                 .and_then(|(_, offset)| u16::try_from(*offset).ok())
                 .unwrap_or_else(|| self.field_offset_by_name(&name, &field));
             let field_ty = crate::semantic::typecheck::substitute_type_kind(&field_ty, &substitution);
-            let slots = if repr_c {
-                1
-            } else {
-                crate::runtime_layout::runtime_value_layout(&self.resolve_type(&field_ty))
-                    .slot_count()
-                    .unwrap_or(1)
-                    .max(1)
-            };
+            let slots = crate::runtime_layout::runtime_value_layout(&self.resolve_type(&field_ty))
+                .slot_count()
+                .unwrap_or(1)
+                .max(1);
             self.emit_copy_words(src, copy, offset, &field_ty, slots);
         }
         copy
+    }
+
+    /// Copies the `size` bytes of a `@repr(C)` struct, whose fields are C
+    /// scalars. A word per field went past the end of both allocations.
+    fn emit_c_struct_copy(&mut self, src: u8, copy: u8, size: u16) {
+        let scratch = self.next_reg;
+        let value = self.alloc_reg();
+        let mut offset = 0;
+        while offset < size {
+            let (width, bytes) = match size - offset {
+                8.. => (MemWidth::Qword, 8),
+                4..8 => (MemWidth::Dword, 4),
+                2..4 => (MemWidth::Word, 2),
+                _ => (MemWidth::Byte, 1),
+            };
+            self.chunk.emit(field_load_w(value, src, offset, width, false));
+            self.chunk.emit(field_store_w(value, copy, offset, width));
+            offset += bytes;
+        }
+        self.release_scratch_registers(scratch);
     }
 
     /// Copy the `slots` words of a `ty` value at `offset` of storage `src`
@@ -14018,6 +14658,7 @@ impl<'a> FnCompiler<'a> {
                             src,
                             dst,
                             inner_key,
+                            false,
                             expr.span,
                         )
                     }
@@ -14249,9 +14890,13 @@ impl<'a> FnCompiler<'a> {
                         _ => None,
                     };
                     if let Some(checked) = checked {
-                        return self.emit_overflow_checked(checked, r1, r2, dst, key, expr.span);
+                        let wide = self.is_wide_integer(left) || self.is_wide_integer(right);
+                        return self.emit_overflow_checked(checked, r1, r2, dst, key, wide, expr.span);
                     }
                     if matches!(op, BinOpKind::Shl) {
+                        // The literal of `1 << n` has the type of the shift.
+                        let shifts_literal = crate::evaluation::is_integer_literal_expression(left);
+                        let key = if shifts_literal { (expr.span.start, expr.span.end) } else { key };
                         return self.wrap_narrow_integer(dst, key);
                     }
                 }
@@ -14279,7 +14924,7 @@ impl<'a> FnCompiler<'a> {
                         self.chunk.emit(rrr(Opcode::Mov, dst, src, 0));
                     }
                     self.reactivate_drop_local(name);
-                    self.transfer_expression_temporary(src);
+                    self.transfer_operand(value, src);
                     return dst;
                 }
                 let address = self.compute_lvalue_addr(target);
@@ -14309,7 +14954,7 @@ impl<'a> FnCompiler<'a> {
                 self.store_lvalue(&address, source);
                 // The place owns the new value before the old one's `free`
                 // hook runs, which may panic.
-                self.transfer_expression_temporary(source);
+                self.transfer_operand(value, source);
                 if let Some((old, action)) = replaced {
                     let element_skip = moved_element.map(|(guard, bit)| {
                         let probe = self.alloc_reg();
@@ -14397,15 +15042,15 @@ impl<'a> FnCompiler<'a> {
                         self.mark_consumed_expr(value);
                         let reg = self.compile_value(value);
                         let slots = self.known_value_slot_count(value).unwrap_or(1);
-                        (name, reg, slots)
+                        (name, value, reg, slots)
                     })
                     .collect::<Vec<_>>();
                 let dst = self.alloc_reg();
                 self.chunk.emit(ri16(Opcode::New, dst, struct_size));
 
                 // Compile and store each field in declaration order using computed offsets
-                for (field_name, val, slots) in initialized {
-                    self.transfer_expression_temporary(val);
+                for (field_name, value, val, slots) in initialized {
+                    self.transfer_operand(value, val);
                     let instance_offset = instance_offsets
                         .iter()
                         .find(|(field, _)| *field == field_name)
@@ -14467,9 +15112,10 @@ impl<'a> FnCompiler<'a> {
                     _ => None,
                 };
                 let result = match checked {
-                    Some(checked) if !is_float => self.emit_overflow_checked(
-                        checked, old, rhs, result, target_key, expr.span,
-                    ),
+                    Some(checked) if !is_float => {
+                        let wide = self.is_wide_integer(value);
+                        self.emit_overflow_checked(checked, old, rhs, result, target_key, wide, expr.span)
+                    }
                     _ => result,
                 };
                 self.store_lvalue(&address, result);
@@ -14506,6 +15152,7 @@ impl<'a> FnCompiler<'a> {
                         one,
                         register,
                         (inner.span.start, inner.span.end),
+                        false,
                         expr.span,
                     );
                     return result;
@@ -14539,6 +15186,7 @@ impl<'a> FnCompiler<'a> {
                         one,
                         result,
                         (inner.span.start, inner.span.end),
+                        false,
                         expr.span,
                     )
                 };
@@ -14696,7 +15344,7 @@ impl<'a> FnCompiler<'a> {
                         self.chunk
                             .emit(rrr(Opcode::FieldStore, tag_reg, ptr, ENUM_DISCRIM_OFFSET));
                         let mut offset = ENUM_PAYLOAD_OFFSET;
-                        for (&payload, &slots) in payload_regs.iter().zip(&payload_slots) {
+                        for ((&payload, &slots), arg) in payload_regs.iter().zip(&payload_slots).zip(args) {
                             for slot in 0..slots {
                                 self.chunk.emit(field_store(
                                     payload + slot as u8,
@@ -14705,7 +15353,7 @@ impl<'a> FnCompiler<'a> {
                                 ));
                             }
                             offset += 8 * slots as u16;
-                            self.transfer_expression_temporary(payload);
+                            self.transfer_operand(arg, payload);
                         }
                         if dst != ptr {
                             self.chunk.emit(rrr(Opcode::Mov, dst, ptr, 0));
@@ -14923,7 +15571,7 @@ impl<'a> FnCompiler<'a> {
                         self.chunk
                             .emit(rrr(Opcode::FieldStore, tag_reg, ptr, ENUM_DISCRIM_OFFSET));
                         let mut offset = ENUM_PAYLOAD_OFFSET;
-                        for (&payload, &slots) in payload_regs.iter().zip(&payload_slots) {
+                        for ((&payload, &slots), arg) in payload_regs.iter().zip(&payload_slots).zip(args) {
                             for slot in 0..slots {
                                 self.chunk.emit(field_store(
                                     payload + slot as u8,
@@ -14932,7 +15580,7 @@ impl<'a> FnCompiler<'a> {
                                 ));
                             }
                             offset += 8 * slots as u16;
-                            self.transfer_expression_temporary(payload);
+                            self.transfer_operand(arg, payload);
                         }
                         let dst = self.alloc_reg();
                         if dst != ptr {
@@ -15051,7 +15699,15 @@ impl<'a> FnCompiler<'a> {
                 } else {
                     self.note_lent_arms(object, &[]);
                 }
-                let (obj, receiver_place) = self.compile_receiver_object(object);
+                let shares_text = self
+                    .resolved_fn_for_span(expr.span)
+                    .or_else(|| self.substituted_receiver_method(object, method))
+                    .is_some_and(|target| self.takes_text_view(object, &target));
+                let (obj, receiver_place) = if shares_text {
+                    (self.compile_expr(object), None)
+                } else {
+                    self.compile_receiver_object(object)
+                };
                 let key = (object.span.start, object.span.end);
 
                 // A declared contiguous-element container has one destruction
@@ -15119,6 +15775,7 @@ impl<'a> FnCompiler<'a> {
                         _ => resolved_target,
                     };
                     if self.fn_index.contains_key(&call_target) {
+                        let receiver = self.settle_receiver_address(receiver, obj, receiver_place);
                         if self.is_display_variadic(&call_target) && !args.is_empty() {
                             return self.compile_display_method_call(&call_target, receiver, args);
                         }
@@ -15199,6 +15856,7 @@ impl<'a> FnCompiler<'a> {
                             &call_target,
                             receiver_place,
                         );
+                        let receiver = self.settle_receiver_address(receiver, obj, receiver_place);
                         let arg_regs = self.compile_method_arguments(&call_target, args);
                         let result_dst = self.alloc_result_block(&call_target);
                         if self.has_consuming_receiver(&call_target) {
@@ -15607,7 +16265,7 @@ impl<'a> FnCompiler<'a> {
                 // full-expression slot owns it, so a later element's early
                 // exit (`[x, chk()?]`) destroys it (plan C20e).
                 let mut owned_values = Vec::new();
-                let element_mark = self.next_reg;
+                let mut element_mark = self.next_reg;
                 for (i, elem) in elems.iter().enumerate() {
                     let owned = self
                         .type_of_expr(elem)
@@ -15642,7 +16300,11 @@ impl<'a> FnCompiler<'a> {
                             self.chunk.emit(rrr(Opcode::Mov, dst, source, 0));
                         }
                     }
-                    self.release_part_registers(element_mark);
+                    if self.keeps_register_addresses(elem) {
+                        element_mark = self.next_reg;
+                    } else {
+                        self.release_part_registers(element_mark);
+                    }
                 }
                 for val in owned_values {
                     self.transfer_expression_temporary(val);
@@ -15817,150 +16479,7 @@ impl<'a> FnCompiler<'a> {
                 dst
             }
 
-            ExprKind::Match { scrutinee, arms } => {
-                // A by-value match of an enum that owns payloads consumes it
-                // (D-021 В10А): bindings own their payloads, the rest is
-                // destroyed when the arm is chosen.
-                let consumed_ty = self.consuming_match_type(scrutinee);
-                if consumed_ty.is_some() {
-                    self.mark_consumed_expr(scrutinee);
-                }
-                let evaluated = self.compile_value(scrutinee);
-                if consumed_ty.is_some() {
-                    self.mark_consumed_value(scrutinee, evaluated);
-                }
-                let scr = if self.match_scrutinee_needs_load(scrutinee) {
-                    // The referenced value, all its slots (`&str!` points at
-                    // a two-word str).
-                    let scrutinee_ty = self.type_of_expr(scrutinee);
-                    self.load_reference_value(evaluated, scrutinee_ty)
-                } else {
-                    evaluated
-                };
-                let result_slots = self.value_slot_count(expr);
-                let dst = self.reserve_reg_block(result_slots);
-                let mut end_jumps: Vec<usize> = Vec::new();
-                let mut guard_fail_jumps: Vec<usize> = Vec::new();
-                let outer_regs = self.regs.clone();
-                let outer_types = self.local_types.clone();
-                let arm_mark = self.next_reg;
-                for arm in arms {
-                    self.regs = outer_regs.clone();
-                    self.local_types = outer_types.clone();
-                    // Patch guard-fail jumps from the previous arm to this arm's start.
-                    for j in &guard_fail_jumps {
-                        self.chunk.patch_jump(*j, self.chunk.len() as u16);
-                    }
-                    guard_fail_jumps.clear();
-
-                    // Compile pattern: collect jumps that skip to the next arm on mismatch.
-                    let mut skip_patches: Vec<usize> = Vec::new();
-                    let scrutinee_ty = self.referent_type_of(scrutinee);
-                    let outer_exclusive = self.exclusive_ref_bindings;
-                    self.exclusive_ref_bindings = matches!(
-                        self.type_of_expr(scrutinee).map(|ty| self.resolve_type(&ty)),
-                        Some(TypeKind::MutRef { .. })
-                    );
-                    if let PatternKind::RefBind(name) = &arm.pattern.node {
-                        // `ref x` of the whole value is the scrutinee's own
-                        // reference (D-047).
-                        let slots = self.value_slot_count(scrutinee);
-                        let bound = self.reserve_reg_block(slots.max(1));
-                        self.regs.insert(name.clone(), bound);
-                        for slot in 0..slots.max(1) {
-                            self.chunk
-                                .emit(rrr(Opcode::Mov, bound + slot as u8, evaluated + slot as u8, 0));
-                        }
-                    }
-                    self.compile_pattern_match(&arm.pattern, scr, scrutinee_ty.as_ref(), &mut skip_patches);
-                    self.exclusive_ref_bindings = outer_exclusive;
-                    let copied = if consumed_ty.is_none() {
-                        self.copy_arm_bindings(scrutinee, arm, scrutinee_ty.as_ref())
-                    } else {
-                        Vec::new()
-                    };
-
-                    // Optional guard: failed guard → try next arm.
-                    if let Some(guard) = &arm.guard {
-                        // A consumed scrutinee is owned by the `match` while
-                        // the guard runs: a `?` (or a panic) in the guard
-                        // destroys it (plan C20bf). The normal path leaves
-                        // this scope without cleanup.
-                        let guarded_owner = consumed_ty.as_ref().and_then(|ty| self.drop_action_for_type(ty));
-                        if let Some(action) = guarded_owner.clone() {
-                            self.drop_scopes.push(Vec::new());
-                            let name = format!("$scrutinee{}", scrutinee.span.start);
-                            self.register_drop_action(&name, scr, action, true);
-                        }
-                        let guard_val = self.compile_expr(guard);
-                        if guarded_owner.is_some() {
-                            self.drop_scopes.pop();
-                            self.refresh_pad();
-                        }
-                        let zero = self.alloc_reg();
-                        self.chunk.emit(ri16(Opcode::MovI, zero, 0));
-                        self.chunk.emit(rrr(Opcode::Cmp, 0, guard_val, zero));
-                        if copied.is_empty() {
-                            guard_fail_jumps.push(self.chunk.emit(ri16(Opcode::Je, 0, 0)));
-                        } else {
-                            let pass = self.chunk.emit(ri16(Opcode::Jne, 0, 0));
-                            self.release_arm_bindings(&copied);
-                            guard_fail_jumps.push(self.chunk.emit(ri16(Opcode::Jmp, 0, 0)));
-                            self.chunk.patch_jump(pass, self.chunk.len() as u16);
-                        }
-                    }
-
-                    // Arm body. A consumed scrutinee hands its parts to the
-                    // arm's bindings, which the arm scope destroys unless the
-                    // body moves them on.
-                    if let Some(ty) = &consumed_ty {
-                        self.drop_scopes.push(Vec::new());
-                        self.consume_pattern(&arm.pattern, scr, ty);
-                    }
-                    let val = self.compile_expr(&arm.expr);
-                    let val = self.copy_dying_arm_value(&arm.expr, val);
-                    if consumed_ty.is_some() {
-                        if self
-                            .type_of_expr(expr)
-                            .is_some_and(|ty| self.drop_action_for_type(&ty).is_some())
-                        {
-                            self.mark_consumed_binding(&arm.expr, val);
-                        }
-                        self.emit_scope_cleanup();
-                        self.drop_scopes.pop();
-                        self.refresh_pad();
-                    }
-                    if val != dst {
-                        self.emit_block_copy(dst, val, result_slots);
-                    }
-
-                    end_jumps.push(self.chunk.emit(ri16(Opcode::Jmp, 0, 0)));
-
-                    // Patch all skip_patches to the start of the next arm.
-                    let next_arm_start = self.chunk.len() as u16;
-                    for p in skip_patches {
-                        self.chunk.patch_jump(p, next_arm_start);
-                    }
-                    self.release_part_registers(arm_mark);
-                }
-
-                self.regs = outer_regs;
-                self.local_types = outer_types;
-                let unmatched = self.chunk.len() as u16;
-                for j in guard_fail_jumps {
-                    self.chunk.patch_jump(j, unmatched);
-                }
-                // Every normally produced value comes from an executed arm.
-                // Unknown/legacy enum coverage must never expose an unwritten dst.
-                if !matches!(self.type_of_expr(expr), Some(TypeKind::Void)) {
-                    self.chunk.emit(rrr(Opcode::Trap, 0, 0, 0));
-                }
-                let end = self.chunk.len() as u16;
-                for j in end_jumps {
-                    self.chunk.patch_jump(j, end);
-                }
-                dst
-            }
+            ExprKind::Match { scrutinee, arms } => self.compile_match(expr, scrutinee, arms, false),
 
             ExprKind::Try { .. } => {
                 let ExpressionControl::TryOperand(inner) = expression_control(expr) else {
@@ -16843,9 +17362,23 @@ fn is_unresolved_layout_intrinsic_mono(
 /// An expression whose value nothing else owns: a call result or a value
 /// selected by `match`/`?`. Places (locals, fields, elements) are owned by
 /// their binding.
+/// Whether a value of `ty` is an address that owns nothing.
+fn is_address_type(ty: &TypeKind) -> bool {
+    matches!(ty, TypeKind::Ref { .. } | TypeKind::MutRef { .. } | TypeKind::RawPtr { .. })
+}
+
 fn strip_codegen_groups(expr: &Expr) -> &Expr {
     match &expr.node {
         ExprKind::Group(inner) => strip_codegen_groups(inner),
+        _ => expr,
+    }
+}
+
+/// `expr` without groups and casts. A fixed array only casts to its own type,
+/// so what remains is the same place (`(y as [i64; 3])[1] = 9`).
+fn strip_array_casts(expr: &Expr) -> &Expr {
+    match &expr.node {
+        ExprKind::Group(inner) | ExprKind::Cast { expr: inner, .. } => strip_array_casts(inner),
         _ => expr,
     }
 }

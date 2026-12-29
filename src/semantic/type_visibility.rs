@@ -23,6 +23,8 @@ struct Visibility<'a> {
     sources: &'a [SourceFile],
     contexts: &'a SourceTypeContexts,
     declarations: HashMap<String, Vec<SourceDeclaration>>,
+    /// The files that declare each constant, function or foreign variable.
+    values: HashMap<String, HashSet<usize>>,
     prelude_sources: HashSet<usize>,
     known_type_names: HashSet<String>,
     imported_spellings: HashSet<String>,
@@ -71,6 +73,13 @@ impl Visibility<'_> {
         }
         // Builtins and QZI library types have no source declaration.
         (!name.contains('.') && self.known_type_names.contains(name)).then_some(true)
+    }
+
+    fn declares_value(&self, name: &str, span: Span) -> bool {
+        self.values
+            .get(name)
+            .zip(self.source_of(span))
+            .is_some_and(|(sources, here)| sources.contains(&here))
     }
 
     fn report(&mut self, span: Span, message: String) {
@@ -258,6 +267,8 @@ impl Visibility<'_> {
         }
         match &expr.node {
             ExprKind::Literal(_) => {}
+            // A constant or function of this file hides another file's type.
+            ExprKind::Ident(name) if self.declares_value(name, expr.span) => {}
             ExprKind::Ident(name) => self.check_type_head(name, expr.span, scope),
             ExprKind::Group(inner)
             | ExprKind::Spread(inner)
@@ -458,6 +469,7 @@ impl Analyzer {
             sources: &self.source_files,
             contexts: &self.source_type_contexts,
             declarations: HashMap::new(),
+            values: HashMap::new(),
             prelude_sources,
             known_type_names,
             imported_spellings,
@@ -467,6 +479,11 @@ impl Analyzer {
         };
         for item in &program.items {
             checkpoint()?;
+            if let ItemKind::Const { name, .. } | ItemKind::Fn { name, .. } | ItemKind::ForeignGlobal { name, .. } = &item.node
+                && let Some(source) = visibility.source_of(item.span)
+            {
+                visibility.values.entry(name.clone()).or_default().insert(source);
+            }
             let (name, public, attributes) = match &item.node {
                 ItemKind::Struct {
                     name,

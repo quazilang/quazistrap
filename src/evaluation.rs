@@ -284,9 +284,8 @@ pub(crate) fn is_float_literal_expression(expression: &Expr) -> bool {
 
 /// The operand whose integer type gives an operation its width and
 /// signedness: the left one unless it is literal-only, then the right one (a
-/// shift keeps the type of its left operand, so a literal-only left has
-/// none). `None` means both sides are literal-only: the full 64-bit result is
-/// kept.
+/// shift always keeps the type of its left operand). `None` means both sides
+/// are literal-only: the full 64-bit result is kept.
 pub(crate) fn integer_width_operand<'a>(
     op: &BinOpKind,
     left: &'a Expr,
@@ -294,9 +293,10 @@ pub(crate) fn integer_width_operand<'a>(
 ) -> Option<&'a Expr> {
     if !is_integer_literal_expression(left) {
         Some(left)
-    } else if matches!(op, BinOpKind::Shl | BinOpKind::Shr) || is_integer_literal_expression(right)
-    {
+    } else if is_integer_literal_expression(right) {
         None
+    } else if matches!(op, BinOpKind::Shl | BinOpKind::Shr) {
+        Some(left)
     } else {
         Some(right)
     }
@@ -339,21 +339,45 @@ pub(crate) fn integer_literal_value(expression: &Expr) -> Option<i128> {
     }
 }
 
+/// Whether the exact value of a literal-only integer expression leaves the
+/// i128 range, so that [`integer_literal_value`] cannot tell it.
+pub(crate) fn integer_literal_is_unrepresentable(expression: &Expr) -> bool {
+    match &expression.node {
+        ExprKind::Group(inner) | ExprKind::Unary { op: UnaryOpKind::Neg, expr: inner } => {
+            integer_literal_is_unrepresentable(inner)
+        }
+        ExprKind::Binary { left, op, right } => {
+            integer_literal_is_unrepresentable(left)
+                || integer_literal_is_unrepresentable(right)
+                || matches!(op, BinOpKind::Add | BinOpKind::Sub | BinOpKind::Mul)
+                    && integer_literal_value(left).is_some()
+                    && integer_literal_value(right).is_some()
+                    && integer_literal_value(expression).is_none()
+        }
+        _ => false,
+    }
+}
+
 /// The value that a literal-only integer expression has at run time, where
 /// [`integer_literal_value`] knows none: `**` is a typed operation (D-016)
 /// and a shift counts modulo 64.
 pub(crate) fn literal_operand_value(expression: &Expr) -> Option<i128> {
-    if let Some(value) = integer_literal_value(expression) {
-        return Some(value);
+    if !is_integer_literal_expression(expression) {
+        return None;
     }
+    integer_literal_value(expression).or_else(|| literal_run_time_value(expression))
+}
+
+fn literal_run_time_value(expression: &Expr) -> Option<i128> {
     match &expression.node {
-        ExprKind::Group(inner) => literal_operand_value(inner),
+        ExprKind::Literal(Literal::Int(value)) => Some(i128::from(*value)),
+        ExprKind::Group(inner) => literal_run_time_value(inner),
         ExprKind::Unary {
             op: UnaryOpKind::Neg,
             expr: inner,
-        } => literal_operand_value(inner)?.checked_neg(),
+        } => literal_run_time_value(inner)?.checked_neg(),
         ExprKind::Binary { left, op, right } => {
-            let (left, right) = (literal_operand_value(left)?, literal_operand_value(right)?);
+            let (left, right) = (literal_run_time_value(left)?, literal_run_time_value(right)?);
             match op {
                 BinOpKind::Add => left.checked_add(right),
                 BinOpKind::Sub => left.checked_sub(right),
@@ -371,6 +395,11 @@ pub(crate) fn literal_operand_value(expression: &Expr) -> Option<i128> {
         }
         _ => None,
     }
+}
+
+/// The order of the exact values of two literal-only integer expressions.
+pub(crate) fn compare_literals(left: &Expr, right: &Expr) -> Option<std::cmp::Ordering> {
+    Some(literal_operand_value(left)?.cmp(&literal_operand_value(right)?))
 }
 
 /// A built-in method of a primitive receiver, shared by lowering and the

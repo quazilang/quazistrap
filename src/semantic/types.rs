@@ -338,6 +338,15 @@ pub struct ExprAnnotation {
     pub inferred_type_args: Vec<TypeKind>,
 }
 
+impl ExprAnnotation {
+    /// The declaration a call resolves to: `resolved_fn` without the type
+    /// arguments of a specialized generic method (`Q.m` for `Q.m<i64>`).
+    /// Facts about functions are recorded per declaration.
+    pub fn declared_fn(&self) -> Option<&str> {
+        self.resolved_fn.as_deref().map(|name| name.split('<').next().unwrap_or(name))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ConstantEvaluation {
     pub span: Span,

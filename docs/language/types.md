@@ -613,7 +613,9 @@ pointer or C callback `T`, and a compile error (S01) for any other `T`
 (`f64`, `String`). An integer and a float never combine either: `y * x` and
 `x == y` of `y: f64` with an integer `T` are errors. Write a value of the
 parameter's type instead (pass it in). The result of `1 + x` is a `T`, like
-that of `x + 1`.
+that of `x + 1`. A signed and an unsigned integer value do not combine in a
+generic body either: `a < b` of `a: A` and `b: B` is an error (S06) for
+`i32` and `u64`.
 
 Every other value a generic body gives to a slot of another type is checked
 the same way, once per specialization: a `T` returned, passed, assigned or
@@ -624,9 +626,37 @@ of another type, and an `as` cast. An error names the specialization:
 An integer literal must fit the integer type it initializes, is passed as or
 returned as: `var y: u8 = 300;` and `const z: u8 = -1;` are S06 errors. This
 also applies to expressions made only of literals (`9223372036854775807 + 1`
-for an `i64`) and to a literal arm or element that takes a narrow type
-(`const x: u8 = if c { 300 } else { 1 };`, `[x, 300]` of `x: u8`). Use an
-explicit `as` cast to truncate on purpose.
+for an `i64`), to a literal arm or element that takes a narrow type
+(`const x: u8 = if c { 300 } else { 1 };`, `[x, 300]` of `x: u8`), and to a
+literal beside another integer, whose type it takes (`300 / x`, `x < 256`,
+`x += 300` of `x: u8`, `n > -1` of `n: u64`). Use an explicit `as` cast to
+truncate on purpose. An expression made only of literals has its exact value,
+also when a step of it needs more than 64 bits (`18446744073709551615 * 2 / 2`
+is 18446744073709551615); one whose value no integer type holds is S06
+everywhere but under a cast.
+
+A literal that nothing else types is an `i32`, or an `i64` or `u64` when its
+value needs one: `const x = 5000000000;` is an `i64`. The literal of `1 << n`
+takes the type its context needs, that of the integer beside it, or that of a
+cast around it: `const m: u64 = 1 << n;`, `x | (1 << n)` of `x: u64` and
+`(1 << n) as u64` have 64 bits, `const m = 1 << n;` is an `i32`. A choice
+of literals takes the type of its neighbour in the same way:
+`(if c { 100 } else { 50 }) + x` of `x: u8` is a `u8`. A computed literal such
+as `1 << n` never takes a narrower type of its neighbour with the same sign,
+where it could not hold its value: beside an `i16` it stays an `i32`.
+Arithmetic on such shifts, or a choice of them, under a cast to a type of 32
+bits or less is done in `i64` before the cast takes the low bits
+(`((1 << n) - 1) as u32` is a mask of `n` bits up to `n = 32`), and under one to
+a type of 64 bits in that type; in `i64` where an operand does not fit it
+(`(-(1 << n)) as u64`) or the cast is to a float.
+
+The arms of an `if` or `match`, the elements of an array literal and the
+bounds of a range have one type. Where a type is declared, each of them must
+convert to it. Otherwise literals take the type of the others, and of two
+integer types the one that holds every value of the other is taken: `[a, w]`
+of `a: u8` and `w: u32` is a `[u32; 2]`, and `for i: a..w` counts in `u32`.
+When neither does (`u64` and `i64`), convert one with `as` (S01). An array
+converts like its elements: a `[u32; 2]` is no `[u8; 2]`.
 
 `as` performs explicit numeric conversion:
 

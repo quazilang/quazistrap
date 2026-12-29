@@ -867,7 +867,7 @@ impl<'a> ConstEvaluator<'a> {
                 PatternKind::Bind(_) => true,
                 PatternKind::Literal(literal) => match (literal, &value) {
                     // The runtime compares 64-bit register words.
-                    (LiteralValue::Int(raw), Value::Int(actual, _)) => *raw == *actual as u64,
+                    (LiteralValue::Int(raw), Value::Int(actual, _)) => *raw as u64 == *actual as u64,
                     (LiteralValue::Bool(raw), Value::Bool(actual)) => raw == actual,
                     (LiteralValue::Str(raw), Value::Str(actual)) => raw == actual,
                     // A negative literal pattern and float patterns.

@@ -410,7 +410,9 @@ keeping it in an outer scope, or storing a local's reference through a
 parameter (`out.r = &x`, `out.r = r`, `out.r = t.r`). A reference read back
 out of a field (`t.r`) borrows what `t` borrows. A value cannot hold a view
 of or reference to itself (`s.r = &s.a` and `s.items.push(&s.a)` are S10
-errors), nor a view of a temporary owner (`a.push(make().as_str())`). A
+errors), nor a view of a temporary owner (`a.push(make().as_str())`); nor can
+a `for` loop iterate over such views (`for k : [make().as_str()]`), because
+the temporaries of its iterable end before the first iteration. A
 callee that stores a reference parameter into a field (`out.r = p`) makes its
 callers keep the argument borrowed. Replacing a field (`c.text = &other`)
 borrows the new referent and releases the old one, unless another field of

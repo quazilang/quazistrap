@@ -601,7 +601,8 @@ const label: str = match message {
 
 Match supports:
 
-- Literal patterns: integers, floats, strings, booleans.
+- Literal patterns: integers, floats, strings, booleans. An integer pattern
+  must fit the type of the matched value (`300:` for a `u8` is S06).
 - Binding patterns: `name` captures the matched value. A binding of a
   `Copy` aggregate (a `@derive(Copy)` struct, `Option[i64]`), whole or a
   part of the matched value (`V { a, .. }`, `Some(e)`), is a copy: the arm

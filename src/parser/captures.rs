@@ -501,7 +501,9 @@ fn place_root(expr: &Expr) -> Option<&str> {
             }
             _ => place_root(object),
         },
-        ExprKind::Group(object) => place_root(object),
+        // A cast that is itself the target or the operand of `&place!`
+        // (`(y.s as String) = v`, `&(a as Array[i64])!`, plan C20kn).
+        ExprKind::Group(object) | ExprKind::Cast { expr: object, .. } => place_root(object),
         // `*(&p!)` is the place `p` (a shared `*(&p)` is read-only and
         // keeps its own errors).
         ExprKind::Unary { op: UnaryOpKind::Deref, expr: inner } => match &ungrouped(inner).node {

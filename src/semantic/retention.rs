@@ -346,7 +346,7 @@ impl Analyzer {
                 .flatten();
         }
         self.retention_annotation(expression)
-            .and_then(|annotation| annotation.resolved_fn.as_deref())
+            .and_then(|annotation| annotation.declared_fn())
     }
 
     pub(super) fn retention_instance_receiver(&self, expression: &Expr) -> bool {
@@ -1037,6 +1037,7 @@ impl<F: FnMut() -> Result<(), Cancelled>> Evaluation<'_, '_, F> {
             ExprKind::Field { object, .. } => self.projection_value(object, env, depth + 1)?,
             ExprKind::Index { object, indices } => {
                 let mut value = self.projection_value(object, env, depth + 1)?;
+                value.extend(self.lent_place(object, env, depth + 1)?);
                 // An `index` implementation (a user type or a bound `Index`)
                 // may return what its index argument views (plan C20dp:
                 // `impl Index[str, str]` returning `i`); built-in arrays,
@@ -1148,7 +1149,8 @@ impl<F: FnMut() -> Result<(), Cancelled>> Evaluation<'_, '_, F> {
                 self.call(expr, None, callee_value, env, depth + 1)?
             }
             ExprKind::MethodCall { object, .. } => {
-                let receiver = self.expression(object, env, depth + 1)?;
+                let mut receiver = self.expression(object, env, depth + 1)?;
+                receiver.extend(self.lent_place(object, env, depth + 1)?);
                 self.call(expr, Some(receiver), Value::default(), env, depth + 1)?
             }
         };
@@ -1172,6 +1174,51 @@ impl<F: FnMut() -> Result<(), Cancelled>> Evaluation<'_, '_, F> {
         } else {
             Ok(value)
         }
+    }
+
+    /// The storage a method or a user `index` borrows when its receiver is
+    /// the place `object`: a `Copy` field holds nothing of its own, yet
+    /// `self.p.me()` may return its address (batch 20 review: `ret
+    /// self.p.me()` left the caller's value unborrowed).
+    fn lent_place(&mut self, object: &Expr, env: &mut Environment, depth: usize) -> Result<Value, Cancelled> {
+        let mut place = object;
+        while let ExprKind::Group(inner) = &place.node {
+            place = inner;
+        }
+        // `(if c { r.p } else { r.q }).me()` borrows the place of either arm.
+        if let ExprKind::Match { scrutinee, arms } = &place.node {
+            let scrutinee = self.projection_value(scrutinee, env, depth + 1)?;
+            let mut lent = Value::default();
+            for arm in arms {
+                let mut branch = env.clone();
+                branch.enter();
+                for name in pattern_all_bindings(&arm.pattern) {
+                    branch.declare(&name, scrutinee.clone());
+                }
+                lent.extend(self.lent_place(&arm.expr, &mut branch, depth + 1)?);
+                branch.exit();
+                env.merge(&branch);
+            }
+            return Ok(lent);
+        }
+        if let ExprKind::Unary { op: UnaryOpKind::Deref, expr: reference } = &place.node {
+            return self.expression(reference, env, depth + 1);
+        }
+        if !matches!(place.node, ExprKind::Field { .. } | ExprKind::Index { .. }) || self.indirect_projection(place) {
+            return Ok(Value::default());
+        }
+        // A part of a temporary (`mk().p.me()`) is no storage of the caller.
+        let mut base = place;
+        while let ExprKind::Group(object) | ExprKind::Field { object, .. } | ExprKind::Index { object, .. } = &base.node {
+            base = object;
+            if self.indirect_projection(base) {
+                return self.address_value(place, env, depth);
+            }
+        }
+        if matches!(base.node, ExprKind::Ident(_) | ExprKind::Unary { op: UnaryOpKind::Deref, .. }) {
+            return self.address_value(place, env, depth);
+        }
+        Ok(Value::default())
     }
 
     fn address_value(

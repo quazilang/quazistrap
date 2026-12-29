@@ -24,16 +24,20 @@ impl Analyzer {
     /// Calls, mutation, memory projections, allocation and trapping arithmetic
     /// keep their executed operands, including under absorbing identities.
     pub(super) fn can_elide_expression(&self, expr: &Expr) -> bool {
+        // A literal-only expression has its exact value.
+        if crate::evaluation::literal_operand_value(expr).is_some() {
+            return true;
+        }
         match &expr.node {
             ExprKind::Literal(_) => true,
             ExprKind::Ident(name) => self.resolve_bare_foreign_global_name(name).is_none(),
-            ExprKind::Group(inner) | ExprKind::Cast { expr: inner, .. } => {
-                self.can_elide_expression(inner)
-            }
+            ExprKind::Group(inner) => self.can_elide_expression(inner),
+            // `((a - b) as i64) * 0` still subtracts.
+            ExprKind::Cast { expr: inner, .. } => self.can_elide_operand(inner),
             ExprKind::Unary {
                 op: UnaryOpKind::Neg | UnaryOpKind::Not,
                 expr: inner,
-            } => self.can_elide_expression(inner),
+            } => self.can_elide_operand(inner),
             ExprKind::Binary { op, left, right } => {
                 let safe_operation = if matches!(op, BinOpKind::Div | BinOpKind::Mod) {
                     self.latest_annotation(right.span)
@@ -42,9 +46,7 @@ impl Analyzer {
                 } else {
                     true
                 };
-                safe_operation
-                    && self.can_elide_expression(left)
-                    && self.can_elide_expression(right)
+                safe_operation && self.can_elide_operand(left) && self.can_elide_operand(right)
             }
             // `module.CONST`: the value is known and reading it has no effect.
             ExprKind::Field { object, name } => {
@@ -58,6 +60,39 @@ impl Analyzer {
             }
             _ => false,
         }
+    }
+
+    /// Whether an operand of an expression with a known result may be dropped.
+    /// Arithmetic on integers whose own result is unknown panics when it
+    /// overflows: `(a - b) * 0` still subtracts.
+    fn can_elide_operand(&self, operand: &Expr) -> bool {
+        let mut inner = operand;
+        while let ExprKind::Group(grouped) = &inner.node {
+            inner = grouped;
+        }
+        // An annotated constant was found free of effects already.
+        if self.latest_annotation(inner.span).is_some_and(|annotation| annotation.const_value.is_some()) {
+            return true;
+        }
+        let arithmetic = matches!(
+            &inner.node,
+            ExprKind::Unary { op: UnaryOpKind::Neg, .. }
+                | ExprKind::Binary {
+                    op: BinOpKind::Add
+                        | BinOpKind::Sub
+                        | BinOpKind::Mul
+                        | BinOpKind::Div
+                        | BinOpKind::Mod
+                        | BinOpKind::Pow,
+                    ..
+                }
+        );
+        let cannot_trap =
+            |annotation: &ExprAnnotation| matches!(annotation.ty, Some(TypeKind::Float32 | TypeKind::Float64));
+        self.can_elide_expression(operand)
+            && (!arithmetic
+                || crate::evaluation::literal_operand_value(inner).is_some()
+                || self.latest_annotation(inner.span).is_some_and(cannot_trap))
     }
 
     pub(super) fn check_math_identities(
