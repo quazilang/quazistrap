@@ -298,6 +298,8 @@ pub struct Codegen<'a> {
     variadic_fn_info: HashMap<String, usize>,
     /// Variadic-str functions: compiler auto-coerces args to str at call sites.
     str_variadic_fns: HashSet<String>,
+    /// Those of `str_variadic_fns` with a template before the tail (D-050).
+    template_fns: HashSet<String>,
     /// Variadic @intrinsic functions: call with coerced args directly (no pre-format step).
     variadic_intrinsic_fns: HashSet<String>,
     layout_intrinsics: HashMap<String, &'static str>,
@@ -467,6 +469,7 @@ impl<'a> Codegen<'a> {
             import_names,
             variadic_fn_info,
             str_variadic_fns: HashSet::new(),
+            template_fns: HashSet::new(),
             variadic_intrinsic_fns: HashSet::new(),
             layout_intrinsics: HashMap::new(),
             runtime_panic: None,
@@ -1020,6 +1023,16 @@ impl<'a> Codegen<'a> {
         }
         // Pre-pass: collect str_variadic fns, variadic @intrinsic, and @panic_handler names.
         let mut user_panic_handler: Option<String> = None;
+        let templates: HashSet<String> = self
+            .report
+            .symbol_table
+            .entries
+            .iter()
+            .filter(|entry| {
+                entry.symbol.attributes.iter().any(|attribute| attribute == crate::parser::format::FORMAT_TEMPLATE)
+            })
+            .map(|entry| entry.name.clone())
+            .collect();
         self.layout_intrinsics.clear();
         self.runtime_panic = None;
         for item in &program.items {
@@ -1054,6 +1067,9 @@ impl<'a> Codegen<'a> {
                     }
                     if has_str_variadic_param {
                         self.str_variadic_fns.insert(resolved_name.clone());
+                        if templates.contains(&self.analysis_fn_name(item.span, name)) {
+                            self.template_fns.insert(resolved_name.clone());
+                        }
                     }
                     if attributes.iter().any(|a| a.name == "intrinsic")
                         && params.last().map(|p| p.variadic).unwrap_or(false)
@@ -1084,8 +1100,11 @@ impl<'a> Codegen<'a> {
                                 self.layout_intrinsics.insert(format!("{type_name}.{name}"), intrinsic);
                             }
                             if has_str_var {
-                                self.str_variadic_fns
-                                    .insert(format!("{}.{}", type_name, name));
+                                let method = format!("{type_name}.{name}");
+                                if templates.contains(&method) {
+                                    self.template_fns.insert(method.clone());
+                                }
+                                self.str_variadic_fns.insert(method);
                             }
                         }
                     }
@@ -1106,6 +1125,9 @@ impl<'a> Codegen<'a> {
             {
                 if self.str_variadic_fns.contains(path) {
                     self.str_variadic_fns.insert(entry.name.clone());
+                }
+                if self.template_fns.contains(path) {
+                    self.template_fns.insert(entry.name.clone());
                 }
                 if let Some(&fixed) = self.variadic_fn_info.get(path) {
                     self.variadic_fn_info.insert(entry.name.clone(), fixed);
@@ -2527,6 +2549,7 @@ impl<'a> Codegen<'a> {
             &self.report.explicit_exclusive_receiver_methods,
             &self.report.consuming_receiver_methods,
             &self.str_variadic_fns,
+            &self.template_fns,
             &self.variadic_intrinsic_fns,
             &self.layout_intrinsics,
             &self.runtime_panic,
@@ -2568,6 +2591,7 @@ impl<'a> Codegen<'a> {
             fc.regs.insert("__quazi_sret".to_string(), sret_reg);
         }
         let mut parameter_drops = Vec::new();
+        crate::parser::captures::nested_field_chains(body, &mut fc.nested_field_chains);
         let mut variadic_tail = None;
         for (index, p) in params.iter().enumerate() {
             if p.variadic {
@@ -3402,6 +3426,8 @@ struct FnCompiler<'a> {
     /// precede a cleanup at run time only if it precedes it in code, since a
     /// loop cannot move out of a local declared outside it.
     field_moved_guards: HashSet<u8>,
+    /// The fields of fields that the function names (`h.t.name`), by local.
+    nested_field_chains: HashMap<String, Vec<Expr>>,
     /// Drop guards of by-value receivers whose type has a `free` hook
     /// (D-028), mapped to that hook. Such a receiver's cleanup runs the hook
     /// while no field has moved out; after a move it destroys the remaining
@@ -3456,6 +3482,7 @@ struct FnCompiler<'a> {
     consuming_receiver_methods: &'a HashSet<String>,
     /// Variadic-str functions: auto-coerce args to str at call sites.
     str_variadic_fns: &'a HashSet<String>,
+    template_fns: &'a HashSet<String>,
     /// Variadic @intrinsic functions: coerce args and call directly.
     variadic_intrinsic_fns: &'a HashSet<String>,
     layout_intrinsics: &'a HashMap<String, &'static str>,
@@ -3495,6 +3522,14 @@ struct FnCompiler<'a> {
     match_pattern_tags: &'a HashMap<(usize, usize), usize>,
     loop_stack: Vec<LoopFrame>,
     expression_depth: usize,
+    /// Registers of the operands of an assignment target, which run before the
+    /// value while the place is found after it.
+    evaluated_operands: HashMap<(usize, usize), u8>,
+    /// The operands of the receivers whose place is found after the arguments
+    /// ran (D-052), by the span of the call.
+    late_receivers: HashMap<(usize, usize), HashMap<(usize, usize), u8>>,
+    /// Whether a type destroys values of its own type (`destroys_its_own_type`).
+    recursive_types: std::cell::RefCell<HashMap<String, bool>>,
     pending_consumption: HashSet<(usize, usize)>,
     /// Spans of named call arguments: a call with any of them evaluates its
     /// arguments in written order, then passes them in declared order
@@ -3837,6 +3872,7 @@ impl<'a> FnCompiler<'a> {
         explicit_exclusive_receiver_methods: &'a HashSet<String>,
         consuming_receiver_methods: &'a HashSet<String>,
         str_variadic_fns: &'a HashSet<String>,
+        template_fns: &'a HashSet<String>,
         variadic_intrinsic_fns: &'a HashSet<String>,
         layout_intrinsics: &'a HashMap<String, &'static str>,
         runtime_panic: &'a Option<RuntimePanic>,
@@ -3873,6 +3909,7 @@ impl<'a> FnCompiler<'a> {
             reg_high_water: 0,
             reserved_drop_guard: None,
             field_moved_guards: HashSet::new(),
+            nested_field_chains: HashMap::new(),
             hook_unless_moved: HashMap::new(),
             codegen_error: None,
             resolution_errors,
@@ -3905,6 +3942,7 @@ impl<'a> FnCompiler<'a> {
             explicit_exclusive_receiver_methods,
             consuming_receiver_methods,
             str_variadic_fns,
+            template_fns,
             variadic_intrinsic_fns,
             layout_intrinsics,
             runtime_panic,
@@ -3928,6 +3966,9 @@ impl<'a> FnCompiler<'a> {
             match_pattern_tags,
             loop_stack: Vec::new(),
             expression_depth: 0,
+            evaluated_operands: HashMap::new(),
+            late_receivers: HashMap::new(),
+            recursive_types: Default::default(),
             pending_consumption: HashSet::new(),
             named_argument_spans: HashSet::new(),
             written_order_values: HashMap::new(),
@@ -4696,6 +4737,18 @@ impl<'a> FnCompiler<'a> {
         result
     }
 
+    /// `evaluation::arithmetic_width_operand` with the types of this copy.
+    fn arithmetic_width_operand<'e>(&self, op: &BinOpKind, left: &'e Expr, right: &'e Expr) -> Option<&'e Expr> {
+        crate::evaluation::arithmetic_width_operand(op, left, right, |operand| match self
+            .type_of_span((operand.span.start, operand.span.end))
+            .as_ref()
+            .and_then(NumericKind::of)
+        {
+            Some(NumericKind::Integer { bits, .. }) => Some(u32::from(bits)),
+            _ => None,
+        })
+    }
+
     /// Whether `operand` is an integer of 64 bits.
     fn is_wide_integer(&self, operand: &Expr) -> bool {
         matches!(
@@ -5413,6 +5466,91 @@ impl<'a> FnCompiler<'a> {
             }
         }
         0
+    }
+
+    /// Whether the place `target` is found after `value` ran. For a value that
+    /// can do nothing else than be read, the order makes no difference.
+    fn finds_place_after(&self, target: &Expr, value: &Expr) -> bool {
+        !crate::evaluation::is_only_read(value) && self.is_late_place(target)
+    }
+
+    /// Whether `target` is a variable or a part of one reached without a call.
+    fn is_late_place(&self, target: &Expr) -> bool {
+        let builtin_index = |container: &Expr| {
+            matches!(
+                self.receiver_value_type(container),
+                Some(TypeKind::Array { .. } | TypeKind::Slice { .. } | TypeKind::FlexibleArray { .. })
+            ) || matches!(self.receiver_value_type(container), Some(TypeKind::Named { name, .. }) if name == "Array")
+        };
+        crate::evaluation::finds_place_after_value(target, &builtin_index)
+    }
+
+    /// `w.items.push(w.next())`: a method that writes its receiver finds a
+    /// receiver that is a part of a variable after the arguments ran, as an
+    /// assignment finds its target (D-052). `None` for any other call, and for
+    /// the call whose arguments ran here already.
+    fn compile_late_receiver_call(&mut self, call: &Expr, object: &Expr, method: &str, args: &[Expr]) -> Option<u8> {
+        let key = (call.span.start, call.span.end);
+        if self.late_receivers.contains_key(&key)
+            || args.iter().all(crate::evaluation::is_only_read)
+            || matches!(strip_codegen_groups(object).node, ExprKind::Ident(_))
+            || !self.is_late_place(object)
+        {
+            return None;
+        }
+        let target = self.resolved_fn_for_span(call.span).or_else(|| self.substituted_receiver_method(object, method))?;
+        if !self.explicit_exclusive_receiver_methods.contains(target.split('<').next().unwrap_or(&target))
+            || self.variadic_info_for(&target).is_some()
+        {
+            return None;
+        }
+        let operands = self.evaluate_target_operands(object);
+        for index in self.written_argument_order(args) {
+            let argument = &args[index];
+            let value = self.argument_value(argument, true);
+            self.written_order_values.insert((argument.span.start, argument.span.end), value);
+        }
+        self.late_receivers.insert(key, operands);
+        let result = self.compile_expr_inner(call);
+        self.late_receivers.remove(&key);
+        for argument in args {
+            if self.written_order_values.remove(&(argument.span.start, argument.span.end)).is_some() {
+                self.codegen_error.get_or_insert_with(|| {
+                    format!("internal error: `{target}` did not take an argument that was evaluated before its receiver")
+                });
+            }
+        }
+        Some(result)
+    }
+
+    /// Run the operands of `target` now: its indices and the raw pointers it
+    /// goes through. The result maps them to their registers, for
+    /// `find_target_place`.
+    fn evaluate_target_operands(&mut self, target: &Expr) -> HashMap<(usize, usize), u8> {
+        let (holder, indices): (&Expr, &[Expr]) = match &target.node {
+            ExprKind::Group(inner)
+            | ExprKind::Cast { expr: inner, .. }
+            | ExprKind::Unary { expr: inner, .. }
+            | ExprKind::Field { object: inner, .. } => (inner, &[]),
+            ExprKind::Index { object, indices } => (object, indices),
+            _ => return HashMap::new(),
+        };
+        let pointer = matches!(self.type_of_expr(holder).map(|ty| self.resolve_type(&ty)), Some(TypeKind::RawPtr { .. }));
+        let mut operands = if pointer { HashMap::new() } else { self.evaluate_target_operands(holder) };
+        let values = pointer.then_some(holder).into_iter().chain(indices);
+        for value in values.filter(|value| !matches!(value.node, ExprKind::Literal(_))) {
+            let operand = self.compile_value(value);
+            operands.insert((value.span.start, value.span.end), operand);
+        }
+        operands
+    }
+
+    /// The address of `target`, whose operands ran already.
+    fn find_target_place(&mut self, target: &Expr, operands: &HashMap<(usize, usize), u8>) -> LvalueAddr {
+        let outer = std::mem::replace(&mut self.evaluated_operands, operands.clone());
+        let address = self.compute_lvalue_addr(target);
+        self.evaluated_operands = outer;
+        address
     }
 
     /// Compute the address of an lvalue once so it can be loaded and stored
@@ -8224,6 +8362,12 @@ impl<'a> FnCompiler<'a> {
     }
 
     fn drop_action_for_resolved_type(&self, resolved: &TypeKind) -> Option<DropAction> {
+        self.drop_action_within(resolved, &mut HashSet::new())
+    }
+
+    /// `drop_action_for_resolved_type` inside the types `visiting`: another
+    /// value of one of them is destroyed by its generated drop function.
+    fn drop_action_within(&self, resolved: &TypeKind, visiting: &mut HashSet<String>) -> Option<DropAction> {
         if matches!(resolved, TypeKind::Fn { .. }) {
             return Some(DropAction::FreeClosureEnv);
         }
@@ -8232,7 +8376,7 @@ impl<'a> FnCompiler<'a> {
         }
         if let TypeKind::Array { elem_ty, len } = resolved {
             let element_ty = self.resolve_type(&elem_ty.node);
-            let element = self.drop_action_for_resolved_type(&element_ty)?;
+            let element = self.drop_action_within(&element_ty, visiting)?;
             let element_slots = crate::runtime_layout::runtime_value_layout(&element_ty)
                 .slot_count()
                 .and_then(|slots| u8::try_from(slots).ok())?;
@@ -8245,7 +8389,7 @@ impl<'a> FnCompiler<'a> {
         let TypeKind::Named { name, type_args } = resolved else {
             return None;
         };
-        if let Some(action) = self.contiguous_element_drop_action(name, type_args) {
+        if let Some(action) = self.contiguous_element_drop_action(name, type_args, visiting) {
             return Some(action);
         }
         if let Some(hook) = self.consuming_drop_hook(name, type_args) {
@@ -8255,11 +8399,11 @@ impl<'a> FnCompiler<'a> {
         // consuming `match` moves payloads out before releasing the shell.
         if self.enum_defs.contains_key(name.as_str()) {
             return Some(
-                self.enum_drop_action(name, type_args, &mut HashSet::new())
+                self.enum_drop_action(name, type_args, visiting)
                     .unwrap_or(DropAction::ReleaseStorage),
             );
         }
-        self.structural_drop_action_for_named(&name, &type_args, &mut HashSet::new())
+        self.structural_drop_action_for_named(name, type_args, visiting)
     }
 
     fn consuming_drop_hook(&self, name: &str, type_args: &[Type]) -> Option<String> {
@@ -8288,7 +8432,12 @@ impl<'a> FnCompiler<'a> {
         None
     }
 
-    fn contiguous_element_drop_action(&self, name: &str, type_args: &[Type]) -> Option<DropAction> {
+    fn contiguous_element_drop_action(
+        &self,
+        name: &str,
+        type_args: &[Type],
+        visiting: &mut HashSet<String>,
+    ) -> Option<DropAction> {
         let metadata = self.contiguous_element_containers.get(name)?;
         let element_ty = type_args.get(metadata.element_param_index)?;
         let concrete_element = self.resolve_type(&element_ty.node);
@@ -8320,7 +8469,9 @@ impl<'a> FnCompiler<'a> {
                 });
             }
         };
-        let element_action = self.drop_action_for_type(&concrete_element);
+        // `struct Node { kids: Array[Node] }`: the element is the type being
+        // described.
+        let element_action = self.drop_action_within(&concrete_element, visiting);
         // Generic template chunks are emitted before a concrete element is
         // known and are never a valid fallback for a concrete cleanup call.
         // Their specialized copies resolve `T` and revisit this action.
@@ -8379,7 +8530,10 @@ impl<'a> FnCompiler<'a> {
         {
             return None;
         }
-        if !visiting.insert(name.to_string()) {
+        // Recursion is detected per instantiation: `W[W[String]]` nests two
+        // different types.
+        let key = TypeKind::Named { name: name.to_string(), type_args: type_args.to_vec() }.to_string();
+        if (!visiting.is_empty() && self.destroys_its_own_type(name, type_args)) || !visiting.insert(key.clone()) {
             return Some(recursive_drop(name, type_args));
         }
         let substitution: HashMap<String, TypeKind> = self
@@ -8391,16 +8545,16 @@ impl<'a> FnCompiler<'a> {
             .zip(type_args.iter().map(|argument| argument.node.clone()))
             .collect();
         if substitution.len() != type_args.len() {
-            visiting.remove(name);
+            visiting.remove(&key);
             return None;
         }
         let Some(fields) = self.struct_defs.get(name) else {
-            visiting.remove(name);
+            visiting.remove(&key);
             return None;
         };
         let offsets = self.struct_offsets_for(name, type_args);
         if offsets.is_empty() && !fields.is_empty() {
-            visiting.remove(name);
+            visiting.remove(&key);
             return None;
         }
 
@@ -8424,15 +8578,79 @@ impl<'a> FnCompiler<'a> {
                     });
                 }
                 None if self.type_requires_structural_drop(&resolved) => {
-                    visiting.remove(name);
+                    visiting.remove(&key);
                     return None;
                 }
                 None => {}
             }
         }
-        visiting.remove(name);
+        visiting.remove(&key);
         // Even a struct without droppable fields owns its storage shell.
         Some(DropAction::Structural(drops))
+    }
+
+    /// Whether the destruction of a value of this struct or enum reaches
+    /// another value of the same type. Inside another value such a type is
+    /// destroyed by its generated drop function: with several of them in one
+    /// cycle, describing each in place grew with their factorial and ran out of
+    /// registers (`Expr`, `Stmt` and `Decl` of a syntax tree).
+    fn destroys_its_own_type(&self, name: &str, type_args: &[Type]) -> bool {
+        // More types than this come only from a type that contains itself with
+        // ever larger arguments.
+        const LIMIT: usize = 512;
+        let root = TypeKind::Named { name: name.to_string(), type_args: type_args.to_vec() };
+        let key = root.to_string();
+        if let Some(&known) = self.recursive_types.borrow().get(&key) {
+            return known;
+        }
+        let mut seen = HashSet::new();
+        let mut pending = self.types_destroyed_in(&root);
+        let mut recursive = false;
+        while let Some(part) = pending.pop() {
+            let part_key = part.to_string();
+            if part_key == key || seen.len() > LIMIT {
+                recursive = true;
+                break;
+            }
+            if seen.insert(part_key) {
+                pending.extend(self.types_destroyed_in(&part));
+            }
+        }
+        self.recursive_types.borrow_mut().insert(key, recursive);
+        recursive
+    }
+
+    /// The structs and enums whose values the destruction of a `ty` value
+    /// destroys in place: those of its fields, payloads and elements.
+    fn types_destroyed_in(&self, ty: &TypeKind) -> Vec<TypeKind> {
+        let TypeKind::Named { name, type_args } = ty else {
+            return Vec::new();
+        };
+        let (params, parts): (&[String], Vec<&TypeKind>) = if let Some((params, payloads)) = self.enum_payloads.get(name) {
+            (params, payloads.iter().flatten().collect())
+        } else if let Some(fields) = self.struct_defs.get(name) {
+            let params = self.struct_generic_params.get(name).map_or(&[][..], |params| params.as_slice());
+            (params, fields.iter().map(|(_, field)| field).collect())
+        } else {
+            return Vec::new();
+        };
+        let substitution: HashMap<String, TypeKind> =
+            params.iter().cloned().zip(type_args.iter().map(|argument| argument.node.clone())).collect();
+        (parts.into_iter())
+            .filter_map(|part| {
+                let mut part = self.resolve_type(&crate::semantic::typecheck::substitute_type_kind(part, &substitution));
+                loop {
+                    part = match &part {
+                        TypeKind::Array { elem_ty, .. } => self.resolve_type(&elem_ty.node),
+                        TypeKind::Named { name, type_args } => match self.contiguous_element_containers.get(name) {
+                            Some(metadata) => self.resolve_type(&type_args.get(metadata.element_param_index)?.node),
+                            None => return Some(part),
+                        },
+                        _ => return None,
+                    };
+                }
+            })
+            .collect()
     }
 
     /// Drop glue for an enum: the active variant's owned payload slots, then
@@ -8458,7 +8676,7 @@ impl<'a> FnCompiler<'a> {
         {
             return None;
         }
-        if !visiting.insert(key.clone()) {
+        if (!visiting.is_empty() && self.destroys_its_own_type(name, type_args)) || !visiting.insert(key.clone()) {
             // A nested occurrence of an enum being described recurses
             // through a generated drop function.
             return Some(recursive_drop(name, type_args));
@@ -8555,7 +8773,7 @@ impl<'a> FnCompiler<'a> {
         if self.repr_c_structs.contains(&name) {
             return None;
         }
-        if let Some(action) = self.contiguous_element_drop_action(&name, &type_args) {
+        if let Some(action) = self.contiguous_element_drop_action(&name, &type_args, visiting) {
             return Some(action);
         }
         if let Some(hook) = self.consuming_drop_hook(&name, &type_args) {
@@ -8585,7 +8803,45 @@ impl<'a> FnCompiler<'a> {
         }
     }
 
+    /// The plan of the local `name` with a place of its own for every field of
+    /// a field that the function names (`h.t.name`), since it may move out. A
+    /// recursive `h.t` is otherwise destroyed by its generated drop function.
+    fn with_nested_fields(&mut self, name: &str, action: DropAction) -> DropAction {
+        let DropAction::Structural(mut fields) = action else {
+            return action;
+        };
+        let chains = self.nested_field_chains.get(name).cloned().unwrap_or_default();
+        if !chains.is_empty() && fields.iter().any(|field| destroys_recursively(&field.action)) {
+            let reported = self.codegen_error.take();
+            for chain in &chains {
+                if let Some((_, path)) = self.field_chain_offsets(chain) {
+                    self.describe_along(&mut fields, &path);
+                }
+            }
+            self.codegen_error = reported;
+        }
+        DropAction::Structural(fields)
+    }
+
+    fn describe_along(&self, fields: &mut [StructuralFieldDrop], path: &[u16]) {
+        let Some((offset, rest)) = path.split_first().filter(|(_, rest)| !rest.is_empty()) else {
+            return;
+        };
+        for field in fields.iter_mut().filter(|field| field.offset == *offset) {
+            if let DropAction::RecursiveDrop { ty: TypeKind::Named { name, type_args }, .. } = &*field.action
+                && self.struct_defs.contains_key(name)
+                && let Some(plan) = self.structural_drop_action_for_named(name, type_args, &mut HashSet::new())
+            {
+                *field.action = plan;
+            }
+            if let DropAction::Structural(nested) = &mut *field.action {
+                self.describe_along(nested, rest);
+            }
+        }
+    }
+
     fn register_drop_action(&mut self, name: &str, reg: u8, action: DropAction, initialized: bool) {
+        let action = self.with_nested_fields(name, action);
         let guard = self
             .reserved_drop_guard
             .take()
@@ -8779,20 +9035,7 @@ impl<'a> FnCompiler<'a> {
         {
             return DynDestroy::Storage;
         }
-        // Escape every other character so distinct types never share glue
-        // (`m.Res` and `m_Res`, `A[B_C]` and `A[B][C]`).
-        let suffix: String = ty
-            .to_string()
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() {
-                    c.to_string()
-                } else {
-                    format!("_{:x}_", c as u32)
-                }
-            })
-            .collect();
-        let glue = format!("__quazi_drop_dyn_{suffix}");
+        let glue = format!("__quazi_drop_dyn_{}", type_symbol(ty));
         if self.generating_drop_glue.contains(&glue)
             || self.output_chunks.iter().any(|chunk| chunk.name == glue)
         {
@@ -11060,6 +11303,11 @@ impl<'a> FnCompiler<'a> {
             return;
         };
         let Some(index) = structural_bit_paths(fields).iter().position(|bits| bits == path) else {
+            if destroyed_as_a_whole(fields, path) {
+                self.codegen_error.get_or_insert_with(|| {
+                    format!("internal codegen error: a moved field of `{root}` has no place in its cleanup")
+                });
+            }
             return;
         };
         if index + 1 >= 63 {
@@ -13261,8 +13509,8 @@ impl<'a> FnCompiler<'a> {
     /// The registers a `...: Display` call passes after any receiver: the
     /// actuals in front of the tail, then the (pointer, count) of the tail's
     /// texts; and the owned fixed arguments, which the caller moves into the
-    /// call. `fixed` actuals precede the tail, the template first when there
-    /// is one (`fixed >= 1`); `parameter_offset` is the declared index of
+    /// call. `fixed` actuals precede the tail, the template last when there
+    /// is one (D-050); `parameter_offset` is the declared index of
     /// `args[0]` (1 after a method's `self`).
     ///
     /// Every actual runs in written order (D-024, plan C20dz): a literal
@@ -13284,7 +13532,8 @@ impl<'a> FnCompiler<'a> {
             Value(usize),
         }
         let fixed = fixed.min(args.len());
-        let expanded = (fixed >= 1)
+        let expanded = self
+            .has_format_template(target)
             .then(|| {
                 crate::parser::format::expand_format_call_args(
                     &crate::parser::format::format_template_and_values(args, fixed),
@@ -13300,17 +13549,28 @@ impl<'a> FnCompiler<'a> {
         let mut registers = vec![0u8; fixed];
         // A literal template is a constant: its placeholders are values.
         // Without values nothing formats at run time, so the template's
-        // `{{`/`}}` escapes are resolved here. Any other first actual is an
-        // ordinary fixed one (`write_formatted(fd, template, ...args)`).
+        // `{{`/`}}` escapes are resolved here. Any other template is an
+        // ordinary fixed actual.
         if let Some(expanded) = &expanded {
-            registers[0] = self.emit_str_constant(if expanded.args.is_empty() {
+            registers[fixed - 1] = self.emit_str_constant(if expanded.args.is_empty() {
                 expanded.clean_template.replace("{{", "{").replace("}}", "}")
             } else {
                 expanded.clean_template.clone()
             });
+            // A forwarded tail may turn out empty: then nothing formats
+            // either.
+            if let Some((_, count)) = forwarded
+                && ["{{", "}}"].iter().any(|escape| expanded.clean_template.contains(escape))
+            {
+                let formatted = registers[fixed - 1];
+                let skip = self.chunk.emit(ri16(Opcode::Jnz, count, 0));
+                let plain = self.emit_str_constant(expanded.clean_template.replace("{{", "{").replace("}}", "}"));
+                self.emit_block_copy(formatted, plain, self.str_slots());
+                self.chunk.patch_jump(skip, self.chunk.len() as u16);
+            }
         }
-        let first_fixed = usize::from(expanded.is_some());
-        let mut order: Vec<(usize, Actual)> = (first_fixed..fixed)
+        let evaluated = fixed - usize::from(expanded.is_some());
+        let mut order: Vec<(usize, Actual)> = (0..evaluated)
             .map(|index| (args[index].span.start, Actual::Fixed(index)))
             .collect();
         if forwarded.is_none() {
@@ -13518,6 +13778,15 @@ impl<'a> FnCompiler<'a> {
             || name
                 .split_once('<')
                 .is_some_and(|(declared, _)| self.str_variadic_fns.contains(declared))
+    }
+
+    /// Whether the last fixed parameter of the `...: Display` function
+    /// `name` is a format template.
+    fn has_format_template(&self, name: &str) -> bool {
+        self.template_fns.contains(name)
+            || name
+                .split_once('<')
+                .is_some_and(|(declared, _)| self.template_fns.contains(declared))
     }
 
     /// Fixed-parameter count of a variadic callable, looked up by its
@@ -14053,6 +14322,9 @@ impl<'a> FnCompiler<'a> {
     }
 
     fn compile_expr(&mut self, expr: &Expr) -> u8 {
+        if let Some(&operand) = self.evaluated_operands.get(&(expr.span.start, expr.span.end)) {
+            return operand;
+        }
         // A zero-argument call may share its span with its callee identifier.
         // Claim the request before descending, then transfer only its result.
         let consumed = self
@@ -14722,7 +14994,7 @@ impl<'a> FnCompiler<'a> {
                     unreachable!("eager binary operands");
                 };
                 let left_key = (left.span.start, left.span.end);
-                let width_operand = crate::evaluation::integer_width_operand(op, left, right);
+                let width_operand = self.arithmetic_width_operand(op, left, right);
                 let is_float = self.is_float_span(left_key);
                 // A literal-only left operand takes the right operand's type.
                 let is_unsigned = self.is_unsigned_span(
@@ -14927,8 +15199,16 @@ impl<'a> FnCompiler<'a> {
                     self.transfer_operand(value, src);
                     return dst;
                 }
-                let address = self.compute_lvalue_addr(target);
-                let source = self.compile_expr(value);
+                // The place is found after the value ran, which may replace
+                // what holds it (`self.arr[i] = self.next()`).
+                let (address, source) = if self.finds_place_after(target, value) {
+                    let operands = self.evaluate_target_operands(target);
+                    let source = self.compile_expr(value);
+                    (self.find_target_place(target, &operands), source)
+                } else {
+                    let address = self.compute_lvalue_addr(target);
+                    (address, self.compile_expr(value))
+                };
                 // Replacing an owned field destroys the value it held (the
                 // semantic pass rejects assigning a field that was moved out,
                 // so the old value is always initialized here).
@@ -15006,12 +15286,6 @@ impl<'a> FnCompiler<'a> {
                     return self.alloc_reg();
                 };
                 let name = &resolved_name;
-                // Get field order from struct_defs
-                let field_order: Vec<String> = if let Some(defs) = self.struct_defs.get(name) {
-                    defs.iter().map(|(fn_, _)| fn_.clone()).collect()
-                } else {
-                    fields.iter().map(|(fn_, _)| fn_.clone()).collect()
-                };
                 // A generic struct's layout follows its instantiation.
                 let instance_args = match self.type_of_expr(expr).map(|ty| self.resolve_type(&ty)) {
                     Some(TypeKind::Named { type_args, .. }) => type_args,
@@ -15020,7 +15294,7 @@ impl<'a> FnCompiler<'a> {
                 let instance_offsets = self.struct_offsets_for(name, &instance_args);
                 let struct_size = self
                     .struct_size_for(name, &instance_args)
-                    .unwrap_or_else(|| field_order.len() * 8);
+                    .unwrap_or_else(|| self.struct_defs.get(name).map_or(fields.len(), Vec::len) * 8);
                 let struct_size = u16::try_from(struct_size).unwrap_or_else(|_| {
                     self.codegen_error.get_or_insert_with(|| {
                         format!(
@@ -15030,14 +15304,10 @@ impl<'a> FnCompiler<'a> {
                     });
                     0
                 });
-                let initialized = field_order
+                // The fields run in written order (D-049).
+                let initialized = fields
                     .iter()
-                    .filter_map(|field_name| {
-                        fields
-                            .iter()
-                            .find(|(name, _)| name == field_name)
-                            .map(|(_, value)| (field_name.clone(), value))
-                    })
+                    .map(|(name, value)| (name.clone(), value))
                     .map(|(name, value)| {
                         self.mark_consumed_expr(value);
                         let reg = self.compile_value(value);
@@ -15048,7 +15318,7 @@ impl<'a> FnCompiler<'a> {
                 let dst = self.alloc_reg();
                 self.chunk.emit(ri16(Opcode::New, dst, struct_size));
 
-                // Compile and store each field in declaration order using computed offsets
+                // Every field is ready: store them at their offsets.
                 for (field_name, value, val, slots) in initialized {
                     self.transfer_operand(value, val);
                     let instance_offset = instance_offsets
@@ -15081,10 +15351,19 @@ impl<'a> FnCompiler<'a> {
             ExprKind::CompoundAssign { target, op, value } => {
                 let is_float = self.is_float_span((target.span.start, target.span.end));
                 let is_unsigned = self.is_unsigned_span((target.span.start, target.span.end));
-                let address = self.compute_lvalue_addr(target);
+                // `w.n += w.next()` reads `w.n` first and finds the place
+                // again once the value ran.
+                let operands = self.finds_place_after(target, value).then(|| self.evaluate_target_operands(target));
+                let mut address = match &operands {
+                    Some(operands) => self.find_target_place(target, operands),
+                    None => self.compute_lvalue_addr(target),
+                };
                 let old = self.load_lvalue(&address);
                 let old = self.snapshot_slots(old, 1);
                 let rhs = self.compile_expr(value);
+                if let Some(operands) = &operands {
+                    address = self.find_target_place(target, operands);
+                }
                 let result = self.alloc_reg();
                 let target_key = (target.span.start, target.span.end);
                 if !is_float && matches!(op, CompoundAssignOp::Div | CompoundAssignOp::Mod) {
@@ -15448,6 +15727,9 @@ impl<'a> FnCompiler<'a> {
                 {
                     return dst;
                 }
+                if let Some(dst) = self.compile_late_receiver_call(expr, object, method, args) {
+                    return dst;
+                }
                 // Sema also resolves a namespaced file's own module calls
                 // (`thread.thread_spawn()` inside `std.thread`). Such a module
                 // is not imported into itself, so retain the resolved target as
@@ -15705,6 +15987,11 @@ impl<'a> FnCompiler<'a> {
                     .is_some_and(|target| self.takes_text_view(object, &target));
                 let (obj, receiver_place) = if shares_text {
                     (self.compile_expr(object), None)
+                } else if let Some(operands) = self.late_receivers.get(&(expr.span.start, expr.span.end)).cloned() {
+                    let outer = std::mem::replace(&mut self.evaluated_operands, operands);
+                    let receiver = self.compile_receiver_object(object);
+                    self.evaluated_operands = outer;
+                    receiver
                 } else {
                     self.compile_receiver_object(object)
                 };
@@ -15811,10 +16098,7 @@ impl<'a> FnCompiler<'a> {
                     // @format instance methods: pre-format args, call method with single string.
                     {
                         let mangled_check = format!("{}.{}", type_name, method);
-                        if self.is_display_variadic(&mangled_check)
-                            && !args.is_empty()
-                            && crate::parser::format::expand_format_call_args(args).is_some()
-                        {
+                        if self.is_display_variadic(&mangled_check) && !args.is_empty() {
                             let receiver = self.prepare_method_receiver_at(
                                 obj,
                                 self.type_of_expr(object),
@@ -16683,6 +16967,7 @@ impl<'a> FnCompiler<'a> {
                     self.explicit_exclusive_receiver_methods,
                     self.consuming_receiver_methods,
                     self.str_variadic_fns,
+                    self.template_fns,
                     self.variadic_intrinsic_fns,
                     self.layout_intrinsics,
                     self.runtime_panic,
@@ -16707,6 +16992,7 @@ impl<'a> FnCompiler<'a> {
                     self.type_name_bindings,
                     self.struct_generic_params,
                 );
+                crate::parser::captures::nested_field_chains_in(body, &mut anon.nested_field_chains);
                 // Reserve the complete incoming ABI frame before allocating
                 // capture locals or expression temporaries. r0 is the hidden
                 // environment pointer and user parameters occupy r1+, each
@@ -16921,6 +17207,7 @@ impl<'a> FnCompiler<'a> {
                     self.explicit_exclusive_receiver_methods,
                     self.consuming_receiver_methods,
                     self.str_variadic_fns,
+                    self.template_fns,
                     self.variadic_intrinsic_fns,
                     self.layout_intrinsics,
                     self.runtime_panic,
@@ -22553,6 +22840,29 @@ fn pattern_binds_names(pattern: &Pattern) -> bool {
     }
 }
 
+/// Whether the plan `fields` leaves the destruction of the field at `path`
+/// to the drop function of a value around it.
+fn destroyed_as_a_whole(fields: &[StructuralFieldDrop], path: &[u16]) -> bool {
+    let Some((offset, rest)) = path.split_first() else {
+        return false;
+    };
+    fields.iter().filter(|field| field.offset == *offset).any(|field| match &*field.action {
+        DropAction::Structural(nested) => destroyed_as_a_whole(nested, rest),
+        DropAction::RecursiveDrop { .. } => !rest.is_empty(),
+        _ => false,
+    })
+}
+
+/// Whether a field of the plan, or a field of one, is destroyed by a generated
+/// drop function.
+fn destroys_recursively(action: &DropAction) -> bool {
+    match action {
+        DropAction::RecursiveDrop { .. } => true,
+        DropAction::Structural(fields) => fields.iter().any(|field| destroys_recursively(&field.action)),
+        _ => false,
+    }
+}
+
 /// The drop action of a nested occurrence of a recursive type: a call to its
 /// generated drop function.
 fn recursive_drop(name: &str, type_args: &[Type]) -> DropAction {
@@ -22560,15 +22870,26 @@ fn recursive_drop(name: &str, type_args: &[Type]) -> DropAction {
         name: name.to_string(),
         type_args: type_args.to_vec(),
     };
-    let glue: String = ty
-        .to_string()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect();
     DropAction::RecursiveDrop {
-        glue: format!("__quazi_drop_{glue}"),
+        glue: format!("__quazi_drop_{}", type_symbol(&ty)),
         ty,
     }
+}
+
+/// `ty` as a part of a symbol name. Every character that is not a letter or
+/// digit is escaped, so distinct types never share drop glue (`m.Res` and
+/// `m_Res`, `A[B]` and a struct named `A_B_`).
+fn type_symbol(ty: &TypeKind) -> String {
+    ty.to_string()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_string()
+            } else {
+                format!("_{:x}_", c as u32)
+            }
+        })
+        .collect()
 }
 
 /// The moved bits an assignment to a field of a struct local clears

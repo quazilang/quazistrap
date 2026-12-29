@@ -30,6 +30,9 @@ CASES = {
     "untyped_enum": ("enum Wrap{Value(i32),Empty,}fn wrapped_value(value:Wrap)i32{ret match value{Value(x): x,_: 0,};}fn untyped_enum()i32{var value=Wrap.Value(7);ret wrapped_value(value)+wrapped_value(Wrap.Empty);}", "untyped_enum()==7"),
     "compound_field": ("struct Number{value:i32,}fn compound_field()i32{var n=Number{value:1};n.value+=(n.value=2);ret n.value;}", "compound_field()==3"),
     "compound_index": ("fn compound_index()i32{var a=[1,2];var i=0;a[i]+=(i=1);ret a[0]*10+a[1];}", "compound_index()==22"),
+    # The place is found after the value ran (D-052).
+    "replaced_field_owner": ("struct Owner{value:i32,}fn make(v:i32)Owner{ret Owner{value:v};}fn replaced_field_owner()i32{var owner=make(1);owner.value=(owner=make(2)).value+1;ret owner.value;}", "replaced_field_owner()==3"),
+    "raw_field_place": ("unsafe fn raw_field(p:*Owner!,q:*Owner!)void{(*p).value=(*(p=q)).value+5;}fn raw_field_place()i32{var left=make(1);var right=make(2);unsafe{raw_field(&left!,&right!);}ret left.value*10+right.value;}", "raw_field_place()==72"),
     "raw_place": ("unsafe fn raw_write(p:*i32!,q:*i32!)void{*p=*(p=q);}fn raw_place()i32{var left:i32=1;var right:i32=2;unsafe{raw_write(&left!,&right!);}ret left*10+right;}", "raw_place()==22"),
     "owned_fields": ("struct Tracked{trace:*i32!,digit:i32,}impl Tracked{fn free(self:Tracked)void{unsafe{*self.trace=*self.trace*10+self.digit;}}}struct OwnedPair{first:Tracked,second:Tracked,}unsafe fn tracked(p:*i32!,d:i32)Tracked{ret Tracked{trace:p,digit:d};}unsafe fn build_pair(p:*i32!)void{var owner=tracked(p,1);var pair=OwnedPair{first:owner,second:(owner=tracked(p,2))};}fn owned_fields()i32{var trace:i32=0;unsafe{build_pair(&trace!);}ret trace;}", "owned_fields()==21"),
     "owned_receiver": ("impl Tracked{fn accept(self:Tracked,scalar:i32)void{}}unsafe fn consume_replaced(p:*i32!)void{var owner=tracked(p,1);owner.accept((owner=tracked(p,2)).digit);}fn owned_receiver()i32{var trace:i32=0;unsafe{consume_replaced(&trace!);}ret trace;}", "owned_receiver()==12"),
@@ -38,7 +41,9 @@ CASES = {
 }
 
 INVALID = {
-    "pending_field_owner": "struct Owner{value:i32,}fn make(v:i32)Owner{ret Owner{value:v};}fn main()void{var owner=make(1);owner.value=(owner=make(2)).value;}",
+    "rebound_reference": "struct Owner{value:i32,}fn make(v:i32)Owner{ret Owner{value:v};}fn main()void{var a=make(1);var b=make(2);var r=&a!;r.value=(r=&b!).value;}",
+    "rebound_scalar_reference": "fn main()void{var a:i32=1;var b:i32=2;var r=&a!;*r+=*(r=&b!);}",
+    "moved_field_owner": "struct Owner{value:i32,}fn make(v:i32)Owner{ret Owner{value:v};}fn eat(o:Owner)i32{ret o.value;}fn main()void{var owner=make(1);owner.value=eat(owner);}",
     "pending_fn_callee": "fn one(x:i32)i32{ret 1;}fn two(x:i32)i32{ret 2;}fn main()i32{var f:fn(i32)i32=one;ret f((f=two)(0));}",
     "pending_string_compare": 'fn main()void{var s=String.from("a");var equal=s.as_str()==(s=String.from("b")).as_str();}',
     "pending_string_concat": 'fn main()void{var s=String.from("a");var text=s.as_str()+(s=String.from("b")).as_str();}',

@@ -60,6 +60,22 @@ Compound assignments: `+=`, `-=`, `*=`, `/=`, `%=`.
 
 Increment and decrement: `count++`, `++count`, `count--`, `--count`.
 
+The index operands of the target and the raw pointers it goes through are read
+first, then the value runs, and only then is the place found and written
+([D-052](../decisions/evaluation-order-and-operators.md)). A value that
+changes an index variable does not change the target. The value may
+change what holds the target (`self.items[i] = self.next()`,
+`w.arr[0] = w.reset()`): the write goes into the storage that is there
+afterwards, and an index out of bounds panics after the value ran. A value
+that moves what holds the target (`w.q.v = eat(w.q)`), or leaves a reference
+to what the assignment replaces, is S10; so is one that rebinds the reference
+the target goes through (`r.n = (r = &b!).n`), in the value or in an index of
+the target. A call in the value that rebinds it (`h.r.n = swap(&h!, &b!)`) is
+not such an error: the write goes through the new reference. `w.n += w.next()`
+reads `w.n` before the value runs; `text += value` appends to the text that is
+there after the value ran. A target that calls something itself (`w.at(0).n = f()`) is
+found before the value.
+
 Assignment to a previously initialized owned value destroys the previous
 value before storing the new one. An assignment used as a value yields the
 assigned value: a `Copy` aggregate one (`showw((o = W { x: 9 }))`, `ret (*o

@@ -46,7 +46,7 @@ INVALID = {
     "nested_literal": ('enum Wrap{Some(i32),None,}fn test()i32{var value:Wrap=Wrap.Some(1);ret match value{Some("one"): 0,_: 1,};}', "S01"),
     "untyped_nested_literal": ('enum Wrap{Some(i32),None,}fn test()i32{var value=Wrap.Some(1);ret match value{Some("one"): 0,_: 1,};}', "S01"),
     "generic_nested_literal": ('enum Wrap[T]{Some(T),None,}fn test()i32{var value:Wrap[i32]=Wrap.Some(1);ret match value{Some("one"): 0,_: 1,};}', "S01"),
-    "struct_field_schedule": ("struct Pair{first:i32,second:i32,}fn test()i32{var value:i32;var pair=Pair{second:(value=7),first:value+1};ret pair.first;}", "S02"),
+    "struct_field_schedule": ("struct Pair{first:i32,second:i32,}fn test()i32{var value:i32;var pair=Pair{first:value+1,second:(value=7)};ret pair.first;}", "S02"),
     "indirect_callee_schedule": ("fn helper(value:i32)i32{ret value;}fn get(value:i32)fn(i32)i32{ret helper;}fn test()i32{var value:i32;ret get(value)((value=7));}", "S02"),
     "duplicate_struct_field": ("struct Pair{first:i32,second:i32,}fn test()i32{var value:i32;var pair=Pair{first:0,second:0,second:(value=7)};ret value;}", "S07"),
     "float_absorber": ("fn test(input:f64)i32{var value:i32;match 0.0*input{0.0: value=7,_: skip(),};ret value;}", "S02"),
@@ -54,6 +54,8 @@ INVALID = {
 
 # Each check calls a separate function to keep the QZI register budget local.
 VALID = {
+    # The fields of a struct literal run in written order (D-049).
+    "written_field_order": ("struct Written{first:i32,second:i32,}fn written_field_order()i32{var value:i32;var pair=Written{second:(value=7),first:value+1};ret pair.first;}", "written_field_order()==8"),
     "both_if": ("fn both_if(flag:bool)i32 {var value:i32;if flag {value=1;}else{value=2;}ret value;}", "both_if(true)==1 && both_if(false)==2"),
     "return_if": ("fn return_if(flag:bool)i32 {var value:i32;if flag {unsafe{ret 0;}}else{value=2;}ret value;}", "return_if(true)==0 && return_if(false)==2"),
     "and_truth": ("fn and_truth(flag:bool)i32 {var value:i32;if flag && (value=5) {ret value;}ret 0;}", "and_truth(true)==5 && and_truth(false)==0"),

@@ -26,6 +26,9 @@ INVALID = {
     "generic_increment": ("fn bump[T](v:T)T{v++;ret v;}fn main()void{bump[i32](1);bump[bool](true);}", "S06"),
     "generic_compound": ('fn add[T](v:T,r:T)T{v+=r;ret v;}fn main()void{add[i32](1,2);add[str]("a","b");}', "S06"),
     "transitive_generic": ("fn bump[T](v:T)T{v++;ret v;}fn outer[U](v:U)U{ret bump[U](v);}fn main()void{outer[bool](true);}", "S06"),
+    # A wider value does not narrow into its target (D-051).
+    "wide_rhs": ("fn main()void{var n:i32=1;const wide:i64=2;n+=wide;}", "S01"),
+    "generic_wide_rhs": ("fn add[Marker,U](v:i32,r:U)i32{v+=r;ret v;}fn main()void{add[i32,i64](1,2);}", "S01"),
     "generic_rhs_slot": ("fn add[Marker,U](v:i32,r:U)i32{v+=r;ret v;}fn main()void{add[i32,bool](1,true);}", "S06"),
     "generic_impl": ("struct Cell[T]{value:T,}impl Cell[Item]{fn bump(self:&Cell[Item]!)void{self.value++;}}fn main()void{var c:Cell[bool]=Cell{value:true};c.bump();}", "S06"),
     "borrowed_bytes_write": ('fn main()void{var data=b"AB";var reference=&data!;reference[0]++;}', "S07"),
@@ -42,7 +45,7 @@ fn rhs[Marker,U](value:i32,offset:U)i32{value+=offset;ret value;}
 type Scalar=f64;
 struct Cell[T]{value:T,}
 impl Cell[Item]{fn bump(self:&Cell[Item]!)void{self.value++;}}
-fn check_generic()bool{ret outer[i32](1)==2&&outer[f64](1.5)==2.5&&add[i32](1,2)==3&&add[Scalar](1.5,2.5)==4.0&&rhs[bool,i64](1,2)==3;}
+fn check_generic()bool{ret outer[i32](1)==2&&outer[f64](1.5)==2.5&&add[i32](1,2)==3&&add[Scalar](1.5,2.5)==4.0&&rhs[bool,i16](1,2)==3;}
 fn check_impl()bool{var c:Cell[f64]=Cell{value:1.5};c.bump();ret c.value==2.5;}
 fn add_reference[T](value:T,offset:&i32)T{value+=offset;ret value;}
 fn check_references()bool{var offset=2;var reference=&offset;var n=1;n+=reference;ret n==3&&add_reference[i32](1,reference)==3;}

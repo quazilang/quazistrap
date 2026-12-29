@@ -98,9 +98,16 @@ incomplete;
 these checks do not establish general numeric correctness. See
 [upgrade guidance](../migrations/arithmetic.md).
 
+Two integers of the same signedness and different widths give the wider type
+([D-051](../decisions/evaluation-order-and-operators.md)): `byte + word` and
+`word + byte` of a `u8` and a `u32` are both a `u32`, computed and
+overflow-checked as one. The result needs `as u8` to become a `u8` again.
+Mixed signedness (`i32 + u32`) is S01.
+
 ## Compound assignment
 
-Mutable lvalues support `+=`, `-=`, `*=`, `/=`, `%=`:
+Mutable lvalues support `+=`, `-=`, `*=`, `/=`, `%=`. The value may not be
+wider than the target (`byte += word` is S01, write `byte += word as u8`):
 
 ```quazi
 var count: i32 = 0;
@@ -223,7 +230,9 @@ ones included, and then passed to the parameters they name:
 Moves and borrows are checked in the same order, so
 `w(c=s.len(), b=take(s))` is accepted and `w(c=take(s), b=s.len())` is a use
 of a moved value (S10). The fields of a struct literal are evaluated in the
-order the struct declares them.
+order they are written too, whatever order the struct declares
+([D-049](../decisions/evaluation-order-and-operators.md)):
+`Entry { size: s.len(), text: s }` is accepted.
 
 A function type names no parameters, so a call through a `fn` value takes
 positional arguments only: `f(n=4)` of `f: fn(i64) i64` is S09.
@@ -258,18 +267,22 @@ fn report(template: str, ...args: Display) void {
 report("{} of {}", 3, "four");
 ```
 
-Parameters between the template and the tail are ordinary arguments
-(`fn log(template: str, level: i32, ...args: Display)`): an owned one moves
+The template is the `str` parameter directly before the tail
+([D-050](../decisions/evaluation-order-and-operators.md)). Parameters in front
+of it are ordinary arguments (`fn log(level: i32, template: str, ...args:
+Display)`, called as `log(2, "x={}", 7)`): an owned one moves
 into the call, and a `&str!` one passes the place, not its text. A call
-evaluates its arguments in written order, a literal template's `{expr}`
-placeholders first, then the other arguments as written (named ones
-included). The texts of the tail belong to the call: an element can be
+evaluates its arguments in written order, named ones included; a literal
+template's `{expr}` placeholders run where the template is written, before
+the values of the tail. The texts of the tail belong to the call: an element can be
 read, copied into a local container or formatted again, but not returned
 or stored where it outlives the call. A `...: Display` tail forwards into
 a `...: Display` call; a `...: str` tail only into one without a template
 (`fn vd(...ys: Display)`); forwarding `...xs` of `...xs: i64` is S08
-(format the values first). A callee without a template formats nothing:
-its first literal is an ordinary value, interpolated where it is written. All
+(format the values first), and so is a forwarded tail for a `{}` beside `{expr}`
+placeholders of a literal template (`log(1, "x={x} {}", ...args)`), which
+give the tail its values too. A callee without a template (`fn vd(...ys:
+Display)`, `fn sum(n: i64, ...ys: Display)`) formats nothing: a literal is an ordinary value, interpolated where it is written. All
 of this holds for functions, methods and functions of a type alike
 (`L.mk("{}-{}", 9, 1)`), except a method called through its type: in
 `L.log(&l, "{} {}", 1, 2)` the template's empty `{}` is S01 (write

@@ -105,9 +105,10 @@ const json: str = "{{\"a\": 1}}";             // {"a": 1}
 io.println("x = {}, y = {y}", x);             // format call template
 ```
 
-In a call of a `...args: Display` function (`println`, `format`, ...) the
-first literal is the template: `{}` and `{:spec}` there consume the explicit
-arguments in order ([D-024](../decisions/display-variadics.md)).
+In a call of a `...args: Display` function (`println`, `format`, ...) the text
+directly before the values is the template (D-050): `{}` and `{:spec}` there
+consume the explicit arguments in order
+([D-024](../decisions/display-variadics.md)).
 Values are evaluated in the order they are written: the template's
 `{expr}` placeholders first, then the explicit arguments, and each goes to its
 slot: `println("{p(10)} {} {p(20)}", p(1))` runs `p(10)`, `p(20)`, `p(1)`.

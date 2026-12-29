@@ -112,7 +112,8 @@ impl ArithmeticOp {
 enum Operand {
     // Only integer/float primitive leaves are retained here, never a type tree.
     Number(TypeKind),
-    /// An integer literal: a value of any integer type it fits in.
+    /// An integer that takes the type of the other operand: a literal,
+    /// `1 << n` or a choice of them.
     Literal,
     Pointer,
     StringView,
@@ -571,13 +572,12 @@ impl Analyzer {
                         } else {
                             self.types_compatible(left, right)
                                 && Self::is_float(left) == Self::is_float(right)
-                                // The generic body gives `x | y` the type of
-                                // `x`, and nothing checks the bits of a wider
-                                // `y` at run time (plan C20jm).
-                                && (!matches!(
-                                    site.kind,
-                                    ArithmeticOp::Binary(BinOpKind::BitAnd | BinOpKind::BitOr | BinOpKind::BitXor)
-                                ) || Self::integer_widens(right, left))
+                                // The generic body gives `x + y` the type of
+                                // `x`; of a wider `y` it would be that of `y`
+                                // (D-051, plan C20jm).
+                                && (!Self::is_integer(left)
+                                    || matches!(site.kind, ArithmeticOp::Binary(BinOpKind::Shl | BinOpKind::Shr))
+                                    || Self::integer_widens(right, left))
                         }
                     }
                     (Ok(Operand::Pointer), Ok(Some(Operand::Number(right)))) => {
@@ -605,6 +605,12 @@ impl Analyzer {
                     } else {
                         "S06"
                     };
+                    if let (Ok(Operand::Number(left)), Ok(Some(Operand::Number(right)))) = (&target, &value)
+                        && Self::is_wider_integer(right, left)
+                    {
+                        diagnostics.push(SemanticError { span: site.span, code, message: format!("specialization `{}`: {} of `{left}` and `{right}` gives a `{right}`, but here the result has the type of the left operand; convert the right operand explicitly with `as`", mono.mangled_name, site.kind.name()) });
+                        continue;
+                    }
                     let target = describe(&target);
                     let value = match value {
                         Ok(Some(value)) => format!(" and {}", value.description()),

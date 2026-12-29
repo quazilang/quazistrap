@@ -13,7 +13,9 @@ features and formatting needs no compiler crutch.
   implement `Display`; each arrives in the body as its display text, so the
   parameter is a `[str]` there (`args.len()`, `args[i]`, `for a : args`).
 - `...args` as the last call argument forwards a variadic parameter of the
-  enclosing function to another variadic call unchanged.
+  enclosing function to another variadic call unchanged. The tail is either
+  forwarded or built from the values of a literal template, so a template
+  with both `{expr}` and a `{}` for forwarded values is S08.
 - `format(template, ...args: Display) String` is an ordinary prelude
   function: each `{}` takes the next value, `{{`/`}}` are literal braces,
   and without values the template is returned as it is (a non-literal text
@@ -24,7 +26,8 @@ features and formatting needs no compiler crutch.
   from D-020: `{name}` and `{expr:spec}` are interpolated, `{}` and
   `{:spec}` take the explicit values in order. The call site converts each
   value to text (applying its spec) and passes the template with `{}` slots;
-  the function formats at run time.
+  the function formats at run time. The template is the `str` parameter
+  directly before the tail ([D-050](evaluation-order-and-operators.md)).
 - `Display.to_string` borrows its receiver (`fn to_string(self: &Self)
   String`). A value of a user type that implements `Display` is shown
   through it; the value stays usable and the text is freed after the call.

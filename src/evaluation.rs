@@ -302,6 +302,24 @@ pub(crate) fn integer_width_operand<'a>(
     }
 }
 
+/// The operand whose integer type an operation has: of two widths the wider
+/// one (D-051), otherwise as [`integer_width_operand`] says. A shift and a
+/// power have the type of their left operand, and a literal has none of its
+/// own. `bits` gives the width of an operand that is an integer.
+pub(crate) fn arithmetic_width_operand<'a>(
+    op: &BinOpKind,
+    left: &'a Expr,
+    right: &'a Expr,
+    bits: impl Fn(&Expr) -> Option<u32>,
+) -> Option<&'a Expr> {
+    let operand = integer_width_operand(op, left, right)?;
+    let widens = !matches!(op, BinOpKind::Shl | BinOpKind::Shr | BinOpKind::Pow)
+        && std::ptr::eq(operand, left)
+        && !is_integer_literal_expression(right)
+        && matches!((bits(left), bits(right)), (Some(left), Some(right)) if right > left);
+    Some(if widens { right } else { operand })
+}
+
 /// The exact value of a literal-only integer expression (see
 /// [`is_integer_literal_expression`]), or `None` when it is not one, divides
 /// by zero or leaves the i128 range.
@@ -394,6 +412,58 @@ fn literal_run_time_value(expression: &Expr) -> Option<i128> {
             }
         }
         _ => None,
+    }
+}
+
+/// Whether the place that the assignment target `target` names is found after
+/// the value ran: a variable, or a part of one reached through fields,
+/// dereferences and elements that no user code finds. `builtin_index` tells it
+/// for the container of an element. The operands of its indices run before the
+/// value. Any other target (`a.get_mut(0).n`) keeps the order it is written in.
+pub(crate) fn finds_place_after_value(target: &Expr, builtin_index: &dyn Fn(&Expr) -> bool) -> bool {
+    match &target.node {
+        ExprKind::Ident(_) => true,
+        ExprKind::Group(inner)
+        | ExprKind::Cast { expr: inner, .. }
+        | ExprKind::Unary { op: UnaryOpKind::Deref, expr: inner }
+        | ExprKind::Field { object: inner, .. } => finds_place_after_value(inner, builtin_index),
+        ExprKind::Index { object, .. } => builtin_index(object) && finds_place_after_value(object, builtin_index),
+        _ => false,
+    }
+}
+
+/// Whether evaluating `expr` only reads places and computes: it calls nothing
+/// and assigns nothing, so it leaves every place where it was.
+pub(crate) fn leaves_places_alone(expr: &Expr) -> bool {
+    match &expr.node {
+        // A text with placeholders formats them.
+        ExprKind::Literal(Literal::String(text)) => !text.contains('{'),
+        ExprKind::Literal(_) | ExprKind::Ident(_) => true,
+        ExprKind::Group(inner)
+        | ExprKind::Cast { expr: inner, .. }
+        | ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Field { object: inner, .. } => leaves_places_alone(inner),
+        ExprKind::Binary { left, right, .. } => leaves_places_alone(left) && leaves_places_alone(right),
+        ExprKind::Index { object, indices } => leaves_places_alone(object) && indices.iter().all(leaves_places_alone),
+        ExprKind::ArrayLit(elements) => elements.iter().all(leaves_places_alone),
+        ExprKind::StructInit { fields, .. } => fields.iter().all(|(_, value)| leaves_places_alone(value)),
+        _ => false,
+    }
+}
+
+/// Whether evaluating `expr` can do nothing but read variables: no call, no
+/// assignment, and no operation that may panic. Whatever runs beside it, before
+/// or after, gives the same result.
+pub(crate) fn is_only_read(expr: &Expr) -> bool {
+    match &expr.node {
+        ExprKind::Literal(Literal::String(text)) => !text.contains('{'),
+        ExprKind::Literal(_) | ExprKind::Ident(_) => true,
+        ExprKind::Group(inner)
+        | ExprKind::Unary { op: UnaryOpKind::Ref | UnaryOpKind::RefMut | UnaryOpKind::Deref, expr: inner }
+        | ExprKind::Field { object: inner, .. } => is_only_read(inner),
+        ExprKind::ArrayLit(elements) => elements.iter().all(is_only_read),
+        ExprKind::StructInit { fields, .. } => fields.iter().all(|(_, value)| is_only_read(value)),
+        _ => false,
     }
 }
 

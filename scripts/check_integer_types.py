@@ -375,6 +375,82 @@ struct Pt { T: i64, b: i64 }
 fn sum[T](x: T, p: Pt) void { io.println("{match p { Pt { T, b }: T + b }}"); }
 fn main() void { sum(1, Pt { T: 5, b: 6 }); const t = T { n: 5 }; io.println("{t.n}"); }
 """, '11\n5\n', 0),
+    "mixed_widths_narrowed_by_cast": ("""import std.io;
+fn m8(n: u8) u8 { ret n; }
+fn m32(n: u32) u32 { ret n; }
+fn i3(n: i32) i32 { ret n; }
+fn i6(n: i64) i64 { ret n; }
+
+fn main() void { var b = m32(5); b += m8(250); b *= m8(2); b -= m8(10); b /= m8(2); b %= m8(200); io.println("{b}"); }
+""", '50\n', 0),
+    "mixed_widths_in_expressions": ("""import std.io;
+fn m8(n: u8) u8 { ret n; }
+fn m32(n: u32) u32 { ret n; }
+fn i3(n: i32) i32 { ret n; }
+fn i6(n: i64) i64 { ret n; }
+
+fn main() void { const x: u32 = m8(200) + m32(100); const y = m8(200) * m32(2) + m8(1); const z: u8 = (m8(200) + m32(10)) as u8; io.println("{x} {y} {z}"); }
+""", '300 401 210\n', 0),
+    "mixed_widths_through_references": ("""import std.io;
+fn m8(n: u8) u8 { ret n; }
+fn m32(n: u32) u32 { ret n; }
+fn i3(n: i32) i32 { ret n; }
+fn i6(n: i64) i64 { ret n; }
+fn f[T](x: T, y: T) T { ret x + y; }
+fn g[T](x: T, y: u8) T { ret x * y; }
+fn main() void { io.println("{f(m8(1), m8(2))} {g(m32(1000), 3)}"); }
+""", '3 3000\n', 0),
+    "mixed_widths_remainders": ("""import std.io;
+fn m8(n: u8) u8 { ret n; }
+fn m32(n: u32) u32 { ret n; }
+fn i3(n: i32) i32 { ret n; }
+fn i6(n: i64) i64 { ret n; }
+
+fn main() void { const f: fn(i64) i64 = |a| a + i3(3); io.println("{f(4)} {[i6(1) + i3(2), i3(1) + i6(5)][1]}"); }
+""", '7 6\n', 0),
+    "mixed_widths_generic": ("""import std.io;
+fn m8(n: u8) u8 { ret n; }
+fn m32(n: u32) u32 { ret n; }
+fn i3(n: i32) i32 { ret n; }
+fn i6(n: i64) i64 { ret n; }
+const A: u8 = 200;
+const B: u32 = 100;
+const N: usize = 3;
+fn k(a: u8, b: u32) u32 { var s: u32 = 0; s += a; ret s + a + b; }
+const C: u32 = k(A, B);
+fn main() void { io.println("{C} {A + B} {B + A}"); }
+""", '500 300 300\n', 0),
+    "mixed_widths_compound": ("""import std.io;
+fn m8(n: u8) u8 { ret n; }
+fn m32(n: u32) u32 { ret n; }
+fn i3(n: i32) i32 { ret n; }
+fn i6(n: i64) i64 { ret n; }
+
+fn main() void { var a: [u32; 2] = [1, 2]; a[1] += m8(4); const n: usize = 2; const c: u64 = 5; io.println("{a[1]} {n + c} {c + n} {m8(3) as u32 << 4}"); }
+""", '6 7 7 48\n', 0),
+    "mixed_widths_limits": ("""import std.io;
+fn m8(n: u8) u8 { ret n; }
+fn m32(n: u32) u32 { ret n; }
+fn i3(n: i32) i32 { ret n; }
+fn i6(n: i64) i64 { ret n; }
+
+fn main() void { const w = m8(250); io.println("{w + 5} {w - 250}"); const s = match w { 250: m8(1) + m32(2), _: 0 }; io.println("{s}"); }
+""", '255 0\n3\n', 0),
+    "mixed_widths_comparisons": ("""import std.io;
+fn m8(n: u8) u8 { ret n; }
+fn m32(n: u32) u32 { ret n; }
+fn i3(n: i32) i32 { ret n; }
+fn i6(n: i64) i64 { ret n; }
+
+fn main() void { const p = m8(2) ** 3; const q = m32(2) ** m8(4); io.println("{p} {q}"); if m8(5) + m32(1) == 6 { io.println("eq"); } }
+""", '8 16\neq\n', 0),
+    "mixed_widths_beside_shift": ("""import std.io;
+fn lt(x: i16, n: i32) bool { ret x < (1 << n); }
+fn ltr(x: i16, n: i32) i32 { const z = x + (1 << n); ret z; }
+fn md(x: i8, n: i32) i32 { ret x + ((1 << n) % 100); }
+fn big(a: i8, c: bool) bool { ret a < (if c { 100 } else { 50 }) * 2; }
+fn main() void { io.println("{lt(5, 20)} {ltr(5, 20)} {md(1, 9)}"); io.println("{big(100, true)}"); }
+""", 'true 1048581 13\ntrue\n', 0),
     "shifts_in_choices_under_casts": ("""import std.io;
 fn main() void { var n: i32 = 40; var c = true;
 io.println("{((if c { 1 << n } else { 2 }) / 1024) as u32} {((if c { 1 << n } else { 2 }) + (if c { 1 } else { 1 << n })) as u64} {(7 - (if c { 1 << n } else { 2 })) as i64} {((if c { (1 << n) - 1 } else { 2 }) & 0xFFFFFFFFFF) as u64}");
@@ -416,6 +492,89 @@ fn main() void { var a: i64 = -9223372036854775807; io.println("{f(a - 1)}"); }
 fn f(a: i32, b: i32) bool { ret (a + b > 0) && false; }
 fn main() void { var a: i32 = 2147483647; io.println("{f(a, 1)}"); }
 """, 'attempt to add with overflow', 101),
+    # Batch 20 review: compile-time integers have the type of the expression,
+    # and a shift typed only by literals still takes the type of a value.
+    "literal_only_sum_beyond_i32": ("""import std.io;
+const TOP: u64 = 1 + 9223372036854775807;
+fn main() void {
+    const a: u64 = 2 * 5000000000000000000;
+    io.println("{TOP} {a}");
+}
+""", '9223372036854775808 10000000000000000000\n', 0),
+    "literal_only_quotient_beyond_i64": ("""import std.io;
+fn main() void { const a = 7 * 5000000000000000000 / 7; io.println("{a}"); }
+""", '5000000000000000000\n', 0),
+    "compile_time_product_type": ("""import std.io;
+const K: i64 = 200;
+fn f(n: i32) i64 { ret (K * n) << 20; }
+const X: i64 = f(40);
+fn main() void {
+    var n: i32 = 40;
+    io.println("{X} {f(n)}");
+}
+""", '8388608000 8388608000\n', 0),
+    "compile_time_range_and_choice_type": ("""import std.io;
+fn sum(a: u8, b: u32) u32 { var s: u32 = 0; for i: a..b { s += i << 6; } ret s; }
+fn pick(x: u8, w: u32, c: bool) u32 { ret (if c { x } else { w }) << 4; }
+const A: u32 = sum(2, 6);
+const B: u32 = pick(200, 5, true);
+fn main() void {
+    var a: u8 = 2; var b: u32 = 6; var x: u8 = 200;
+    io.println("{A} {sum(a, b)}");
+    io.println("{B} {pick(x, b, true)}");
+}
+""", '896 896\n3200 3200\n', 0),
+    "compile_time_sum_of_choice": ("""import std.io.println;
+fn f(n: i32) i64 { const a: u32 = 7; const p = n as u8; ret (((if n > 3 { 200 } else { a }) + p) << 4) as i64; }
+const X: i64 = f(40);
+fn main() void { println("{X}"); var n: i32 = 40; println("{f(n)}"); const l = f(40); println("{l}"); }
+""", '3840\n3840\n3840\n', 0),
+    "compile_time_sum_of_cast": ("""import std.io.println;
+fn f(n: i32) i64 { const p = n as u8; ret (((200 as u32) + p) << 4) as i64; }
+const X: i64 = f(40);
+fn main() void { println("{X}"); var n: i32 = 40; println("{f(n)}"); const l = f(40); println("{l}"); }
+""", '3840\n3840\n3840\n', 0),
+    "compile_time_sum_with_call": ("""import std.io.println;
+fn id(x: i32) i32 { ret x; }
+fn id8(x: u8) u8 { ret x; }
+fn f(a: i64, b: i32) i64 { ret (a + id(b)) << 8; }
+fn ty(x: &i64) void { println("i64 {*x}"); }
+const A: i64 = 2147483647; const X: i64 = A + id(1);
+fn main() void { const q = X; println("{q}");  }
+""", '2147483648\n', 0),
+    "compile_time_range_types": ("""import std.io.println;
+fn f(a: u8, b: u32) u32 { var s: u32 = 0; for i: a..b { s += (i << 4); } ret s; }
+fn g(a: u32, b: u8) u32 { var s: u32 = 0; for i: a..=b { s = s * 3 + (i << 4); } ret s; }
+fn h(b: u32) u32 { var s: u32 = 0; for i: 250..b { s = s * 3 + (i << 6); } ret s; }
+fn k(a: i8, b: i64) i64 { var s: i64 = 0; for i: a..b { s = s * 3 + (i << 6); if i > 200 { ret s; } } ret s; }
+fn m(b: u8) i64 { var s: i64 = 0; for i: 250..=b { s = s * 3 + (i as i64 << 1); } ret s; }
+const A: u32 = f(250, 260);
+const B: u32 = g(250, 255);
+const C: u32 = h(258);
+const D: i64 = k(-3, 5);
+const E: i64 = m(255);
+fn main() void {
+    var a: u8 = 250; var b: u32 = 260; println("{A} {f(a, b)}");
+    var c: u32 = 250; var d: u8 = 255; println("{B} {g(c, d)}");
+    println("{C} {h(b - 2)}");
+    var e: i8 = -3; var j: i64 = 5; println("{D} {k(e, j)}");
+    println("{E} {m(d)}");
+}
+""", '40720 40720\n1458864 1458864\n52584704 52584704\n-525056 -525056\n182358 182358\n', 0),
+    "shift_beside_literal_beside_value": ("""import std.io;
+fn f(w: u32, n: i32) u32 { ret w & ((1 << n) | 0xFFFF0000); }
+fn g(u: u64, n: i32, c: bool) u64 { ret u + (if c { 1 << n } else { 5000000000 }); }
+fn main() void { io.println("{f(4294967295, 3)} {g(1, 3, true)}"); }
+""", '4294901768 9\n', 0),
+    "shifts_typed_by_literals_and_values": ("""import std.io;
+fn main() void { var n: i32 = 40; var c = true; var w: u32 = 7; var u: u64 = 1; var i: i64 = 2; var b: u8 = 3; var s: i16 = 4;
+io.println("{w & ((1 << 3) | 0xFFFF0000)} {u + ((1 << n) | 5000000000)} {i + ((1 << n) | 5000000000)} {i + (if c { 1 << n } else { 5000000000 })} {s + (if c { 1 << n } else { 5000000000 })}");
+const a = [1 << n, 5000000000]; const d = [1 << n, 5]; io.println("{a[0]} {d[0]}"); const k = (1 << n) | 5000000000; io.println("{k} {k + u as i64}");
+io.println("{((1 << n) | 5000000000) + ((1 << 2) - u)} {u == ((1 << n) | 5000000000)}"); }
+""", '0 1104511627777 1104511627778 1099511627778 1099511627780\n1099511627776 0\n1104511627776 1104511627777\n1104511627779 false\n', 0),
+    "shift_elements_beside_literals": ("""import std.io;
+fn main() void { var n: i32 = 3; var u: u64 = 1; const a = [1 << n, 5000000000]; const b = [u, (if u == 1 { 1 << n } else { 5000000000 })]; var g: [[u64; 2]; 2] = [[u, 2], [1 << n, 5000000000]]; io.println("{a[1]} {b[1]} {g[1][0]} {g[1][1]}"); }
+""", '5000000000 8 8 5000000000\n', 0),
     "literal_power_in_exact_arithmetic": ("""import std.io;
 const G: u64 = 18446744073709551615 * 2 / (2 ** 1);
 fn main() void {
@@ -454,6 +613,62 @@ fn main() void { var a: i32 = 2147483647; io.println("{f(1, 2)}"); io.println("{
 """, 'attempt to add with overflow', 101),
 }
 REJECTED_PROGRAMS = {
+    "mixed_widths_narrow_result": ("""import std.io;
+fn m8(n: u8) u8 { ret n; }
+fn m32(n: u32) u32 { ret n; }
+fn i3(n: i32) i32 { ret n; }
+fn i6(n: i64) i64 { ret n; }
+
+fn main() void { const x: u8 = m8(1) + m32(2); io.println("{x}"); }
+""", "S01", 'expected `u8`, found `u32`'),
+    "mixed_widths_compound_target": ("""import std.io;
+fn m8(n: u8) u8 { ret n; }
+fn m32(n: u32) u32 { ret n; }
+fn i3(n: i32) i32 { ret n; }
+fn i6(n: i64) i64 { ret n; }
+
+fn main() void { var b = m8(1); b += m32(2); io.println("{b}"); }
+""", "S01", 'type mismatch in compound assignment: the result is a `u32`, which does not fit the `u8` target'),
+    "mixed_signs": ("""import std.io;
+fn m8(n: u8) u8 { ret n; }
+fn m32(n: u32) u32 { ret n; }
+fn i3(n: i32) i32 { ret n; }
+fn i6(n: i64) i64 { ret n; }
+
+fn main() void { const x = m8(1) + i3(2); io.println("{x}"); }
+""", "S01", 'mixed signedness: u8 and i32'),
+    "mixed_widths_narrow_return": ("""import std.io;
+fn m8(n: u8) u8 { ret n; }
+fn m32(n: u32) u32 { ret n; }
+fn i3(n: i32) i32 { ret n; }
+fn i6(n: i64) i64 { ret n; }
+fn t(x: u8) void { io.println("{x}"); }
+fn main() void { t(m8(1) + m32(2)); }
+""", "S01", 'expected `u8`, found `u32`'),
+    "mixed_widths_generic_result": ("""import std.io;
+fn m8(n: u8) u8 { ret n; }
+fn m32(n: u32) u32 { ret n; }
+fn i3(n: i32) i32 { ret n; }
+fn i6(n: i64) i64 { ret n; }
+fn g[T](x: T, y: u32) T { ret x + y; }
+fn main() void { io.println("{g(m8(1), 3)}"); }
+""", "S01", 'convert the right operand explicitly with `as`'),
+    "mixed_widths_compound_field": ("""import std.io;
+fn m8(n: u8) u8 { ret n; }
+fn m32(n: u32) u32 { ret n; }
+fn i3(n: i32) i32 { ret n; }
+fn i6(n: i64) i64 { ret n; }
+
+fn main() void { var a: [u8; 2] = [1, 2]; a[1] *= m32(4); io.println("{a[1]}"); }
+""", "S01", 'type mismatch in compound assignment: the result is a `u32`, which does not fit the `u8` target'),
+    "mixed_widths_compound_element": ("""import std.io;
+fn m8(n: u8) u8 { ret n; }
+fn m32(n: u32) u32 { ret n; }
+fn i3(n: i32) i32 { ret n; }
+fn i6(n: i64) i64 { ret n; }
+
+fn main() void { var b = m8(1); const r = &b!; *r += m32(3); io.println("{*r}"); }
+""", "S01", 'type mismatch in compound assignment: the result is a `u32`, which does not fit the `u8` target'),
     "constant_product_above_every_type": ("""import std.io;
 fn main() void { const b = 18446744073709551615 * 18446744073709551615; io.println("{b}"); }
 """, "S06", 'integer constant does not fit in any integer type'),
@@ -560,6 +775,22 @@ def exact():
         high = RANGES[ty][1]
         yield f"if true {{ const x: {ty} = {high} >> vi32(3); println(\"{{}}\", x); }}", high >> 3
         yield f"println(\"{{}}\", {high} / v{ty}(3));", high // 3
+    # D-051: the wider type of two widths holds the result.
+    for left in RANGES:
+        for right in RANGES:
+            if left[0] != right[0] or RANGES[left] == RANGES[right] and left != right:
+                continue
+            wide = right if widens(left, right) else left
+            for a in RANGES[left]:
+                for b in (*RANGES[right], 3):
+                    values = {"+": a + b, "-": a - b, "*": a * b}
+                    if b:
+                        quotient = abs(a) // abs(b) * (1 if (a < 0) == (b < 0) else -1)
+                        values |= {"/": quotient, "%": a - b * quotient}
+                    for operator, value in values.items():
+                        # `MIN % -1` panics like `MIN / -1`.
+                        if fits(value, wide) and not (operator == "%" and b == -1):
+                            yield f"println(\"{{}}\", v{left}({a}) {operator} v{right}({b}));", value
     yield "println(\"{}\", 1 << vi32(33));", 0
     yield "println(\"{}\", 5000000000 >> vi32(1));", 2500000000
     maximum = RANGES["u64"][1]

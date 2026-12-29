@@ -340,12 +340,32 @@ receiver) is two-phase: it is reserved while the other arguments are
 evaluated and starts when the call begins. The other arguments may therefore
 read the owner (`a.push(a.len())`, `add(&x!, x)` with a scalar `x`), but a
 loan one of them passes into the call conflicts: `s.push_str(s.as_str())`,
-`two(&x!, &x)` and moving the owner (`give(&s!, s)`) are S10.
+`two(&x!, &x)` and moving the owner (`give(&s!, s)`) are S10. A receiver that
+is a part of a variable is found after the arguments ran, as the target of an
+assignment is (D-052): `self.tokens.push(self.next())` and
+`self.items.push(self.items.remove(0))` are accepted, and `o.i.w.set(o.rep())`
+writes into what `rep` left in `o`. An argument may not rebind a reference that
+the receiver goes through. The address in an explicit `&place!` argument or
+receiver (`(&w.q!).put(n)`), and a
+receiver found by a call (`w.at(0).set(n)`), is taken before the later
+arguments run, so none of these may write to what holds the place:
+`two(&o.w!, o.rep())` is S10 when `rep` takes `o` exclusively; bind the
+argument first (`const n = o.rep(); two(&o.w!, n);`).
 The operands of a string interpolation, a struct literal and a fixed-array
 literal are evaluated before the value is built, like call arguments: what an
 operand reads or views stays borrowed while the later operands run, so
 `"{s.as_str()}{s.clear()}"`, `"{s}{take(s)}"`,
 `W { a: s.as_str(), n: take(s) }` and `[s.as_str(), f(&s!)]` are S10.
+A variable that an earlier operand read keeps what it borrows, too: a later
+operand cannot assign it another reference, view or holder of one.
+`show(r, (r = &b).n + eat(a))` of `r = &a` is S10, since `show` still uses `a`;
+assign `r` in a statement of its own.
+A `for` loop borrows what its header reads until it ends. In
+`for x : [r, r] { r = &b; .. }` the loop still walks the old referent of `r`,
+which the body cannot change, and a variable of the header
+(`for var q = r; ..; q = q.next()`) keeps what it refers to borrowed like any
+other. The value of an assignment is the assigned variable: a view of
+`(t = make())` borrows `t`.
 For a temporary `&value` or `&value!` argument, the checker ends the loan
 after the call when the callee's effects are fully described
 ([D-031](../decisions/effect-driven-loans.md)): a Quazi function, a

@@ -187,8 +187,10 @@ fn numeric_mutations_infer_borrowed_builtin_array_elements() {
 fn numeric_mutations_validate_target_and_rhs_parameter_slots() {
     let definitions = "fn target[Marker,T](value:T,offset:i32)T{value+=offset;ret value;}fn rhs[Marker,U](value:i32,offset:U)i32{value+=offset;ret value;}";
     assert_valid(&format!(
-        "{definitions}fn main()void{{target[bool,i32](1,2);rhs[bool,i64](1,2);}}"
+        "{definitions}fn main()void{{target[bool,i32](1,2);rhs[bool,i16](1,2);}}"
     ));
+    // The wider type is the result (D-051), so an `i64` does not fit back.
+    assert_error(&format!("{definitions}fn main()void{{rhs[bool,i64](1,2);}}"), "S01");
     assert_error(
         &format!("{definitions}fn main()void{{rhs[bool,f64](1,2.5);}}"),
         "S01",

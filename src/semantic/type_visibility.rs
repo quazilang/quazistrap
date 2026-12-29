@@ -322,6 +322,11 @@ impl Visibility<'_> {
             }
             ExprKind::StructInit { name, fields } => {
                 self.check_type_head(name, expr.span, scope);
+                // The type checker knows such a literal by its name alone.
+                let head = name.split('.').next().unwrap_or(name);
+                if head != "Self" && !scope.shadows(head) && self.visible(name, expr.span).is_none() && self.visible(head, expr.span).is_none() {
+                    self.report(expr.span, format!("unknown type '{name}'"));
+                }
                 self.check_exprs(fields.iter().map(|(_, value)| value), scope);
             }
             ExprKind::MethodCall {

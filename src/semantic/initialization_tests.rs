@@ -326,8 +326,11 @@ fn enum_pattern_discriminants_follow_the_scrutinee_declaration() {
 #[test]
 fn eager_operands_follow_the_emitted_schedule() {
     uninitialized(
-        "struct Pair{first:i32,second:i32,}fn test()i32{var value:i32;var pair=Pair{second:(value=7),first:value+1};ret pair.first;}",
+        "struct Pair{first:i32,second:i32,}fn test()i32{var value:i32;var pair=Pair{second:value+1,first:(value=7)};ret pair.first;}",
         "value",
+    );
+    valid(
+        "struct Pair{first:i32,second:i32,}fn test()i32{var value:i32;var pair=Pair{second:(value=7),first:value+1};ret pair.first;}",
     );
     uninitialized(
         "fn helper(value:i32)i32{ret value;}fn get(value:i32)fn(i32)i32{ret helper;}fn test()i32{var value:i32;ret get(value)((value=7));}",

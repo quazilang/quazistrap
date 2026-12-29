@@ -1429,6 +1429,18 @@ where
             })
     }
 
+    /// The position of the template among the arguments of a format call.
+    fn format_template_slot(&self, call: &Expr) -> usize {
+        self.sites
+            .and_then(|sites| sites.get(&(call.span.start, call.span.end)))
+            .and_then(|site| site.target.as_ref())
+            .and_then(|(name, _)| self.analyzer.resolve_symbol(name))
+            .filter(|symbol| {
+                symbol.attributes.iter().any(|attribute| attribute == crate::parser::format::FORMAT_TEMPLATE)
+            })
+            .map_or(0, |symbol| symbol.params.len() - 2)
+    }
+
     /// `value(args...)` where `value` is a local or parameter holding a
     /// function value: lowering reads it, then evaluates the positional
     /// arguments in source order, then calls indirectly.
@@ -1637,8 +1649,9 @@ where
         .then_some(method)
     }
 
-    /// A struct initializer's values in the declaration order lowering uses,
-    /// with the canonical struct name; `None` when the declaration is unknown.
+    /// A struct initializer's values in written order, as lowering runs them
+    /// (D-049), with the canonical struct name; `None` when the declaration
+    /// is unknown.
     fn struct_init_order<'e>(
         &self,
         expression: &Expr,
@@ -1653,16 +1666,10 @@ where
             return None;
         };
         let declared = self.analyzer.struct_defs.get(&name)?;
-        let ordered: Vec<&Expr> = declared
+        fields
             .iter()
-            .filter_map(|(field, _)| {
-                fields
-                    .iter()
-                    .find(|(written, _)| written == field)
-                    .map(|(_, value)| value)
-            })
-            .collect();
-        (ordered.len() == fields.len()).then_some((name, ordered))
+            .all(|(written, _)| declared.iter().any(|(field, _)| field == written))
+            .then(|| (name, fields.iter().map(|(_, value)| value).collect()))
     }
 
     /// A method call lowered through ordinary resolved inherent dispatch: the
@@ -1898,7 +1905,13 @@ where
                             self.evaluate_opaque(current, &[expression], kind, normal, scopes)?;
                         }
                         None => {
-                            self.format_requests.push((key, args.clone()));
+                            // The other arguments are evaluated like values.
+                            let mut args = args.clone();
+                            let template = self.format_template_slot(expression);
+                            if template < args.len() {
+                                args[..=template].rotate_right(1);
+                            }
+                            self.format_requests.push((key, args));
                             self.evaluate_opaque(current, &[expression], kind, normal, scopes)?;
                         }
                     }

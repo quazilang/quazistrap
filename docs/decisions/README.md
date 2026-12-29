@@ -320,3 +320,23 @@ Decided 2026-12-15: [`Some(ref v)` binds `&T` through a `&E` scrutinee and `&T!`
 ## D-048: moving fixed-array elements by constant index
 
 Decided 2026-12-15: [`const a = arr[0];` moves one element of a local fixed array; a per-element moved bit, like fields (В52А)](array-element-moves.md).
+
+
+## D-049: struct literal fields run in written order
+
+Decided 2026-12-29: [field values are evaluated left to right as written, like call arguments (В58Б)](evaluation-order-and-operators.md#d-049-struct-literal-fields-run-as-written-в58б).
+
+
+## D-050: the template of a `...args: Display` function
+
+Decided 2026-12-29: [the template is the `str` parameter directly before the tail (В59В)](evaluation-order-and-operators.md#d-050-the-template-is-the-parameter-before-the-tail-в59в).
+
+
+## D-051: arithmetic of integers of different widths
+
+Decided 2026-12-29: [`+ - * / %` have the wider type, like `& | ^`; mixed signedness stays S01 (В60А)](evaluation-order-and-operators.md#d-051-integer-operators-give-the-wider-type-в60а).
+
+
+## D-052: the order of an assignment
+
+Decided 2026-12-29 (soundness fix, to be confirmed in В61): [index operands, then the value, then the place is found and written](evaluation-order-and-operators.md#d-052-the-place-of-an-assignment-is-found-after-its-value).

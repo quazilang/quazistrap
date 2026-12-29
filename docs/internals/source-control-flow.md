@@ -232,10 +232,9 @@ named or explicit type arguments, and no associated function of that spelling
 takes it, matching lowering's enum-namespace path.
 Allocation and payload moves are unmodeled.
 
-A struct initializer evaluates its field values in the struct's declaration
-order, which lowering uses regardless of the written order, and records a
-`StructInit` result. The order comes from the annotated struct type; an
-initializer whose declaration is unknown stays opaque.
+A struct initializer evaluates its field values in written order, as lowering
+does ([D-049](../decisions/evaluation-order-and-operators.md)), and records a
+`StructInit` result. An initializer whose declaration is unknown stays opaque.
 `check_expression_control.py` checks this order at run time.
 
 An array literal evaluates its elements in source order and records an
@@ -254,7 +253,7 @@ unknown declarations remain whole opaque regions. Controls nested inside
 these regions are not individually expanded. Multi-input iteration regions also
 remain opaque. Their internal branches and operand order require further shared
 normalization before any path-sensitive ownership proof consumes them.
-Lowering evaluates struct fields in declaration order. [Call argument snapshots](ownership-call-arguments.md)
+[Call argument snapshots](ownership-call-arguments.md)
 retain lexical order for each site's binding and parameter records.
 
 ## Resource and trust boundary

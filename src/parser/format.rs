@@ -80,8 +80,8 @@ pub fn format_evaluation_order(values: &[Expr]) -> Vec<usize> {
 pub const DISPLAY_VARIADIC: &str = "__display_variadic";
 
 /// A function whose variadic tail is `...values: Display` (D-024): call sites
-/// pass each value as its display text, and a literal first argument is a
-/// format template whose placeholders become arguments.
+/// pass each value as its display text, and a literal argument right before
+/// the tail is a format template whose placeholders become arguments.
 pub fn is_format_variadic(params: &[Param], _attributes: &[Attribute]) -> bool {
     params.last().is_some_and(|param| {
         param.variadic
@@ -92,16 +92,21 @@ pub fn is_format_variadic(params: &[Param], _attributes: &[Attribute]) -> bool {
     })
 }
 
-/// The template (the first argument) and the values of a `...: Display`
-/// call with `fixed` fixed parameters: the arguments between are passed to
-/// their parameters, not formatted (plan C20ej).
+/// Attribute marker of a `...values: Display` function that formats a
+/// template: the `str` parameter right before the tail (D-050). A function
+/// without one there (`fn sum(n: i64, ...xs: Display)`) formats nothing.
+/// The analyzer sets it once it knows what the parameter types name.
+pub const FORMAT_TEMPLATE: &str = "format_template";
+
+/// The template and the values of a `...: Display` call whose template is
+/// the last of `fixed` parameters: the arguments before it are passed to
+/// their parameters, not formatted (plans C20ej, C20gy).
 pub fn format_template_and_values(args: &[Expr], fixed: usize) -> Vec<Expr> {
-    let fixed = fixed.clamp(1, args.len().max(1));
-    args.first()
-        .into_iter()
-        .chain(args.get(fixed..).unwrap_or(&[]))
-        .cloned()
-        .collect()
+    fixed
+        .checked_sub(1)
+        .and_then(|template| args.get(template..))
+        .unwrap_or(&[])
+        .to_vec()
 }
 
 /// Parse `{}` and `{expr}` / `{expr:spec}` placeholders in a format template string.
@@ -240,9 +245,9 @@ pub fn expand_format_call_args(args: &[Expr]) -> Option<ExpandedFormatArgs> {
     // Explicit values that no `{}` takes are still evaluated, in written
     // order, and passed after the template's values; formatting ignores them,
     // as it does for a template known only at run time (plan C20ec). A
-    // forwarded `...values` holds texts that are already evaluated.
+    // forwarded `...values` is the whole tail or none of it.
     for explicit in &explicit_args[pos_arg_idx..] {
-        if matches!(explicit.node, ExprKind::Spread(_)) {
+        if matches!(explicit.node, ExprKind::Spread(_)) && !out_args.is_empty() {
             continue;
         }
         out_args.push(explicit.clone());

@@ -6,10 +6,14 @@ Earlier operands preserve the value read before later expressions mutate a
 binding. For example, with x initially 1, `first(x, x = 2)` receives 1 as its
 first argument, and `x + (x = 2)` produces 3. Compound assignment reads its old
 value before the RHS: `x += (x = 2)` also stores 3. Named arguments and struct
-fields continue to run in declaration-slot order.
+fields run in the order they are written (D-049).
 
-Assignment destinations are fixed before the assigned expression runs. An
-assignment to `values[index]` keeps that destination if its RHS changes index.
+An assignment to `values[index]` reads `index` before the assigned expression
+runs, so it keeps that element if its RHS changes `index`.
+Since D-052 (2026-12-29) the storage of the destination is found after the RHS
+ran: `w.arr[0] = w.reset()` writes into the array that `reset` left there, an
+index out of bounds panics after the RHS, and an RHS that rebinds a reference
+in the destination is S10.
 Fixed-array places still refer to the original storage; snapshots do not copy
 the memory behind references, arrays or heap handles. Slice values retain their
 pointer and length together.

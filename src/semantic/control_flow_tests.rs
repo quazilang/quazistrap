@@ -1339,7 +1339,7 @@ fn main() void {}
 }
 
 #[test]
-fn source_control_flow_struct_initializers_follow_declaration_order() {
+fn source_control_flow_struct_initializers_follow_written_order() {
     let source = r#"
 struct Pair { left: i32, right: i32 }
 fn produce(value: Option[i32]) Option[i32] { ret value; }
@@ -1387,12 +1387,12 @@ fn main() void {}
             })
         })
         .unwrap();
-    // `left` is declared first, so its value runs before `right`'s.
+    // `right` is written first, so its value runs before `left`'s (D-049).
     let left = invoke("produce(value)?");
     let right = invoke("later(), left");
-    assert!(reachable(graph, left).contains(&right));
-    assert!(!reachable(graph, right).contains(&left));
-    assert!(reachable(graph, right).contains(&built));
+    assert!(reachable(graph, right).contains(&left));
+    assert!(!reachable(graph, left).contains(&right));
+    assert!(reachable(graph, left).contains(&built));
 }
 
 #[test]

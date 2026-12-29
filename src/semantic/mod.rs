@@ -34,6 +34,7 @@ mod arithmetic;
 mod array_lengths;
 mod const_eval;
 mod expected_types;
+mod literal_inference;
 pub use array_lengths::resolve_compile_time_constants;
 pub(crate) use binder_names::separate_type_parameters;
 #[cfg(test)]
@@ -198,6 +199,9 @@ pub struct Analyzer {
     /// Literal-only integer expressions whose exact value no integer type
     /// holds, unless a larger expression around them has a value that fits.
     pub(super) wide_constants: Vec<(Span, Option<i128>)>,
+    /// Shifts of literals typed only by other literals beside them (`1 << n`
+    /// of `(1 << n) | 0xFFFF0000`): they still take the type of a value.
+    pub(super) untyped_shifts: HashSet<(usize, usize)>,
     /// Module constants whose initializer needs compile-time evaluation of
     /// function calls (D-032), evaluated after function bodies are checked.
     pub(super) deferred_module_constants: Vec<const_eval::DeferredConstant>,
@@ -2980,6 +2984,7 @@ impl Analyzer {
             binding_imports: Vec::new(),
             constant_evaluations: Vec::new(),
             wide_constants: Vec::new(),
+            untyped_shifts: HashSet::new(),
             deferred_module_constants: Vec::new(),
             compile_time_functions: BTreeSet::new(),
             inline_candidates: Vec::new(),
@@ -3614,6 +3619,7 @@ impl Analyzer {
             .collect();
         self.resolve_trait_impl_binders();
         self.canonicalize_declaration_types(program, checkpoint)?;
+        self.mark_format_templates();
         self.validate_source_type_visibility(program, checkpoint)?;
         // Validate declaration types before any layout or ownership consumer.
         for item in &program.items {
@@ -4149,6 +4155,7 @@ impl Analyzer {
         self.binding_imports.clear();
         self.constant_evaluations.clear();
         self.wide_constants.clear();
+        self.untyped_shifts.clear();
         self.deferred_module_constants.clear();
         self.compile_time_functions.clear();
         self.inline_candidates.clear();
@@ -5561,6 +5568,38 @@ impl Analyzer {
             _ => {}
         }
         Ok(())
+    }
+
+    /// Mark the `...values: Display` functions that format a template
+    /// (`FORMAT_TEMPLATE`).
+    fn mark_format_templates(&mut self) {
+        let Some(scope) = self.scopes.first() else {
+            return;
+        };
+        let formats = |name: &String, symbol: &Symbol| {
+            let [.., template, _tail] = symbol.params.as_slice() else {
+                return false;
+            };
+            // `fn_param_names` leaves a method's `self` out.
+            let named = self.fn_param_names.get(name).map_or(symbol.params.len(), Vec::len);
+            let ty = match self.resolve_type_aliases(template) {
+                TypeKind::Ref { inner } => self.resolve_type_aliases(&inner.node),
+                ty => ty,
+            };
+            named >= 2 && matches!(ty, TypeKind::Str)
+        };
+        let templates: Vec<String> = scope
+            .iter()
+            .filter(|(name, symbol)| {
+                symbol.attributes.iter().any(|attribute| attribute == "str_variadic") && formats(name, symbol)
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in templates {
+            if let Some(symbol) = self.scopes.first_mut().and_then(|scope| scope.get_mut(&name)) {
+                symbol.attributes.push(crate::parser::format::FORMAT_TEMPLATE.to_string());
+            }
+        }
     }
 
     /// Checked transparent expansion. Failures are retained even when callers
@@ -13226,6 +13265,17 @@ fn main() i32 {
         let report = analyze_module_pair(
             "pub fn noop() void {}\n",
             "fn take(value: Missing) i32 { ret 0; }\nfn main() i32 { ret 0; }",
+        );
+        assert_eq!(
+            visibility_errors(&report),
+            ["unknown type 'Missing'"],
+            "{:?}",
+            report.errors
+        );
+        // A literal of a type that no declaration names built a block.
+        let report = analyze_module_pair(
+            "pub fn noop() void {}\n",
+            "fn main() i32 { const value = Missing { count: 4 }; ret 0; }",
         );
         assert_eq!(
             visibility_errors(&report),

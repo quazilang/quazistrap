@@ -150,12 +150,12 @@ fn check_places() i32 {
     log = 0;
     unsafe {
         const pointer: *i32! = &log!;
-        // Field values run in declaration order, not in written order.
+        // Field values run in written order, not in declaration order (D-049).
         const ordered = Ordered { first: stamp(pointer, 1, 1), second: stamp(pointer, 2, 2) };
         const reversed = Ordered { second: stamp(pointer, 4, 4), first: stamp(pointer, 3, 3) };
         if ordered.second + reversed.first != 5 { ret 41; }
     }
-    if log != 1234 { ret 42; }
+    if log != 1243 { ret 42; }
     log = 0;
     var add: fn(i32, i32) i32 = |left, right| left + right;
     unsafe {

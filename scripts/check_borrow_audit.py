@@ -2742,7 +2742,7 @@ fn store(h: &Array[&V]!, r: &V) i64 { h.push(r); ret 0; }
 fn main() void {
     var w = W { a: V { x: 1, y: 2 }, b: 3 };
     const n1 = (match w { e: e.a }).later();
-    var t = 0;
+    var t: i64 = 0;
     for i : 0..100 { t += (match w { e: e.a }).x; }
     const other = V { x: 8, y: 8 };
     var holder: &V = &other;
@@ -2907,7 +2907,7 @@ fn main() void {
     match v { e: sum(e) };
     const k = match v { e if sum(e) == 9: v, V { a, .. } if a.later(0) == 9: v, e: e };
     const l = (match v { e: e.a }).later(match v { e: sum(e) });
-    var t = 0;
+    var t: i64 = 0;
     for i : 0..3 { t += match v { e: sum(e) + e.a.x }; }
     const f = match v { e: || sum(e) };
     match v { e: v = V { a: e.a, x: e.y, y: e.x } };
@@ -3752,7 +3752,7 @@ fn mnp() Np { ret Np { p: Pc { a: 6, b: 7 }, s: String.from("s"), i: Pi { i: Pc 
 fn opi() Option[Pi] { ret Some(Pi { i: Pc { a: 11, b: 12 }, k: 13 }); }
 fn pa(p: Pc) i64 { ret p.a; }
 fn hg() i64 { ret (match mhp() { Hp { p, s, i, o, f, y }: p }).a + (match mhp() { Hp { p, s, i, o, f, y } if p.a > 5: (match i { Pi { i, k } if k > 100: i, w: w.i }), z: z.p }).b; }
-fn main() void { io.println("{hg()}"); const f = || (match mhp() { q: q.i.i }).a; io.println("{f()}"); var t = 0; t += (match mhp() { q: q.p }).b; io.println("{t}"); if (match mhp() { q: q.p }).a == 6 { io.println("six"); } const e = Pc { a: 6, b: 7 }; const g = [(match mhp() { q: q.p }), e]; io.println("{g[0].a}"); }
+fn main() void { io.println("{hg()}"); const f = || (match mhp() { q: q.i.i }).a; io.println("{f()}"); var t: i64 = 0; t += (match mhp() { q: q.p }).b; io.println("{t}"); if (match mhp() { q: q.p }).a == 6 { io.println("six"); } const e = Pc { a: 6, b: 7 }; const g = [(match mhp() { q: q.p }), e]; io.println("{g[0].a}"); }
 """, 'free hp\nfree hp\n18\nfree hp\n11\nfree hp\n7\nfree hp\nsix\nfree hp\n6\n'),
     "receiver_match_lends_an_outer_binding": ("""import std.io;
 @derive(Copy) struct Pc { a: i64, b: i64 }
@@ -4787,7 +4787,7 @@ impl L {
 }
 struct G[T] { v: T }
 impl G[T] { fn mk(t: str, ...xs: Display) String { ret format(t, ...xs); }
-  fn say(self: &G[T], t: str, n: T, ...xs: Display) void { io.println(t, ...xs); } }
+  fn say(self: &G[T], n: T, t: str, ...xs: Display) void { io.println(t, ...xs); } }
 fn hk(s: str) Hk { ret Hk { s: String.from(s) }; }
 fn main() void {
     const l = L { k: 1 };
@@ -4798,7 +4798,7 @@ fn main() void {
     io.println(L.mk("{{}} {l.k:x}", 1).as_str());
     io.println(L.mk("{{plain}}").as_str());
     const g = G { v: 3 as i64 };
-    g.say("{} {}", 4, h, if g.v > 2 { "big" } else { "small" });
+    g.say(4, "{} {}", h, if g.v > 2 { "big" } else { "small" });
     const t = String.from("rt {{}}"); io.println(L.mk(t.as_str(), 5).as_str());
 }
 """, '7 3 9\nfree\nfree\n2\n<c>|<tmp>|<c>\nfree\n{} 1\n{plain}\n<c> big\nrt 5\nfree\n'),
@@ -4810,12 +4810,12 @@ fn hk(s: str) Hk { ret Hk { s: String.from(s) }; }
 fn take(h: Hk) i64 { ret 1; }
 struct L { k: i64 }
 impl L { fn mk(t: str, ...xs: Display) String { ret format(t, ...xs); }
- fn ow(t: str, h: Hk, ...xs: Display) String { ret format(t, ...xs); }
- fn mu(t: str, n: &i64!, ...xs: Display) void { *n += 1; }
+ fn ow(h: Hk, t: str, ...xs: Display) String { ret format(t, ...xs); }
+ fn mu(n: &i64!, t: str, ...xs: Display) void { *n += 1; }
  fn pk(t: str, ...xs: Display) usize { ret xs.len(); } }
 struct E { h: Hk }
 impl E { fn eat(self: E, ...xs: Display) usize { ret xs.len(); } fn see(self: &E, ...xs: Display) usize { ret xs.len(); } }
-fn main() void { const h = hk("a"); io.println(L.ow("{}", h, 5).as_str()); io.println("end"); }
+fn main() void { const h = hk("a"); io.println(L.ow(h, "{}", 5).as_str()); io.println("end"); }
 """, 'free a\n5\nend\n'),
     "static_display_reads_values": ("""import std.io;
 struct Hk { s: String }
@@ -4825,12 +4825,12 @@ fn hk(s: str) Hk { ret Hk { s: String.from(s) }; }
 fn take(h: Hk) i64 { ret 1; }
 struct L { k: i64 }
 impl L { fn mk(t: str, ...xs: Display) String { ret format(t, ...xs); }
- fn ow(t: str, h: Hk, ...xs: Display) String { ret format(t, ...xs); }
- fn mu(t: str, n: &i64!, ...xs: Display) void { *n += 1; }
+ fn ow(h: Hk, t: str, ...xs: Display) String { ret format(t, ...xs); }
+ fn mu(n: &i64!, t: str, ...xs: Display) void { *n += 1; }
  fn pk(t: str, ...xs: Display) usize { ret xs.len(); } }
 struct E { h: Hk }
 impl E { fn eat(self: E, ...xs: Display) usize { ret xs.len(); } fn see(self: &E, ...xs: Display) usize { ret xs.len(); } }
-fn main() void { const h = hk("a"); const g = hk("g"); io.println(L.ow("{h} {}", g, h).as_str()); io.println("{h}"); }
+fn main() void { const h = hk("a"); const g = hk("g"); io.println(L.ow(g, "{h} {}", h).as_str()); io.println("{h}"); }
 """, 'free g\n<a> <a>\n<a>\nfree a\n'),
     "static_display_exclusive_fixed": ("""import std.io;
 struct Hk { s: String }
@@ -4840,12 +4840,12 @@ fn hk(s: str) Hk { ret Hk { s: String.from(s) }; }
 fn take(h: Hk) i64 { ret 1; }
 struct L { k: i64 }
 impl L { fn mk(t: str, ...xs: Display) String { ret format(t, ...xs); }
- fn ow(t: str, h: Hk, ...xs: Display) String { ret format(t, ...xs); }
- fn mu(t: str, n: &i64!, ...xs: Display) void { *n += 1; }
+ fn ow(h: Hk, t: str, ...xs: Display) String { ret format(t, ...xs); }
+ fn mu(n: &i64!, t: str, ...xs: Display) void { *n += 1; }
  fn pk(t: str, ...xs: Display) usize { ret xs.len(); } }
 struct E { h: Hk }
 impl E { fn eat(self: E, ...xs: Display) usize { ret xs.len(); } fn see(self: &E, ...xs: Display) usize { ret xs.len(); } }
-fn main() void { var n: i64 = 1; L.mu("{}", &n!, n); L.mu("x", &n!); io.println("{n}"); }
+fn main() void { var n: i64 = 1; L.mu(&n!, "{}", n); L.mu(&n!, "x"); io.println("{n}"); }
 """, '3\n'),
     "qualified_display_receivers": ("""import std.io;
 struct Hk { s: String }
@@ -5363,14 +5363,14 @@ impl Display for Hk { fn to_string(self: &Hk) String { ret String.from(self.s.as
 type LA = L;
 impl L {
     fn mk(t: str, ...xs: Display) String { ret format(t, ...xs); }
-    fn own(t: str, h: Hk, ...xs: Display) String { ret format(t, ...xs); }
+    fn own(h: Hk, t: str, ...xs: Display) String { ret format(t, ...xs); }
     fn im(self: &L, t: str, ...xs: Display) String { ret format(t, ...xs); }
     fn eat(self: L, t: str, ...xs: Display) String { ret format(t, ...xs); }
 }
 fn hk(s: str) Hk { ret Hk { s: String.from(s) }; }
 fn er(b: bool) Option[i64] { ret if b { None } else { Some(4) }; }
 fn a(b: bool) Option[i64] { const s = L.mk("{} {}", hk("a"), er(b)?); io.println(s.as_str()); ret Some(1); }
-fn c(b: bool) Option[i64] { const s = LA.own("{} {}", hk("o"), hk("c"), er(b)?); io.println(s.as_str()); ret Some(1); }
+fn c(b: bool) Option[i64] { const s = LA.own(hk("o"), "{} {}", hk("c"), er(b)?); io.println(s.as_str()); ret Some(1); }
 fn d(l: &L, b: bool) Option[i64] { const s = l.im("{} {}", hk("d"), er(b)?); io.println(s.as_str()); ret Some(1); }
 fn e(b: bool) Option[i64] { const s = L { k: 1 }.eat("{} {}", hk("e"), er(b)?); io.println(s.as_str()); ret Some(1); }
 fn f(b: bool) Option[i64] { const s = format("{} {}", hk("f"), er(b)?); io.println(s.as_str()); ret Some(1); }
@@ -5390,9 +5390,9 @@ fn take(h: Hk) i64 { ret 1; }
 fn er(b: bool) Result[i64, String] { if b { ret Err(String.from("bad")); } ret Ok(1); }
 struct L { k: i64 }
 impl L { fn mk(t: str, ...xs: Display) String { ret format(t, ...xs); }
- fn ow(t: str, h: Hk, ...xs: Display) String { ret format(t, ...xs); }
- fn mu(t: str, n: &i64!, ...xs: Display) i64 { *n += 1; ret *n; }
- fn vw(t: str, s: &String, ...xs: Display) str { ret s.as_str(); }
+ fn ow(h: Hk, t: str, ...xs: Display) String { ret format(t, ...xs); }
+ fn mu(n: &i64!, t: str, ...xs: Display) i64 { *n += 1; ret *n; }
+ fn vw(s: &String, t: str, ...xs: Display) str { ret s.as_str(); }
  fn pk(t: str, ...xs: Display) usize { ret xs.len(); }
  fn dl(...xs: Display) usize { ret xs.len(); }
  fn im(self: &L, t: str, ...xs: Display) String { ret format(t, ...xs); }
@@ -5400,11 +5400,11 @@ impl L { fn mk(t: str, ...xs: Display) String { ret format(t, ...xs); }
 struct E { h: Hk }
 impl E { fn eat(self: E, ...xs: Display) usize { ret xs.len(); } fn see(self: &E, ...xs: Display) usize { ret xs.len(); } fn bump(self: &E!, ...xs: Display) usize { self.h = hk("bumped"); ret xs.len(); } fn eatt(self: E, t: str, ...xs: Display) String { ret format(t, ...xs); } }
 struct G[T] { v: T }
-impl G[T] { fn mk(t: str, v: T, ...xs: Display) String { ret format(t, ...xs); } fn nw(v: T, ...xs: Display) G[T] { ret G { v: v }; } fn eat(self: G[T], t: str, ...xs: Display) T { io.println(t, ...xs); ret self.v; } fn see(self: &G[T], t: str, ...xs: Display) void { io.println(t, ...xs); } }
+impl G[T] { fn mk(v: T, t: str, ...xs: Display) String { ret format(t, ...xs); } fn nw(v: T, ...xs: Display) G[T] { ret G { v: v }; } fn eat(self: G[T], t: str, ...xs: Display) T { io.println(t, ...xs); ret self.v; } fn see(self: &G[T], t: str, ...xs: Display) void { io.println(t, ...xs); } }
 
-fn f() Result[i64, String] { const h = hk("own"); const s = L.ow("{} {}", h, hk("tmp"), er(true)?); io.println(s.as_str()); ret Ok(1); }
+fn f() Result[i64, String] { const h = hk("own"); const s = L.ow(h, "{} {}", hk("tmp"), er(true)?); io.println(s.as_str()); ret Ok(1); }
 fn g() Result[i64, String] { const s = L.mk("{} {}", hk("tmp"), er(true)?); io.println(s.as_str()); ret Ok(1); }
-fn k() Result[i64, String] { const s = L.ow("{} {}", hk("fix"), hk("tmp"), er(true)?); io.println(s.as_str()); ret Ok(1); }
+fn k() Result[i64, String] { const s = L.ow(hk("fix"), "{} {}", hk("tmp"), er(true)?); io.println(s.as_str()); ret Ok(1); }
 fn main() void { match f() { Ok(v): io.println("{v}"), Err(e): io.println("{e}") }; match g() { Ok(v): io.println("{v}"), Err(e): io.println("{e}") }; match k() { Ok(v): io.println("{v}"), Err(e): io.println("{e}") }; }
 """, 'free tmp\nfree own\nbad\nfree tmp\nbad\nfree tmp\nfree fix\nbad\n'),
     "renamed_binder_in_placeholder": ("""import std.io;
@@ -8235,7 +8235,7 @@ struct S { q: [P; 2], n: [i64; 2] }
 trait Up { fn up(self: &Self!) void; fn rf(self: &Self) &Self; }
 impl Up for i64 { fn up(self: &i64!) void { *self += 5; } fn rf(self: &i64) &i64 { ret self; } }
 fn mp(n: i64) P { ret P { a: n }; }
-fn f(xs: [P]) i64 { var t = 0; for var i : 0..2 { t += xs[i].get() + xs[i].me().a; } ret t; }
+fn f(xs: [P]) i64 { var t: i64 = 0; for var i : 0..2 { t += xs[i].get() + xs[i].me().a; } ret t; }
 fn main() void {
     const q: [P; 2] = [mp(1), mp(2)]; io.println("{f(&q)}");
 }
@@ -9643,7 +9643,7 @@ struct GR { w: W }
 impl Index[i64, &W] for GR { fn index(self: &GR, i: i64) &W { ret &self.w; } }
 struct GI { k: i64 }
 impl Index[&W, &W] for GI { fn index(self: &GI, i: &W) &W { ret i; } }
-fn main() void { const q: [P; 3] = [P { a: 1 }, P { a: 2 }, P { a: 3 }]; var i: usize = 0; var t = 0; for i < 3 { t = t * 10 + (if i == 1 { q[i] } else { q[2] }).pm().a; i += 1; } io.println("{t}"); }
+fn main() void { const q: [P; 3] = [P { a: 1 }, P { a: 2 }, P { a: 3 }]; var i: usize = 0; var t: i64 = 0; for i < 3 { t = t * 10 + (if i == 1 { q[i] } else { q[2] }).pm().a; i += 1; } io.println("{t}"); }
 """, '323\n'),
     "nested_chosen_receiver": ("""import std.io;
 struct W { s: String, n: i64 }
@@ -10623,7 +10623,7 @@ impl V for P { fn me(self: &P) &P { ret self; } fn num(self: &P) i64 { ret self.
 impl V for K { fn me(self: &K) &K { ret self; } fn num(self: &K) i64 { ret self.n; } }
 impl V for i64 { fn me(self: &i64) &i64 { ret self; } fn num(self: &i64) i64 { ret *self; } }
 impl V for str { fn me(self: &str) &str { ret self; } fn num(self: &str) i64 { ret self.len() as i64; } }
-fn junk(n: i64) i64 { var q: [i64; 12] = [n, n, n, n, n, n, n, n, n, n, n, n]; var i: usize = 0; var t = 0; for i < 12 { t += q[i]; i += 1; } ret t; }
+fn junk(n: i64) i64 { var q: [i64; 12] = [n, n, n, n, n, n, n, n, n, n, n, n]; var i: usize = 0; var t: i64 = 0; for i < 12 { t += q[i]; i += 1; } ret t; }
 struct S { x: str, q: [str; 2] }
 fn f(rt: &str, rs: &S, rz: &S, rq: &[str; 3], sl: [str], ar: &Array[str], os: &Option[S], ot: &Option[&str], c: bool) void {
     var h: Array[&str] = Array.new();
@@ -11090,6 +11090,365 @@ fn f(i: usize) i64 {
 }
 fn main() void { var t: i64 = 0; for i : 0..60 { t = t * 3 % 1000003 + f(i as usize); } io.println("{t}"); }
 """, '232828\n'),
+    # Batch 21: struct literal fields run as written (D-049), methods through
+    # dereferences, a place reserved while the arguments run.
+    "struct_fields_run_as_written": ("""import std.io;
+fn p(n: i64) i64 { io.println("p{n}"); ret n; }
+struct P { a: i64, b: i64, c: i64 }
+struct G[T] { a: T, b: T }
+struct Hk { n: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.n}"); } }
+fn hk(n: i64) Hk { io.println("mk {n}"); ret Hk { n: n }; }
+struct S2 { x: Hk, s: String, y: Hk }
+fn no() Option[String] { ret None; }
+fn main() void { const q = P { c: p(3), a: p(1), b: p(2) }; io.println("{q.a} {q.b} {q.c}"); }
+""", 'p3\np1\np2\n1 2 3\n'),
+    "struct_fields_of_generic_literal": ("""import std.io;
+fn p(n: i64) i64 { io.println("p{n}"); ret n; }
+struct P { a: i64, b: i64, c: i64 }
+struct G[T] { a: T, b: T }
+struct Hk { n: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.n}"); } }
+fn hk(n: i64) Hk { io.println("mk {n}"); ret Hk { n: n }; }
+struct S2 { x: Hk, s: String, y: Hk }
+fn no() Option[String] { ret None; }
+fn main() void { const x: i64 = 7; const g = G { b: 1, a: x }; const h = G { a: 1, b: x }; io.println("{g.a} {g.b} {h.a} {h.b}"); }
+""", '7 1 1 7\n'),
+    "struct_field_owner_dropped_on_exit": ("""import std.io;
+fn p(n: i64) i64 { io.println("p{n}"); ret n; }
+struct P { a: i64, b: i64, c: i64 }
+struct G[T] { a: T, b: T }
+struct Hk { n: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.n}"); } }
+fn hk(n: i64) Hk { io.println("mk {n}"); ret Hk { n: n }; }
+struct S2 { x: Hk, s: String, y: Hk }
+fn no() Option[String] { ret None; }
+fn f() Option[i64] { const v = S2 { y: hk(2), s: no()?, x: hk(1) }; ret Some(1); }
+fn main() void { io.println("{f().is_none()}"); const v = S2 { y: hk(2), s: String.from("s"), x: hk(1) }; io.println("end {v.x.n} {v.y.n}"); }
+""", 'mk 2\nfree 2\ntrue\nmk 2\nmk 1\nend 1 2\nfree 2\nfree 1\n'),
+    "struct_field_borrows_before_move": ("""import std.io;
+fn p(n: i64) i64 { io.println("p{n}"); ret n; }
+struct P { a: i64, b: i64, c: i64 }
+struct G[T] { a: T, b: T }
+struct Hk { n: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.n}"); } }
+fn hk(n: i64) Hk { io.println("mk {n}"); ret Hk { n: n }; }
+struct S2 { x: Hk, s: String, y: Hk }
+fn no() Option[String] { ret None; }
+struct L { n: usize, s: String }
+fn main() void { const s = String.from("hello"); const l = L { n: s.len(), s: s }; const t = String.from("hello2"); const m = L { s: t, n: 1 }; io.println("{l.n} {l.s} {m.s}"); }
+""", '5 hello hello2\n'),
+    "struct_field_text_before_move": ("""import std.io;
+fn p(n: i64) i64 { io.println("p{n}"); ret n; }
+struct P { a: i64, b: i64, c: i64 }
+struct G[T] { a: T, b: T }
+struct Hk { n: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.n}"); } }
+fn hk(n: i64) Hk { io.println("mk {n}"); ret Hk { n: n }; }
+struct S2 { x: Hk, s: String, y: Hk }
+fn no() Option[String] { ret None; }
+struct L { s: String, n: usize }
+fn main() void { const s = String.from("hello"); const l = L { n: s.len(), s: s }; io.println("{l.n} {l.s}"); }
+""", '5 hello\n'),
+    "struct_fields_change_a_counter": ("""import std.io;
+fn p(n: i64) i64 { io.println("p{n}"); ret n; }
+struct P { a: i64, b: i64, c: i64 }
+struct G[T] { a: T, b: T }
+struct Hk { n: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.n}"); } }
+fn hk(n: i64) Hk { io.println("mk {n}"); ret Hk { n: n }; }
+struct S2 { x: Hk, s: String, y: Hk }
+fn no() Option[String] { ret None; }
+fn main() void { var x: i64; const q = P { b: (x = 5), a: x, c: x + 1 }; io.println("{q.a} {q.b} {q.c}"); }
+""", '5 5 6\n'),
+    "struct_field_reads_after_write": ("""import std.io;
+fn p(n: i64) i64 { io.println("p{n}"); ret n; }
+struct P { a: i64, b: i64, c: i64 }
+struct G[T] { a: T, b: T }
+struct Hk { n: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.n}"); } }
+fn hk(n: i64) Hk { io.println("mk {n}"); ret Hk { n: n }; }
+struct S2 { x: Hk, s: String, y: Hk }
+fn no() Option[String] { ret None; }
+fn main() void { var x: i64 = 1; const q = P { c: x, a: (x = 5), b: x }; io.println("{q.a} {q.b} {q.c}"); }
+""", '5 5 1\n'),
+    "struct_fields_in_loop": ("""import std.io;
+fn p(n: i64) i64 { io.println("p{n}"); ret n; }
+struct P { a: i64, b: i64, c: i64 }
+struct G[T] { a: T, b: T }
+struct Hk { n: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.n}"); } }
+fn hk(n: i64) Hk { io.println("mk {n}"); ret Hk { n: n }; }
+struct S2 { x: Hk, s: String, y: Hk }
+fn no() Option[String] { ret None; }
+struct Q { s: String, o: Option[String], a: Array[i64] }
+fn main() void { var i: i64 = 0; for i < 3 { var a: Array[i64] = Array.new(); a.push(i); const q = Q { a: a, o: Some("o{i}"), s: "s{i}" }; io.println("{q.s} {q.a[0]} {q.o.is_some()}"); i += 1; } }
+""", 's0 0 true\ns1 1 true\ns2 2 true\n'),
+    "struct_fields_nested_literals": ("""import std.io;
+fn p(n: i64) i64 { io.println("p{n}"); ret n; }
+struct P { a: i64, b: i64, c: i64 }
+struct G[T] { a: T, b: T }
+struct Hk { n: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.n}"); } }
+fn hk(n: i64) Hk { io.println("mk {n}"); ret Hk { n: n }; }
+struct S2 { x: Hk, s: String, y: Hk }
+fn no() Option[String] { ret None; }
+fn add(q: &P!) i64 { q.a += 10; ret q.a; }
+fn main() void { var q = P { a: 1, b: 2, c: 3 }; q = P { c: add(&q!), b: q.a, a: add(&q!) }; io.println("{q.a} {q.b} {q.c}"); }
+""", '21 11 11\n'),
+    "method_through_dereference": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+impl W { fn me(self: &W) &W { ret self; } fn mm(self: &W!) &W! { ret self; } fn set(self: &W!, n: i64) void { self.s = "set{n}"; self.n = n; } fn get(self: &W) i64 { ret self.n; } fn own(self: W) i64 { ret self.n; } }
+@derive(Copy)
+struct P { a: i64 }
+impl P { fn pm(self: &P) &P { ret self; } fn ps(self: &P!, n: i64) void { self.a = n; } fn pg(self: &P) i64 { ret self.a; } fn pv(self: P) i64 { ret self.a; } fn pmm(self: &P!) &P! { ret self; } }
+trait V { fn v(self: &Self) i64; fn vs(self: &Self) &Self; }
+impl V for P { fn v(self: &P) i64 { ret self.a * 2; } fn vs(self: &P) &P { ret self; } }
+impl V for W { fn v(self: &W) i64 { ret self.n * 2; } fn vs(self: &W) &W { ret self; } }
+impl V for i64 { fn v(self: &i64) i64 { ret *self * 2; } fn vs(self: &i64) &i64 { ret self; } }
+fn k(q: &[P; 2]!, i: usize) &P { (*q)[i].ps(7); ret (*q)[i].pm(); }
+fn main() void { var q: [P; 2] = [P { a: 1 }, P { a: 2 }]; const r = k(&q!, 1); io.println("{r.a}"); io.println("{q[0].a} {q[1].a}"); }
+""", '7\n1 7\n'),
+    "method_through_dereferenced_element": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+impl W { fn me(self: &W) &W { ret self; } fn mm(self: &W!) &W! { ret self; } fn set(self: &W!, n: i64) void { self.s = "set{n}"; self.n = n; } fn get(self: &W) i64 { ret self.n; } fn own(self: W) i64 { ret self.n; } }
+@derive(Copy)
+struct P { a: i64 }
+impl P { fn pm(self: &P) &P { ret self; } fn ps(self: &P!, n: i64) void { self.a = n; } fn pg(self: &P) i64 { ret self.a; } fn pv(self: P) i64 { ret self.a; } fn pmm(self: &P!) &P! { ret self; } }
+trait V { fn v(self: &Self) i64; fn vs(self: &Self) &Self; }
+impl V for P { fn v(self: &P) i64 { ret self.a * 2; } fn vs(self: &P) &P { ret self; } }
+impl V for W { fn v(self: &W) i64 { ret self.n * 2; } fn vs(self: &W) &W { ret self; } }
+impl V for i64 { fn v(self: &i64) i64 { ret *self * 2; } fn vs(self: &i64) &i64 { ret self; } }
+fn k(q: &[P; 2], i: usize) &P { ret (*q)[i].pm(); }
+fn main() void { const q: [P; 2] = [P { a: 1 }, P { a: 2 }]; const r = k(&q, 1); const s = k(&q, 0); io.println("{r.a} {s.a}"); }
+""", '2 1\n'),
+    "bounded_method_returns_self": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+impl W { fn me(self: &W) &W { ret self; } fn mm(self: &W!) &W! { ret self; } fn set(self: &W!, n: i64) void { self.s = "set{n}"; self.n = n; } fn get(self: &W) i64 { ret self.n; } fn own(self: W) i64 { ret self.n; } }
+@derive(Copy)
+struct P { a: i64 }
+impl P { fn pm(self: &P) &P { ret self; } fn ps(self: &P!, n: i64) void { self.a = n; } fn pg(self: &P) i64 { ret self.a; } fn pv(self: P) i64 { ret self.a; } fn pmm(self: &P!) &P! { ret self; } }
+trait V { fn v(self: &Self) i64; fn vs(self: &Self) &Self; }
+impl V for P { fn v(self: &P) i64 { ret self.a * 2; } fn vs(self: &P) &P { ret self; } }
+impl V for W { fn v(self: &W) i64 { ret self.n * 2; } fn vs(self: &W) &W { ret self; } }
+impl V for i64 { fn v(self: &i64) i64 { ret *self * 2; } fn vs(self: &i64) &i64 { ret self; } }
+fn k[X: V](x: &X) i64 { ret x.vs().v() + x.vs().vs().v(); }
+fn g[X: V](xs: &Array[X], h: &Array[&X]!) void { h.push(xs.get_ref(0).vs()); }
+fn main() void { const p = P { a: 5 }; const n: i64 = 3; var a: Array[W] = Array.new(); a.push(mt(4)); var h: Array[&W] = Array.new(); g(&a, &h!); io.println("{k(&p)} {k(&n)} {h[0].s}"); }
+""", '20 12 text4\n'),
+    "scalar_method_through_references": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+impl W { fn me(self: &W) &W { ret self; } fn mm(self: &W!) &W! { ret self; } fn set(self: &W!, n: i64) void { self.s = "set{n}"; self.n = n; } fn get(self: &W) i64 { ret self.n; } fn own(self: W) i64 { ret self.n; } }
+@derive(Copy)
+struct P { a: i64 }
+impl P { fn pm(self: &P) &P { ret self; } fn ps(self: &P!, n: i64) void { self.a = n; } fn pg(self: &P) i64 { ret self.a; } fn pv(self: P) i64 { ret self.a; } fn pmm(self: &P!) &P! { ret self; } }
+trait V { fn v(self: &Self) i64; fn vs(self: &Self) &Self; }
+impl V for P { fn v(self: &P) i64 { ret self.a * 2; } fn vs(self: &P) &P { ret self; } }
+impl V for W { fn v(self: &W) i64 { ret self.n * 2; } fn vs(self: &W) &W { ret self; } }
+impl V for i64 { fn v(self: &i64) i64 { ret *self * 2; } fn vs(self: &i64) &i64 { ret self; } }
+
+fn main() void { const x: i64 = 3; const r = &x; const rr = &r; io.println("{x.v()} {r.v()} {rr.v()} {(*rr).v()}"); }
+""", '6 6 6 6\n'),
+    "argument_reads_reborrowed_receiver": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+impl W { fn me(self: &W) &W { ret self; } fn mm(self: &W!) &W! { ret self; } fn set(self: &W!, n: i64) void { self.s = "set{n}"; self.n = n; } fn get(self: &W) i64 { ret self.n; } fn own(self: W) i64 { ret self.n; } }
+@derive(Copy)
+struct P { a: i64 }
+impl P { fn pm(self: &P) &P { ret self; } fn ps(self: &P!, n: i64) void { self.a = n; } fn pg(self: &P) i64 { ret self.a; } fn pv(self: P) i64 { ret self.a; } fn pmm(self: &P!) &P! { ret self; } }
+trait V { fn v(self: &Self) i64; fn vs(self: &Self) &Self; }
+impl V for P { fn v(self: &P) i64 { ret self.a * 2; } fn vs(self: &P) &P { ret self; } }
+impl V for W { fn v(self: &W) i64 { ret self.n * 2; } fn vs(self: &W) &W { ret self; } }
+impl V for i64 { fn v(self: &i64) i64 { ret *self * 2; } fn vs(self: &i64) &i64 { ret self; } }
+fn k(p: &P!) void { p.ps(p.a + 1); p.ps(p.pg() * 2); }
+fn main() void { var p = P { a: 5 }; k(&p!); io.println("{p.a}"); }
+""", '12\n'),
+    "argument_reads_receiver_field": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+impl W { fn me(self: &W) &W { ret self; } fn mm(self: &W!) &W! { ret self; } fn set(self: &W!, n: i64) void { self.s = "set{n}"; self.n = n; } fn get(self: &W) i64 { ret self.n; } fn own(self: W) i64 { ret self.n; } }
+@derive(Copy)
+struct P { a: i64 }
+impl P { fn pm(self: &P) &P { ret self; } fn ps(self: &P!, n: i64) void { self.a = n; } fn pg(self: &P) i64 { ret self.a; } fn pv(self: P) i64 { ret self.a; } fn pmm(self: &P!) &P! { ret self; } }
+trait V { fn v(self: &Self) i64; fn vs(self: &Self) &Self; }
+impl V for P { fn v(self: &P) i64 { ret self.a * 2; } fn vs(self: &P) &P { ret self; } }
+impl V for W { fn v(self: &W) i64 { ret self.n * 2; } fn vs(self: &W) &W { ret self; } }
+impl V for i64 { fn v(self: &i64) i64 { ret *self * 2; } fn vs(self: &i64) &i64 { ret self; } }
+fn k(p: &W!) void { p.set(p.n + 1); }
+fn two(p: &W!, n: i64) void { p.n = n; }
+fn k2(p: &W!) void { two(p, p.n + p.s.len() as i64); }
+fn main() void { var p = mt(5); k(&p!); k2(&p!); io.println("{p.n}"); }
+""", '10\n'),
+    "argument_replaces_another_field": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+impl W { fn me(self: &W) &W { ret self; } fn mm(self: &W!) &W! { ret self; } fn set(self: &W!, n: i64) void { self.s = "set{n}"; self.n = n; } fn get(self: &W) i64 { ret self.n; } fn own(self: W) i64 { ret self.n; } }
+@derive(Copy)
+struct P { a: i64 }
+impl P { fn pm(self: &P) &P { ret self; } fn ps(self: &P!, n: i64) void { self.a = n; } fn pg(self: &P) i64 { ret self.a; } fn pv(self: P) i64 { ret self.a; } fn pmm(self: &P!) &P! { ret self; } }
+trait V { fn v(self: &Self) i64; fn vs(self: &Self) &Self; }
+impl V for P { fn v(self: &P) i64 { ret self.a * 2; } fn vs(self: &P) &P { ret self; } }
+impl V for W { fn v(self: &W) i64 { ret self.n * 2; } fn vs(self: &W) &W { ret self; } }
+impl V for i64 { fn v(self: &i64) i64 { ret *self * 2; } fn vs(self: &i64) &i64 { ret self; } }
+
+fn main() void { var a: Array[i64] = Array.new(); a.push(1); a.push(a.len() as i64); a.push(a[0] + a[1]); io.println("{a.len()} {a[2]}"); }
+""", '3 2\n'),
+    "argument_replaces_another_owner": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+impl W { fn me(self: &W) &W { ret self; } fn mm(self: &W!) &W! { ret self; } fn set(self: &W!, n: i64) void { self.s = "set{n}"; self.n = n; } fn get(self: &W) i64 { ret self.n; } fn own(self: W) i64 { ret self.n; } }
+@derive(Copy)
+struct P { a: i64 }
+impl P { fn pm(self: &P) &P { ret self; } fn ps(self: &P!, n: i64) void { self.a = n; } fn pg(self: &P) i64 { ret self.a; } fn pv(self: P) i64 { ret self.a; } fn pmm(self: &P!) &P! { ret self; } }
+trait V { fn v(self: &Self) i64; fn vs(self: &Self) &Self; }
+impl V for P { fn v(self: &P) i64 { ret self.a * 2; } fn vs(self: &P) &P { ret self; } }
+impl V for W { fn v(self: &W) i64 { ret self.n * 2; } fn vs(self: &W) &W { ret self; } }
+impl V for i64 { fn v(self: &i64) i64 { ret *self * 2; } fn vs(self: &i64) &i64 { ret self; } }
+fn k(a: &Array[i64]!) void { a.push(a.len() as i64); a.push(a[0] + a[1]); }
+fn main() void { var a: Array[i64] = Array.new(); a.push(1); k(&a!); io.println("{a.len()} {a[2]}"); }
+""", '3 2\n'),
+    "argument_writes_scalar_field": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+impl W { fn me(self: &W) &W { ret self; } fn mm(self: &W!) &W! { ret self; } fn set(self: &W!, n: i64) void { self.s = "set{n}"; self.n = n; } fn get(self: &W) i64 { ret self.n; } fn own(self: W) i64 { ret self.n; } }
+@derive(Copy)
+struct P { a: i64 }
+impl P { fn pm(self: &P) &P { ret self; } fn ps(self: &P!, n: i64) void { self.a = n; } fn pg(self: &P) i64 { ret self.a; } fn pv(self: P) i64 { ret self.a; } fn pmm(self: &P!) &P! { ret self; } }
+trait V { fn v(self: &Self) i64; fn vs(self: &Self) &Self; }
+impl V for P { fn v(self: &P) i64 { ret self.a * 2; } fn vs(self: &P) &P { ret self; } }
+impl V for W { fn v(self: &W) i64 { ret self.n * 2; } fn vs(self: &W) &W { ret self; } }
+impl V for i64 { fn v(self: &i64) i64 { ret *self * 2; } fn vs(self: &i64) &i64 { ret self; } }
+struct RR { r: &W! }
+fn k(h: &RR!, o: &W!) void { h.r.set(h.r.n + h.r.get()); h.r.set(h.r.n + o.n); }
+fn main() void { var p = mt(5); var q = mt(6); if true { var h = RR { r: &p! }; k(&h!, &q!); } io.println("{p.s} {p.n}"); }
+""", 'set16 16\n'),
+    "argument_reads_through_exclusive": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+impl W { fn me(self: &W) &W { ret self; } fn mm(self: &W!) &W! { ret self; } fn set(self: &W!, n: i64) void { self.s = "set{n}"; self.n = n; } fn get(self: &W) i64 { ret self.n; } fn own(self: W) i64 { ret self.n; } }
+@derive(Copy)
+struct P { a: i64 }
+impl P { fn pm(self: &P) &P { ret self; } fn ps(self: &P!, n: i64) void { self.a = n; } fn pg(self: &P) i64 { ret self.a; } fn pv(self: P) i64 { ret self.a; } fn pmm(self: &P!) &P! { ret self; } }
+trait V { fn v(self: &Self) i64; fn vs(self: &Self) &Self; }
+impl V for P { fn v(self: &P) i64 { ret self.a * 2; } fn vs(self: &P) &P { ret self; } }
+impl V for W { fn v(self: &W) i64 { ret self.n * 2; } fn vs(self: &W) &W { ret self; } }
+impl V for i64 { fn v(self: &i64) i64 { ret *self * 2; } fn vs(self: &i64) &i64 { ret self; } }
+fn sc(p: &W!, a: i64, b: i64) void { p.n = a * b; }
+fn k(p: &W!) void { sc(p, p.n, p.get()); sc(p, p.s.len() as i64, -p.n); }
+fn main() void { var p = mt(5); k(&p!); io.println("{p.n}"); }
+""", '-125\n'),
+    "argument_reads_length": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+impl W { fn me(self: &W) &W { ret self; } fn mm(self: &W!) &W! { ret self; } fn set(self: &W!, n: i64) void { self.s = "set{n}"; self.n = n; } fn get(self: &W) i64 { ret self.n; } fn own(self: W) i64 { ret self.n; } }
+@derive(Copy)
+struct P { a: i64 }
+impl P { fn pm(self: &P) &P { ret self; } fn ps(self: &P!, n: i64) void { self.a = n; } fn pg(self: &P) i64 { ret self.a; } fn pv(self: P) i64 { ret self.a; } fn pmm(self: &P!) &P! { ret self; } }
+trait V { fn v(self: &Self) i64; fn vs(self: &Self) &Self; }
+impl V for P { fn v(self: &P) i64 { ret self.a * 2; } fn vs(self: &P) &P { ret self; } }
+impl V for W { fn v(self: &W) i64 { ret self.n * 2; } fn vs(self: &W) &W { ret self; } }
+impl V for i64 { fn v(self: &i64) i64 { ret *self * 2; } fn vs(self: &i64) &i64 { ret self; } }
+fn sc(p: &i64!, a: i64) void { *p = a; }
+fn k(p: &i64!) void { sc(p, *p + 1); sc(p, *p * 2); }
+fn main() void { var p: i64 = 5; k(&p!); io.println("{p}"); }
+""", '12\n'),
+    "argument_replaces_sibling_field": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+impl W { fn me(self: &W) &W { ret self; } fn mm(self: &W!) &W! { ret self; } fn set(self: &W!, n: i64) void { self.s = "set{n}"; self.n = n; } fn get(self: &W) i64 { ret self.n; } fn own(self: W) i64 { ret self.n; } }
+@derive(Copy)
+struct P { a: i64 }
+impl P { fn pm(self: &P) &P { ret self; } fn ps(self: &P!, n: i64) void { self.a = n; } fn pg(self: &P) i64 { ret self.a; } fn pv(self: P) i64 { ret self.a; } fn pmm(self: &P!) &P! { ret self; } }
+trait V { fn v(self: &Self) i64; fn vs(self: &Self) &Self; }
+impl V for P { fn v(self: &P) i64 { ret self.a * 2; } fn vs(self: &P) &P { ret self; } }
+impl V for W { fn v(self: &W) i64 { ret self.n * 2; } fn vs(self: &W) &W { ret self; } }
+impl V for i64 { fn v(self: &i64) i64 { ret *self * 2; } fn vs(self: &i64) &i64 { ret self; } }
+struct I { w: W, n: i64 }
+struct O { i: I, n: i64, q: [W; 2], o: Option[W] }
+fn mo() O { ret O { i: I { w: mt(1), n: 2 }, n: 3, q: [mt(4), mt(5)], o: Some(mt(6)) }; }
+impl O { fn rep(self: &O!) i64 { self.i = I { w: mt(9), n: 1 }; self.q = [mt(7), mt(8)]; self.o = None; ret 8; } fn see(self: &O) i64 { ret self.n; } }
+impl W { fn say(self: &W, n: i64) void { io.println("{self.s} {n}"); } fn plus(self: &W, n: i64) i64 { ret self.n + n; } }
+fn rp(o: &O!) i64 { ret o.rep(); }
+fn two(w: &W!, n: i64) void { const m = w.n + n; w.set(m); }
+fn twr(n: i64, w: &W!) void { const m = w.n + n; w.set(m); }
+fn see(w: &W, n: i64) void { io.println("{w.s} {n}"); }
+fn wh(s: str, n: i64) void { io.println("{s} {n}"); }
+fn main() void { var o = mo(); const x = o.i.w.n + o.rep() + o.i.w.n; io.println("{x}"); io.println("{o.i.w.s} {o.i.w.n} {o.q[1].s} {o.i.n}"); }
+""", '18\ntext9 9 text8 1\n'),
+    "argument_sets_scalar_of_reserved_place": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+impl W { fn me(self: &W) &W { ret self; } fn mm(self: &W!) &W! { ret self; } fn set(self: &W!, n: i64) void { self.s = "set{n}"; self.n = n; } fn get(self: &W) i64 { ret self.n; } fn own(self: W) i64 { ret self.n; } }
+@derive(Copy)
+struct P { a: i64 }
+impl P { fn pm(self: &P) &P { ret self; } fn ps(self: &P!, n: i64) void { self.a = n; } fn pg(self: &P) i64 { ret self.a; } fn pv(self: P) i64 { ret self.a; } fn pmm(self: &P!) &P! { ret self; } }
+trait V { fn v(self: &Self) i64; fn vs(self: &Self) &Self; }
+impl V for P { fn v(self: &P) i64 { ret self.a * 2; } fn vs(self: &P) &P { ret self; } }
+impl V for W { fn v(self: &W) i64 { ret self.n * 2; } fn vs(self: &W) &W { ret self; } }
+impl V for i64 { fn v(self: &i64) i64 { ret *self * 2; } fn vs(self: &i64) &i64 { ret self; } }
+struct I { w: W, n: i64 }
+struct O { i: I, n: i64, q: [W; 2], o: Option[W] }
+fn mo() O { ret O { i: I { w: mt(1), n: 2 }, n: 3, q: [mt(4), mt(5)], o: Some(mt(6)) }; }
+impl O { fn rep(self: &O!) i64 { self.i = I { w: mt(9), n: 1 }; self.q = [mt(7), mt(8)]; self.o = None; ret 8; } fn see(self: &O) i64 { ret self.n; } }
+impl W { fn say(self: &W, n: i64) void { io.println("{self.s} {n}"); } fn plus(self: &W, n: i64) i64 { ret self.n + n; } }
+fn rp(o: &O!) i64 { ret o.rep(); }
+fn two(w: &W!, n: i64) void { const m = w.n + n; w.set(m); }
+fn twr(n: i64, w: &W!) void { const m = w.n + n; w.set(m); }
+fn see(w: &W, n: i64) void { io.println("{w.s} {n}"); }
+fn wh(s: str, n: i64) void { io.println("{s} {n}"); }
+fn main() void { var o = mo(); twr(o.rep(), &o.i.w!); io.println("{o.i.w.s} {o.i.w.n} {o.q[1].s} {o.i.n}"); }
+""", 'set17 17 text8 1\n'),
+    "argument_writes_reserved_sibling": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+impl W { fn me(self: &W) &W { ret self; } fn mm(self: &W!) &W! { ret self; } fn set(self: &W!, n: i64) void { self.s = "set{n}"; self.n = n; } fn get(self: &W) i64 { ret self.n; } fn own(self: W) i64 { ret self.n; } }
+@derive(Copy)
+struct P { a: i64 }
+impl P { fn pm(self: &P) &P { ret self; } fn ps(self: &P!, n: i64) void { self.a = n; } fn pg(self: &P) i64 { ret self.a; } fn pv(self: P) i64 { ret self.a; } fn pmm(self: &P!) &P! { ret self; } }
+trait V { fn v(self: &Self) i64; fn vs(self: &Self) &Self; }
+impl V for P { fn v(self: &P) i64 { ret self.a * 2; } fn vs(self: &P) &P { ret self; } }
+impl V for W { fn v(self: &W) i64 { ret self.n * 2; } fn vs(self: &W) &W { ret self; } }
+impl V for i64 { fn v(self: &i64) i64 { ret *self * 2; } fn vs(self: &i64) &i64 { ret self; } }
+struct I { w: W, n: i64 }
+struct O { i: I, n: i64, q: [W; 2], o: Option[W] }
+fn mo() O { ret O { i: I { w: mt(1), n: 2 }, n: 3, q: [mt(4), mt(5)], o: Some(mt(6)) }; }
+impl O { fn rep(self: &O!) i64 { self.i = I { w: mt(9), n: 1 }; self.q = [mt(7), mt(8)]; self.o = None; ret 8; } fn see(self: &O) i64 { ret self.n; } }
+impl W { fn say(self: &W, n: i64) void { io.println("{self.s} {n}"); } fn plus(self: &W, n: i64) i64 { ret self.n + n; } }
+fn rp(o: &O!) i64 { ret o.rep(); }
+fn two(w: &W!, n: i64) void { const m = w.n + n; w.set(m); }
+fn twr(n: i64, w: &W!) void { const m = w.n + n; w.set(m); }
+fn see(w: &W, n: i64) void { io.println("{w.s} {n}"); }
+fn wh(s: str, n: i64) void { io.println("{s} {n}"); }
+fn main() void { var o = mo(); o.i.w.set(o.see() + o.n + o.i.w.n + o.i.w.get()); io.println("{o.i.w.s} {o.i.w.n} {o.q[1].s} {o.i.n}"); }
+""", 'set8 8 text5 2\n'),
+    "argument_replaces_sibling_through_reference": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+impl W { fn me(self: &W) &W { ret self; } fn mm(self: &W!) &W! { ret self; } fn set(self: &W!, n: i64) void { self.s = "set{n}"; self.n = n; } fn get(self: &W) i64 { ret self.n; } fn own(self: W) i64 { ret self.n; } }
+@derive(Copy)
+struct P { a: i64 }
+impl P { fn pm(self: &P) &P { ret self; } fn ps(self: &P!, n: i64) void { self.a = n; } fn pg(self: &P) i64 { ret self.a; } fn pv(self: P) i64 { ret self.a; } fn pmm(self: &P!) &P! { ret self; } }
+trait V { fn v(self: &Self) i64; fn vs(self: &Self) &Self; }
+impl V for P { fn v(self: &P) i64 { ret self.a * 2; } fn vs(self: &P) &P { ret self; } }
+impl V for W { fn v(self: &W) i64 { ret self.n * 2; } fn vs(self: &W) &W { ret self; } }
+impl V for i64 { fn v(self: &i64) i64 { ret *self * 2; } fn vs(self: &i64) &i64 { ret self; } }
+struct I { w: W, n: i64 }
+struct O { i: I, n: i64, q: [W; 2], o: Option[W] }
+fn mo() O { ret O { i: I { w: mt(1), n: 2 }, n: 3, q: [mt(4), mt(5)], o: Some(mt(6)) }; }
+impl O { fn rep(self: &O!) i64 { self.i = I { w: mt(9), n: 1 }; self.q = [mt(7), mt(8)]; self.o = None; ret 8; } fn see(self: &O) i64 { ret self.n; } }
+impl W { fn say(self: &W, n: i64) void { io.println("{self.s} {n}"); } fn plus(self: &W, n: i64) i64 { ret self.n + n; } }
+fn rp(o: &O!) i64 { ret o.rep(); }
+fn two(w: &W!, n: i64) void { const m = w.n + n; w.set(m); }
+fn twr(n: i64, w: &W!) void { const m = w.n + n; w.set(m); }
+fn see(w: &W, n: i64) void { io.println("{w.s} {n}"); }
+fn wh(s: str, n: i64) void { io.println("{s} {n}"); }
+fn body(o: &O!) void { const x = o.i.w.n + o.rep() + o.i.w.n; io.println("{x}"); }
+fn main() void { var o = mo(); body(&o!); io.println("{o.i.w.s} {o.i.w.n} {o.q[1].s} {o.i.n}"); }
+""", '18\ntext9 9 text8 1\n'),
     # A specialized generic method (`Q.m<i64>`) is its declaration `Q.m`.
     "generic_method_results_borrow_receiver": ("""import std.io;
 struct Q { s: String, a: Array[String] }
@@ -11282,6 +11641,41 @@ fn renew(w: &W!) i64 { *w = mk(5); ret 77; }
 fn renewarr(a: &[i64; 4]!) i64 { *a = [9, 9, 9, 9]; ret 3; }
 fn main() void { var a: [i64; 4] = [1, 2, 3, 4]; a[0] = renewarr(&a!); a[renewarr(&a!) as usize] = 1; io.println("{a[0]} {a[1]} {a[3]}"); }
 """, '9 9 1\n'),
+    # Numbers read before an exclusive capability is taken are copies.
+    "number_read_before_exclusive_field": ("""import std.io;
+struct V { n: i64 }
+struct R { n: i64, x: &V! }
+fn main() void {
+    var v = V { n: 4 };
+    const r = R { n: v.n, x: &v! };
+    r.x.n = 9;
+    io.println("{r.n}");
+}
+""", '4\n'),
+    "numbers_read_before_exclusive_field": ("""import std.io;
+struct V { n: i64, s: String }
+impl V { fn get(self: &V) i64 { ret self.n; } }
+struct R { n: i64, x: &V! }
+fn main() void { var v = V { n: 4, s: String.from("text") }; const r = R { n: v.n, x: &v! }; r.x.n = 9; io.println("{r.n}"); const q = R { n: v.get() + v.n * 2, x: &v! }; q.x.n += 1; io.println("{q.n}"); io.println("{v.n}"); }
+""", '4\n27\n10\n'),
+    "call_over_numbers_before_exclusive_field": ("""import std.io;
+struct V { n: i64 }
+impl V { fn get(self: &V) i64 { ret self.n; } }
+struct R { x: &V!, n: i64 }
+struct RI { x: &i64!, n: i64 }
+struct RM { v: &String!, n: usize }
+fn f(n: i64, x: &V!) i64 { x.n = 9; ret n; }
+fn fi(n: i64, x: &i64!) i64 { *x = 9; ret n; }
+fn fs(n: usize, x: &String!) usize { x.push_str("d"); ret n; }
+fn id(n: i64) i64 { ret n; }
+fn main() void {
+    var v = V { n: 4 };
+    var i: i64 = 5;
+    var s = String.from("abc");
+    const r = RI { n: id(i), x: &i! }; *r.x = 8; io.println("{r.n}");
+    io.println("{v.n} {i} {s}");
+}
+""", '5\n4 8 abc\n'),
     # A call that returns a value of its own lends no place of its operands,
     # and a moved field leaves the fields beside it in place.
     "owned_result_receiver": ("""import std.io;
@@ -18749,10 +19143,10 @@ VALID.update({
 struct L { k: i64 }
 impl L {
     fn total(self: &L, t: str, ...xs: Display) usize { var n: usize = 0; for x : xs { n += x.len(); } ret n + self.k as usize; }
-    fn tagged(self: &L, t: str, sep: str, ...xs: Display) String { ret format(t, ...xs) + sep; }
+    fn tagged(self: &L, sep: str, t: str, ...xs: Display) String { ret format(t, ...xs) + sep; }
 }
-fn mid(t: str, k: i64, s: String, ...xs: Display) String { const body = format(t, ...xs); ret "{body} {k} {s}"; }
-fn gen[T: Display](t: str, x: T, ...xs: Display) String { const body = format(t, ...xs); ret "{x}:{body}"; }
+fn mid(k: i64, s: String, t: str, ...xs: Display) String { const body = format(t, ...xs); ret "{body} {k} {s}"; }
+fn gen[T: Display](x: T, t: str, ...xs: Display) String { const body = format(t, ...xs); ret "{x}:{body}"; }
 fn keep(t: str, ...xs: Display) String { ret String.from(xs[0]); }
 fn first_len(t: str, ...xs: Display) usize { const s = xs[0]; var total: usize = 0; for x : xs { total += x.len(); } ret s.len() + total; }
 fn inner(t: str, ...xs: Display) String { ret format(t, ...xs); }
@@ -18760,9 +19154,9 @@ fn outer(t: str, ...xs: Display) String { ret inner(t, ...xs); }
 fn main() void {
     const l = L { k: 1 };
     const a = l.total("{}{}", 42, 7);
-    const b = l.tagged("{}-{}", "!", 2, 3);
-    const c = mid("{}+{}", 5, String.from("s"), 1, 2);
-    const d = gen("{}", 9, "x");
+    const b = l.tagged("!", "{}-{}", 2, 3);
+    const c = mid(5, String.from("s"), "{}+{}", 1, 2);
+    const d = gen(9, "{}", "x");
     const e = keep("{}", 4242);
     const f = first_len("{}", 4242, 7);
     const g = outer("{}-{}", 1, 2);
@@ -18865,31 +19259,31 @@ VALID.update({
     "display_call_actuals_run_in_written_order": ("""import std.io;
 fn take(s: String) i64 { ret s.len() as i64; }
 fn p(n: i64) i64 { io.println("p{n}"); ret n; }
-fn mid(t: str, n: i64, ...xs: Display) String { const b = format(t, ...xs); ret "{b}/{n}"; }
-fn named(t: str, a: i64, b: i64, ...xs: Display) String { ret "{t}{a}/{b}"; }
+fn mid(n: i64, t: str, ...xs: Display) String { const b = format(t, ...xs); ret "{b}/{n}"; }
+fn named(a: i64, b: i64, t: str, ...xs: Display) String { ret "{t}{a}/{b}"; }
 struct L { k: i64 }
-impl L { fn mid(self: &L, t: str, n: i64, ...xs: Display) String { const b = format(t, ...xs); ret "{b}/{n}"; } }
+impl L { fn mid(self: &L, n: i64, t: str, ...xs: Display) String { const b = format(t, ...xs); ret "{b}/{n}"; } }
 fn main() void {
-    const s = String.from(LONG); io.println(mid("{s.len()}", take(s)).as_str());
-    io.println(mid("{p(1)} {}", p(2), p(3)).as_str());
-    const t = String.from(LONG); io.println(named("x", b=t.len() as i64, a=take(t)).as_str());
-    const l = L { k: 1 }; const u = String.from(LONG); io.println(l.mid("{u.len()}", take(u)).as_str());
+    const s = String.from(LONG); io.println(mid(s.len() as i64, "{take(s)}").as_str());
+    io.println(mid(p(2), "{p(1)} {}", p(3)).as_str());
+    const t = String.from(LONG); io.println(named(b=t.len() as i64, a=take(t), t="x").as_str());
+    const l = L { k: 1 }; const u = String.from(LONG); io.println(l.mid(u.len() as i64, "{take(u)}").as_str());
 }
-""".replace("LONG", LONG), "56/56\np1\np2\np3\n1 3/2\nx56/56\n56/56\n"),
+""".replace("LONG", LONG), "56/56\np2\np1\np3\n1 3/2\nx56/56\n56/56\n"),
     "display_call_owned_fixed_arguments_move_once": ("""import std.io;
 struct L { k: i64 }
-impl L { fn mid(self: &L, t: str, k: i64, s: String, ...xs: Display) String { ret "{t}|{s}|{k}"; } }
+impl L { fn mid(self: &L, k: i64, s: String, t: str, ...xs: Display) String { ret "{t}|{s}|{k}"; } }
 fn none() Option[i64] { ret None; }
-fn fm(t: str, s: String, ...xs: Display) usize { ret s.len(); }
-fn go() Option[i64] { const st = String.from(LONG); const r = fm("{}", st, none()?); ret Some(1); }
-fn go2() Option[i64] { const l = L { k: 1 }; const r = l.mid("{}", 3, String.from(LONG), none()?); ret Some(1); }
-fn main() void { const l = L { k: 3 }; const t: str = "abc"; const st = String.from("hello"); io.println(l.mid(t, s=st, k=4).as_str()); const a = go(); const b = go2(); io.println("{a.is_none()} {b.is_none()}"); }
+fn fm(s: String, t: str, ...xs: Display) usize { ret s.len(); }
+fn go() Option[i64] { const st = String.from(LONG); const r = fm(st, "{}", none()?); ret Some(1); }
+fn go2() Option[i64] { const l = L { k: 1 }; const r = l.mid(3, String.from(LONG), "{}", none()?); ret Some(1); }
+fn main() void { const l = L { k: 3 }; const t: str = "abc"; const st = String.from("hello"); io.println(l.mid(s=st, k=4, t=t).as_str()); const a = go(); const b = go2(); io.println("{a.is_none()} {b.is_none()}"); }
 """.replace("LONG", LONG), "abc|hello|4\ntrue true\n"),
     "display_call_exclusive_view_parameter_takes_the_slot": ("""import std.io;
-fn put(t: str, o: &str!, ...xs: Display) void { *o = "changed"; }
+fn put(o: &str!, t: str, ...xs: Display) void { *o = "changed"; }
 struct L { k: i64 }
-impl L { fn put(self: &L, t: str, o: &str!, ...xs: Display) void { *o = "again"; } }
-fn main() void { const st = String.from("abcdefghijklmnopqrstuvwxyz"); var s: str = st.as_str(); put("{}", &s!, 1); io.println("s={s} st={st}"); const l = L { k: 1 }; l.put("{}", &s!, 2); io.println("s={s}"); }
+impl L { fn put(self: &L, o: &str!, t: str, ...xs: Display) void { *o = "again"; } }
+fn main() void { const st = String.from("abcdefghijklmnopqrstuvwxyz"); var s: str = st.as_str(); put(&s!, "{}", 1); io.println("s={s} st={st}"); const l = L { k: 1 }; l.put(&s!, "{}", 2); io.println("s={s}"); }
 """, "s=changed st=abcdefghijklmnopqrstuvwxyz\ns=again\n"),
     "display_method_without_a_template": ("""import std.io;
 struct L { k: i64 }
@@ -19026,21 +19420,21 @@ fn main() void { const n: i64 = 5; io.println(cnt("{n}", "a{{b}}", 2).as_str());
 """, '5|a{b}|2|\n'),
     "r2_b21_named": ("""import std.io;
 fn nstr() Option[str] { ret None; }
-fn mid(t: str, v: str, s: String, ...xs: Display) usize { ret v.len() + s.len(); }
-fn go() Option[i64] { const st = String.from("abcdefghijklmnopqrstuvwxyz0123456789"); const r = mid("{}", s=st, v=nstr()?); ret Some(1); }
+fn mid(v: str, s: String, t: str, ...xs: Display) usize { ret v.len() + s.len(); }
+fn go() Option[i64] { const st = String.from("abcdefghijklmnopqrstuvwxyz0123456789"); const r = mid(s=st, v=nstr()?, t="{}"); ret Some(1); }
 fn main() void { const r = go(); io.println("done"); }
 """, 'done\n'),
     "r2_b21_named_ok": ("""import std.io;
 fn some() Option[str] { ret Some("ab"); }
-fn mid(t: str, v: str, s: String, ...xs: Display) usize { ret v.len() + s.len(); }
-fn go() Option[usize] { const st = String.from("abcdefghijklmnopqrstuvwxyz0123456789"); const r = mid("{}", s=st, v=some()?); ret Some(r); }
+fn mid(v: str, s: String, t: str, ...xs: Display) usize { ret v.len() + s.len(); }
+fn go() Option[usize] { const st = String.from("abcdefghijklmnopqrstuvwxyz0123456789"); const r = mid(s=st, v=some()?, t="{}"); ret Some(r); }
 fn main() void { io.println("{go().unwrap()}"); }
 """, '38\n'),
     "r2_b21_method": ("""import std.io;
 fn nstr() Option[str] { ret None; }
 struct L { k: i64 }
-impl L { fn mid(self: &L, t: str, v: str, s: String, ...xs: Display) usize { ret v.len() + s.len(); } }
-fn go() Option[i64] { const l = L { k: 1 }; const st = String.from("abcdefghijklmnopqrstuvwxyz0123456789"); const r = l.mid("{}", s=st, v=nstr()?); ret Some(1); }
+impl L { fn mid(self: &L, v: str, s: String, t: str, ...xs: Display) usize { ret v.len() + s.len(); } }
+fn go() Option[i64] { const l = L { k: 1 }; const st = String.from("abcdefghijklmnopqrstuvwxyz0123456789"); const r = l.mid(s=st, v=nstr()?, t="{}"); ret Some(1); }
 fn main() void { const r = go(); io.println("done"); }
 """, 'done\n'),
     "r2_b22_join": ("""import std.io;
@@ -19422,13 +19816,13 @@ fn hk(s: str) Hk { ret Hk { s: String.from(s) }; }
 fn take(h: Hk) i64 { ret 1; }
 struct L { k: i64 }
 impl L { fn mk(t: str, ...xs: Display) String { ret format(t, ...xs); }
- fn ow(t: str, h: Hk, ...xs: Display) String { ret format(t, ...xs); }
+ fn ow(h: Hk, t: str, ...xs: Display) String { ret format(t, ...xs); }
  fn mu(t: str, n: &i64!, ...xs: Display) void { *n += 1; }
  fn pk(t: str, ...xs: Display) usize { ret xs.len(); } }
 struct E { h: Hk }
 impl E { fn eat(self: E, ...xs: Display) usize { ret xs.len(); } fn see(self: &E, ...xs: Display) usize { ret xs.len(); } }
-fn main() void { const h = hk("a"); io.println(L.ow("{h}", h, 5).as_str()); }
-""", 'cannot move `h`', 'S10'),
+fn main() void { const h = hk("a"); io.println(L.ow(h, "{h}", 5).as_str()); }
+""", "use of moved value 'h'", 'S10'),
     "qualified_display_receiver_moved": ("""import std.io;
 struct Hk { s: String }
 impl Hk { fn free(self: Hk) void { io.println("free {self.s}"); } }
@@ -20742,7 +21136,7 @@ const A: u8 = 1; const C: u32 = 256; const B: u8 = A | C; fn main() void { io.pr
 fn m(x: u8) u8 { ret x; }
 fn w32(x: u32) u32 { ret x; }
 fn o[T: Copy](x: T, y: u32) T { ret x | y; } fn main() void { io.println("={o(m(1), w32(256))}"); }
-""", 'not valid for u8 and u32', 'S01'),
+""", "convert the right operand explicitly with `as`", "S01"),
 })
 
 # Batch 18 review: parts of temporaries, bitwise literals, `&&dyn`.
@@ -23570,6 +23964,355 @@ fn main() void {
 """, 'cannot move `k` while it is shared-borrowed', "S10"),
 })
 
+# Batch 21: struct literal fields run as written (D-049); an argument that
+# replaces the storage a reserved receiver or reference points into.
+REJECTED.update({
+    "struct_field_used_after_move": ("""import std.io;
+fn p(n: i64) i64 { io.println("p{n}"); ret n; }
+struct P { a: i64, b: i64, c: i64 }
+struct G[T] { a: T, b: T }
+struct Hk { n: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.n}"); } }
+fn hk(n: i64) Hk { io.println("mk {n}"); ret Hk { n: n }; }
+struct S2 { x: Hk, s: String, y: Hk }
+fn no() Option[String] { ret None; }
+struct L { n: usize, s: String }
+fn main() void { const s = String.from("hello"); const l = L { s: s, n: s.len() }; io.println("{l.n} {l.s}"); }
+""", "use of moved value 's'", "S10"),
+    "struct_field_view_after_move": ("""import std.io;
+fn p(n: i64) i64 { io.println("p{n}"); ret n; }
+struct P { a: i64, b: i64, c: i64 }
+struct G[T] { a: T, b: T }
+struct Hk { n: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.n}"); } }
+fn hk(n: i64) Hk { io.println("mk {n}"); ret Hk { n: n }; }
+struct S2 { x: Hk, s: String, y: Hk }
+fn no() Option[String] { ret None; }
+struct V { v: str, k: i64 }
+fn take(s: String) i64 { ret s.len() as i64; }
+fn main() void { const s = String.from("abc"); const v = V { k: take(s), v: s.as_str() }; io.println("{v.k}"); }
+""", "use of moved value 's'", "S10"),
+    "struct_field_moved_while_borrowed": ("""import std.io;
+fn p(n: i64) i64 { io.println("p{n}"); ret n; }
+struct P { a: i64, b: i64, c: i64 }
+struct G[T] { a: T, b: T }
+struct Hk { n: i64 }
+impl Hk { fn free(self: Hk) void { io.println("free {self.n}"); } }
+fn hk(n: i64) Hk { io.println("mk {n}"); ret Hk { n: n }; }
+struct S2 { x: Hk, s: String, y: Hk }
+fn no() Option[String] { ret None; }
+struct V { k: i64, v: str }
+fn take(s: String) i64 { ret s.len() as i64; }
+fn main() void { const s = String.from("abc"); const v = V { v: s.as_str(), k: take(s) }; io.println("{v.k}"); }
+""", 'cannot move `s` while it is shared-borrowed', "S10"),
+    "reserved_place_replaced_a2": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+impl W { fn me(self: &W) &W { ret self; } fn mm(self: &W!) &W! { ret self; } fn set(self: &W!, n: i64) void { self.s = "set{n}"; self.n = n; } fn get(self: &W) i64 { ret self.n; } fn own(self: W) i64 { ret self.n; } }
+@derive(Copy)
+struct P { a: i64 }
+impl P { fn pm(self: &P) &P { ret self; } fn ps(self: &P!, n: i64) void { self.a = n; } fn pg(self: &P) i64 { ret self.a; } fn pv(self: P) i64 { ret self.a; } fn pmm(self: &P!) &P! { ret self; } }
+trait V { fn v(self: &Self) i64; fn vs(self: &Self) &Self; }
+impl V for P { fn v(self: &P) i64 { ret self.a * 2; } fn vs(self: &P) &P { ret self; } }
+impl V for W { fn v(self: &W) i64 { ret self.n * 2; } fn vs(self: &W) &W { ret self; } }
+impl V for i64 { fn v(self: &i64) i64 { ret *self * 2; } fn vs(self: &i64) &i64 { ret self; } }
+struct I { w: W, n: i64 }
+struct O { i: I, n: i64, q: [W; 2], o: Option[W] }
+fn mo() O { ret O { i: I { w: mt(1), n: 2 }, n: 3, q: [mt(4), mt(5)], o: Some(mt(6)) }; }
+impl O { fn rep(self: &O!) i64 { self.i = I { w: mt(9), n: 1 }; self.q = [mt(7), mt(8)]; self.o = None; ret 8; } fn see(self: &O) i64 { ret self.n; } }
+impl W { fn say(self: &W, n: i64) void { io.println("{self.s} {n}"); } fn plus(self: &W, n: i64) i64 { ret self.n + n; } }
+fn rp(o: &O!) i64 { ret o.rep(); }
+fn two(w: &W!, n: i64) void { const m = w.n + n; w.set(m); }
+fn twr(n: i64, w: &W!) void { const m = w.n + n; w.set(m); }
+fn see(w: &W, n: i64) void { io.println("{w.s} {n}"); }
+fn wh(s: str, n: i64) void { io.println("{s} {n}"); }
+fn main() void { var o = mo(); two(&o.i.w!, o.rep()); io.println("{o.i.w.s} {o.i.w.n} {o.q[1].s} {o.i.n}"); }
+""", 'cannot replace `o` while an evaluated operand needs its storage', "S10"),
+    "reserved_place_replaced_a3": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+impl W { fn me(self: &W) &W { ret self; } fn mm(self: &W!) &W! { ret self; } fn set(self: &W!, n: i64) void { self.s = "set{n}"; self.n = n; } fn get(self: &W) i64 { ret self.n; } fn own(self: W) i64 { ret self.n; } }
+@derive(Copy)
+struct P { a: i64 }
+impl P { fn pm(self: &P) &P { ret self; } fn ps(self: &P!, n: i64) void { self.a = n; } fn pg(self: &P) i64 { ret self.a; } fn pv(self: P) i64 { ret self.a; } fn pmm(self: &P!) &P! { ret self; } }
+trait V { fn v(self: &Self) i64; fn vs(self: &Self) &Self; }
+impl V for P { fn v(self: &P) i64 { ret self.a * 2; } fn vs(self: &P) &P { ret self; } }
+impl V for W { fn v(self: &W) i64 { ret self.n * 2; } fn vs(self: &W) &W { ret self; } }
+impl V for i64 { fn v(self: &i64) i64 { ret *self * 2; } fn vs(self: &i64) &i64 { ret self; } }
+struct I { w: W, n: i64 }
+struct O { i: I, n: i64, q: [W; 2], o: Option[W] }
+fn mo() O { ret O { i: I { w: mt(1), n: 2 }, n: 3, q: [mt(4), mt(5)], o: Some(mt(6)) }; }
+impl O { fn rep(self: &O!) i64 { self.i = I { w: mt(9), n: 1 }; self.q = [mt(7), mt(8)]; self.o = None; ret 8; } fn see(self: &O) i64 { ret self.n; } }
+impl W { fn say(self: &W, n: i64) void { io.println("{self.s} {n}"); } fn plus(self: &W, n: i64) i64 { ret self.n + n; } }
+fn rp(o: &O!) i64 { ret o.rep(); }
+fn two(w: &W!, n: i64) void { const m = w.n + n; w.set(m); }
+fn twr(n: i64, w: &W!) void { const m = w.n + n; w.set(m); }
+fn see(w: &W, n: i64) void { io.println("{w.s} {n}"); }
+fn wh(s: str, n: i64) void { io.println("{s} {n}"); }
+fn main() void { var o = mo(); two(&o.i.w!, rp(&o!)); io.println("{o.i.w.s} {o.i.w.n} {o.q[1].s} {o.i.n}"); }
+""", 'cannot exclusively borrow `o` while it is already borrowed', "S10"),
+    "reserved_place_replaced_a4": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+impl W { fn me(self: &W) &W { ret self; } fn mm(self: &W!) &W! { ret self; } fn set(self: &W!, n: i64) void { self.s = "set{n}"; self.n = n; } fn get(self: &W) i64 { ret self.n; } fn own(self: W) i64 { ret self.n; } }
+@derive(Copy)
+struct P { a: i64 }
+impl P { fn pm(self: &P) &P { ret self; } fn ps(self: &P!, n: i64) void { self.a = n; } fn pg(self: &P) i64 { ret self.a; } fn pv(self: P) i64 { ret self.a; } fn pmm(self: &P!) &P! { ret self; } }
+trait V { fn v(self: &Self) i64; fn vs(self: &Self) &Self; }
+impl V for P { fn v(self: &P) i64 { ret self.a * 2; } fn vs(self: &P) &P { ret self; } }
+impl V for W { fn v(self: &W) i64 { ret self.n * 2; } fn vs(self: &W) &W { ret self; } }
+impl V for i64 { fn v(self: &i64) i64 { ret *self * 2; } fn vs(self: &i64) &i64 { ret self; } }
+struct I { w: W, n: i64 }
+struct O { i: I, n: i64, q: [W; 2], o: Option[W] }
+fn mo() O { ret O { i: I { w: mt(1), n: 2 }, n: 3, q: [mt(4), mt(5)], o: Some(mt(6)) }; }
+impl O { fn rep(self: &O!) i64 { self.i = I { w: mt(9), n: 1 }; self.q = [mt(7), mt(8)]; self.o = None; ret 8; } fn see(self: &O) i64 { ret self.n; } }
+impl W { fn say(self: &W, n: i64) void { io.println("{self.s} {n}"); } fn plus(self: &W, n: i64) i64 { ret self.n + n; } }
+fn rp(o: &O!) i64 { ret o.rep(); }
+fn two(w: &W!, n: i64) void { const m = w.n + n; w.set(m); }
+fn twr(n: i64, w: &W!) void { const m = w.n + n; w.set(m); }
+fn see(w: &W, n: i64) void { io.println("{w.s} {n}"); }
+fn wh(s: str, n: i64) void { io.println("{s} {n}"); }
+fn main() void { var o = mo(); see(&o.i.w, o.rep()); io.println("{o.i.w.s} {o.i.w.n} {o.q[1].s} {o.i.n}"); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "reserved_place_replaced_a8": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+impl W { fn me(self: &W) &W { ret self; } fn mm(self: &W!) &W! { ret self; } fn set(self: &W!, n: i64) void { self.s = "set{n}"; self.n = n; } fn get(self: &W) i64 { ret self.n; } fn own(self: W) i64 { ret self.n; } }
+@derive(Copy)
+struct P { a: i64 }
+impl P { fn pm(self: &P) &P { ret self; } fn ps(self: &P!, n: i64) void { self.a = n; } fn pg(self: &P) i64 { ret self.a; } fn pv(self: P) i64 { ret self.a; } fn pmm(self: &P!) &P! { ret self; } }
+trait V { fn v(self: &Self) i64; fn vs(self: &Self) &Self; }
+impl V for P { fn v(self: &P) i64 { ret self.a * 2; } fn vs(self: &P) &P { ret self; } }
+impl V for W { fn v(self: &W) i64 { ret self.n * 2; } fn vs(self: &W) &W { ret self; } }
+impl V for i64 { fn v(self: &i64) i64 { ret *self * 2; } fn vs(self: &i64) &i64 { ret self; } }
+struct I { w: W, n: i64 }
+struct O { i: I, n: i64, q: [W; 2], o: Option[W] }
+fn mo() O { ret O { i: I { w: mt(1), n: 2 }, n: 3, q: [mt(4), mt(5)], o: Some(mt(6)) }; }
+impl O { fn rep(self: &O!) i64 { self.i = I { w: mt(9), n: 1 }; self.q = [mt(7), mt(8)]; self.o = None; ret 8; } fn see(self: &O) i64 { ret self.n; } }
+impl W { fn say(self: &W, n: i64) void { io.println("{self.s} {n}"); } fn plus(self: &W, n: i64) i64 { ret self.n + n; } }
+fn rp(o: &O!) i64 { ret o.rep(); }
+fn two(w: &W!, n: i64) void { const m = w.n + n; w.set(m); }
+fn twr(n: i64, w: &W!) void { const m = w.n + n; w.set(m); }
+fn see(w: &W, n: i64) void { io.println("{w.s} {n}"); }
+fn wh(s: str, n: i64) void { io.println("{s} {n}"); }
+fn main() void { var o = mo(); wh(o.i.w.s.as_str(), o.rep()); io.println("{o.i.w.s} {o.i.w.n} {o.q[1].s} {o.i.n}"); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "reserved_place_replaced_b1": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+impl W { fn me(self: &W) &W { ret self; } fn mm(self: &W!) &W! { ret self; } fn set(self: &W!, n: i64) void { self.s = "set{n}"; self.n = n; } fn get(self: &W) i64 { ret self.n; } fn own(self: W) i64 { ret self.n; } }
+@derive(Copy)
+struct P { a: i64 }
+impl P { fn pm(self: &P) &P { ret self; } fn ps(self: &P!, n: i64) void { self.a = n; } fn pg(self: &P) i64 { ret self.a; } fn pv(self: P) i64 { ret self.a; } fn pmm(self: &P!) &P! { ret self; } }
+trait V { fn v(self: &Self) i64; fn vs(self: &Self) &Self; }
+impl V for P { fn v(self: &P) i64 { ret self.a * 2; } fn vs(self: &P) &P { ret self; } }
+impl V for W { fn v(self: &W) i64 { ret self.n * 2; } fn vs(self: &W) &W { ret self; } }
+impl V for i64 { fn v(self: &i64) i64 { ret *self * 2; } fn vs(self: &i64) &i64 { ret self; } }
+struct I { w: W, n: i64 }
+struct O { i: I, n: i64, q: [W; 2], o: Option[W] }
+fn mo() O { ret O { i: I { w: mt(1), n: 2 }, n: 3, q: [mt(4), mt(5)], o: Some(mt(6)) }; }
+impl O { fn rep(self: &O!) i64 { self.i = I { w: mt(9), n: 1 }; self.q = [mt(7), mt(8)]; self.o = None; ret 8; } fn see(self: &O) i64 { ret self.n; } }
+impl W { fn say(self: &W, n: i64) void { io.println("{self.s} {n}"); } fn plus(self: &W, n: i64) i64 { ret self.n + n; } }
+fn rp(o: &O!) i64 { ret o.rep(); }
+fn two(w: &W!, n: i64) void { const m = w.n + n; w.set(m); }
+fn twr(n: i64, w: &W!) void { const m = w.n + n; w.set(m); }
+fn see(w: &W, n: i64) void { io.println("{w.s} {n}"); }
+fn wh(s: str, n: i64) void { io.println("{s} {n}"); }
+fn main() void { var o = mo(); const x = o.i.w.plus(o.rep()) + o.i.w.plus(1); io.println("{x}"); io.println("{o.i.w.s} {o.i.w.n} {o.q[1].s} {o.i.n}"); }
+""", 'cannot replace `o` while an evaluated operand needs its storage', "S10"),
+    "reserved_place_replaced_b8": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+impl W { fn me(self: &W) &W { ret self; } fn mm(self: &W!) &W! { ret self; } fn set(self: &W!, n: i64) void { self.s = "set{n}"; self.n = n; } fn get(self: &W) i64 { ret self.n; } fn own(self: W) i64 { ret self.n; } }
+@derive(Copy)
+struct P { a: i64 }
+impl P { fn pm(self: &P) &P { ret self; } fn ps(self: &P!, n: i64) void { self.a = n; } fn pg(self: &P) i64 { ret self.a; } fn pv(self: P) i64 { ret self.a; } fn pmm(self: &P!) &P! { ret self; } }
+trait V { fn v(self: &Self) i64; fn vs(self: &Self) &Self; }
+impl V for P { fn v(self: &P) i64 { ret self.a * 2; } fn vs(self: &P) &P { ret self; } }
+impl V for W { fn v(self: &W) i64 { ret self.n * 2; } fn vs(self: &W) &W { ret self; } }
+impl V for i64 { fn v(self: &i64) i64 { ret *self * 2; } fn vs(self: &i64) &i64 { ret self; } }
+struct I { w: W, n: i64 }
+struct O { i: I, n: i64, q: [W; 2], o: Option[W] }
+fn mo() O { ret O { i: I { w: mt(1), n: 2 }, n: 3, q: [mt(4), mt(5)], o: Some(mt(6)) }; }
+impl O { fn rep(self: &O!) i64 { self.i = I { w: mt(9), n: 1 }; self.q = [mt(7), mt(8)]; self.o = None; ret 8; } fn see(self: &O) i64 { ret self.n; } }
+impl W { fn say(self: &W, n: i64) void { io.println("{self.s} {n}"); } fn plus(self: &W, n: i64) i64 { ret self.n + n; } }
+fn rp(o: &O!) i64 { ret o.rep(); }
+fn two(w: &W!, n: i64) void { const m = w.n + n; w.set(m); }
+fn twr(n: i64, w: &W!) void { const m = w.n + n; w.set(m); }
+fn see(w: &W, n: i64) void { io.println("{w.s} {n}"); }
+fn wh(s: str, n: i64) void { io.println("{s} {n}"); }
+fn main() void { var o = mo(); const f = || (&o!).rep(); o.i.w.set(f()); io.println("{o.i.w.s} {o.i.w.n} {o.q[1].s} {o.i.n}"); }
+""", 'cannot use `o` while it is exclusively borrowed', "S10"),
+    "reserved_place_replaced_c1": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+impl W { fn me(self: &W) &W { ret self; } fn mm(self: &W!) &W! { ret self; } fn set(self: &W!, n: i64) void { self.s = "set{n}"; self.n = n; } fn get(self: &W) i64 { ret self.n; } fn own(self: W) i64 { ret self.n; } }
+@derive(Copy)
+struct P { a: i64 }
+impl P { fn pm(self: &P) &P { ret self; } fn ps(self: &P!, n: i64) void { self.a = n; } fn pg(self: &P) i64 { ret self.a; } fn pv(self: P) i64 { ret self.a; } fn pmm(self: &P!) &P! { ret self; } }
+trait V { fn v(self: &Self) i64; fn vs(self: &Self) &Self; }
+impl V for P { fn v(self: &P) i64 { ret self.a * 2; } fn vs(self: &P) &P { ret self; } }
+impl V for W { fn v(self: &W) i64 { ret self.n * 2; } fn vs(self: &W) &W { ret self; } }
+impl V for i64 { fn v(self: &i64) i64 { ret *self * 2; } fn vs(self: &i64) &i64 { ret self; } }
+struct I { w: W, n: i64 }
+struct O { i: I, n: i64, q: [W; 2], o: Option[W] }
+fn mo() O { ret O { i: I { w: mt(1), n: 2 }, n: 3, q: [mt(4), mt(5)], o: Some(mt(6)) }; }
+impl O { fn rep(self: &O!) i64 { self.i = I { w: mt(9), n: 1 }; self.q = [mt(7), mt(8)]; self.o = None; ret 8; } fn see(self: &O) i64 { ret self.n; } }
+impl W { fn say(self: &W, n: i64) void { io.println("{self.s} {n}"); } fn plus(self: &W, n: i64) i64 { ret self.n + n; } }
+fn rp(o: &O!) i64 { ret o.rep(); }
+fn two(w: &W!, n: i64) void { const m = w.n + n; w.set(m); }
+fn twr(n: i64, w: &W!) void { const m = w.n + n; w.set(m); }
+fn see(w: &W, n: i64) void { io.println("{w.s} {n}"); }
+fn wh(s: str, n: i64) void { io.println("{s} {n}"); }
+fn main() void { var o = mo(); o.i.w.mm().set(o.rep()); io.println("{o.i.w.s} {o.i.w.n} {o.q[1].s} {o.i.n}"); }
+""", 'this value holds the exclusive capability of `o`, so no other operand of the same expression may use `o`', "S10"),
+    "reserved_place_replaced_c2": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+impl W { fn me(self: &W) &W { ret self; } fn mm(self: &W!) &W! { ret self; } fn set(self: &W!, n: i64) void { self.s = "set{n}"; self.n = n; } fn get(self: &W) i64 { ret self.n; } fn own(self: W) i64 { ret self.n; } }
+@derive(Copy)
+struct P { a: i64 }
+impl P { fn pm(self: &P) &P { ret self; } fn ps(self: &P!, n: i64) void { self.a = n; } fn pg(self: &P) i64 { ret self.a; } fn pv(self: P) i64 { ret self.a; } fn pmm(self: &P!) &P! { ret self; } }
+trait V { fn v(self: &Self) i64; fn vs(self: &Self) &Self; }
+impl V for P { fn v(self: &P) i64 { ret self.a * 2; } fn vs(self: &P) &P { ret self; } }
+impl V for W { fn v(self: &W) i64 { ret self.n * 2; } fn vs(self: &W) &W { ret self; } }
+impl V for i64 { fn v(self: &i64) i64 { ret *self * 2; } fn vs(self: &i64) &i64 { ret self; } }
+struct I { w: W, n: i64 }
+struct O { i: I, n: i64, q: [W; 2], o: Option[W] }
+fn mo() O { ret O { i: I { w: mt(1), n: 2 }, n: 3, q: [mt(4), mt(5)], o: Some(mt(6)) }; }
+impl O { fn rep(self: &O!) i64 { self.i = I { w: mt(9), n: 1 }; self.q = [mt(7), mt(8)]; self.o = None; ret 8; } fn see(self: &O) i64 { ret self.n; } }
+impl W { fn say(self: &W, n: i64) void { io.println("{self.s} {n}"); } fn plus(self: &W, n: i64) i64 { ret self.n + n; } }
+fn rp(o: &O!) i64 { ret o.rep(); }
+fn two(w: &W!, n: i64) void { const m = w.n + n; w.set(m); }
+fn twr(n: i64, w: &W!) void { const m = w.n + n; w.set(m); }
+fn see(w: &W, n: i64) void { io.println("{w.s} {n}"); }
+fn wh(s: str, n: i64) void { io.println("{s} {n}"); }
+fn main() void { var o = mo(); two(&o.i.w!, n = o.rep()); io.println("{o.i.w.s} {o.i.w.n} {o.q[1].s} {o.i.n}"); }
+""", 'cannot replace `o` while an evaluated operand needs its storage', "S10"),
+    "reserved_place_replaced_d1": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+impl W { fn me(self: &W) &W { ret self; } fn mm(self: &W!) &W! { ret self; } fn set(self: &W!, n: i64) void { self.s = "set{n}"; self.n = n; } fn get(self: &W) i64 { ret self.n; } fn own(self: W) i64 { ret self.n; } }
+@derive(Copy)
+struct P { a: i64 }
+impl P { fn pm(self: &P) &P { ret self; } fn ps(self: &P!, n: i64) void { self.a = n; } fn pg(self: &P) i64 { ret self.a; } fn pv(self: P) i64 { ret self.a; } fn pmm(self: &P!) &P! { ret self; } }
+trait V { fn v(self: &Self) i64; fn vs(self: &Self) &Self; }
+impl V for P { fn v(self: &P) i64 { ret self.a * 2; } fn vs(self: &P) &P { ret self; } }
+impl V for W { fn v(self: &W) i64 { ret self.n * 2; } fn vs(self: &W) &W { ret self; } }
+impl V for i64 { fn v(self: &i64) i64 { ret *self * 2; } fn vs(self: &i64) &i64 { ret self; } }
+struct I { w: W, n: i64 }
+struct O { i: I, n: i64, q: [W; 2], o: Option[W] }
+fn mo() O { ret O { i: I { w: mt(1), n: 2 }, n: 3, q: [mt(4), mt(5)], o: Some(mt(6)) }; }
+impl O { fn rep(self: &O!) i64 { self.i = I { w: mt(9), n: 1 }; self.q = [mt(7), mt(8)]; self.o = None; ret 8; } fn see(self: &O) i64 { ret self.n; } }
+impl W { fn say(self: &W, n: i64) void { io.println("{self.s} {n}"); } fn plus(self: &W, n: i64) i64 { ret self.n + n; } }
+fn rp(o: &O!) i64 { ret o.rep(); }
+fn two(w: &W!, n: i64) void { const m = w.n + n; w.set(m); }
+fn twr(n: i64, w: &W!) void { const m = w.n + n; w.set(m); }
+fn see(w: &W, n: i64) void { io.println("{w.s} {n}"); }
+fn wh(s: str, n: i64) void { io.println("{s} {n}"); }
+fn main() void { var o = mo(); io.println("{o.i.w.s} {o.rep()} {o.i.w.s}"); io.println("{o.i.w.s} {o.i.w.n} {o.q[1].s} {o.i.n}"); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "reserved_place_replaced_d7": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+impl W { fn me(self: &W) &W { ret self; } fn mm(self: &W!) &W! { ret self; } fn set(self: &W!, n: i64) void { self.s = "set{n}"; self.n = n; } fn get(self: &W) i64 { ret self.n; } fn own(self: W) i64 { ret self.n; } }
+@derive(Copy)
+struct P { a: i64 }
+impl P { fn pm(self: &P) &P { ret self; } fn ps(self: &P!, n: i64) void { self.a = n; } fn pg(self: &P) i64 { ret self.a; } fn pv(self: P) i64 { ret self.a; } fn pmm(self: &P!) &P! { ret self; } }
+trait V { fn v(self: &Self) i64; fn vs(self: &Self) &Self; }
+impl V for P { fn v(self: &P) i64 { ret self.a * 2; } fn vs(self: &P) &P { ret self; } }
+impl V for W { fn v(self: &W) i64 { ret self.n * 2; } fn vs(self: &W) &W { ret self; } }
+impl V for i64 { fn v(self: &i64) i64 { ret *self * 2; } fn vs(self: &i64) &i64 { ret self; } }
+struct I { w: W, n: i64 }
+struct O { i: I, n: i64, q: [W; 2], o: Option[W] }
+fn mo() O { ret O { i: I { w: mt(1), n: 2 }, n: 3, q: [mt(4), mt(5)], o: Some(mt(6)) }; }
+impl O { fn rep(self: &O!) i64 { self.i = I { w: mt(9), n: 1 }; self.q = [mt(7), mt(8)]; self.o = None; ret 8; } fn see(self: &O) i64 { ret self.n; } }
+impl W { fn say(self: &W, n: i64) void { io.println("{self.s} {n}"); } fn plus(self: &W, n: i64) i64 { ret self.n + n; } }
+fn rp(o: &O!) i64 { ret o.rep(); }
+fn two(w: &W!, n: i64) void { const m = w.n + n; w.set(m); }
+fn twr(n: i64, w: &W!) void { const m = w.n + n; w.set(m); }
+fn see(w: &W, n: i64) void { io.println("{w.s} {n}"); }
+fn wh(s: str, n: i64) void { io.println("{s} {n}"); }
+fn main() void { var o = mo(); var r = &o.i!; r.w.set(o.rep()); io.println("{o.i.w.s} {o.i.w.n} {o.q[1].s} {o.i.n}"); }
+""", 'cannot use `o` while it is exclusively borrowed', "S10"),
+    "reserved_place_replaced_pa4": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+impl W { fn me(self: &W) &W { ret self; } fn mm(self: &W!) &W! { ret self; } fn set(self: &W!, n: i64) void { self.s = "set{n}"; self.n = n; } fn get(self: &W) i64 { ret self.n; } fn own(self: W) i64 { ret self.n; } }
+@derive(Copy)
+struct P { a: i64 }
+impl P { fn pm(self: &P) &P { ret self; } fn ps(self: &P!, n: i64) void { self.a = n; } fn pg(self: &P) i64 { ret self.a; } fn pv(self: P) i64 { ret self.a; } fn pmm(self: &P!) &P! { ret self; } }
+trait V { fn v(self: &Self) i64; fn vs(self: &Self) &Self; }
+impl V for P { fn v(self: &P) i64 { ret self.a * 2; } fn vs(self: &P) &P { ret self; } }
+impl V for W { fn v(self: &W) i64 { ret self.n * 2; } fn vs(self: &W) &W { ret self; } }
+impl V for i64 { fn v(self: &i64) i64 { ret *self * 2; } fn vs(self: &i64) &i64 { ret self; } }
+struct I { w: W, n: i64 }
+struct O { i: I, n: i64, q: [W; 2], o: Option[W] }
+fn mo() O { ret O { i: I { w: mt(1), n: 2 }, n: 3, q: [mt(4), mt(5)], o: Some(mt(6)) }; }
+impl O { fn rep(self: &O!) i64 { self.i = I { w: mt(9), n: 1 }; self.q = [mt(7), mt(8)]; self.o = None; ret 8; } fn see(self: &O) i64 { ret self.n; } }
+impl W { fn say(self: &W, n: i64) void { io.println("{self.s} {n}"); } fn plus(self: &W, n: i64) i64 { ret self.n + n; } }
+fn rp(o: &O!) i64 { ret o.rep(); }
+fn two(w: &W!, n: i64) void { const m = w.n + n; w.set(m); }
+fn twr(n: i64, w: &W!) void { const m = w.n + n; w.set(m); }
+fn see(w: &W, n: i64) void { io.println("{w.s} {n}"); }
+fn wh(s: str, n: i64) void { io.println("{s} {n}"); }
+fn body(o: &O!) void { see(&o.i.w, o.rep()); }
+fn main() void { var o = mo(); body(&o!); io.println("{o.i.w.s} {o.i.w.n} {o.q[1].s} {o.i.n}"); }
+""", 'cannot mutate through `o` while a string view or reference borrows owner `o`', "S10"),
+    "reserved_place_replaced_pc2": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+impl W { fn me(self: &W) &W { ret self; } fn mm(self: &W!) &W! { ret self; } fn set(self: &W!, n: i64) void { self.s = "set{n}"; self.n = n; } fn get(self: &W) i64 { ret self.n; } fn own(self: W) i64 { ret self.n; } }
+@derive(Copy)
+struct P { a: i64 }
+impl P { fn pm(self: &P) &P { ret self; } fn ps(self: &P!, n: i64) void { self.a = n; } fn pg(self: &P) i64 { ret self.a; } fn pv(self: P) i64 { ret self.a; } fn pmm(self: &P!) &P! { ret self; } }
+trait V { fn v(self: &Self) i64; fn vs(self: &Self) &Self; }
+impl V for P { fn v(self: &P) i64 { ret self.a * 2; } fn vs(self: &P) &P { ret self; } }
+impl V for W { fn v(self: &W) i64 { ret self.n * 2; } fn vs(self: &W) &W { ret self; } }
+impl V for i64 { fn v(self: &i64) i64 { ret *self * 2; } fn vs(self: &i64) &i64 { ret self; } }
+struct I { w: W, n: i64 }
+struct O { i: I, n: i64, q: [W; 2], o: Option[W] }
+fn mo() O { ret O { i: I { w: mt(1), n: 2 }, n: 3, q: [mt(4), mt(5)], o: Some(mt(6)) }; }
+impl O { fn rep(self: &O!) i64 { self.i = I { w: mt(9), n: 1 }; self.q = [mt(7), mt(8)]; self.o = None; ret 8; } fn see(self: &O) i64 { ret self.n; } }
+impl W { fn say(self: &W, n: i64) void { io.println("{self.s} {n}"); } fn plus(self: &W, n: i64) i64 { ret self.n + n; } }
+fn rp(o: &O!) i64 { ret o.rep(); }
+fn two(w: &W!, n: i64) void { const m = w.n + n; w.set(m); }
+fn twr(n: i64, w: &W!) void { const m = w.n + n; w.set(m); }
+fn see(w: &W, n: i64) void { io.println("{w.s} {n}"); }
+fn wh(s: str, n: i64) void { io.println("{s} {n}"); }
+fn body(o: &O!) void { two(&o.i.w!, n = o.rep()); }
+fn main() void { var o = mo(); body(&o!); io.println("{o.i.w.s} {o.i.w.n} {o.q[1].s} {o.i.n}"); }
+""", 'cannot replace `o` while an evaluated operand needs its storage', "S10"),
+    "exclusive_result_beside_write": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+impl W { fn me(self: &W) &W { ret self; } fn mm(self: &W!) &W! { ret self; } fn set(self: &W!, n: i64) void { self.s = "set{n}"; self.n = n; } fn get(self: &W) i64 { ret self.n; } fn own(self: W) i64 { ret self.n; } }
+@derive(Copy)
+struct P { a: i64 }
+impl P { fn pm(self: &P) &P { ret self; } fn ps(self: &P!, n: i64) void { self.a = n; } fn pg(self: &P) i64 { ret self.a; } fn pv(self: P) i64 { ret self.a; } fn pmm(self: &P!) &P! { ret self; } }
+trait V { fn v(self: &Self) i64; fn vs(self: &Self) &Self; }
+impl V for P { fn v(self: &P) i64 { ret self.a * 2; } fn vs(self: &P) &P { ret self; } }
+impl V for W { fn v(self: &W) i64 { ret self.n * 2; } fn vs(self: &W) &W { ret self; } }
+impl V for i64 { fn v(self: &i64) i64 { ret *self * 2; } fn vs(self: &i64) &i64 { ret self; } }
+
+fn main() void { var g = P { a: 1 }; (&g!).ps(3); g.ps(4); var q: [P; 2] = [P { a: 1 }, P { a: 2 }]; (&q!)[1].ps(14); q[0].ps(3); (&q[1]!).ps(5); io.println("{q[0].a} {q[1].a} {g.a}"); }
+""", 'cannot mutate `q` while it is exclusively borrowed', "S10"),
+    "element_view_beside_replacement": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+impl W { fn me(self: &W) &W { ret self; } fn mm(self: &W!) &W! { ret self; } fn set(self: &W!, n: i64) void { self.s = "set{n}"; self.n = n; } fn get(self: &W) i64 { ret self.n; } fn own(self: W) i64 { ret self.n; } }
+@derive(Copy)
+struct P { a: i64 }
+impl P { fn pm(self: &P) &P { ret self; } fn ps(self: &P!, n: i64) void { self.a = n; } fn pg(self: &P) i64 { ret self.a; } fn pv(self: P) i64 { ret self.a; } fn pmm(self: &P!) &P! { ret self; } }
+trait V { fn v(self: &Self) i64; fn vs(self: &Self) &Self; }
+impl V for P { fn v(self: &P) i64 { ret self.a * 2; } fn vs(self: &P) &P { ret self; } }
+impl V for W { fn v(self: &W) i64 { ret self.n * 2; } fn vs(self: &W) &W { ret self; } }
+impl V for i64 { fn v(self: &i64) i64 { ret *self * 2; } fn vs(self: &i64) &i64 { ret self; } }
+fn k(p: &W!) void { p.s.push_str(p.s.as_str()); }
+fn main() void { var p = mt(5); k(&p!); io.println("{p.s}"); }
+""", 'cannot mutate through `p` while a string view or reference borrows owner `p`', "S10"),
+})
+
 # A specialized generic method (`Q.m<i64>`) has the receiver mode and the
 # summaries of its declaration `Q.m`: it writes, moves or lends the receiver.
 REJECTED.update({
@@ -24045,7 +24788,7 @@ fn eatc(w: W) i64 { eat(w); ret clob(); }
 fn renew(w: &W!) i64 { *w = mk(5); ret 77; }
 fn renewarr(a: &[i64; 4]!) i64 { *a = [9, 9, 9, 9]; ret 3; }
 fn main() void { var w = mk(1); w.arr[0] = eatc(w); io.println("x"); }
-""", 'cannot move `w` while an evaluated operand needs its storage', "S10"),
+""", 'cannot assign to a part of `w`: the assigned value moved it', "S10"),
     "element_index_moves_owner": ("""import std.io;
 @derive(Copy) struct P { n: i64, m: i64 }
 struct W { n: i64, p: P, arr: [i64; 4], ps: [P; 2] }
@@ -24081,43 +24824,7 @@ fn eatc(w: W) i64 { eat(w); ret clob(); }
 fn renew(w: &W!) i64 { *w = mk(5); ret 77; }
 fn renewarr(a: &[i64; 4]!) i64 { *a = [9, 9, 9, 9]; ret 3; }
 fn main() void { var w = mk(1); w.arr[0] += eatc(w); io.println("x"); }
-""", 'cannot move `w` while an evaluated operand needs its storage', "S10"),
-    "element_assignment_replaces_owner": ("""import std.io;
-@derive(Copy) struct P { n: i64, m: i64 }
-struct W { n: i64, p: P, arr: [i64; 4], ps: [P; 2] }
-impl W { fn next(self: &W!) i64 { self.n += 1; ret self.n; } fn sum(self: &W) i64 { ret self.arr[0] + self.arr[1] + self.arr[2] + self.arr[3] + self.p.n; }
-  fn put(self: &W!, v: i64) void { self.arr[0] = v; } }
-fn mk(n: i64) W { ret W { n: n, p: P { n: n, m: n }, arr: [n, n, n, n], ps: [P { n: n, m: n }, P { n: n, m: n }] }; }
-fn ex(w: &W!) &W! { ret w; }
-fn sh(w: &W) &W { ret w; }
-fn both(a: &W, b: &W!) i64 { b.n = 77; ret a.n; }
-fn two(a: &W, b: &W) i64 { ret a.n + b.n; }
-fn opt(w: &W!) Option[&W!] { ret Some(w); }
-fn eat(w: W) i64 { ret 1; }
-fn clob() i64 { const a = mk(900); const b = mk(901); ret 0; }
-fn eatc(w: W) i64 { eat(w); ret clob(); }
-fn renew(w: &W!) i64 { *w = mk(5); ret 77; }
-fn renewarr(a: &[i64; 4]!) i64 { *a = [9, 9, 9, 9]; ret 3; }
-fn main() void { var w = mk(1); w.arr[0] = renew(&w!); io.println("{w.arr[0]} {w.arr[1]}"); }
-""", 'cannot exclusively borrow `w` while it is already borrowed', "S10"),
-    "element_assignment_replaces_array": ("""import std.io;
-@derive(Copy) struct P { n: i64, m: i64 }
-struct W { n: i64, p: P, arr: [i64; 4], ps: [P; 2] }
-impl W { fn next(self: &W!) i64 { self.n += 1; ret self.n; } fn sum(self: &W) i64 { ret self.arr[0] + self.arr[1] + self.arr[2] + self.arr[3] + self.p.n; }
-  fn put(self: &W!, v: i64) void { self.arr[0] = v; } }
-fn mk(n: i64) W { ret W { n: n, p: P { n: n, m: n }, arr: [n, n, n, n], ps: [P { n: n, m: n }, P { n: n, m: n }] }; }
-fn ex(w: &W!) &W! { ret w; }
-fn sh(w: &W) &W { ret w; }
-fn both(a: &W, b: &W!) i64 { b.n = 77; ret a.n; }
-fn two(a: &W, b: &W) i64 { ret a.n + b.n; }
-fn opt(w: &W!) Option[&W!] { ret Some(w); }
-fn eat(w: W) i64 { ret 1; }
-fn clob() i64 { const a = mk(900); const b = mk(901); ret 0; }
-fn eatc(w: W) i64 { eat(w); ret clob(); }
-fn renew(w: &W!) i64 { *w = mk(5); ret 77; }
-fn renewarr(a: &[i64; 4]!) i64 { *a = [9, 9, 9, 9]; ret 3; }
-fn main() void { var w = mk(1); w.arr[0] = renewarr(&w.arr!); io.println("{w.arr[0]} {w.arr[1]}"); }
-""", 'cannot exclusively borrow `w` while it is already borrowed', "S10"),
+""", 'cannot assign to a part of `w`: the assigned value moved it', "S10"),
     "element_assignment_in_result": ("""import std.io;
 @derive(Copy) struct P { n: i64, m: i64 }
 struct W { n: i64, p: P, arr: [i64; 4], ps: [P; 2] }
@@ -24146,7 +24853,2849 @@ fn main() void {
     w.arr[0] = swap(&v!, w);
     io.println("{v.get_ref(0).arr[0]}");
 }
-""", 'cannot move `w` while an evaluated operand needs its storage', "S10"),
+""", 'cannot assign to a part of `w`: the assigned value moved it', "S10"),
+})
+
+# A number read after an exclusive capability is taken still conflicts.
+REJECTED.update({
+    "number_read_after_exclusive_field": ("""import std.io;
+struct V { n: i64, s: String }
+struct Q { x: &V!, n: i64 }
+fn main() void { var v = V { n: 4, s: String.from("text") }; const r = Q { x: &v!, n: v.n }; r.x.n = 9; io.println("{r.n}"); }
+""", 'this value holds the exclusive capability of `v`, so no other operand of the same expression may use `v`', "S10"),
+    "view_taken_before_exclusive_field": ("""import std.io;
+struct V { n: i64, s: String }
+struct T { t: str, x: &V! }
+fn main() void { var v = V { n: 4, s: String.from("text") }; const r = T { t: v.s.as_str(), x: &v! }; r.x.s = String.from("new text is here"); io.println("{r.t}"); }
+""", 'this value holds the exclusive capability of `v`, so no other operand of the same expression may use `v`', "S10"),
+})
+
+# D-052: the place of an assignment is found after its value ran, so the value
+# may replace what holds it, but not move it or keep a reference to it
+# (plan C20lk, C20ll, C20lm).
+VALID.update({
+    "element_assignment_replaces_owner_first": ("""import std.io;
+@derive(Copy) struct P { n: i64, m: i64 }
+struct W { n: i64, p: P, arr: [i64; 4], ps: [P; 2] }
+impl W { fn next(self: &W!) i64 { self.n += 1; ret self.n; } fn sum(self: &W) i64 { ret self.arr[0] + self.arr[1] + self.arr[2] + self.arr[3] + self.p.n; }
+  fn put(self: &W!, v: i64) void { self.arr[0] = v; } }
+fn mk(n: i64) W { ret W { n: n, p: P { n: n, m: n }, arr: [n, n, n, n], ps: [P { n: n, m: n }, P { n: n, m: n }] }; }
+fn ex(w: &W!) &W! { ret w; }
+fn sh(w: &W) &W { ret w; }
+fn both(a: &W, b: &W!) i64 { b.n = 77; ret a.n; }
+fn two(a: &W, b: &W) i64 { ret a.n + b.n; }
+fn opt(w: &W!) Option[&W!] { ret Some(w); }
+fn eat(w: W) i64 { ret 1; }
+fn clob() i64 { const a = mk(900); const b = mk(901); ret 0; }
+fn eatc(w: W) i64 { eat(w); ret clob(); }
+fn renew(w: &W!) i64 { *w = mk(5); ret 77; }
+fn renewarr(a: &[i64; 4]!) i64 { *a = [9, 9, 9, 9]; ret 3; }
+fn main() void { var w = mk(1); w.arr[0] = renew(&w!); io.println("{w.arr[0]} {w.arr[1]}"); }
+""", '77 5\n'),
+    "element_assignment_replaces_array_first": ("""import std.io;
+@derive(Copy) struct P { n: i64, m: i64 }
+struct W { n: i64, p: P, arr: [i64; 4], ps: [P; 2] }
+impl W { fn next(self: &W!) i64 { self.n += 1; ret self.n; } fn sum(self: &W) i64 { ret self.arr[0] + self.arr[1] + self.arr[2] + self.arr[3] + self.p.n; }
+  fn put(self: &W!, v: i64) void { self.arr[0] = v; } }
+fn mk(n: i64) W { ret W { n: n, p: P { n: n, m: n }, arr: [n, n, n, n], ps: [P { n: n, m: n }, P { n: n, m: n }] }; }
+fn ex(w: &W!) &W! { ret w; }
+fn sh(w: &W) &W { ret w; }
+fn both(a: &W, b: &W!) i64 { b.n = 77; ret a.n; }
+fn two(a: &W, b: &W) i64 { ret a.n + b.n; }
+fn opt(w: &W!) Option[&W!] { ret Some(w); }
+fn eat(w: W) i64 { ret 1; }
+fn clob() i64 { const a = mk(900); const b = mk(901); ret 0; }
+fn eatc(w: W) i64 { eat(w); ret clob(); }
+fn renew(w: &W!) i64 { *w = mk(5); ret 77; }
+fn renewarr(a: &[i64; 4]!) i64 { *a = [9, 9, 9, 9]; ret 3; }
+fn main() void { var w = mk(1); w.arr[0] = renewarr(&w.arr!); io.println("{w.arr[0]} {w.arr[1]}"); }
+""", '3 9\n'),
+    "assigned_field_of_a_replaced_owner": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+impl W { fn me(self: &W) &W { ret self; } fn mm(self: &W!) &W! { ret self; } fn set(self: &W!, n: i64) void { self.s = "set{n}"; self.n = n; } fn get(self: &W) i64 { ret self.n; } fn own(self: W) i64 { ret self.n; } }
+@derive(Copy)
+struct P { a: i64 }
+impl P { fn pm(self: &P) &P { ret self; } fn ps(self: &P!, n: i64) void { self.a = n; } fn pg(self: &P) i64 { ret self.a; } fn pv(self: P) i64 { ret self.a; } fn pmm(self: &P!) &P! { ret self; } }
+trait V { fn v(self: &Self) i64; fn vs(self: &Self) &Self; }
+impl V for P { fn v(self: &P) i64 { ret self.a * 2; } fn vs(self: &P) &P { ret self; } }
+impl V for W { fn v(self: &W) i64 { ret self.n * 2; } fn vs(self: &W) &W { ret self; } }
+impl V for i64 { fn v(self: &i64) i64 { ret *self * 2; } fn vs(self: &i64) &i64 { ret self; } }
+struct I { w: W, n: i64 }
+struct O { i: I, n: i64, q: [W; 2], o: Option[W] }
+fn mo() O { ret O { i: I { w: mt(1), n: 2 }, n: 3, q: [mt(4), mt(5)], o: Some(mt(6)) }; }
+impl O { fn rep(self: &O!) i64 { self.i = I { w: mt(9), n: 1 }; self.q = [mt(7), mt(8)]; self.o = None; ret 8; } fn see(self: &O) i64 { ret self.n; } }
+impl W { fn say(self: &W, n: i64) void { io.println("{self.s} {n}"); } fn plus(self: &W, n: i64) i64 { ret self.n + n; } }
+fn rp(o: &O!) i64 { ret o.rep(); }
+fn two(w: &W!, n: i64) void { const m = w.n + n; w.set(m); }
+fn twr(n: i64, w: &W!) void { const m = w.n + n; w.set(m); }
+fn see(w: &W, n: i64) void { io.println("{w.s} {n}"); }
+fn wh(s: str, n: i64) void { io.println("{s} {n}"); }
+fn main() void { var o = mo(); o.i.w.n = o.rep(); io.println("{o.i.w.s} {o.i.w.n} {o.q[1].s} {o.i.n}"); }
+""", 'text9 8 text8 1\n'),
+    "values_of_exclusive_methods_assigned_to_self": ("""import std.io;
+struct Q { v: i64, s: String }
+struct W { n: i64, q: Q, arr: [i64; 4], s: String, a: Array[i64], o: Option[Q] }
+struct R { w: &W!, k: i64 }
+fn mq(n: i64) Q { ret Q { v: n, s: "q{n}" }; }
+fn mk(n: i64) W { ret W { n: n, q: mq(n), arr: [n, 2, 3, 4], s: "w{n}", a: Array.new(), o: None }; }
+fn eat(w: W) i64 { ret w.n; }
+fn eatq(q: Q) i64 { ret q.v; }
+fn eats(s: String) String { ret "<{s}>"; }
+fn renew(w: &W!) i64 { *w = mk(9); ret 7; }
+fn bump(i: &usize!) i64 { *i += 1; ret 5; }
+impl W { fn next(self: &W!) i64 { self.n += 1; ret self.n; } fn ren(self: &W!) i64 { *self = mk(9); ret 7; } fn get(self: &W) i64 { ret self.n; }
+  fn step(self: &W!) void { self.n = self.next(); self.arr[1] = self.next(); self.arr[2] += self.next(); self.q.v = self.next(); self.q = mq(self.next()); self.s = "s{self.next()}"; } }
+fn main() void { var w = mk(1); w.step(); w.step(); io.println("{w.n} {w.arr[1]} {w.arr[2]} {w.q.v} {w.q.s} {w.s}"); }
+""", '13 9 17 12 q12 s13\n'),
+    "assigned_values_replacing_a_local_owner": ("""import std.io;
+struct Q { v: i64, s: String }
+struct W { n: i64, q: Q, arr: [i64; 4], s: String, a: Array[i64], o: Option[Q] }
+struct R { w: &W!, k: i64 }
+fn mq(n: i64) Q { ret Q { v: n, s: "q{n}" }; }
+fn mk(n: i64) W { ret W { n: n, q: mq(n), arr: [n, 2, 3, 4], s: "w{n}", a: Array.new(), o: None }; }
+fn eat(w: W) i64 { ret w.n; }
+fn eatq(q: Q) i64 { ret q.v; }
+fn eats(s: String) String { ret "<{s}>"; }
+fn renew(w: &W!) i64 { *w = mk(9); ret 7; }
+fn bump(i: &usize!) i64 { *i += 1; ret 5; }
+impl W { fn next(self: &W!) i64 { self.n += 1; ret self.n; } fn ren(self: &W!) i64 { *self = mk(9); ret 7; } fn get(self: &W) i64 { ret self.n; }
+  fn step(self: &W!) void { self.n = self.next(); self.arr[1] = self.next(); self.arr[2] += self.next(); self.q.v = self.next(); self.q = mq(self.next()); self.s = "s{self.next()}"; } }
+fn main() void { var w = mk(1); w.arr[0] = w.ren(); w.n = w.ren(); w.q.v = renew(&w!); w.q.s = "k{w.ren()}"; w.arr[3] += w.ren(); io.println("{w.n} {w.arr[0]} {w.arr[3]} {w.q.v} {w.q.s}"); }
+""", '9 9 11 9 q9\n'),
+    "assigned_values_replacing_a_referenced_owner": ("""import std.io;
+struct Q { v: i64, s: String }
+struct W { n: i64, q: Q, arr: [i64; 4], s: String, a: Array[i64], o: Option[Q] }
+struct R { w: &W!, k: i64 }
+fn mq(n: i64) Q { ret Q { v: n, s: "q{n}" }; }
+fn mk(n: i64) W { ret W { n: n, q: mq(n), arr: [n, 2, 3, 4], s: "w{n}", a: Array.new(), o: None }; }
+fn eat(w: W) i64 { ret w.n; }
+fn eatq(q: Q) i64 { ret q.v; }
+fn eats(s: String) String { ret "<{s}>"; }
+fn renew(w: &W!) i64 { *w = mk(9); ret 7; }
+fn bump(i: &usize!) i64 { *i += 1; ret 5; }
+impl W { fn next(self: &W!) i64 { self.n += 1; ret self.n; } fn ren(self: &W!) i64 { *self = mk(9); ret 7; } fn get(self: &W) i64 { ret self.n; }
+  fn step(self: &W!) void { self.n = self.next(); self.arr[1] = self.next(); self.arr[2] += self.next(); self.q.v = self.next(); self.q = mq(self.next()); self.s = "s{self.next()}"; } }
+fn f(r: &W!) void { r.arr[0] = renew(r); r.q.v = r.ren(); r.q.s = "k{renew(r)}"; r.arr[1] += renew(r); r.q = mq(renew(r)); }
+fn main() void { var w = mk(1); f(&w!); const r = &w!; r.q.v = renew(r); r.arr[0] += r.ren(); io.println("{r.arr[0]} {r.q.v} {r.q.s}"); }
+""", '16 9 q9\n'),
+    "index_kept_while_the_value_changes_it": ("""import std.io;
+struct Q { v: i64, s: String }
+struct W { n: i64, q: Q, arr: [i64; 4], s: String, a: Array[i64], o: Option[Q] }
+struct R { w: &W!, k: i64 }
+fn mq(n: i64) Q { ret Q { v: n, s: "q{n}" }; }
+fn mk(n: i64) W { ret W { n: n, q: mq(n), arr: [n, 2, 3, 4], s: "w{n}", a: Array.new(), o: None }; }
+fn eat(w: W) i64 { ret w.n; }
+fn eatq(q: Q) i64 { ret q.v; }
+fn eats(s: String) String { ret "<{s}>"; }
+fn renew(w: &W!) i64 { *w = mk(9); ret 7; }
+fn bump(i: &usize!) i64 { *i += 1; ret 5; }
+impl W { fn next(self: &W!) i64 { self.n += 1; ret self.n; } fn ren(self: &W!) i64 { *self = mk(9); ret 7; } fn get(self: &W) i64 { ret self.n; }
+  fn step(self: &W!) void { self.n = self.next(); self.arr[1] = self.next(); self.arr[2] += self.next(); self.q.v = self.next(); self.q = mq(self.next()); self.s = "s{self.next()}"; } }
+fn main() void { var w = mk(1); var i: usize = 0; w.arr[i] = bump(&i!); w.arr[i + 1] += bump(&i!); io.println("{w.arr[0]} {w.arr[1]} {w.arr[2]} {i}"); }
+""", '5 2 8 2\n'),
+    "array_element_from_a_removed_one": ("""import std.io;
+struct Q { v: i64, s: String }
+struct W { n: i64, q: Q, arr: [i64; 4], s: String, a: Array[i64], o: Option[Q] }
+struct R { w: &W!, k: i64 }
+fn mq(n: i64) Q { ret Q { v: n, s: "q{n}" }; }
+fn mk(n: i64) W { ret W { n: n, q: mq(n), arr: [n, 2, 3, 4], s: "w{n}", a: Array.new(), o: None }; }
+fn eat(w: W) i64 { ret w.n; }
+fn eatq(q: Q) i64 { ret q.v; }
+fn eats(s: String) String { ret "<{s}>"; }
+fn renew(w: &W!) i64 { *w = mk(9); ret 7; }
+fn bump(i: &usize!) i64 { *i += 1; ret 5; }
+impl W { fn next(self: &W!) i64 { self.n += 1; ret self.n; } fn ren(self: &W!) i64 { *self = mk(9); ret 7; } fn get(self: &W) i64 { ret self.n; }
+  fn step(self: &W!) void { self.n = self.next(); self.arr[1] = self.next(); self.arr[2] += self.next(); self.q.v = self.next(); self.q = mq(self.next()); self.s = "s{self.next()}"; } }
+fn main() void { var a: Array[i64] = Array.new(); a.push(1); a.push(2); a[0] = a.len() as i64; a[0] = a.remove(1); io.println("{a[0]}"); }
+""", '2\n'),
+    "array_field_element_from_an_exclusive_method": ("""import std.io;
+struct Q { v: i64, s: String }
+struct W { n: i64, q: Q, arr: [i64; 4], s: String, a: Array[i64], o: Option[Q] }
+struct R { w: &W!, k: i64 }
+fn mq(n: i64) Q { ret Q { v: n, s: "q{n}" }; }
+fn mk(n: i64) W { ret W { n: n, q: mq(n), arr: [n, 2, 3, 4], s: "w{n}", a: Array.new(), o: None }; }
+fn eat(w: W) i64 { ret w.n; }
+fn eatq(q: Q) i64 { ret q.v; }
+fn eats(s: String) String { ret "<{s}>"; }
+fn renew(w: &W!) i64 { *w = mk(9); ret 7; }
+fn bump(i: &usize!) i64 { *i += 1; ret 5; }
+impl W { fn next(self: &W!) i64 { self.n += 1; ret self.n; } fn ren(self: &W!) i64 { *self = mk(9); ret 7; } fn get(self: &W) i64 { ret self.n; }
+  fn step(self: &W!) void { self.n = self.next(); self.arr[1] = self.next(); self.arr[2] += self.next(); self.q.v = self.next(); self.q = mq(self.next()); self.s = "s{self.next()}"; } }
+fn main() void { var w = mk(1); w.a.push(3); w.a[0] = w.next(); w.a[0] += w.next(); io.println("{w.a[0]}"); }
+""", '5\n'),
+    "assigned_calls_of_function_values": ("""import std.io;
+struct Q { v: i64, s: String }
+struct W { n: i64, q: Q, arr: [i64; 4], s: String, a: Array[i64], o: Option[Q] }
+struct R { w: &W!, k: i64 }
+fn mq(n: i64) Q { ret Q { v: n, s: "q{n}" }; }
+fn mk(n: i64) W { ret W { n: n, q: mq(n), arr: [n, 2, 3, 4], s: "w{n}", a: Array.new(), o: None }; }
+fn eat(w: W) i64 { ret w.n; }
+fn eatq(q: Q) i64 { ret q.v; }
+fn eats(s: String) String { ret "<{s}>"; }
+fn renew(w: &W!) i64 { *w = mk(9); ret 7; }
+fn bump(i: &usize!) i64 { *i += 1; ret 5; }
+impl W { fn next(self: &W!) i64 { self.n += 1; ret self.n; } fn ren(self: &W!) i64 { *self = mk(9); ret 7; } fn get(self: &W) i64 { ret self.n; } }
+fn main() void { var w = mk(1); var s = String.from("a"); const f: fn(&W) i64 = |x| x.n + 1; w.n = f(&w); w.n = w.get() + f(&w); w.s = "{w.s}{f(&w)}"; w.arr[0] = w.arr[1] + f(&w); w.a.push(1); w.a[0] = w.get(); w.n = mk(w.n).n; io.println("{w.n} {w.s} {w.arr[0]} {w.a[0]}"); }
+""", '5 w16 8 5\n'),
+    "assigned_call_of_a_function_parameter": ("""import std.io;
+struct Q { v: i64, s: String }
+struct W { n: i64, q: Q, arr: [i64; 4], s: String, a: Array[i64], o: Option[Q] }
+struct R { w: &W!, k: i64 }
+fn mq(n: i64) Q { ret Q { v: n, s: "q{n}" }; }
+fn mk(n: i64) W { ret W { n: n, q: mq(n), arr: [n, 2, 3, 4], s: "w{n}", a: Array.new(), o: None }; }
+fn eat(w: W) i64 { ret w.n; }
+fn eatq(q: Q) i64 { ret q.v; }
+fn eats(s: String) String { ret "<{s}>"; }
+fn renew(w: &W!) i64 { *w = mk(9); ret 7; }
+fn bump(i: &usize!) i64 { *i += 1; ret 5; }
+impl W { fn next(self: &W!) i64 { self.n += 1; ret self.n; } fn ren(self: &W!) i64 { *self = mk(9); ret 7; } fn get(self: &W) i64 { ret self.n; } }
+fn go(f: fn(&W) i64) i64 { var w = mk(1); w.n = f(&w); ret w.n; }
+fn main() void { io.println("{go(|x| x.n + 1)}"); }
+""", '2\n'),
+    "text_from_a_function_parameter_reassigned": ("""import std.io;
+struct Q { v: i64, s: String }
+struct W { n: i64, q: Q, arr: [i64; 4], s: String, a: Array[i64], o: Option[Q] }
+struct R { w: &W!, k: i64 }
+fn mq(n: i64) Q { ret Q { v: n, s: "q{n}" }; }
+fn mk(n: i64) W { ret W { n: n, q: mq(n), arr: [n, 2, 3, 4], s: "w{n}", a: Array.new(), o: None }; }
+fn eat(w: W) i64 { ret w.n; }
+fn eatq(q: Q) i64 { ret q.v; }
+fn eats(s: String) String { ret "<{s}>"; }
+fn renew(w: &W!) i64 { *w = mk(9); ret 7; }
+fn bump(i: &usize!) i64 { *i += 1; ret 5; }
+impl W { fn next(self: &W!) i64 { self.n += 1; ret self.n; } fn ren(self: &W!) i64 { *self = mk(9); ret 7; } fn get(self: &W) i64 { ret self.n; } }
+fn go(f: fn(&String) String) String { var s = String.from("a"); s = f(&s); s = f(&s); ret s; }
+fn main() void { io.println("{go(|x| x.to_string())}"); }
+""", 'a\n'),
+    "order_of_nested_assignments": ("""import std.io;
+fn put(i: usize) usize { io.println("i{i}"); ret i; }
+fn val(n: i64) i64 { io.println("v{n}"); ret n; }
+struct G { a: Array[i64] }
+fn main() void {
+    var a: [i64; 3] = [1, 2, 3]; a[put(1)] = val(7); a[put(0)] += val(4); io.println("{a[0]} {a[1]}");
+    var g = G { a: Array.new() }; g.a.push(1); g.a.push(2);
+    var m: [[i64; 2]; 2] = [[1, 2], [3, 4]]; m[put(1)][put(0)] = val(9); g.a[put(1)] = val(8); g.a[put(0)] *= val(6); io.println("{m[1][0]} {g.a[0]} {g.a[1]}");
+    a[put(2)] = (a[put(1)] = val(3)) + 1; a[put(0)] += (a[put(1)] = val(5)); io.println("{a[0]} {a[1]} {a[2]}");
+}
+""", 'i1\nv7\ni0\nv4\n5 7\ni1\ni0\nv9\ni1\nv8\ni0\nv6\n9 6 8\ni2\ni1\nv3\ni0\ni1\nv5\n10 5 4\n'),
+    "element_written_after_the_array_grew": ("""import std.io;
+fn f(n: i64) i64 { var a: [i64; 3] = [1, 2, 3]; var i: usize = 0; a[i] = if (i = 2) > 1 { n } else { 0 }; a[i] += n; ret a[0] * 100 + a[2]; }
+fn set[T](a: &Array[T]!, i: usize, f: fn(&Array[T]!) T) void { a[i] = f(a); }
+fn grow(a: &Array[i64]!) i64 { a.push(5); a.push(6); ret a.len() as i64; }
+fn main() void {
+    io.println("{f(5)}");
+    var a: Array[i64] = Array.new(); a.push(1); set(&a!, 0, grow); a[2] = grow(&a!); a[6] = grow(&a!); io.println("{a[0]} {a[2]} {a[6]} {a.len()}");
+    var s: Array[String] = Array.new(); s.push("x{1}"); s[0] = "{s.get_ref(0)}y{s.len()}"; s[0] = "{s.get_ref(0)}z"; io.println("{s.get_ref(0)}");
+}
+""", '508\n3 5 7 7\nx1y1z\n'),
+    "struct_rebuilt_around_its_old_value": ("""import std.io;
+struct Q { v: i64, s: String }
+struct W { n: i64, q: Q, arr: [i64; 4], s: String, a: Array[i64], o: Option[Q] }
+struct R { w: &W!, k: i64 }
+fn mq(n: i64) Q { ret Q { v: n, s: "q{n}" }; }
+fn mk(n: i64) W { ret W { n: n, q: mq(n), arr: [n, 2, 3, 4], s: "w{n}", a: Array.new(), o: None }; }
+fn eat(w: W) i64 { ret w.n; }
+fn eatq(q: Q) i64 { ret q.v; }
+fn eats(s: String) String { ret "<{s}>"; }
+fn renew(w: &W!) i64 { *w = mk(9); ret 7; }
+fn bump(i: &usize!) i64 { *i += 1; ret 5; }
+impl W { fn next(self: &W!) i64 { self.n += 1; ret self.n; } fn ren(self: &W!) i64 { *self = mk(9); ret 7; } fn get(self: &W) i64 { ret self.n; }
+  fn step(self: &W!) void { self.n = self.next(); self.arr[1] = self.next(); self.arr[2] += self.next(); self.q.v = self.next(); self.q = mq(self.next()); self.s = "s{self.next()}"; } }
+struct M { v: i64, o: Option[M], z: Q }
+struct N { m: M, k: i64 }
+fn main() void { var n = N { m: M { v: 1, o: None, z: mq(1) }, k: 1 }; n.m = M { v: 3, o: Some(n.m), z: mq(2) }; io.println("{n.k} {n.m.v}"); }
+""", '1 3\n'),
+    "text_of_a_struct_replaced_through_a_local_reference": ("""import std.io;
+struct W { n: i64, s: String }
+fn mk(n: i64) W { ret W { n: n, s: "abc{n}".to_string() }; }
+fn renew(w: &W!) i64 { *w = mk(9); ret 2; }
+fn main() void { var w = mk(1); const r = &w!; r.s = "zz{renew(r)}".to_string(); io.println("{r.s}"); }
+""", 'zz2\n'),
+    "field_behind_a_held_reference": ("""import std.io;
+struct W { n: i64, s: String }
+struct H { r: &W! }
+fn mk(n: i64) W { ret W { n: n, s: "abc{n}".to_string() }; }
+fn renew(w: &W!) i64 { *w = mk(9); ret 2; }
+fn main() void { var w = mk(1); const h = H { r: &w! }; h.r.n = renew(h.r); io.println("{h.r.n}"); }
+""", '2\n'),
+    "element_of_self_from_self_in_a_loop": ("""import std.io;
+struct B { n: i64, arr: [i64; 4], s: String }
+impl B { fn next(self: &B!) i64 { self.n += 1; ret self.n * 3; }
+  fn fill(self: &B!) void { for i : 0..4 { self.arr[i] = self.next(); } } }
+fn main() void { var b = B { n: 0, arr: [0, 0, 0, 0], s: "x".to_string() }; b.fill(); io.println("{b.arr[0]} {b.arr[3]}"); }
+""", '3 12\n'),
+    "element_from_an_exclusive_argument": ("""import std.io;
+struct B { arr: [i64; 4], s: String }
+fn bump(a: &[i64; 4]!) i64 { a[1] = 7; ret 3; }
+fn main() void { var b = B { arr: [0, 0, 0, 0], s: "x".to_string() }; b.arr[0] = bump(&b.arr!); io.println("{b.arr[0]} {b.arr[1]}"); }
+""", '3 7\n'),
+    "field_of_a_field_replaced_through_the_reference": ("""import std.io;
+@derive(Copy) struct P { n: i64, m: i64 }
+struct Q { v: i64, s: String }
+struct W { n: i64, p: P, arr: [i64; 4], ps: [P; 2], g: [[i64; 2]; 2], q: Q, s: String, o: Option[Q] }
+struct O { w: W, k: i64, x: W }
+impl W { fn next(self: &W!) i64 { self.n += 1; ret self.n; } fn ren(self: &W!) i64 { *self = mk(900); ret 1; } fn me(self: &W!) &W! { ret self; } fn sum(self: &W) i64 { ret self.arr[0] + self.arr[1] + self.p.n + self.ps[0].n + self.g[1][1] + self.q.v; }
+  fn setq(self: &W!) i64 { self.q = Q { v: 55, s: "newwwwwwwwwwwwwwwwwwwww".to_string() }; ret 3; } fn arn(self: &W!) i64 { self.arr = [7, 7, 7, 7]; ret 3; } }
+impl Q { fn nx(self: &Q!) i64 { self.v += 1; ret self.v; } fn ren(self: &Q!) i64 { *self = Q { v: 9, s: "fffffffffffffffffffff".to_string() }; ret 3; } }
+fn mk(n: i64) W { ret W { n: n, p: P { n: n, m: n }, arr: [n, n, n, n], ps: [P { n: n, m: n }, P { n: n, m: n }], g: [[n, n], [n, n]], q: Q { v: n, s: "q{n}".to_string() }, s: "sssssssssssssssssssssssssss{n}".to_string(), o: None }; }
+fn eat(w: W) i64 { ret 1; }
+fn eatq(w: Q) i64 { ret 1; }
+fn clob() i64 { const a = mk(900); const b = mk(901); ret 0; }
+fn eatc(w: W) i64 { eat(w); ret clob(); }
+fn rw(w: &W!) i64 { *w = mk(900); ret 2; }
+fn rq(w: &Q!) i64 { *w = Q { v: 9, s: "fffffffffffffffffffff".to_string() }; ret 2; }
+fn ra(a: &[i64; 4]!) i64 { *a = [9, 9, 9, 9]; ret 3; }
+fn bp(a: &i64!) i64 { *a += 1; ret *a; }
+fn ex(w: &W!) &W! { ret w; }
+fn oq(w: &W!) Option[&Q!] { ret Some(&w.q!); }
+struct U { a: [i64; 3], s: String }
+impl Index[i64, &i64] for U { fn index(self: &U, i: i64) &i64 { ret &self.a[i]; } }
+fn eu(u: U) i64 { ret 1; }
+fn ru(u: &U!) i64 { *u = U { a: [5, 5, 5], s: "newnewnewnewnewnewnewnew".to_string() }; ret 2; }
+struct HM { r: &W! }
+struct N { n: i64, arr: [i64; 4], p: P }
+impl N { fn next(self: &N!) i64 { self.n += 1; ret self.n; } fn rn(self: &N!) i64 { *self = N { n: 8, arr: [8, 8, 8, 8], p: P { n: 8, m: 8 } }; ret 1; } }
+impl P { fn add(self: &P, k: i64) i64 { ret self.n + k; } fn cp(self: &P) P { ret *self; } }
+impl W { fn cpp(self: &W) P { ret self.p; } fn nm(self: &W!) &i64! { ret &self.n!; } }
+fn two(a: &W, k: i64) i64 { ret a.n + k; }
+fn fst(a: &W!, b: &W!) &W! { ret a; }
+fn sh(w: &W) &W { ret w; }
+fn ow(w: &W) Option[&W] { ret Some(w); }
+fn op(w: &W!) Option[&W!] { ret Some(w); }
+fn exs(s: &String!) &String! { ret s; }
+fn renew(a: &Array[W]!) i64 { a.remove(0); a.push(mk(900)); ret 0; }
+fn arr() Array[W] { var a: Array[W] = Array.new(); a.push(mk(10)); ret a; }
+fn pof(a: &Array[W]) P { ret a.get_ref(0).p; }
+struct Z { k: i64 }
+impl Z { fn or(self: &Z, w: &W!) &W! { ret w; } }
+fn main() void {
+var w = mk(1); const r = &w!; r.p.n = rw(r); io.println("x");
+}
+""", 'x\n'),
+    "element_field_replaced_through_the_reference": ("""import std.io;
+@derive(Copy) struct P { n: i64, m: i64 }
+struct Q { v: i64, s: String }
+struct W { n: i64, p: P, arr: [i64; 4], ps: [P; 2], g: [[i64; 2]; 2], q: Q, s: String, o: Option[Q] }
+struct O { w: W, k: i64, x: W }
+impl W { fn next(self: &W!) i64 { self.n += 1; ret self.n; } fn ren(self: &W!) i64 { *self = mk(900); ret 1; } fn me(self: &W!) &W! { ret self; } fn sum(self: &W) i64 { ret self.arr[0] + self.arr[1] + self.p.n + self.ps[0].n + self.g[1][1] + self.q.v; }
+  fn setq(self: &W!) i64 { self.q = Q { v: 55, s: "newwwwwwwwwwwwwwwwwwwww".to_string() }; ret 3; } fn arn(self: &W!) i64 { self.arr = [7, 7, 7, 7]; ret 3; } }
+impl Q { fn nx(self: &Q!) i64 { self.v += 1; ret self.v; } fn ren(self: &Q!) i64 { *self = Q { v: 9, s: "fffffffffffffffffffff".to_string() }; ret 3; } }
+fn mk(n: i64) W { ret W { n: n, p: P { n: n, m: n }, arr: [n, n, n, n], ps: [P { n: n, m: n }, P { n: n, m: n }], g: [[n, n], [n, n]], q: Q { v: n, s: "q{n}".to_string() }, s: "sssssssssssssssssssssssssss{n}".to_string(), o: None }; }
+fn eat(w: W) i64 { ret 1; }
+fn eatq(w: Q) i64 { ret 1; }
+fn clob() i64 { const a = mk(900); const b = mk(901); ret 0; }
+fn eatc(w: W) i64 { eat(w); ret clob(); }
+fn rw(w: &W!) i64 { *w = mk(900); ret 2; }
+fn rq(w: &Q!) i64 { *w = Q { v: 9, s: "fffffffffffffffffffff".to_string() }; ret 2; }
+fn ra(a: &[i64; 4]!) i64 { *a = [9, 9, 9, 9]; ret 3; }
+fn bp(a: &i64!) i64 { *a += 1; ret *a; }
+fn ex(w: &W!) &W! { ret w; }
+fn oq(w: &W!) Option[&Q!] { ret Some(&w.q!); }
+struct U { a: [i64; 3], s: String }
+impl Index[i64, &i64] for U { fn index(self: &U, i: i64) &i64 { ret &self.a[i]; } }
+fn eu(u: U) i64 { ret 1; }
+fn ru(u: &U!) i64 { *u = U { a: [5, 5, 5], s: "newnewnewnewnewnewnewnew".to_string() }; ret 2; }
+struct HM { r: &W! }
+struct N { n: i64, arr: [i64; 4], p: P }
+impl N { fn next(self: &N!) i64 { self.n += 1; ret self.n; } fn rn(self: &N!) i64 { *self = N { n: 8, arr: [8, 8, 8, 8], p: P { n: 8, m: 8 } }; ret 1; } }
+impl P { fn add(self: &P, k: i64) i64 { ret self.n + k; } fn cp(self: &P) P { ret *self; } }
+impl W { fn cpp(self: &W) P { ret self.p; } fn nm(self: &W!) &i64! { ret &self.n!; } }
+fn two(a: &W, k: i64) i64 { ret a.n + k; }
+fn fst(a: &W!, b: &W!) &W! { ret a; }
+fn sh(w: &W) &W { ret w; }
+fn ow(w: &W) Option[&W] { ret Some(w); }
+fn op(w: &W!) Option[&W!] { ret Some(w); }
+fn exs(s: &String!) &String! { ret s; }
+fn renew(a: &Array[W]!) i64 { a.remove(0); a.push(mk(900)); ret 0; }
+fn arr() Array[W] { var a: Array[W] = Array.new(); a.push(mk(10)); ret a; }
+fn pof(a: &Array[W]) P { ret a.get_ref(0).p; }
+struct Z { k: i64 }
+impl Z { fn or(self: &Z, w: &W!) &W! { ret w; } }
+fn main() void {
+var w = mk(1); const r = &w!; r.ps[0].n += rw(r); io.println("x");
+}
+""", 'x\n'),
+})
+REJECTED.update({
+    "struct_moved_by_the_value": ("""import std.io;
+struct Q { v: i64, s: String }
+struct W { n: i64, q: Q, arr: [i64; 4], s: String, a: Array[i64], o: Option[Q] }
+struct R { w: &W!, k: i64 }
+fn mq(n: i64) Q { ret Q { v: n, s: "q{n}" }; }
+fn mk(n: i64) W { ret W { n: n, q: mq(n), arr: [n, 2, 3, 4], s: "w{n}", a: Array.new(), o: None }; }
+fn eat(w: W) i64 { ret w.n; }
+fn eatq(q: Q) i64 { ret q.v; }
+fn eats(s: String) String { ret "<{s}>"; }
+fn renew(w: &W!) i64 { *w = mk(9); ret 7; }
+fn bump(i: &usize!) i64 { *i += 1; ret 5; }
+impl W { fn next(self: &W!) i64 { self.n += 1; ret self.n; } fn ren(self: &W!) i64 { *self = mk(9); ret 7; } fn get(self: &W) i64 { ret self.n; }
+  fn step(self: &W!) void { self.n = self.next(); self.arr[1] = self.next(); self.arr[2] += self.next(); self.q.v = self.next(); self.q = mq(self.next()); self.s = "s{self.next()}"; } }
+fn main() void { var w = mk(1); w.arr[0] = eat(w); }
+""", 'cannot assign to a part of `w`: the assigned value moved it', "S10"),
+    "field_moved_by_the_value": ("""import std.io;
+struct Q { v: i64, s: String }
+struct W { n: i64, q: Q, arr: [i64; 4], s: String, a: Array[i64], o: Option[Q] }
+struct R { w: &W!, k: i64 }
+fn mq(n: i64) Q { ret Q { v: n, s: "q{n}" }; }
+fn mk(n: i64) W { ret W { n: n, q: mq(n), arr: [n, 2, 3, 4], s: "w{n}", a: Array.new(), o: None }; }
+fn eat(w: W) i64 { ret w.n; }
+fn eatq(q: Q) i64 { ret q.v; }
+fn eats(s: String) String { ret "<{s}>"; }
+fn renew(w: &W!) i64 { *w = mk(9); ret 7; }
+fn bump(i: &usize!) i64 { *i += 1; ret 5; }
+impl W { fn next(self: &W!) i64 { self.n += 1; ret self.n; } fn ren(self: &W!) i64 { *self = mk(9); ret 7; } fn get(self: &W) i64 { ret self.n; }
+  fn step(self: &W!) void { self.n = self.next(); self.arr[1] = self.next(); self.arr[2] += self.next(); self.q.v = self.next(); self.q = mq(self.next()); self.s = "s{self.next()}"; } }
+fn main() void { var w = mk(1); w.q.v = eatq(w.q); io.println("{w.n}"); }
+""", 'cannot assign to a part of `w.q`: the assigned value moved it', "S10"),
+    "field_moved_by_a_formatted_value": ("""import std.io;
+struct Q { v: i64, s: String }
+struct W { n: i64, q: Q, arr: [i64; 4], s: String, a: Array[i64], o: Option[Q] }
+struct R { w: &W!, k: i64 }
+fn mq(n: i64) Q { ret Q { v: n, s: "q{n}" }; }
+fn mk(n: i64) W { ret W { n: n, q: mq(n), arr: [n, 2, 3, 4], s: "w{n}", a: Array.new(), o: None }; }
+fn eat(w: W) i64 { ret w.n; }
+fn eatq(q: Q) i64 { ret q.v; }
+fn eats(s: String) String { ret "<{s}>"; }
+fn renew(w: &W!) i64 { *w = mk(9); ret 7; }
+fn bump(i: &usize!) i64 { *i += 1; ret 5; }
+impl W { fn next(self: &W!) i64 { self.n += 1; ret self.n; } fn ren(self: &W!) i64 { *self = mk(9); ret 7; } fn get(self: &W) i64 { ret self.n; }
+  fn step(self: &W!) void { self.n = self.next(); self.arr[1] = self.next(); self.arr[2] += self.next(); self.q.v = self.next(); self.q = mq(self.next()); self.s = "s{self.next()}"; } }
+fn main() void { var w = mk(1); w.q.s = "{eatq(w.q)}"; io.println("{w.n}"); }
+""", 'cannot assign to a part of `w.q`: the assigned value moved it', "S10"),
+    "field_moved_by_a_compound_value": ("""import std.io;
+struct Q { v: i64, s: String }
+struct W { n: i64, q: Q, arr: [i64; 4], s: String, a: Array[i64], o: Option[Q] }
+struct R { w: &W!, k: i64 }
+fn mq(n: i64) Q { ret Q { v: n, s: "q{n}" }; }
+fn mk(n: i64) W { ret W { n: n, q: mq(n), arr: [n, 2, 3, 4], s: "w{n}", a: Array.new(), o: None }; }
+fn eat(w: W) i64 { ret w.n; }
+fn eatq(q: Q) i64 { ret q.v; }
+fn eats(s: String) String { ret "<{s}>"; }
+fn renew(w: &W!) i64 { *w = mk(9); ret 7; }
+fn bump(i: &usize!) i64 { *i += 1; ret 5; }
+impl W { fn next(self: &W!) i64 { self.n += 1; ret self.n; } fn ren(self: &W!) i64 { *self = mk(9); ret 7; } fn get(self: &W) i64 { ret self.n; }
+  fn step(self: &W!) void { self.n = self.next(); self.arr[1] = self.next(); self.arr[2] += self.next(); self.q.v = self.next(); self.q = mq(self.next()); self.s = "s{self.next()}"; } }
+fn main() void { var w = mk(1); w.q.v += eatq(w.q); io.println("{w.n}"); }
+""", 'cannot assign to a part of `w.q`: the assigned value moved it', "S10"),
+    "reference_kept_by_the_value": ("""import std.io;
+struct Q { v: i64, s: String }
+struct W { n: i64, q: Q, arr: [i64; 4], s: String, a: Array[i64], o: Option[Q] }
+struct R { w: &W!, k: i64 }
+fn mq(n: i64) Q { ret Q { v: n, s: "q{n}" }; }
+fn mk(n: i64) W { ret W { n: n, q: mq(n), arr: [n, 2, 3, 4], s: "w{n}", a: Array.new(), o: None }; }
+fn eat(w: W) i64 { ret w.n; }
+fn eatq(q: Q) i64 { ret q.v; }
+fn eats(s: String) String { ret "<{s}>"; }
+fn renew(w: &W!) i64 { *w = mk(9); ret 7; }
+fn bump(i: &usize!) i64 { *i += 1; ret 5; }
+impl W { fn next(self: &W!) i64 { self.n += 1; ret self.n; } fn ren(self: &W!) i64 { *self = mk(9); ret 7; } fn get(self: &W) i64 { ret self.n; }
+  fn step(self: &W!) void { self.n = self.next(); self.arr[1] = self.next(); self.arr[2] += self.next(); self.q.v = self.next(); self.q = mq(self.next()); self.s = "s{self.next()}"; } }
+struct H { r: &i64 }
+fn keep(w: &W, h: &H!) i64 { h.r = &w.n; ret 4; }
+fn main() void { var w = mk(1); const z: i64 = 0; var h = H { r: &z }; w.n = keep(&w, &h!); io.println("{*h.r}"); }
+""", 'cannot mutate `w` while it is shared-borrowed', "S10"),
+    "reference_kept_by_a_compound_value": ("""import std.io;
+struct Q { v: i64, s: String }
+struct W { n: i64, q: Q, arr: [i64; 4], s: String, a: Array[i64], o: Option[Q] }
+struct R { w: &W!, k: i64 }
+fn mq(n: i64) Q { ret Q { v: n, s: "q{n}" }; }
+fn mk(n: i64) W { ret W { n: n, q: mq(n), arr: [n, 2, 3, 4], s: "w{n}", a: Array.new(), o: None }; }
+fn eat(w: W) i64 { ret w.n; }
+fn eatq(q: Q) i64 { ret q.v; }
+fn eats(s: String) String { ret "<{s}>"; }
+fn renew(w: &W!) i64 { *w = mk(9); ret 7; }
+fn bump(i: &usize!) i64 { *i += 1; ret 5; }
+impl W { fn next(self: &W!) i64 { self.n += 1; ret self.n; } fn ren(self: &W!) i64 { *self = mk(9); ret 7; } fn get(self: &W) i64 { ret self.n; }
+  fn step(self: &W!) void { self.n = self.next(); self.arr[1] = self.next(); self.arr[2] += self.next(); self.q.v = self.next(); self.q = mq(self.next()); self.s = "s{self.next()}"; } }
+struct H { r: &i64 }
+fn keep(w: &W, h: &H!) i64 { h.r = &w.n; ret 4; }
+fn main() void { var w = mk(1); const z: i64 = 0; var h = H { r: &z }; w.n += keep(&w, &h!); io.println("{*h.r}"); }
+""", 'cannot mutate `w` while it is shared-borrowed', "S10"),
+    "field_moved_into_its_own_part": ("""import std.io;
+struct Q { v: i64, s: String }
+struct W { n: i64, q: Q, arr: [i64; 4], s: String, a: Array[i64], o: Option[Q] }
+struct R { w: &W!, k: i64 }
+fn mq(n: i64) Q { ret Q { v: n, s: "q{n}" }; }
+fn mk(n: i64) W { ret W { n: n, q: mq(n), arr: [n, 2, 3, 4], s: "w{n}", a: Array.new(), o: None }; }
+fn eat(w: W) i64 { ret w.n; }
+fn eatq(q: Q) i64 { ret q.v; }
+fn eats(s: String) String { ret "<{s}>"; }
+fn renew(w: &W!) i64 { *w = mk(9); ret 7; }
+fn bump(i: &usize!) i64 { *i += 1; ret 5; }
+impl W { fn next(self: &W!) i64 { self.n += 1; ret self.n; } fn ren(self: &W!) i64 { *self = mk(9); ret 7; } fn get(self: &W) i64 { ret self.n; }
+  fn step(self: &W!) void { self.n = self.next(); self.arr[1] = self.next(); self.arr[2] += self.next(); self.q.v = self.next(); self.q = mq(self.next()); self.s = "s{self.next()}"; } }
+struct M { v: i64, o: Option[M], z: Q }
+struct N { m: M, k: i64 }
+fn main() void { var n = N { m: M { v: 1, o: None, z: mq(1) }, k: 1 }; n.m.o = Some(n.m); io.println("{n.k}"); }
+""", 'cannot assign to a part of `n.m`: the assigned value moved it', "S10"),
+    "text_reference_kept_by_the_value": ("""import std.io;
+struct Q { v: i64, s: String }
+struct W { n: i64, q: Q, arr: [i64; 4], s: String, a: Array[i64], o: Option[Q] }
+struct R { w: &W!, k: i64 }
+fn mq(n: i64) Q { ret Q { v: n, s: "q{n}" }; }
+fn mk(n: i64) W { ret W { n: n, q: mq(n), arr: [n, 2, 3, 4], s: "w{n}", a: Array.new(), o: None }; }
+fn eat(w: W) i64 { ret w.n; }
+fn eatq(q: Q) i64 { ret q.v; }
+fn eats(s: String) String { ret "<{s}>"; }
+fn renew(w: &W!) i64 { *w = mk(9); ret 7; }
+fn bump(i: &usize!) i64 { *i += 1; ret 5; }
+impl W { fn next(self: &W!) i64 { self.n += 1; ret self.n; } fn ren(self: &W!) i64 { *self = mk(9); ret 7; } fn get(self: &W) i64 { ret self.n; } }
+struct H { r: &String }
+fn keep(w: &W, h: &H!) String { h.r = &w.s; ret String.from("new text value"); }
+fn main() void { var w = mk(1); const z = String.from("z"); var h = H { r: &z }; w.s = keep(&w, &h!); io.println("{h.r}"); }
+""", 'cannot mutate `w` while it is shared-borrowed', "S10"),
+    "text_view_kept_by_the_value": ("""import std.io;
+struct Q { v: i64, s: String }
+struct W { n: i64, q: Q, arr: [i64; 4], s: String, a: Array[i64], o: Option[Q] }
+struct R { w: &W!, k: i64 }
+fn mq(n: i64) Q { ret Q { v: n, s: "q{n}" }; }
+fn mk(n: i64) W { ret W { n: n, q: mq(n), arr: [n, 2, 3, 4], s: "w{n}", a: Array.new(), o: None }; }
+fn eat(w: W) i64 { ret w.n; }
+fn eatq(q: Q) i64 { ret q.v; }
+fn eats(s: String) String { ret "<{s}>"; }
+fn renew(w: &W!) i64 { *w = mk(9); ret 7; }
+fn bump(i: &usize!) i64 { *i += 1; ret 5; }
+impl W { fn next(self: &W!) i64 { self.n += 1; ret self.n; } fn ren(self: &W!) i64 { *self = mk(9); ret 7; } fn get(self: &W) i64 { ret self.n; } }
+struct H { r: str }
+fn keep(w: &W, h: &H!) String { h.r = w.s.as_str(); ret String.from("new text value"); }
+fn main() void { var w = mk(1); var h = H { r: "" }; w.s = keep(&w, &h!); io.println("{h.r}"); }
+""", 'cannot mutate `w` while it is shared-borrowed', "S10"),
+    "view_kept_while_the_owner_is_replaced": ("""import std.io;
+struct Q { v: i64, s: String }
+struct W { n: i64, q: Q, arr: [i64; 4], s: String, a: Array[i64], o: Option[Q] }
+struct R { w: &W!, k: i64 }
+fn mq(n: i64) Q { ret Q { v: n, s: "q{n}" }; }
+fn mk(n: i64) W { ret W { n: n, q: mq(n), arr: [n, 2, 3, 4], s: "w{n}", a: Array.new(), o: None }; }
+fn eat(w: W) i64 { ret w.n; }
+fn eatq(q: Q) i64 { ret q.v; }
+fn eats(s: String) String { ret "<{s}>"; }
+fn renew(w: &W!) i64 { *w = mk(9); ret 7; }
+fn bump(i: &usize!) i64 { *i += 1; ret 5; }
+impl W { fn next(self: &W!) i64 { self.n += 1; ret self.n; } fn ren(self: &W!) i64 { *self = mk(9); ret 7; } fn get(self: &W) i64 { ret self.n; } }
+struct H { r: str }
+fn keep(w: &W, h: &H!) W { h.r = w.s.as_str(); ret mk(7); }
+fn main() void { var w = mk(1); var h = H { r: "" }; w = keep(&w, &h!); io.println("{h.r}"); }
+""", 'cannot mutate `w` while it is shared-borrowed', "S10"),
+    "reference_pushed_by_the_value": ("""import std.io;
+struct Q { v: i64, s: String }
+struct W { n: i64, q: Q, arr: [i64; 4], s: String, a: Array[i64], o: Option[Q] }
+struct R { w: &W!, k: i64 }
+fn mq(n: i64) Q { ret Q { v: n, s: "q{n}" }; }
+fn mk(n: i64) W { ret W { n: n, q: mq(n), arr: [n, 2, 3, 4], s: "w{n}", a: Array.new(), o: None }; }
+fn eat(w: W) i64 { ret w.n; }
+fn eatq(q: Q) i64 { ret q.v; }
+fn eats(s: String) String { ret "<{s}>"; }
+fn renew(w: &W!) i64 { *w = mk(9); ret 7; }
+fn bump(i: &usize!) i64 { *i += 1; ret 5; }
+impl W { fn next(self: &W!) i64 { self.n += 1; ret self.n; } fn ren(self: &W!) i64 { *self = mk(9); ret 7; } fn get(self: &W) i64 { ret self.n; } }
+fn keep(w: &W, h: &Array[&String]!) String { h.push(&w.s); ret String.from("new text value"); }
+fn main() void { var w = mk(1); var h: Array[&String] = Array.new(); w.s = keep(&w, &h!); io.println("{h[0]}"); }
+""", 'cannot mutate `w` while it is shared-borrowed', "S10"),
+    "reference_assigned_in_the_value": ("""import std.io;
+struct Q { v: i64, s: String }
+struct W { n: i64, q: Q, arr: [i64; 4], s: String, a: Array[i64], o: Option[Q] }
+struct R { w: &W!, k: i64 }
+fn mq(n: i64) Q { ret Q { v: n, s: "q{n}" }; }
+fn mk(n: i64) W { ret W { n: n, q: mq(n), arr: [n, 2, 3, 4], s: "w{n}", a: Array.new(), o: None }; }
+fn eat(w: W) i64 { ret w.n; }
+fn eatq(q: Q) i64 { ret q.v; }
+fn eats(s: String) String { ret "<{s}>"; }
+fn renew(w: &W!) i64 { *w = mk(9); ret 7; }
+fn bump(i: &usize!) i64 { *i += 1; ret 5; }
+impl W { fn next(self: &W!) i64 { self.n += 1; ret self.n; } fn ren(self: &W!) i64 { *self = mk(9); ret 7; } fn get(self: &W) i64 { ret self.n; } }
+fn main() void { var w = mk(1); var r: &String = &w.s; const z = String.from("z"); w.q.s = if (r = &w.q.s).len() > 0 { String.from("other text here") } else { String.from("x") }; io.println("{r}"); }
+""", 'cannot mutate `w` while it is shared-borrowed', "S10"),
+    "function_value_may_keep_a_view": ("""import std.io;
+struct Q { v: i64, s: String }
+struct W { n: i64, q: Q, arr: [i64; 4], s: String, a: Array[i64], o: Option[Q] }
+struct R { w: &W!, k: i64 }
+fn mq(n: i64) Q { ret Q { v: n, s: "q{n}" }; }
+fn mk(n: i64) W { ret W { n: n, q: mq(n), arr: [n, 2, 3, 4], s: "w{n}", a: Array.new(), o: None }; }
+fn eat(w: W) i64 { ret w.n; }
+fn eatq(q: Q) i64 { ret q.v; }
+fn eats(s: String) String { ret "<{s}>"; }
+fn renew(w: &W!) i64 { *w = mk(9); ret 7; }
+fn bump(i: &usize!) i64 { *i += 1; ret 5; }
+impl W { fn next(self: &W!) i64 { self.n += 1; ret self.n; } fn ren(self: &W!) i64 { *self = mk(9); ret 7; } fn get(self: &W) i64 { ret self.n; } }
+struct H { r: str }
+fn go(f: fn(&W, &H!) i64) void { var w = mk(1); var h = H { r: "" }; w.n = f(&w, &h!); w.s = "{f(&w, &h!)} new text"; io.println("{h.r}"); }
+fn main() void { go(|x, h| 4); }
+""", 'cannot mutate `w` while it is shared-borrowed', "S10"),
+    "function_value_keeps_a_view": ("""import std.io;
+struct Q { v: i64, s: String }
+struct W { n: i64, q: Q, arr: [i64; 4], s: String, a: Array[i64], o: Option[Q] }
+struct R { w: &W!, k: i64 }
+fn mq(n: i64) Q { ret Q { v: n, s: "q{n}" }; }
+fn mk(n: i64) W { ret W { n: n, q: mq(n), arr: [n, 2, 3, 4], s: "w{n}", a: Array.new(), o: None }; }
+fn eat(w: W) i64 { ret w.n; }
+fn eatq(q: Q) i64 { ret q.v; }
+fn eats(s: String) String { ret "<{s}>"; }
+fn renew(w: &W!) i64 { *w = mk(9); ret 7; }
+fn bump(i: &usize!) i64 { *i += 1; ret 5; }
+impl W { fn next(self: &W!) i64 { self.n += 1; ret self.n; } fn ren(self: &W!) i64 { *self = mk(9); ret 7; } fn get(self: &W) i64 { ret self.n; } }
+struct H { r: str }
+fn keep(w: &W, h: &H!) i64 { h.r = w.s.as_str(); ret 3; }
+fn main() void { var w = mk(1); var h = H { r: "" }; const f: fn(&W, &H!) i64 = keep; w.s = "{f(&w, &h!)} new text here"; io.println("{h.r}"); }
+""", 'cannot mutate `w` while it is shared-borrowed', "S10"),
+    "rebound_reference_target": ("""import std.io;
+struct W { n: i64, s: String }
+struct H { r: &W! }
+fn mk(n: i64) W { ret W { n: n, s: "w{n}" }; }
+fn eat(w: W) i64 { ret w.n; }
+fn two(a: i64, b: i64) i64 { ret a + b; }
+fn main() void { var a = mk(1); var b = mk(2); var r = &a!; r.n = (r = &b!).n + 5; io.println("{a.n} {b.n}"); }
+""", 'cannot rebind a reference of `r` in the value that is assigned through `r`; rebind it in its own statement', "S10"),
+    "rebound_reference_field_target": ("""import std.io;
+struct W { n: i64, s: String }
+struct H { r: &W! }
+fn mk(n: i64) W { ret W { n: n, s: "w{n}" }; }
+fn eat(w: W) i64 { ret w.n; }
+fn two(a: i64, b: i64) i64 { ret a + b; }
+fn main() void { var a = mk(1); var b = mk(2); var h = H { r: &a! }; h.r.n = (h.r = &b!).n + 5; io.println("{a.n} {b.n}"); }
+""", 'cannot rebind a reference of `h` in the value that is assigned through `h`; rebind it in its own statement', "S10"),
+    "rebound_scalar_reference_target": ("""import std.io;
+struct W { n: i64, s: String }
+struct H { r: &W! }
+fn mk(n: i64) W { ret W { n: n, s: "w{n}" }; }
+fn eat(w: W) i64 { ret w.n; }
+fn two(a: i64, b: i64) i64 { ret a + b; }
+fn main() void { var a: i64 = 1; var b: i64 = 2; var r = &a!; *r += *(r = &b!) + 5; io.println("{a} {b}"); }
+""", 'cannot rebind a reference of `r` in the value that is assigned through `r`; rebind it in its own statement', "S10"),
+    "text_of_a_moved_field": ("""import std.io;
+struct Q { v: i64, s: String }
+struct W { q: Q }
+fn eat(q: Q) i64 { ret q.v; }
+fn main() void { var w = W { q: Q { v: 1, s: "abc".to_string() } }; w.q.s = "{eat(w.q)}".to_string(); io.println("x"); }
+""", 'cannot assign to a part of `w.q`: the assigned value moved it', "S10"),
+    "nested_owner_moved_by_the_value": ("""import std.io;
+@derive(Copy) struct P { n: i64, m: i64 }
+struct Q { v: i64, s: String }
+struct W { n: i64, p: P, arr: [i64; 4], ps: [P; 2], g: [[i64; 2]; 2], q: Q, s: String, o: Option[Q] }
+struct O { w: W, k: i64, x: W }
+impl W { fn next(self: &W!) i64 { self.n += 1; ret self.n; } fn ren(self: &W!) i64 { *self = mk(900); ret 1; } fn me(self: &W!) &W! { ret self; } fn sum(self: &W) i64 { ret self.arr[0] + self.arr[1] + self.p.n + self.ps[0].n + self.g[1][1] + self.q.v; }
+  fn setq(self: &W!) i64 { self.q = Q { v: 55, s: "newwwwwwwwwwwwwwwwwwwww".to_string() }; ret 3; } fn arn(self: &W!) i64 { self.arr = [7, 7, 7, 7]; ret 3; } }
+impl Q { fn nx(self: &Q!) i64 { self.v += 1; ret self.v; } fn ren(self: &Q!) i64 { *self = Q { v: 9, s: "fffffffffffffffffffff".to_string() }; ret 3; } }
+fn mk(n: i64) W { ret W { n: n, p: P { n: n, m: n }, arr: [n, n, n, n], ps: [P { n: n, m: n }, P { n: n, m: n }], g: [[n, n], [n, n]], q: Q { v: n, s: "q{n}".to_string() }, s: "sssssssssssssssssssssssssss{n}".to_string(), o: None }; }
+fn eat(w: W) i64 { ret 1; }
+fn eatq(w: Q) i64 { ret 1; }
+fn clob() i64 { const a = mk(900); const b = mk(901); ret 0; }
+fn eatc(w: W) i64 { eat(w); ret clob(); }
+fn rw(w: &W!) i64 { *w = mk(900); ret 2; }
+fn rq(w: &Q!) i64 { *w = Q { v: 9, s: "fffffffffffffffffffff".to_string() }; ret 2; }
+fn ra(a: &[i64; 4]!) i64 { *a = [9, 9, 9, 9]; ret 3; }
+fn bp(a: &i64!) i64 { *a += 1; ret *a; }
+fn ex(w: &W!) &W! { ret w; }
+fn oq(w: &W!) Option[&Q!] { ret Some(&w.q!); }
+struct U { a: [i64; 3], s: String }
+impl Index[i64, &i64] for U { fn index(self: &U, i: i64) &i64 { ret &self.a[i]; } }
+fn eu(u: U) i64 { ret 1; }
+fn ru(u: &U!) i64 { *u = U { a: [5, 5, 5], s: "newnewnewnewnewnewnewnew".to_string() }; ret 2; }
+struct HM { r: &W! }
+struct N { n: i64, arr: [i64; 4], p: P }
+impl N { fn next(self: &N!) i64 { self.n += 1; ret self.n; } fn rn(self: &N!) i64 { *self = N { n: 8, arr: [8, 8, 8, 8], p: P { n: 8, m: 8 } }; ret 1; } }
+impl P { fn add(self: &P, k: i64) i64 { ret self.n + k; } fn cp(self: &P) P { ret *self; } }
+impl W { fn cpp(self: &W) P { ret self.p; } fn nm(self: &W!) &i64! { ret &self.n!; } }
+fn two(a: &W, k: i64) i64 { ret a.n + k; }
+fn fst(a: &W!, b: &W!) &W! { ret a; }
+fn sh(w: &W) &W { ret w; }
+fn ow(w: &W) Option[&W] { ret Some(w); }
+fn op(w: &W!) Option[&W!] { ret Some(w); }
+fn exs(s: &String!) &String! { ret s; }
+fn renew(a: &Array[W]!) i64 { a.remove(0); a.push(mk(900)); ret 0; }
+fn arr() Array[W] { var a: Array[W] = Array.new(); a.push(mk(10)); ret a; }
+fn pof(a: &Array[W]) P { ret a.get_ref(0).p; }
+struct Z { k: i64 }
+impl Z { fn or(self: &Z, w: &W!) &W! { ret w; } }
+fn main() void {
+var o = O { w: mk(1), k: 0, x: mk(2) }; o.w.q.v = eat(o.w); io.println("x");
+}
+""", 'cannot assign to a part of `o.w`: the assigned value moved it', "S10"),
+    "compound_field_owner_moved_by_the_value": ("""import std.io;
+@derive(Copy) struct P { n: i64, m: i64 }
+struct Q { v: i64, s: String }
+struct W { n: i64, p: P, arr: [i64; 4], ps: [P; 2], g: [[i64; 2]; 2], q: Q, s: String, o: Option[Q] }
+struct O { w: W, k: i64, x: W }
+impl W { fn next(self: &W!) i64 { self.n += 1; ret self.n; } fn ren(self: &W!) i64 { *self = mk(900); ret 1; } fn me(self: &W!) &W! { ret self; } fn sum(self: &W) i64 { ret self.arr[0] + self.arr[1] + self.p.n + self.ps[0].n + self.g[1][1] + self.q.v; }
+  fn setq(self: &W!) i64 { self.q = Q { v: 55, s: "newwwwwwwwwwwwwwwwwwwww".to_string() }; ret 3; } fn arn(self: &W!) i64 { self.arr = [7, 7, 7, 7]; ret 3; } }
+impl Q { fn nx(self: &Q!) i64 { self.v += 1; ret self.v; } fn ren(self: &Q!) i64 { *self = Q { v: 9, s: "fffffffffffffffffffff".to_string() }; ret 3; } }
+fn mk(n: i64) W { ret W { n: n, p: P { n: n, m: n }, arr: [n, n, n, n], ps: [P { n: n, m: n }, P { n: n, m: n }], g: [[n, n], [n, n]], q: Q { v: n, s: "q{n}".to_string() }, s: "sssssssssssssssssssssssssss{n}".to_string(), o: None }; }
+fn eat(w: W) i64 { ret 1; }
+fn eatq(w: Q) i64 { ret 1; }
+fn clob() i64 { const a = mk(900); const b = mk(901); ret 0; }
+fn eatc(w: W) i64 { eat(w); ret clob(); }
+fn rw(w: &W!) i64 { *w = mk(900); ret 2; }
+fn rq(w: &Q!) i64 { *w = Q { v: 9, s: "fffffffffffffffffffff".to_string() }; ret 2; }
+fn ra(a: &[i64; 4]!) i64 { *a = [9, 9, 9, 9]; ret 3; }
+fn bp(a: &i64!) i64 { *a += 1; ret *a; }
+fn ex(w: &W!) &W! { ret w; }
+fn oq(w: &W!) Option[&Q!] { ret Some(&w.q!); }
+struct U { a: [i64; 3], s: String }
+impl Index[i64, &i64] for U { fn index(self: &U, i: i64) &i64 { ret &self.a[i]; } }
+fn eu(u: U) i64 { ret 1; }
+fn ru(u: &U!) i64 { *u = U { a: [5, 5, 5], s: "newnewnewnewnewnewnewnew".to_string() }; ret 2; }
+struct HM { r: &W! }
+struct N { n: i64, arr: [i64; 4], p: P }
+impl N { fn next(self: &N!) i64 { self.n += 1; ret self.n; } fn rn(self: &N!) i64 { *self = N { n: 8, arr: [8, 8, 8, 8], p: P { n: 8, m: 8 } }; ret 1; } }
+impl P { fn add(self: &P, k: i64) i64 { ret self.n + k; } fn cp(self: &P) P { ret *self; } }
+impl W { fn cpp(self: &W) P { ret self.p; } fn nm(self: &W!) &i64! { ret &self.n!; } }
+fn two(a: &W, k: i64) i64 { ret a.n + k; }
+fn fst(a: &W!, b: &W!) &W! { ret a; }
+fn sh(w: &W) &W { ret w; }
+fn ow(w: &W) Option[&W] { ret Some(w); }
+fn op(w: &W!) Option[&W!] { ret Some(w); }
+fn exs(s: &String!) &String! { ret s; }
+fn renew(a: &Array[W]!) i64 { a.remove(0); a.push(mk(900)); ret 0; }
+fn arr() Array[W] { var a: Array[W] = Array.new(); a.push(mk(10)); ret a; }
+fn pof(a: &Array[W]) P { ret a.get_ref(0).p; }
+struct Z { k: i64 }
+impl Z { fn or(self: &Z, w: &W!) &W! { ret w; } }
+fn main() void {
+var w = mk(1); w.q.v += eatq(w.q); io.println("x");
+}
+""", 'cannot assign to a part of `w.q`: the assigned value moved it', "S10"),
+})
+
+# Review of batch 21: receivers found after the arguments, moved elements at
+# computed indexes, references passed on, generic literals, cyclic types.
+VALID.update({
+    "reserved_place_replaced_a1_after_arguments": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+impl W { fn me(self: &W) &W { ret self; } fn mm(self: &W!) &W! { ret self; } fn set(self: &W!, n: i64) void { self.s = "set{n}"; self.n = n; } fn get(self: &W) i64 { ret self.n; } fn own(self: W) i64 { ret self.n; } }
+@derive(Copy)
+struct P { a: i64 }
+impl P { fn pm(self: &P) &P { ret self; } fn ps(self: &P!, n: i64) void { self.a = n; } fn pg(self: &P) i64 { ret self.a; } fn pv(self: P) i64 { ret self.a; } fn pmm(self: &P!) &P! { ret self; } }
+trait V { fn v(self: &Self) i64; fn vs(self: &Self) &Self; }
+impl V for P { fn v(self: &P) i64 { ret self.a * 2; } fn vs(self: &P) &P { ret self; } }
+impl V for W { fn v(self: &W) i64 { ret self.n * 2; } fn vs(self: &W) &W { ret self; } }
+impl V for i64 { fn v(self: &i64) i64 { ret *self * 2; } fn vs(self: &i64) &i64 { ret self; } }
+struct I { w: W, n: i64 }
+struct O { i: I, n: i64, q: [W; 2], o: Option[W] }
+fn mo() O { ret O { i: I { w: mt(1), n: 2 }, n: 3, q: [mt(4), mt(5)], o: Some(mt(6)) }; }
+impl O { fn rep(self: &O!) i64 { self.i = I { w: mt(9), n: 1 }; self.q = [mt(7), mt(8)]; self.o = None; ret 8; } fn see(self: &O) i64 { ret self.n; } }
+impl W { fn say(self: &W, n: i64) void { io.println("{self.s} {n}"); } fn plus(self: &W, n: i64) i64 { ret self.n + n; } }
+fn rp(o: &O!) i64 { ret o.rep(); }
+fn two(w: &W!, n: i64) void { const m = w.n + n; w.set(m); }
+fn twr(n: i64, w: &W!) void { const m = w.n + n; w.set(m); }
+fn see(w: &W, n: i64) void { io.println("{w.s} {n}"); }
+fn wh(s: str, n: i64) void { io.println("{s} {n}"); }
+fn main() void { var o = mo(); o.i.w.set(o.rep()); io.println("{o.i.w.s} {o.i.w.n} {o.q[1].s} {o.i.n}"); }
+""", 'set8 8 text8 1\n'),
+    "reserved_place_replaced_b3_after_arguments": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+impl W { fn me(self: &W) &W { ret self; } fn mm(self: &W!) &W! { ret self; } fn set(self: &W!, n: i64) void { self.s = "set{n}"; self.n = n; } fn get(self: &W) i64 { ret self.n; } fn own(self: W) i64 { ret self.n; } }
+@derive(Copy)
+struct P { a: i64 }
+impl P { fn pm(self: &P) &P { ret self; } fn ps(self: &P!, n: i64) void { self.a = n; } fn pg(self: &P) i64 { ret self.a; } fn pv(self: P) i64 { ret self.a; } fn pmm(self: &P!) &P! { ret self; } }
+trait V { fn v(self: &Self) i64; fn vs(self: &Self) &Self; }
+impl V for P { fn v(self: &P) i64 { ret self.a * 2; } fn vs(self: &P) &P { ret self; } }
+impl V for W { fn v(self: &W) i64 { ret self.n * 2; } fn vs(self: &W) &W { ret self; } }
+impl V for i64 { fn v(self: &i64) i64 { ret *self * 2; } fn vs(self: &i64) &i64 { ret self; } }
+struct I { w: W, n: i64 }
+struct O { i: I, n: i64, q: [W; 2], o: Option[W] }
+fn mo() O { ret O { i: I { w: mt(1), n: 2 }, n: 3, q: [mt(4), mt(5)], o: Some(mt(6)) }; }
+impl O { fn rep(self: &O!) i64 { self.i = I { w: mt(9), n: 1 }; self.q = [mt(7), mt(8)]; self.o = None; ret 8; } fn see(self: &O) i64 { ret self.n; } }
+impl W { fn say(self: &W, n: i64) void { io.println("{self.s} {n}"); } fn plus(self: &W, n: i64) i64 { ret self.n + n; } }
+fn rp(o: &O!) i64 { ret o.rep(); }
+fn two(w: &W!, n: i64) void { const m = w.n + n; w.set(m); }
+fn twr(n: i64, w: &W!) void { const m = w.n + n; w.set(m); }
+fn see(w: &W, n: i64) void { io.println("{w.s} {n}"); }
+fn wh(s: str, n: i64) void { io.println("{s} {n}"); }
+fn main() void { var o = mo(); o.i.w.set((o.i = I { w: mt(3), n: 4 }).n); io.println("{o.i.w.s} {o.i.w.n} {o.q[1].s} {o.i.n}"); }
+""", 'set4 4 text5 4\n'),
+    "reserved_place_replaced_d4_after_arguments": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+impl W { fn me(self: &W) &W { ret self; } fn mm(self: &W!) &W! { ret self; } fn set(self: &W!, n: i64) void { self.s = "set{n}"; self.n = n; } fn get(self: &W) i64 { ret self.n; } fn own(self: W) i64 { ret self.n; } }
+@derive(Copy)
+struct P { a: i64 }
+impl P { fn pm(self: &P) &P { ret self; } fn ps(self: &P!, n: i64) void { self.a = n; } fn pg(self: &P) i64 { ret self.a; } fn pv(self: P) i64 { ret self.a; } fn pmm(self: &P!) &P! { ret self; } }
+trait V { fn v(self: &Self) i64; fn vs(self: &Self) &Self; }
+impl V for P { fn v(self: &P) i64 { ret self.a * 2; } fn vs(self: &P) &P { ret self; } }
+impl V for W { fn v(self: &W) i64 { ret self.n * 2; } fn vs(self: &W) &W { ret self; } }
+impl V for i64 { fn v(self: &i64) i64 { ret *self * 2; } fn vs(self: &i64) &i64 { ret self; } }
+struct I { w: W, n: i64 }
+struct O { i: I, n: i64, q: [W; 2], o: Option[W] }
+fn mo() O { ret O { i: I { w: mt(1), n: 2 }, n: 3, q: [mt(4), mt(5)], o: Some(mt(6)) }; }
+impl O { fn rep(self: &O!) i64 { self.i = I { w: mt(9), n: 1 }; self.q = [mt(7), mt(8)]; self.o = None; ret 8; } fn see(self: &O) i64 { ret self.n; } }
+impl W { fn say(self: &W, n: i64) void { io.println("{self.s} {n}"); } fn plus(self: &W, n: i64) i64 { ret self.n + n; } }
+fn rp(o: &O!) i64 { ret o.rep(); }
+fn two(w: &W!, n: i64) void { const m = w.n + n; w.set(m); }
+fn twr(n: i64, w: &W!) void { const m = w.n + n; w.set(m); }
+fn see(w: &W, n: i64) void { io.println("{w.s} {n}"); }
+fn wh(s: str, n: i64) void { io.println("{s} {n}"); }
+fn main() void { var o = mo(); var p = &o!; p.i.w.set(p.rep()); p.i.w.set(p.n); io.println("{o.i.w.s} {o.i.w.n} {o.q[1].s} {o.i.n}"); }
+""", 'set3 3 text8 1\n'),
+    "reserved_place_replaced_pa1_after_arguments": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+impl W { fn me(self: &W) &W { ret self; } fn mm(self: &W!) &W! { ret self; } fn set(self: &W!, n: i64) void { self.s = "set{n}"; self.n = n; } fn get(self: &W) i64 { ret self.n; } fn own(self: W) i64 { ret self.n; } }
+@derive(Copy)
+struct P { a: i64 }
+impl P { fn pm(self: &P) &P { ret self; } fn ps(self: &P!, n: i64) void { self.a = n; } fn pg(self: &P) i64 { ret self.a; } fn pv(self: P) i64 { ret self.a; } fn pmm(self: &P!) &P! { ret self; } }
+trait V { fn v(self: &Self) i64; fn vs(self: &Self) &Self; }
+impl V for P { fn v(self: &P) i64 { ret self.a * 2; } fn vs(self: &P) &P { ret self; } }
+impl V for W { fn v(self: &W) i64 { ret self.n * 2; } fn vs(self: &W) &W { ret self; } }
+impl V for i64 { fn v(self: &i64) i64 { ret *self * 2; } fn vs(self: &i64) &i64 { ret self; } }
+struct I { w: W, n: i64 }
+struct O { i: I, n: i64, q: [W; 2], o: Option[W] }
+fn mo() O { ret O { i: I { w: mt(1), n: 2 }, n: 3, q: [mt(4), mt(5)], o: Some(mt(6)) }; }
+impl O { fn rep(self: &O!) i64 { self.i = I { w: mt(9), n: 1 }; self.q = [mt(7), mt(8)]; self.o = None; ret 8; } fn see(self: &O) i64 { ret self.n; } }
+impl W { fn say(self: &W, n: i64) void { io.println("{self.s} {n}"); } fn plus(self: &W, n: i64) i64 { ret self.n + n; } }
+fn rp(o: &O!) i64 { ret o.rep(); }
+fn two(w: &W!, n: i64) void { const m = w.n + n; w.set(m); }
+fn twr(n: i64, w: &W!) void { const m = w.n + n; w.set(m); }
+fn see(w: &W, n: i64) void { io.println("{w.s} {n}"); }
+fn wh(s: str, n: i64) void { io.println("{s} {n}"); }
+fn body(o: &O!) void { o.i.w.set(o.rep()); }
+fn main() void { var o = mo(); body(&o!); io.println("{o.i.w.s} {o.i.w.n} {o.q[1].s} {o.i.n}"); }
+""", 'set8 8 text8 1\n'),
+    "reserved_place_replaced_pb3_after_arguments": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+impl W { fn me(self: &W) &W { ret self; } fn mm(self: &W!) &W! { ret self; } fn set(self: &W!, n: i64) void { self.s = "set{n}"; self.n = n; } fn get(self: &W) i64 { ret self.n; } fn own(self: W) i64 { ret self.n; } }
+@derive(Copy)
+struct P { a: i64 }
+impl P { fn pm(self: &P) &P { ret self; } fn ps(self: &P!, n: i64) void { self.a = n; } fn pg(self: &P) i64 { ret self.a; } fn pv(self: P) i64 { ret self.a; } fn pmm(self: &P!) &P! { ret self; } }
+trait V { fn v(self: &Self) i64; fn vs(self: &Self) &Self; }
+impl V for P { fn v(self: &P) i64 { ret self.a * 2; } fn vs(self: &P) &P { ret self; } }
+impl V for W { fn v(self: &W) i64 { ret self.n * 2; } fn vs(self: &W) &W { ret self; } }
+impl V for i64 { fn v(self: &i64) i64 { ret *self * 2; } fn vs(self: &i64) &i64 { ret self; } }
+struct I { w: W, n: i64 }
+struct O { i: I, n: i64, q: [W; 2], o: Option[W] }
+fn mo() O { ret O { i: I { w: mt(1), n: 2 }, n: 3, q: [mt(4), mt(5)], o: Some(mt(6)) }; }
+impl O { fn rep(self: &O!) i64 { self.i = I { w: mt(9), n: 1 }; self.q = [mt(7), mt(8)]; self.o = None; ret 8; } fn see(self: &O) i64 { ret self.n; } }
+impl W { fn say(self: &W, n: i64) void { io.println("{self.s} {n}"); } fn plus(self: &W, n: i64) i64 { ret self.n + n; } }
+fn rp(o: &O!) i64 { ret o.rep(); }
+fn two(w: &W!, n: i64) void { const m = w.n + n; w.set(m); }
+fn twr(n: i64, w: &W!) void { const m = w.n + n; w.set(m); }
+fn see(w: &W, n: i64) void { io.println("{w.s} {n}"); }
+fn wh(s: str, n: i64) void { io.println("{s} {n}"); }
+fn body(o: &O!) void { o.i.w.set((o.i = I { w: mt(3), n: 4 }).n); }
+fn main() void { var o = mo(); body(&o!); io.println("{o.i.w.s} {o.i.w.n} {o.q[1].s} {o.i.n}"); }
+""", 'set4 4 text5 4\n'),
+    "reserved_place_replaced_pd3_after_arguments": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+impl W { fn me(self: &W) &W { ret self; } fn mm(self: &W!) &W! { ret self; } fn set(self: &W!, n: i64) void { self.s = "set{n}"; self.n = n; } fn get(self: &W) i64 { ret self.n; } fn own(self: W) i64 { ret self.n; } }
+@derive(Copy)
+struct P { a: i64 }
+impl P { fn pm(self: &P) &P { ret self; } fn ps(self: &P!, n: i64) void { self.a = n; } fn pg(self: &P) i64 { ret self.a; } fn pv(self: P) i64 { ret self.a; } fn pmm(self: &P!) &P! { ret self; } }
+trait V { fn v(self: &Self) i64; fn vs(self: &Self) &Self; }
+impl V for P { fn v(self: &P) i64 { ret self.a * 2; } fn vs(self: &P) &P { ret self; } }
+impl V for W { fn v(self: &W) i64 { ret self.n * 2; } fn vs(self: &W) &W { ret self; } }
+impl V for i64 { fn v(self: &i64) i64 { ret *self * 2; } fn vs(self: &i64) &i64 { ret self; } }
+struct I { w: W, n: i64 }
+struct O { i: I, n: i64, q: [W; 2], o: Option[W] }
+fn mo() O { ret O { i: I { w: mt(1), n: 2 }, n: 3, q: [mt(4), mt(5)], o: Some(mt(6)) }; }
+impl O { fn rep(self: &O!) i64 { self.i = I { w: mt(9), n: 1 }; self.q = [mt(7), mt(8)]; self.o = None; ret 8; } fn see(self: &O) i64 { ret self.n; } }
+impl W { fn say(self: &W, n: i64) void { io.println("{self.s} {n}"); } fn plus(self: &W, n: i64) i64 { ret self.n + n; } }
+fn rp(o: &O!) i64 { ret o.rep(); }
+fn two(w: &W!, n: i64) void { const m = w.n + n; w.set(m); }
+fn twr(n: i64, w: &W!) void { const m = w.n + n; w.set(m); }
+fn see(w: &W, n: i64) void { io.println("{w.s} {n}"); }
+fn wh(s: str, n: i64) void { io.println("{s} {n}"); }
+fn body(o: &O!) void { o.i.w.set(o.rep()); o.i.w.set(o.rep()); }
+fn main() void { var o = mo(); body(&o!); io.println("{o.i.w.s} {o.i.w.n} {o.q[1].s} {o.i.n}"); }
+""", 'set8 8 text8 1\n'),
+    "reserved_receiver_replaced_after_arguments": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+impl W { fn me(self: &W) &W { ret self; } fn mm(self: &W!) &W! { ret self; } fn set(self: &W!, n: i64) void { self.s = "set{n}"; self.n = n; } fn get(self: &W) i64 { ret self.n; } fn own(self: W) i64 { ret self.n; } }
+@derive(Copy)
+struct P { a: i64 }
+impl P { fn pm(self: &P) &P { ret self; } fn ps(self: &P!, n: i64) void { self.a = n; } fn pg(self: &P) i64 { ret self.a; } fn pv(self: P) i64 { ret self.a; } fn pmm(self: &P!) &P! { ret self; } }
+trait V { fn v(self: &Self) i64; fn vs(self: &Self) &Self; }
+impl V for P { fn v(self: &P) i64 { ret self.a * 2; } fn vs(self: &P) &P { ret self; } }
+impl V for W { fn v(self: &W) i64 { ret self.n * 2; } fn vs(self: &W) &W { ret self; } }
+impl V for i64 { fn v(self: &i64) i64 { ret *self * 2; } fn vs(self: &i64) &i64 { ret self; } }
+struct I { w: W, n: i64 }
+struct O { i: I, n: i64 }
+impl O { fn rep(self: &O!) i64 { self.i = I { w: mt(9), n: 1 }; ret 8; } }
+fn main() void { var o = O { i: I { w: mt(1), n: 2 }, n: 3 }; o.i.w.set(o.rep()); io.println("{o.i.w.s} {o.i.w.n}"); }
+""", 'set8 8\n'),
+    "reserved_receiver_replaced_by_self_after_arguments": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+impl W { fn me(self: &W) &W { ret self; } fn mm(self: &W!) &W! { ret self; } fn set(self: &W!, n: i64) void { self.s = "set{n}"; self.n = n; } fn get(self: &W) i64 { ret self.n; } fn own(self: W) i64 { ret self.n; } }
+@derive(Copy)
+struct P { a: i64 }
+impl P { fn pm(self: &P) &P { ret self; } fn ps(self: &P!, n: i64) void { self.a = n; } fn pg(self: &P) i64 { ret self.a; } fn pv(self: P) i64 { ret self.a; } fn pmm(self: &P!) &P! { ret self; } }
+trait V { fn v(self: &Self) i64; fn vs(self: &Self) &Self; }
+impl V for P { fn v(self: &P) i64 { ret self.a * 2; } fn vs(self: &P) &P { ret self; } }
+impl V for W { fn v(self: &W) i64 { ret self.n * 2; } fn vs(self: &W) &W { ret self; } }
+impl V for i64 { fn v(self: &i64) i64 { ret *self * 2; } fn vs(self: &i64) &i64 { ret self; } }
+struct C { it: Array[i64], id: i64 }
+impl C { fn next(self: &C!) i64 { self.id += 1; ret self.id; } fn add(self: &C!) void { const v = self.next(); self.it.push(v); } fn bad(self: &C!) void { self.it.push(self.next()); } }
+fn main() void { var c = C { it: Array.new(), id: 0 }; c.add(); c.bad(); io.println("{c.it.len()}"); }
+""", '2\n'),
+    "raw_pointer_rebound_by_the_value": ("""import std.io;
+fn main() void { var a: i64 = 1; var b: i64 = 2; unsafe { var p: *i64! = &a!; *p = *(p = &b!) + 10; } io.println("{a} {b}"); }
+""", '12 2\n'),
+    "sibling_reference_assigned_by_the_value": ("""import std.io;
+struct P { a: &Array[i64], n: usize }
+fn main() void { var x: Array[i64] = Array.new(); x.push(4); var y: Array[i64] = Array.new(); var p = P { a: &y, n: 9 }; p.n = (p.a = &x).len(); io.println("{p.n}"); }
+""", '1\n'),
+    "sibling_reference_assigned_in_a_method": ("""import std.io;
+struct Q { v: i64, s: String }
+struct W { n: i64, q: Q, arr: [i64; 4], s: String, a: Array[i64], o: Option[Q], qs: Array[Q], sa: [String; 2] }
+struct H { r: &W!, k: i64 }
+fn mq(n: i64) Q { ret Q { v: n, s: "q{n}" }; }
+fn mk(n: i64) W { var a: Array[i64] = Array.new(); a.push(n); a.push(n + 1); var qs: Array[Q] = Array.new(); qs.push(mq(n)); qs.push(mq(n + 1)); ret W { n: n, q: mq(n), arr: [n, 2, 3, 4], s: "w{n}", a: a, o: Some(mq(n)), qs: qs, sa: ["a{n}", "b{n}"] }; }
+fn eat(w: W) i64 { ret w.n; }
+fn eatq(q: Q) i64 { ret q.v; }
+fn eats(s: String) String { ret "<{s}>"; }
+fn renew(w: &W!) i64 { *w = mk(9); ret 7; }
+fn renews(w: &W!) String { *w = mk(9); ret String.from("new"); }
+fn bump(i: &usize!) i64 { *i += 1; ret 5; }
+impl W { fn next(self: &W!) i64 { self.n += 1; ret self.n; } fn nexts(self: &W!) String { self.n += 1; ret "n{self.n}"; } fn ren(self: &W!) i64 { *self = mk(9); ret 7; } fn get(self: &W) i64 { ret self.n; } fn view(self: &W) str { ret self.s.as_str(); } }
+fn show(w: &W) void { io.println("{w.n} {w.q.v} {w.q.s} {w.arr[0]} {w.arr[1]} {w.s} {w.a.len()} {w.qs.len()} {w.sa[0]} {w.sa[1]}"); }
+struct P { a: &Array[i64], n: usize }
+impl P { fn set(self: &P!, a: &Array[i64]) void { self.n = (self.a = a).len(); } }
+fn main() void { var x: Array[i64] = Array.new(); x.push(4); var y: Array[i64] = Array.new(); var p = P { a: &y, n: 9 }; p.n = (p.a = &x).len(); io.println("{p.n}"); p.set(&y); io.println("{p.n}"); }
+""", '1\n0\n'),
+    "reference_holder_of_a_scalar_target": ("""import std.io;
+struct Q { v: i64, s: String }
+struct W { n: i64, q: Q, arr: [i64; 4], s: String, a: Array[i64], o: Option[Q], qs: Array[Q], sa: [String; 2] }
+struct H { r: &W!, k: i64 }
+fn mq(n: i64) Q { ret Q { v: n, s: "q{n}" }; }
+fn mk(n: i64) W { var a: Array[i64] = Array.new(); a.push(n); a.push(n + 1); var qs: Array[Q] = Array.new(); qs.push(mq(n)); qs.push(mq(n + 1)); ret W { n: n, q: mq(n), arr: [n, 2, 3, 4], s: "w{n}", a: a, o: Some(mq(n)), qs: qs, sa: ["a{n}", "b{n}"] }; }
+fn eat(w: W) i64 { ret w.n; }
+fn eatq(q: Q) i64 { ret q.v; }
+fn eats(s: String) String { ret "<{s}>"; }
+fn renew(w: &W!) i64 { *w = mk(9); ret 7; }
+fn renews(w: &W!) String { *w = mk(9); ret String.from("new"); }
+fn bump(i: &usize!) i64 { *i += 1; ret 5; }
+impl W { fn next(self: &W!) i64 { self.n += 1; ret self.n; } fn nexts(self: &W!) String { self.n += 1; ret "n{self.n}"; } fn ren(self: &W!) i64 { *self = mk(9); ret 7; } fn get(self: &W) i64 { ret self.n; } fn view(self: &W) str { ret self.s.as_str(); } }
+fn show(w: &W) void { io.println("{w.n} {w.q.v} {w.q.s} {w.arr[0]} {w.arr[1]} {w.s} {w.a.len()} {w.qs.len()} {w.sa[0]} {w.sa[1]}"); }
+fn main() void { var a = mk(1); var b = mk(2); var h = H { r: &a!, k: 1 }; h.k = (h.r = &b!).n; io.println("{h.k} {h.r.n}"); }
+""", '2 2\n'),
+    "text_field_appended_from_an_exclusive_method": ("""import std.io;
+struct W { s: String, n: i64 }
+impl W { fn nexts(self: &W!) String { self.n += 1; ret String.from("x"); } }
+fn main() void { var w = W { s: String.from("a"), n: 1 }; w.s += w.nexts(); io.println("{w.s} {w.n}"); }
+""", 'ax 2\n'),
+    "text_field_of_a_replaced_owner_appended": ("""import std.io;
+struct Q { v: i64, s: String }
+struct W { n: i64, q: Q, arr: [i64; 4], s: String, a: Array[i64], o: Option[Q], qs: Array[Q], sa: [String; 2] }
+struct H { r: &W!, k: i64 }
+fn mq(n: i64) Q { ret Q { v: n, s: "q{n}" }; }
+fn mk(n: i64) W { var a: Array[i64] = Array.new(); a.push(n); a.push(n + 1); var qs: Array[Q] = Array.new(); qs.push(mq(n)); qs.push(mq(n + 1)); ret W { n: n, q: mq(n), arr: [n, 2, 3, 4], s: "w{n}", a: a, o: Some(mq(n)), qs: qs, sa: ["a{n}", "b{n}"] }; }
+fn eat(w: W) i64 { ret w.n; }
+fn eatq(q: Q) i64 { ret q.v; }
+fn eats(s: String) String { ret "<{s}>"; }
+fn renew(w: &W!) i64 { *w = mk(9); ret 7; }
+fn renews(w: &W!) String { *w = mk(9); ret String.from("new"); }
+fn bump(i: &usize!) i64 { *i += 1; ret 5; }
+impl W { fn next(self: &W!) i64 { self.n += 1; ret self.n; } fn nexts(self: &W!) String { self.n += 1; ret "n{self.n}"; } fn ren(self: &W!) i64 { *self = mk(9); ret 7; } fn get(self: &W) i64 { ret self.n; } fn view(self: &W) str { ret self.s.as_str(); } }
+fn show(w: &W) void { io.println("{w.n} {w.q.v} {w.q.s} {w.arr[0]} {w.arr[1]} {w.s} {w.a.len()} {w.qs.len()} {w.sa[0]} {w.sa[1]}"); }
+fn main() void { var w = mk(1); const r = &w!; r.s += renews(r); show(r); }
+""", '9 9 q9 9 2 w9new 2 2 a9 b9\n'),
+    "sibling_array_replaced_by_the_value": ("""import std.io;
+struct T { n: usize, a: Array[i64] }
+fn main() void { var t = T { n: 1, a: Array.new() }; t.a.push(1); t.n = (t.a = Array.new()).len(); io.println("{t.n}"); }
+""", '0\n'),
+    "element_moved_to_the_end_of_its_array": ("""import std.io;
+struct S { items: Array[i64], n: i64 }
+impl S { fn cycle(self: &S!) void { self.items.push(self.items.remove(0)); } }
+fn main() void { var s = S { items: Array.new(), n: 0 }; s.items.push(1); s.items.push(2); s.cycle(); io.println("{s.items[0]} {s.items[1]}"); }
+""", '2 1\n'),
+    "elements_moved_between_arrays_of_a_field": ("""import std.io;
+struct Rod { disks: Array[i64] }
+struct Hanoi { rods: [Rod; 3] }
+impl Hanoi { fn go(self: &Hanoi!, from: usize, to: usize) void { self.rods[to].disks.push(self.rods[from].disks.remove(0)); }
+  fn go2(self: &Hanoi!) void { self.rods[1].disks.push(self.rods[0].disks.remove(0)); } }
+fn main() void { var h = Hanoi { rods: [Rod { disks: Array.new() }, Rod { disks: Array.new() }, Rod { disks: Array.new() }] }; h.rods[0].disks.push(7); h.rods[0].disks.push(8); h.go(0, 2); h.go2(); io.println("{h.rods[2].disks[0]} {h.rods[1].disks[0]}"); }
+""", '7 8\n'),
+    "tokens_pushed_from_an_exclusive_method": ("""import std.io;
+struct Lexer { text: String, pos: i64, tokens: Array[i64] }
+impl Lexer { fn next(self: &Lexer!) i64 { self.pos += 1; ret self.pos; }
+  fn run(self: &Lexer!) void { self.tokens.push(self.next()); self.tokens.push(self.next()); } }
+fn main() void { var l = Lexer { text: String.from("abc"), pos: 0, tokens: Array.new() }; l.run(); io.println("{l.tokens[0]} {l.tokens[1]}"); }
+""", '1 2\n'),
+    "sibling_field_assigned_in_an_argument": ("""import std.io;
+struct W { n: i64, s: String }
+struct S { a: W, b: W }
+impl W { fn set(self: &W!, k: i64) void { self.n = k; } }
+fn mw(n: i64) W { ret W { n: n, s: "w{n}" }; }
+fn main() void { var s = S { a: mw(1), b: mw(2) }; s.a.set((s.b = mw(3)).n); io.println("{s.a.n} {s.b.n}"); }
+""", '3 3\n'),
+    "sibling_element_written_in_an_argument": ("""import std.io;
+struct W { n: i64, s: String }
+struct S { a: W, ws: [W; 2] }
+impl W { fn set(self: &W!, k: i64) i64 { self.n += k; ret self.n; } }
+fn mw(n: i64) W { ret W { n: n, s: "w{n}" }; }
+fn main() void { var s = S { a: mw(1), ws: [mw(2), mw(3)] }; const k = s.a.set(s.ws[1].set(4)); io.println("{k} {s.ws[1].n}"); }
+""", '8 7\n'),
+    "elements_pushed_from_other_elements": ("""import std.io;
+struct W { n: i64, s: String }
+struct I { w: W, k: i64 }
+struct O { i: I, n: i64, it: Array[i64], ws: [W; 2], ow: Option[W], bw: Box[W] }
+struct H { q: i64 }
+fn mw(n: i64) W { ret W { n: n, s: "w text {n}" }; }
+fn mo(n: i64) O { ret O { i: I { w: mw(n), k: n }, n: n, it: Array.new(), ws: [mw(n + 1), mw(n + 2)], ow: Some(mw(n + 3)), bw: Box.new(mw(n + 4)) }; }
+impl W { fn set(self: &W!, k: i64) i64 { self.n += k; self.s = "set {k} {self.n}"; ret self.n; } fn get(self: &W) i64 { ret self.n; } fn ren(self: &W!) i64 { *self = mw(70); ret 7; } fn set2(self: &W!, a: i64, b: i64) i64 { self.n += a + b; self.s = "s {a}"; ret self.n; } }
+impl O { fn rep(self: &O!) i64 { *self = mo(50); ret 5; } fn repi(self: &O!) i64 { self.i = I { w: mw(60), k: 6 }; ret 6; } fn next(self: &O!) i64 { self.n += 1; ret self.n; } fn cnt(self: &O) i64 { ret self.n + self.i.w.n + self.it.len() as i64; } }
+impl H { fn two(self: &H, w: &W!, k: i64) i64 { ret w.set(k); } fn st(w: &W!, k: i64) i64 { ret w.set(k); } }
+trait Tw { fn tw(self: &Self, w: &W!, k: i64) i64; }
+impl Tw for H { fn tw(self: &H, w: &W!, k: i64) i64 { ret w.set(k); } }
+fn two(w: &W!, k: i64) i64 { ret w.set(k); }
+fn owt(k: i64, w: &W!) i64 { ret w.set(k); }
+fn rebuild(o: &O!) i64 { *o = mo(80); ret 8; }
+fn eat(o: O) i64 { ret o.n; }
+fn idw(w: &W!) &W! { ret w; }
+struct S { it: Array[i64], b: Array[i64], n: i64, w: W, x: W, pos: usize, t: [i64; 3], h: Option[W], names: Array[String] }
+fn ms() S { var s = S { it: Array.new(), b: Array.new(), n: 1, w: mw(1), x: mw(2), pos: 0, t: [1, 2, 3], h: None, names: Array.new() }; s.it.push(4); s.b.push(5); s.b.push(6); ret s; }
+impl S {
+  fn next(self: &S!) i64 { self.n += 1; ret self.n; }
+  fn name(self: &S!) String { self.n += 1; ret "n{self.n}"; }
+  fn peek(self: &S) i64 { ret self.n; }
+  fn show(self: &S) void { io.println("{self.it.len()} {self.it[self.it.len() - 1]} {self.b.len()} {self.n} {self.w.n} {self.x.n} {self.names.len()}"); }
+  fn m(self: &S!) void {  }
+}
+fn bump(n: &i64!) i64 { *n += 1; ret *n; }
+fn main() void { var s = ms(); var ws = [ms(), ms()]; ws[0].it.push(ws[0].next()); ws[0].it.push(ws[1].next()); ws[0].show(); s.show(); }
+""", '3 2 2 2 1 2 0\n1 4 2 1 1 2 0\n'),
+    "receiver_beside_an_exclusive_argument": ("""import std.io;
+struct W { n: i64, s: String }
+struct I { w: W, k: i64 }
+struct O { i: I, n: i64, it: Array[i64], ws: [W; 2], ow: Option[W], bw: Box[W] }
+struct H { q: i64 }
+fn mw(n: i64) W { ret W { n: n, s: "w text {n}" }; }
+fn mo(n: i64) O { ret O { i: I { w: mw(n), k: n }, n: n, it: Array.new(), ws: [mw(n + 1), mw(n + 2)], ow: Some(mw(n + 3)), bw: Box.new(mw(n + 4)) }; }
+impl W { fn set(self: &W!, k: i64) i64 { self.n += k; self.s = "set {k} {self.n}"; ret self.n; } fn get(self: &W) i64 { ret self.n; } fn ren(self: &W!) i64 { *self = mw(70); ret 7; } fn set2(self: &W!, a: i64, b: i64) i64 { self.n += a + b; self.s = "s {a}"; ret self.n; } }
+impl O { fn rep(self: &O!) i64 { *self = mo(50); ret 5; } fn repi(self: &O!) i64 { self.i = I { w: mw(60), k: 6 }; ret 6; } fn next(self: &O!) i64 { self.n += 1; ret self.n; } fn cnt(self: &O) i64 { ret self.n + self.i.w.n + self.it.len() as i64; } }
+impl H { fn two(self: &H, w: &W!, k: i64) i64 { ret w.set(k); } fn st(w: &W!, k: i64) i64 { ret w.set(k); } }
+trait Tw { fn tw(self: &Self, w: &W!, k: i64) i64; }
+impl Tw for H { fn tw(self: &H, w: &W!, k: i64) i64 { ret w.set(k); } }
+fn two(w: &W!, k: i64) i64 { ret w.set(k); }
+fn owt(k: i64, w: &W!) i64 { ret w.set(k); }
+fn rebuild(o: &O!) i64 { *o = mo(80); ret 8; }
+fn eat(o: O) i64 { ret o.n; }
+fn idw(w: &W!) &W! { ret w; }
+struct HO { o: &O!, k: i64 }
+struct HI { i: &I!, k: i64 }
+enum EW { Two(&W!, i64), Non }
+struct RW { w: &W!, k: i64 }
+fn eati(i: I) i64 { ret i.k; }
+fn rebi(i: &I!) i64 { *i = I { w: mw(90), k: 9 }; ret 9; }
+fn mrw(w: &W!, k: i64) RW { ret RW { w: w, k: k }; }
+impl W { fn addk(self: &W, k: i64) i64 { ret self.n + k + self.s.len() as i64; } fn cmp(self: &W, w: &W!, k: i64) i64 { ret self.n + w.set(k); } }
+impl I { fn gw(self: &I!) &W! { ret &self.w!; } }
+fn cb(f: fn(i64) i64, k: i64) i64 { ret f(k); }
+fn main() void { var o = mo(1); const a = [two(&o.i.w!, 2), o.rep()]; const r = o.i.w.set(two(&o.ws[0]!, 1)); io.println("{a[0]} {a[1]} {r}"); }
+""", '3 5 102\n'),
+    "types_of_a_syntax_tree_destroyed": ("""import std.io;
+enum Expr { Num(i64), Name(String), Bin(Box[Expr], Box[Expr]), Call(Box[Expr], Array[Expr]), Block(Array[Stmt]), Closure(Array[Param], Box[Expr]) }
+enum Stmt { Let(String, Option[Ty], Expr), Ret(Option[Expr]), Item(Decl), Many([Stmt2; 2]) }
+struct Stmt2 { s: Array[Stmt], d: Option[Decl] }
+struct Param { name: String, ty: Ty, default: Option[Expr] }
+enum Ty { Named(String, Array[Ty]), Arr(Box[Ty], Box[Expr]) }
+struct Decl { name: String, params: Array[Param], body: Array[Stmt] }
+fn nm(s: str) String { ret String.from(s); }
+fn args(n: i64) Array[Expr] { var a: Array[Expr] = Array.new(); a.push(Expr.Num(n)); a.push(Expr.Name(nm("x"))); ret a; }
+fn decl(n: i64) Decl {
+  var b: Array[Stmt] = Array.new();
+  b.push(Stmt.Ret(Some(Expr.Call(Box.new(Expr.Name(nm("f"))), args(n)))));
+  b.push(Stmt.Let(nm("v"), Some(Ty.Named(nm("i64"), Array.new())), Expr.Bin(Box.new(Expr.Num(1)), Box.new(Expr.Name(nm("y"))))));
+  var ps: Array[Param] = Array.new();
+  ps.push(Param { name: nm("p"), ty: Ty.Arr(Box.new(Ty.Named(nm("u8"), Array.new())), Box.new(Expr.Num(3))), default: Some(Expr.Name(nm("d"))) });
+  if n > 0 { b.push(Stmt.Item(decl(n - 1))); b.push(Stmt.Many([Stmt2 { s: Array.new(), d: Some(decl(0)) }, Stmt2 { s: Array.new(), d: None }])); }
+  ret Decl { name: nm("main"), params: ps, body: b };
+}
+fn main() void { const d = decl(2); io.println("{d.body.len()} {d.params.len()}"); }
+""", '4 1\n'),
+    "five_types_that_hold_each_other": ("""import std.io;
+struct T { id: i64, s: String }
+fn t(id: i64) T { io.println("+{id}"); ret T { id: id, s: "some text for {id}" }; }
+impl T { fn free(self: T) void { io.println("-{self.id}"); } }
+fn rep(n: i64) void { io.println("={n}"); }
+struct S0 { tok: T, f0: Array[S0], f1: Array[S1], f2: Array[S2], f3: Array[S3], f4: Array[S4] }
+fn m0() S0 { ret S0 { tok: t(0), f0: Array.new(), f1: Array.new(), f2: Array.new(), f3: Array.new(), f4: Array.new() }; }
+struct S1 { tok: T, f0: Array[S0], f1: Array[S1], f2: Array[S2], f3: Array[S3], f4: Array[S4] }
+fn m1() S1 { ret S1 { tok: t(1), f0: Array.new(), f1: Array.new(), f2: Array.new(), f3: Array.new(), f4: Array.new() }; }
+struct S2 { tok: T, f0: Array[S0], f1: Array[S1], f2: Array[S2], f3: Array[S3], f4: Array[S4] }
+fn m2() S2 { ret S2 { tok: t(2), f0: Array.new(), f1: Array.new(), f2: Array.new(), f3: Array.new(), f4: Array.new() }; }
+struct S3 { tok: T, f0: Array[S0], f1: Array[S1], f2: Array[S2], f3: Array[S3], f4: Array[S4] }
+fn m3() S3 { ret S3 { tok: t(3), f0: Array.new(), f1: Array.new(), f2: Array.new(), f3: Array.new(), f4: Array.new() }; }
+struct S4 { tok: T, f0: Array[S0], f1: Array[S1], f2: Array[S2], f3: Array[S3], f4: Array[S4] }
+fn m4() S4 { ret S4 { tok: t(4), f0: Array.new(), f1: Array.new(), f2: Array.new(), f3: Array.new(), f4: Array.new() }; }
+fn f() i64 { var a = m0(); a.f1.push(m1()); ret 1; }
+fn main() void { rep(f()); }
+""", '+0\n+1\n-1\n-0\n=1\n'),
+    "generic_literal_open_value_first": ("""import std.io;
+struct Node[T] { val: T, next: Option[T] }
+fn load() i64 { ret 5000000000; }
+fn main() void {
+    const n = Node { next: None, val: load() };
+    io.println("{n.val} {n.next.is_none()}");
+}
+""", '5000000000 true\n'),
+    "generic_literal_number_before_an_array": ("""import std.io;
+struct Acc[T] { items: Array[T], init: T }
+fn load() Array[i64] { var a: Array[i64] = Array.new(); a.push(5000000000); ret a; }
+fn main() void {
+    const m = Acc { init: 0, items: load() };
+    io.println("{m.init} {m.items[0]}");
+}
+""", '0 5000000000\n'),
+    "generic_literal_narrow_value_first": ("""import std.io;
+struct P[T] { a: T, b: T }
+fn main() void { const x: u8 = 1; const y: i64 = 7; const p = P { b: x, a: y }; io.println("{p.a} {p.b}"); }
+""", '7 1\n'),
+    "generic_literals_in_any_field_order": ("""import std.io;
+struct P[T] { a: T, b: T }
+struct Q[T] { a: Array[T], b: Option[T], c: T }
+fn tr(n: i64) i64 { io.println("run {n}"); ret n; }
+fn mk[T](x: T) Q[T] { ret Q { a: Array.new(), b: None, c: x }; }
+fn main() void {
+  const p = P { b: 1 + 2, a: tr(4) }; io.println("{p.a} {p.b}");
+  const x: u8 = 7; const q = P { b: -1 + 3, a: x }; io.println("{q.b}");
+  const r = Q { b: Some(3), a: Array.new(), c: tr(5000000000) }; io.println("{r.b.unwrap()} {r.c} {r.a.len()}");
+  const s = mk("t"); io.println("{s.c} {s.b.is_none()}");
+  const t = P { b: tr(1), a: tr(2) }; io.println("{t.a} {t.b}");
+  const u = P { a: 1.5, b: 2 }; io.println("{u.b}");
+  const v = P { b: 2, a: 1.5 }; io.println("{v.b}");
+}
+""", 'run 4\n4 3\n2\nrun 5000000000\n3 5000000000 0\nt true\nrun 1\nrun 2\n2 1\n2\n2\n'),
+    "generic_literal_choice_of_numbers": ("""import std.io;
+struct P[T] { a: T, b: T }
+fn f8() i8 { ret 3; }
+fn w(n: i64) i64 { ret n; }
+fn main() void {
+  const c = true;
+  const p = P { a: if c { 1 } else { 2 }, b: f8() };
+  const q = P { b: w(3000000000), a: if c { 1 } else { 2 } };
+  const r = P { a: match c { true: None, false: None }, b: Some(f8()) };
+  const x: i8 = p.a + p.b;
+  const y: i64 = q.a + q.b;
+  io.println("{x} {y}");
+  match r.b { Some(v): io.println("{v}"), None: io.println("none") }
+}
+""", '4 3000000001\n3\n'),
+    "forwarded_values_of_a_literal_template": ("""import std.io;
+fn log(level: i64, message: str, ...fields: Display) void {
+    var line = "[{level}] {message}";
+    for i: 0..fields.len() { line.push_str(" "); line.push_str(fields[i]); }
+    io.println("{}", line);
+}
+fn info(...fields: Display) void { log(1, "info:", ...fields); }
+fn main() void { info("disk", 5, true); }
+""", '[1] info: disk 5 true\n'),
+    "forwarded_values_and_escaped_braces": ("""import std.io;
+fn log(level: i64, message: str, ...fields: Display) void { io.println("{level} {message} {fields.len()}"); }
+fn a(...xs: Display) void { log(1, "a {{b}}", ...xs); io.println("a {{b}}", ...xs); const s = format("c {{d}}", ...xs); io.println("{s}"); }
+fn main() void { a(); a(1); a(1, "z"); }
+""", '1 a {b} 0\na {b}\nc {d}\n1 a {{b}} 1\na {b}\nc {d}\n1 a {{b}} 2\na {b}\nc {d}\n'),
+    "field_reference_passed_on": ("""import std.io;
+struct C { n: i64, s: String }
+struct H { r: &C, k: C }
+fn mk(n: i64) C { ret C { n: n, s: "c{n}" }; }
+fn id(c: &C) &C { ret c; }
+fn pk(h: &H) &C { ret &h.k; }
+fn eat(c: C) i64 { ret c.n; }
+fn main() void { const a = mk(1); var h = H { r: &a, k: mk(9) }; h.r = id(h.r); const q = id(h.r); h = H { r: &a, k: mk(2) }; io.println("{q.s} {h.r.s}"); }
+""", 'c1 c1\n'),
+    "references_rebound_through_calls": ("""import std.io;
+struct C { n: i64, s: String }
+struct H { r: &C, k: C }
+fn mk(n: i64) C { ret C { n: n, s: "c{n}" }; }
+fn id(c: &C) &C { ret c; }
+fn pk(h: &H) &C { ret &h.k; }
+fn eat(c: C) i64 { ret c.n; }
+impl C { fn me(self: &C) &C { ret self; } }
+fn main() void { const a = mk(1); const b = mk(2); var r = &a; r = id(r).me(); r = id(&b).me(); io.println("{r.s}"); const q = id(r).me(); r = &a; io.println("{q.s} {r.s}"); }
+""", 'c2\nc2 c1\n'),
+    "stored_reference_passed_on": ("""import std.io;
+struct W { s: String } struct K { k: i64 }
+impl K { fn pick(self: &K, d: &W) &W { ret d; } fn or(self: &K, d: &W, e: &W) &W { if self.k == 1 { ret d; } ret e; } }
+fn id(d: &W) &W { ret d; }
+struct H { r: &W }
+fn main() void {
+    const k = K { k: 1 }; const w = W { s: "w{1}" }; const v = W { s: "v{2}" }; var a: Array[&W] = Array.new(); a.push(&w); a.push(&v);
+    var h = H { r: &w }; h.r = id(h.r); a.push(h.r);
+    io.println("{a[a.len() - 1].s} {a.len()}");
+}
+""", 'w1 3\n'),
+    "stored_reference_got_and_stored": ("""import std.io;
+struct W { s: String, n: i64 }
+struct B { r: &W }
+struct BX { r: &W! }
+struct K { k: i64 }
+struct Hw { w: W, v: W }
+impl K {
+    fn pick(self: &K, d: &W) &W { ret d; }
+    fn pick2(self: &K, d: &W, e: &W) &W { if self.k == 1 { ret d; } ret e; }
+    fn pickx(self: &K, d: &W!) &W! { ret d; }
+    fn grab(self: &K!, d: &W) &W { self.k += 1; ret d; }
+    fn eatk(self: K, d: &W) &W { ret d; }
+    fn own(self: &K) &i64 { ret &self.k; }
+    fn hold(self: &K, d: &W) B { ret B { r: d }; }
+    fn opt(self: &K, d: &W) Option[&W] { ret Some(d); }
+    fn res(self: &K, d: &W) Result[&W, i64] { ret Ok(d); }
+    fn nm(self: &K, d: &W) str { ret d.s.as_str(); }
+    fn first(self: &K, ...xs: &W) &W { ret xs[0]; }
+    fn pw(self: &K, d: &P) &P { ret d; }
+    fn sp(d: &W) &W { ret d; }
+    fn fld(self: &K, d: &Hw) &W { ret &d.w; }
+}
+impl W { fn me(self: &W) &W { ret self; } fn mex(self: &W!) &W! { ret self; } fn num(self: &W) &i64 { ret &self.n; } }
+impl B { fn get(self: &B) &W { ret self.r; } fn take(self: B) &W { ret self.r; } }
+struct G { w: W }
+impl Index[i64, &W] for G { fn index(self: &G, i: i64) &W { ret &self.w; } }
+struct GA { a: Array[W] }
+impl Index[usize, &W] for GA { fn index(self: &GA, i: usize) &W { ret self.a.get_ref(i); } }
+struct GG { a: Array[GA] }
+impl Index[usize, &GA] for GG { fn index(self: &GG, i: usize) &GA { ret self.a.get_ref(i); } }
+@derive(Copy) struct P { a: i64 }
+impl P { fn me(self: &P) &P { ret self; } fn get(self: &P) i64 { ret self.a; } fn aa(self: &P) &i64 { ret &self.a; } }
+@derive(Copy) struct RP { r: &W, a: i64 }
+impl RP { fn get(self: &RP) &W { ret self.r; } fn me(self: &RP) &RP { ret self; } fn nm(self: &RP) str { ret self.r.s.as_str(); } }
+fn mt(n: i64) W { ret W { s: "text{n}", n: n }; }
+fn mk() K { ret K { k: 1 }; }
+fn id(w: &W) &W { ret w; }
+fn two(a: &W, n: i64) void { io.println("{a.s} {n}"); }
+fn eat(w: W) i64 { ret w.n; }
+
+fn main() void {
+    const k = mk(); const w = mt(5); const z = mt(1); var b = B { r: &w }; b.r = b.get(); io.println("{b.r.s}");
+}
+""", 'text5\n'),
+    "element_assigned_beside_a_loaned_one": ("""import std.io;
+
+fn main() void {
+    var g: [[String; 2]; 2] = [[String.from("a"), String.from("b")], [String.from("c"), String.from("d")]];
+    const v = &g[1][1];
+    g[0][0] = String.from("z");
+    io.println("{v} {g[0][0]}");
+}
+""", 'd z\n'),
+    "iterator_items_beside_each_other": ("""import std.io;
+struct C { n: i64, s: String }
+struct B { c: Array[&C], n: i64 }
+fn mk(n: i64) C { ret C { n: n, s: "c{n}" }; }
+struct It { a: &Array[C], i: usize }
+impl It { fn nx(self: &It!) Option[&C] { if self.i >= self.a.len() { ret None; }
+self.i += 1; ret Some(self.a.get_ref(self.i - 1)); } }
+fn two(a: &Array[C]) Option[i64] { var it = It { a: a, i: 0 }; const p = it.nx()?; const q = it.nx()?; ret Some(p.n + q.n); }
+fn main() void { var a: Array[C] = Array.new(); a.push(mk(1)); a.push(mk(2)); io.println("{two(&a).unwrap()}"); }
+""", '3\n'),
+    "iterator_references_beside_each_other": ("""import std.io;
+struct C { n: i64, s: String }
+struct B { c: Array[&C], n: i64 }
+fn mk(n: i64) C { ret C { n: n, s: "c{n}" }; }
+struct It { a: &Array[C], i: usize }
+impl It { fn nx(self: &It!) &C { self.i += 1; ret self.a.get_ref(self.i - 1); } }
+fn main() void { var a: Array[C] = Array.new(); a.push(mk(1)); a.push(mk(2)); var it = It { a: &a, i: 0 }; const p = it.nx(); const q = it.nx(); io.println("{p.n + q.n}"); }
+""", '3\n'),
+    "copied_reference_from_a_replaced_holder": ("""import std.io;
+struct C { n: i64, s: String }
+struct B { c: Array[&C], n: i64 }
+fn mk(n: i64) C { ret C { n: n, s: "c{n}" }; }
+@derive(Copy) struct RR { r: &i64 }
+impl RR { fn get(self: &RR) &i64 { ret self.r; } fn dup(self: &RR) RR { ret RR { r: self.r }; } }
+fn main() void { const a: i64 = 4; const b: i64 = 5; var n = RR { r: &a }; const p = n.get(); n = RR { r: &b }; const q = n.get(); const d = n.dup(); n = RR { r: &a }; io.println("{*p} {*q} {*d.r}"); }
+""", '4 5 5\n'),
+    "iterator_replaced_after_its_item": ("""import std.io;
+struct C { n: i64, s: String }
+struct B { c: Array[&C], n: i64 }
+fn mk(n: i64) C { ret C { n: n, s: "c{n}" }; }
+struct It { a: &Array[C], i: usize }
+impl It { fn nx(self: &It!) &C { self.i += 1; ret self.a.get_ref(self.i - 1); } }
+fn main() void { var b: Array[C] = Array.new(); b.push(mk(7)); var a: Array[C] = Array.new(); a.push(mk(1)); a.push(mk(2)); var it = It { a: &a, i: 0 }; const p = it.nx(); it = It { a: &b, i: 0 }; const q = it.nx(); io.println("{p.n} {q.n}"); }
+""", '1 7\n'),
+})
+REJECTED.update({
+    "element_at_any_index_written_after_its_move": ("""import std.io;
+struct Q { v: i64, s: String }
+fn eat(q: Q) i64 { ret q.v; }
+fn go(i: usize) void { var a = [Q { v: 1, s: String.from("one") }, Q { v: 2, s: String.from("two") }]; a[i].v = eat(a[0]); io.println("{a[1].v}"); }
+fn main() void { go(0); }
+""", 'cannot assign to a part of `a[0]`: the assigned value moved it', "S10"),
+    "text_of_an_element_at_any_index_moved": ("""import std.io;
+struct Q { v: i64, s: String }
+fn eat(q: Q) String { ret String.from("xyz"); }
+fn go(i: usize) void { var a = [Q { v: 1, s: String.from("one") }, Q { v: 2, s: String.from("two") }]; a[i].s = eat(a[0]); io.println("{a[1].v}"); }
+fn main() void { go(0); }
+""", 'cannot assign to a part of `a[0]`: the assigned value moved it', "S10"),
+    "element_at_a_constant_index_moved": ("""import std.io;
+struct T { n: i64, s: String }
+fn mt(n: i64) T { ret T { n: n, s: "t{n}" }; }
+fn eat(t: T) i64 { ret t.n; }
+fn go() void { const K: usize = 0; var a = [mt(1), mt(2)]; a[K].n = eat(a[0]); }
+fn main() void { go(); }
+""", 'cannot assign to a part of `a[0]`: the assigned value moved it', "S10"),
+    "element_moved_on_one_path_of_the_value": ("""import std.io;
+struct T { n: i64, s: String }
+fn mt(n: i64) T { ret T { n: n, s: "t{n}" }; }
+fn eat(t: T) i64 { ret t.n; }
+fn go(i: usize, c: bool) void { var a = [mt(1), mt(2)]; a[i].n = if c { eat(a[0]) } else { 3 }; }
+fn main() void { go(0, false); go(0, true); }
+""", 'cannot assign to a part of `a[0]`: the assigned value moved it', "S10"),
+    "compound_element_at_any_index_moved": ("""import std.io;
+struct Q { v: i64, s: String }
+struct W { n: i64, q: Q, arr: [i64; 4], s: String, a: Array[i64], o: Option[Q], qs: Array[Q], sa: [String; 2] }
+struct H { r: &W!, k: i64 }
+fn mq(n: i64) Q { ret Q { v: n, s: "q{n}" }; }
+fn mk(n: i64) W { var a: Array[i64] = Array.new(); a.push(n); a.push(n + 1); var qs: Array[Q] = Array.new(); qs.push(mq(n)); qs.push(mq(n + 1)); ret W { n: n, q: mq(n), arr: [n, 2, 3, 4], s: "w{n}", a: a, o: Some(mq(n)), qs: qs, sa: ["a{n}", "b{n}"] }; }
+fn eat(w: W) i64 { ret w.n; }
+fn eatq(q: Q) i64 { ret q.v; }
+fn eats(s: String) String { ret "<{s}>"; }
+fn renew(w: &W!) i64 { *w = mk(9); ret 7; }
+fn renews(w: &W!) String { *w = mk(9); ret String.from("new"); }
+fn bump(i: &usize!) i64 { *i += 1; ret 5; }
+impl W { fn next(self: &W!) i64 { self.n += 1; ret self.n; } fn nexts(self: &W!) String { self.n += 1; ret "n{self.n}"; } fn ren(self: &W!) i64 { *self = mk(9); ret 7; } fn get(self: &W) i64 { ret self.n; } fn view(self: &W) str { ret self.s.as_str(); } }
+fn show(w: &W) void { io.println("{w.n} {w.q.v} {w.q.s} {w.arr[0]} {w.arr[1]} {w.s} {w.a.len()} {w.qs.len()} {w.sa[0]} {w.sa[1]}"); }
+fn go(i: usize) void { var a = [mq(1), mq(2)]; a[i].v += eatq(a[0]); io.println("x {a[1].v}"); }
+fn main() void { go(1); go(0); }
+""", 'cannot assign to a part of `a[0]`: the assigned value moved it', "S10"),
+    "element_replaced_after_its_move": ("""import std.io;
+fn eats(s: String) String { ret "<{s}>"; }
+fn go(i: usize) void { var a = [String.from("one"), String.from("two")]; a[i] = eats(a[0]); io.println("{a[1]}"); }
+fn main() void { go(0); }
+""", 'cannot assign to a part of `a[0]`: the assigned value moved it', "S10"),
+    "reference_rebound_by_an_index_of_the_target": ("""import std.io;
+struct T { n: i64, arr: [i64; 3] }
+fn five() i64 { ret 5; }
+fn go(v: i64) void { var a = T { n: 1, arr: [0, 0, 0] }; var b = T { n: 2, arr: [0, 0, 0] }; var r = &a!; r.arr[(r = &b!).n as usize] = 5; io.println("a {a.arr[2]} b {b.arr[2]}"); var q = &a!; q.arr[(q = &b!).n as usize] = five(); io.println("a {a.arr[2]} b {b.arr[2]}"); }
+fn main() void { go(1); }
+""", 'cannot rebind a reference of `r` in the value that is assigned through `r`; rebind it in its own statement', "S10"),
+    "view_kept_beside_a_value_of_its_owner": ("""import std.io;
+struct V { s: str, o: String }
+fn mk(s: str) String { ret String.from(s); }
+fn main() void { const t = mk("abc"); var v = V { s: t.as_str(), o: mk("old") }; var n: str = "x"; v = V { s: v.s, o: mk((n = v.o.as_str())) }; io.println("{n} {v.o}"); }
+""", 'cannot mutate `v` while it is shared-borrowed', "S10"),
+    "view_kept_by_a_call_beside_its_owner": ("""import std.io;
+struct V { s: str, o: String }
+fn mk(s: str) String { ret String.from(s); }
+fn two(v: &V, n: &str!) V { *n = v.o.as_str(); ret V { s: v.s, o: mk("new") }; }
+fn main() void { const t = mk("abc"); var v = V { s: t.as_str(), o: mk("old") }; var n: str = "x"; v = two(&v, &n!); io.println("{n} {v.o}"); }
+""", 'cannot mutate `v` while it is shared-borrowed', "S10"),
+    "reference_kept_beside_a_value_of_its_owner": ("""import std.io;
+struct V { s: str, o: String }
+struct K { v: &V }
+fn keep(v: &V, k: &K!) V { k.v = v; ret V { s: v.s, o: String.from("new") }; }
+fn main() void { const t = String.from("abc"); var v = V { s: t.as_str(), o: String.from("old") }; const d = V { s: "d", o: String.from("dd") }; var k = K { v: &d }; v = keep(&v, &k!); io.println("{k.v.o} {v.o}"); }
+""", 'cannot mutate `v` while it is shared-borrowed', "S10"),
+    "incremented_element_of_a_replaced_owner": ("""import std.io;
+struct A { v: [i64; 3], s: String }
+fn ren(t: &A!) usize { *t = A { v: [5, 6, 7], s: "b{1}" }; ret 1; }
+fn main() void { var a = A { v: [1, 2, 3], s: "a{1}" }; a.v[ren(&a!)]++; io.println("{a.v[1]}"); }
+""", 'cannot exclusively borrow `a` while it is already borrowed', "S10"),
+    "incremented_element_of_a_moved_owner": ("""import std.io;
+struct A { v: [i64; 3], s: String }
+fn ea(t: A) usize { ret 1; }
+fn main() void { var a = A { v: [1, 2, 3], s: "a{1}" }; a.v[ea(a)]++; }
+""", 'cannot move `a` while an evaluated operand needs its storage', "S10"),
+    "view_assigned_in_a_placeholder": ("""import std.io;
+struct K { v: str }
+fn s(x: str) String { ret String.from(x); }
+fn main() void { var x = s("one"); var v: str = "k"; const t = "{(v = x.as_str()).len()}"; x = s("two"); io.println("{v}"); }
+""", 'cannot mutate `x` while it is shared-borrowed', "S10"),
+    "holder_assigned_in_a_placeholder": ("""import std.io;
+struct K { v: str }
+fn s(x: str) String { ret String.from(x); }
+fn main() void { var x = s("one"); var k = K { v: "k" }; const t = "{(k = K { v: x.as_str() }).v}"; x = s("two"); io.println("{k.v}"); }
+""", 'cannot mutate `x` while it is shared-borrowed', "S10"),
+    "explicit_place_of_a_method_argument": ("""import std.io;
+struct W { n: i64 }
+struct O { w: W }
+struct H { q: i64 }
+impl W { fn set(self: &W!, k: i64) i64 { self.n = k; ret self.n; } }
+impl O { fn rep(self: &O!) i64 { *self = O { w: W { n: 9 } }; ret 5; } }
+impl H { fn two(self: &H, w: &W!, k: i64) i64 { ret w.set(k); } }
+fn main() void { var o = O { w: W { n: 1 } }; const h = H { q: 1 }; const k = h.two(&o.w!, o.rep()); io.println("{k} {o.w.n}"); }
+""", 'cannot replace `o` while an evaluated operand needs its storage', "S10"),
+    "explicit_place_of_a_type_function_argument": ("""import std.io;
+struct W { n: i64, s: String }
+struct I { w: W, k: i64 }
+struct O { i: I, n: i64, it: Array[i64], ws: [W; 2], ow: Option[W], bw: Box[W] }
+struct H { q: i64 }
+fn mw(n: i64) W { ret W { n: n, s: "w text {n}" }; }
+fn mo(n: i64) O { ret O { i: I { w: mw(n), k: n }, n: n, it: Array.new(), ws: [mw(n + 1), mw(n + 2)], ow: Some(mw(n + 3)), bw: Box.new(mw(n + 4)) }; }
+impl W { fn set(self: &W!, k: i64) i64 { self.n += k; self.s = "set {k} {self.n}"; ret self.n; } fn get(self: &W) i64 { ret self.n; } fn ren(self: &W!) i64 { *self = mw(70); ret 7; } fn set2(self: &W!, a: i64, b: i64) i64 { self.n += a + b; self.s = "s {a}"; ret self.n; } }
+impl O { fn rep(self: &O!) i64 { *self = mo(50); ret 5; } fn repi(self: &O!) i64 { self.i = I { w: mw(60), k: 6 }; ret 6; } fn next(self: &O!) i64 { self.n += 1; ret self.n; } fn cnt(self: &O) i64 { ret self.n + self.i.w.n + self.it.len() as i64; } }
+impl H { fn two(self: &H, w: &W!, k: i64) i64 { ret w.set(k); } fn st(w: &W!, k: i64) i64 { ret w.set(k); } }
+trait Tw { fn tw(self: &Self, w: &W!, k: i64) i64; }
+impl Tw for H { fn tw(self: &H, w: &W!, k: i64) i64 { ret w.set(k); } }
+fn two(w: &W!, k: i64) i64 { ret w.set(k); }
+fn owt(k: i64, w: &W!) i64 { ret w.set(k); }
+fn rebuild(o: &O!) i64 { *o = mo(80); ret 8; }
+fn eat(o: O) i64 { ret o.n; }
+fn idw(w: &W!) &W! { ret w; }
+fn main() void { var o = mo(1); io.println("{H.st(&o.i.w!, o.rep())}"); }
+""", 'cannot replace `o` while an evaluated operand needs its storage', "S10"),
+    "explicit_place_of_a_variant_argument": ("""import std.io;
+struct W { n: i64, s: String }
+struct O { w: W, k: i64 }
+enum E { Two(&W!, i64), Non }
+impl O { fn rep(self: &O!) i64 { *self = O { w: W { n: 9, s: "new" .to_string() }, k: 2 }; ret 5; } }
+fn main() void { var o = O { w: W { n: 1, s: "old".to_string() }, k: 1 }; const e = E.Two(&o.w!, o.rep()); const k = match e { Two(w, n): w.n + n, Non: 0 }; io.println("{k}"); }
+""", 'cannot replace `o` while an evaluated operand needs its storage', "S10"),
+    "receiver_reference_rebound_by_an_argument": ("""import std.io;
+struct C { n: i64, s: String }
+struct H { r: &C, k: C }
+fn mk(n: i64) C { ret C { n: n, s: "c{n}" }; }
+fn id(c: &C) &C { ret c; }
+fn pk(h: &H) &C { ret &h.k; }
+fn eat(c: C) i64 { ret c.n; }
+struct L { items: Array[C], n: i64 }
+impl L { fn next(self: &L!) C { self.n += 1; ret mk(self.n); } }
+struct G { l: &L! }
+fn ml() L { ret L { items: Array.new(), n: 0 }; }
+fn main() void { var a = ml(); var b = ml(); var r = &a!; r.items.push((r = &b!).next()); io.println("{a.items.len()}"); }
+""", 'cannot rebind a reference of `r` in an argument of a method that writes through `r`; rebind it in its own statement', "S10"),
+    "receiver_moved_by_an_argument": ("""import std.io;
+struct C { n: i64, s: String }
+struct H { r: &C, k: C }
+fn mk(n: i64) C { ret C { n: n, s: "c{n}" }; }
+fn id(c: &C) &C { ret c; }
+fn pk(h: &H) &C { ret &h.k; }
+fn eat(c: C) i64 { ret c.n; }
+struct L { items: Array[C], n: i64 }
+impl L { fn next(self: &L!) C { self.n += 1; ret mk(self.n); } }
+struct G { l: &L! }
+fn ml() L { ret L { items: Array.new(), n: 0 }; }
+fn el(l: L) C { ret mk(l.n); }
+fn main() void { var a = ml(); a.items.push(el(a)); io.println("x"); }
+""", "use of moved value 'a'", "S10"),
+    "receiver_kept_by_an_argument": ("""import std.io;
+struct C { n: i64, s: String }
+struct H { r: &C, k: C }
+fn mk(n: i64) C { ret C { n: n, s: "c{n}" }; }
+fn id(c: &C) &C { ret c; }
+fn pk(h: &H) &C { ret &h.k; }
+fn eat(c: C) i64 { ret c.n; }
+struct R { c: C, s: str }
+impl R { fn put(self: &R!, s: str) void { self.s = s; } }
+struct Q { r: R }
+fn main() void { var q = Q { r: R { c: mk(1), s: "x" } }; q.r.put(q.r.c.s.as_str()); q.r.c = mk(2); io.println("{q.r.s}"); }
+""", 'cannot mutate `q` while it is shared-borrowed', "S10"),
+    "struct_literal_of_an_enum": ("""import std.io;
+enum En { X(i64, String), Y }
+fn main() void {
+    const e: En = En { a: 0 };
+    match e { En.X(n, s): io.println("{n} {s}"), En.Y: io.println("y") }
+}
+""", '`En` is not a struct, so it has no fields to give', "S04"),
+    "struct_literal_of_a_type_parameter": ("""fn gen[T](x: T) i64 { const t = T { q: 3 }; ret 3; }
+fn main() void { gen(1); }
+""", '`T` is not a struct, so it has no fields to give', "S04"),
+    "placeholders_beside_forwarded_values": ("""import std.io;
+fn log(level: i64, t: str, ...args: Display) void { const s = format(t, ...args); io.println("[{level}] {}", s); }
+fn info(x: i64, ...args: Display) void { log(1, "x={x} {}", ...args); }
+fn main() void { info(1, 2); }
+""", 'a template with `{expr}` placeholders cannot forward `...values` as well: only one of them gives the values of the tail; format the text first', "S08"),
+    "owner_of_a_passed_field_reference_moved": ("""import std.io;
+struct C { n: i64, s: String }
+struct H { r: &C, k: C }
+fn mk(n: i64) C { ret C { n: n, s: "c{n}" }; }
+fn id(c: &C) &C { ret c; }
+fn pk(h: &H) &C { ret &h.k; }
+fn eat(c: C) i64 { ret c.n; }
+fn main() void { const a = mk(1); var h = H { r: &a, k: mk(9) }; const q = id(h.r); const z = eat(a); io.println("{q.s} {z}"); }
+""", 'cannot move `a` while it is shared-borrowed', "S10"),
+    "holder_of_a_passed_field_replaced": ("""import std.io;
+struct C { n: i64, s: String }
+struct H { r: &C, k: C }
+fn mk(n: i64) C { ret C { n: n, s: "c{n}" }; }
+fn id(c: &C) &C { ret c; }
+fn pk(h: &H) &C { ret &h.k; }
+fn eat(c: C) i64 { ret c.n; }
+fn main() void { const a = mk(1); var h = H { r: &a, k: mk(9) }; const q = id(&h.k); h = H { r: &a, k: mk(2) }; io.println("{q.s}"); }
+""", 'cannot mutate `h` while it is shared-borrowed', "S10"),
+    "holder_reached_through_a_reference_replaced": ("""import std.io;
+struct C { n: i64, s: String }
+struct H { r: &C, k: C }
+fn mk(n: i64) C { ret C { n: n, s: "c{n}" }; }
+fn id(c: &C) &C { ret c; }
+fn pk(h: &H) &C { ret &h.k; }
+fn eat(c: C) i64 { ret c.n; }
+struct G { h: &H }
+fn main() void { const a = mk(1); var h = H { r: &a, k: mk(9) }; var g = G { h: &h }; const q = pk(g.h); h = H { r: &a, k: mk(2) }; io.println("{q.s}"); }
+""", 'cannot mutate `h` while it is shared-borrowed', "S10"),
+    "owner_of_a_chained_reference_moved": ("""import std.io;
+struct C { n: i64, s: String }
+struct H { r: &C, k: C }
+fn mk(n: i64) C { ret C { n: n, s: "c{n}" }; }
+fn id(c: &C) &C { ret c; }
+fn pk(h: &H) &C { ret &h.k; }
+fn eat(c: C) i64 { ret c.n; }
+impl C { fn me(self: &C) &C { ret self; } }
+fn main() void { const a = mk(1); var r = &a; const q = id(r).me(); const z = eat(a); io.println("{q.s} {z}"); }
+""", 'cannot move `a` while it is shared-borrowed', "S10"),
+    "owner_of_a_chained_reference_replaced": ("""import std.io;
+struct C { n: i64, s: String }
+struct H { r: &C, k: C }
+fn mk(n: i64) C { ret C { n: n, s: "c{n}" }; }
+fn id(c: &C) &C { ret c; }
+fn pk(h: &H) &C { ret &h.k; }
+fn eat(c: C) i64 { ret c.n; }
+impl C { fn me(self: &C) &C { ret self; } }
+fn main() void { var a = mk(1); var r = &a; const q = id(r).me(); a = mk(3); io.println("{q.s}"); }
+""", 'cannot mutate `a` while it is shared-borrowed', "S10"),
+    "iterator_that_owns_its_items": ("""import std.io;
+struct C { n: i64, s: String }
+struct B { c: Array[&C], n: i64 }
+fn mk(n: i64) C { ret C { n: n, s: "c{n}" }; }
+struct It { a: Array[C], i: usize }
+impl It { fn nx(self: &It!) &C { self.a.push(mk(3)); self.i += 1; ret self.a.get_ref(self.i - 1); } }
+fn main() void { var a: Array[C] = Array.new(); a.push(mk(1)); a.push(mk(2)); var it = It { a: a, i: 0 }; const p = it.nx(); const q = it.nx(); io.println("{p.n + q.n}"); }
+""", 'cannot use `it` while it is exclusively borrowed', "S10"),
+    "iterator_item_of_its_own_field": ("""import std.io;
+struct C { n: i64, s: String }
+struct B { c: Array[&C], n: i64 }
+fn mk(n: i64) C { ret C { n: n, s: "c{n}" }; }
+struct It { a: &C, b: C }
+impl It { fn nx(self: &It!) &C { self.b = mk(5); ret &self.b; } }
+fn main() void { const c = mk(1); var it = It { a: &c, b: mk(2) }; const p = it.nx(); const q = it.nx(); io.println("{p.s} {q.s}"); }
+""", 'cannot use `it` while it is exclusively borrowed', "S10"),
+    "owner_of_a_copied_reference_moved": ("""import std.io;
+struct C { n: i64, s: String }
+struct B { c: Array[&C], n: i64 }
+fn mk(n: i64) C { ret C { n: n, s: "c{n}" }; }
+@derive(Copy) struct RR { r: &C }
+impl RR { fn get(self: &RR) &C { ret self.r; } }
+fn eat(c: C) i64 { ret c.n; }
+fn main() void { const a = mk(1); var n = RR { r: &a }; const p = n.get(); const k = eat(a); io.println("{p.s} {k}"); }
+""", 'cannot move `a` while it is shared-borrowed', "S10"),
+    "owner_of_iterator_items_mutated": ("""import std.io;
+struct C { n: i64, s: String }
+struct B { c: Array[&C], n: i64 }
+fn mk(n: i64) C { ret C { n: n, s: "c{n}" }; }
+struct It { a: &Array[C], i: usize }
+impl It { fn nx(self: &It!) &C { self.i += 1; ret self.a.get_ref(self.i - 1); } }
+fn main() void { var a: Array[C] = Array.new(); a.push(mk(1)); a.push(mk(2)); var it = It { a: &a, i: 0 }; const p = it.nx(); a.push(mk(3)); io.println("{p.n}"); }
+""", 'cannot mutate `a` while it is shared-borrowed', "S10"),
+    "iterator_with_an_exclusive_reference": ("""import std.io;
+struct C { n: i64, s: String }
+struct B { c: Array[&C], n: i64 }
+fn mk(n: i64) C { ret C { n: n, s: "c{n}" }; }
+struct It { a: &Array[C]!, i: usize }
+impl It { fn nx(self: &It!) &C { self.i += 1; self.a.push(mk(8)); ret self.a.get_ref(self.i - 1); } }
+fn main() void { var a: Array[C] = Array.new(); a.push(mk(1)); a.push(mk(2)); var it = It { a: &a!, i: 0 }; const p = it.nx(); const q = it.nx(); io.println("{p.n + q.n}"); }
+""", 'cannot use `it` while it is exclusively borrowed', "S10"),
+    "iterator_counter_lent": ("""import std.io;
+struct C { n: i64, s: String }
+struct B { c: Array[&C], n: i64 }
+fn mk(n: i64) C { ret C { n: n, s: "c{n}" }; }
+struct It { a: &C, i: i64 }
+impl It { fn cnt(self: &It!) &i64 { self.i += 1; ret &self.i; } fn cn(self: &It!) &i64 { self.i += 1; ret &self.a.n; } }
+fn main() void { const c = mk(1); var it = It { a: &c, i: 0 }; const p = it.cnt(); const q = it.cnt(); io.println("{*p} {*q}"); }
+""", 'cannot use `it` while it is exclusively borrowed', "S10"),
+    "holder_of_a_lent_field_moved": ("""import std.io;
+struct C { n: i64, s: String }
+struct B { c: Array[&C], n: i64 }
+fn mk(n: i64) C { ret C { n: n, s: "c{n}" }; }
+struct K { c: C, n: i64 }
+struct V { r: &C }
+impl K { fn v(self: &K) V { ret V { r: &self.c }; } fn o(self: &K) Option[&C] { ret Some(&self.c); } fn t(self: &K) Option[str] { ret Some(self.c.s.as_str()); } }
+fn eat(k: K) i64 { ret k.n; }
+fn main() void { const k = K { c: mk(1), n: 2 }; const v = k.v(); const z = eat(k); io.println("{v.r.s} {z}"); }
+""", 'cannot move `k` while it is shared-borrowed', "S10"),
+    "holder_of_a_copied_field_returned": ("""import std.io;
+struct C { n: i64, s: String }
+struct B { c: Array[&C], n: i64 }
+fn mk(n: i64) C { ret C { n: n, s: "c{n}" }; }
+@derive(Copy) struct N { a: i64 }
+struct V { r: &i64 }
+impl N { fn v(self: &N) V { ret V { r: &self.a }; } }
+fn f() V { const n = N { a: 4 }; ret n.v(); }
+fn main() void { io.println("{*f().r}"); }
+""", 'cannot return a borrowed value (string view, reference or closure capturing one): it borrows `n`, which does not outlive this function', "S10"),
+})
+
+# Second review of batch 21: references rebound while an operand or a loop
+# still uses what they held, moved fields of recursive types, field order.
+VALID.update({
+    "field_moved_out_of_a_nested_recursive_struct": ("""import std.io;
+struct Tree { name: String, next: Option[Tree] }
+struct Holder { t: Tree, label: String }
+fn main() void {
+    var h = Holder { t: Tree { name: "root".to_string(), next: None }, label: "l".to_string() };
+    const n = h.t.name;
+    io.println("{n}");
+}
+""", 'root\n'),
+    "field_moved_out_of_a_nested_generic_struct": ("""import std.io;
+struct W[T] { v: T, s: String }
+fn main() void {
+    const a = W { v: W { v: "in".to_string(), s: "mid".to_string() }, s: "out".to_string() };
+    const x = a.v.v;
+    io.println("{x}");
+}
+""", 'in\n'),
+    "moved_recursive_field_assigned_again": ("""import std.io;
+struct Tree { name: String, next: Option[Tree] }
+struct Holder { t: Tree, label: String }
+fn mkt(s: str) Tree { ret Tree { name: s.to_string(), next: None }; }
+fn mk() Holder { ret Holder { t: Tree { name: "root".to_string(), next: Some(mkt("kid")) }, label: "l".to_string() }; }
+fn take(s: String) usize { ret s.len(); }
+fn main() void { var h = mk(); const k = take(h.t.name); h.t.name = "again".to_string(); io.println("{k} {h.t.name} {h.label}"); }
+""", '4 again l\n'),
+    "moved_recursive_field_returned": ("""import std.io;
+struct Tree { name: String, next: Option[Tree] }
+struct Holder { t: Tree, label: String }
+fn mkt(s: str) Tree { ret Tree { name: s.to_string(), next: None }; }
+fn mk() Holder { ret Holder { t: Tree { name: "root".to_string(), next: Some(mkt("kid")) }, label: "l".to_string() }; }
+fn take(s: String) usize { ret s.len(); }
+fn f() String { const h = mk(); ret h.t.name; }
+fn main() void { io.println("{f()}"); }
+""", 'root\n'),
+    "moved_recursive_field_of_a_receiver": ("""import std.io;
+struct Tree { name: String, next: Option[Tree] }
+struct Holder { t: Tree, label: String }
+fn mkt(s: str) Tree { ret Tree { name: s.to_string(), next: None }; }
+fn mk() Holder { ret Holder { t: Tree { name: "root".to_string(), next: Some(mkt("kid")) }, label: "l".to_string() }; }
+fn take(s: String) usize { ret s.len(); }
+impl Holder { fn nm(self: Holder) String { ret self.t.name; } }
+fn main() void { io.println("{mk().nm()}"); }
+""", 'root\n'),
+    "moved_recursive_field_matched": ("""import std.io;
+struct Tree { name: String, next: Option[Tree] }
+struct Holder { t: Tree, label: String }
+fn mkt(s: str) Tree { ret Tree { name: s.to_string(), next: None }; }
+fn mk() Holder { ret Holder { t: Tree { name: "root".to_string(), next: Some(mkt("kid")) }, label: "l".to_string() }; }
+fn take(s: String) usize { ret s.len(); }
+fn main() void { const h = mk(); match h.t.next { Some(t): io.println("{t.name}"), None: io.println("none") };
+ io.println("{h.t.name} {h.label}"); }
+""", 'kid\nroot l\n'),
+    "moved_recursive_field_in_a_loop": ("""import std.io;
+struct Tree { name: String, next: Option[Tree] }
+struct Holder { t: Tree, label: String }
+fn mkt(s: str) Tree { ret Tree { name: s.to_string(), next: None }; }
+fn mk() Holder { ret Holder { t: Tree { name: "root".to_string(), next: Some(mkt("kid")) }, label: "l".to_string() }; }
+fn take(s: String) usize { ret s.len(); }
+fn main() void { for i : 0..3 { const h = mk(); if i == 1 { const n = h.t.name; io.println("moved {n}"); }
+ io.println("{h.label}"); } }
+""", 'l\nmoved root\nl\nl\n'),
+    "moved_fields_of_two_recursive_structs": ("""import std.io;
+struct A { s: String, kids: Array[A], more: Option[A] }
+struct B { a: A, b: A }
+struct C { b: B, s: String }
+fn a(s: str) A { ret A { s: s.to_string(), kids: Array.new(), more: None }; }
+fn main() void { var c = C { b: B { a: a("1"), b: a("2") }, s: "c".to_string() }; c.b.a.kids.push(a("k")); const x = c.b.a.kids; const y = c.b.b.s; const z = c.b.b.more; io.println("{x.len()} {y} {z.is_none()} {c.b.a.s} {c.s}"); }
+""", '1 2 true 1 c\n'),
+    "moved_fields_of_a_generic_struct_in_itself": ("""import std.io;
+struct W[T] { v: T, s: String }
+fn main() void { var a = W { v: W { v: W { v: "in".to_string(), s: "m1".to_string() }, s: "mid".to_string() }, s: "out".to_string() }; const x = a.v.v.v; const y = a.v.s; a.v.s = "new".to_string(); io.println("{x} {y} {a.v.s} {a.v.v.s} {a.s}"); }
+""", 'in mid new m1 out\n'),
+    "moved_fields_of_a_syntax_tree": ("""import std.io;
+struct Expr { s: String, body: Array[Stmt], d: Option[Decl] }
+struct Stmt { s: String, e: Array[Expr], d: Array[Decl] }
+struct Decl { s: String, b: Array[Stmt], e: Option[Box[Expr]] }
+struct P { e: Expr, s: Stmt, d: Decl }
+fn main() void { const p = P { e: Expr { s: "e".to_string(), body: Array.new(), d: None }, s: Stmt { s: "s".to_string(), e: Array.new(), d: Array.new() }, d: Decl { s: "d".to_string(), b: Array.new(), e: None } }; const x = p.e.s; const y = p.s.e; const z = p.d.s; io.println("{x} {y.len()} {z} {p.s.s}"); }
+""", 'e 0 d s\n'),
+    "generic_literal_field_order_matrix": ("""import std.io;
+struct P[T] { a: T, b: T }
+struct O[T] { a: Option[T], b: T }
+struct D[T] { a: [T; 2], b: T }
+struct R[T] { a: &T, b: T }
+struct F[T] { f: fn() T, v: T }
+struct FX[T] { f: fn(T) T, v: T }
+struct X[T] { x: Box[T], v: T }
+struct In[T] { v: T, n: i64 }
+struct Out[T] { i: In[T], v: T }
+fn id[T](x: T) T { ret x; }
+fn sz(x: i64) str { ret "i64"; }
+fn main() void {
+    const c = "x".len() == 1; const n8 = id[i8](20); const n16 = id[i16](500); const n64 = id[i64](7); const f4 = id[f32](1.5); const wide: [i64; 2] = [4, 5]; 
+    const s01 = O { a: Some(n16), b: n8 }; io.println("s01 {s01.b}");
+    const s01r = O { b: n8, a: Some(n16) }; io.println("s01r {s01r.b}");
+    const s02 = O { a: Some(n8), b: n16 }; io.println("s02 {s02.b}");
+    const s02r = O { b: n16, a: Some(n8) }; io.println("s02r {s02r.b}");
+    const s03 = O { a: Some(1), b: n64 }; io.println("s03 {s03.b}");
+    const s03r = O { b: n64, a: Some(1) }; io.println("s03r {s03r.b}");
+    const s04 = D { a: [n8, n16], b: n8 }; io.println("s04 {s04.b}");
+    const s04r = D { b: n8, a: [n8, n16] }; io.println("s04r {s04r.b}");
+    const s05 = D { a: [1, 2], b: n64 }; io.println("s05 {s05.a[1]}");
+    const s05r = D { b: n64, a: [1, 2] }; io.println("s05r {s05r.a[1]}");
+    const s06 = D { a: wide, b: n8 }; io.println("s06 {s06.b}");
+    const s06r = D { b: n8, a: wide }; io.println("s06r {s06r.b}");
+    const s07 = R { a: &n64, b: n8 }; io.println("s07 {s07.b}");
+    const s07r = R { b: n8, a: &n64 }; io.println("s07r {s07r.b}");
+    const s08 = F { f: || 5, v: n64 }; io.println("s08 {(s08.f)()}");
+    const s08r = F { v: n64, f: || 5 }; io.println("s08r {(s08r.f)()}");
+    const s10 = FX { f: |x| x + 1, v: n64 }; io.println("s10 {(s10.f)(2)}");
+    const s10r = FX { v: n64, f: |x| x + 1 }; io.println("s10r {(s10r.f)(2)}");
+    const s11 = X { x: Box.new(1), v: n64 }; io.println("s11 {s11.v}");
+    const s11r = X { v: n64, x: Box.new(1) }; io.println("s11r {s11r.v}");
+    const s12 = X { x: Box.new(n64), v: 1 }; io.println("s12 {s12.v}");
+    const s12r = X { v: 1, x: Box.new(n64) }; io.println("s12r {s12r.v}");
+    const s13 = Out { i: In { v: 1, n: n64 }, v: n16 }; io.println("s13 {s13.v}");
+    const s13r = Out { v: n16, i: In { v: 1, n: n64 } }; io.println("s13r {s13r.v}");
+    const s14 = P { a: 1 << n8, b: n16 }; io.println("s14 {s14.a}");
+    const s14r = P { b: n16, a: 1 << n8 }; io.println("s14r {s14r.a}");
+    const s15 = P { a: 1 << n8, b: n64 }; io.println("s15 {s15.a}");
+    const s15r = P { b: n64, a: 1 << n8 }; io.println("s15r {s15r.a}");
+    const s16 = P { a: 2.5, b: if c { 1 } else { 2 } }; io.println("s16 {s16.b}");
+    const s16r = P { b: if c { 1 } else { 2 }, a: 2.5 }; io.println("s16r {s16r.b}");
+    const s17 = P { a: if c { 1 } else { 2 }, b: n8 }; io.println("s17 {s17.a}");
+    const s17r = P { b: n8, a: if c { 1 } else { 2 } }; io.println("s17r {s17r.a}");
+    const s18 = P { a: n8 == 1, b: false }; io.println("s18 {s18.a}");
+    const s18r = P { b: false, a: n8 == 1 }; io.println("s18r {s18r.a}");
+    const s19 = P { a: if c { n8 } else { 1 }, b: n64 }; io.println("s19 {s19.a}");
+    const s19r = P { b: n64, a: if c { n8 } else { 1 } }; io.println("s19r {s19r.a}");
+    const s20 = O { a: Option.Some(1), b: n64 }; io.println("s20 {s20.b}");
+    const s20r = O { b: n64, a: Option.Some(1) }; io.println("s20r {s20r.b}");
+    const s21 = O { a: Option.None, b: n64 }; io.println("s21 {s21.b}");
+    const s21r = O { b: n64, a: Option.None }; io.println("s21r {s21r.b}");
+    const s22 = P { a: f4, b: 2.5 }; io.println("s22 {s22.a}");
+    const s22r = P { b: 2.5, a: f4 }; io.println("s22r {s22r.a}");
+    const s23 = P { a: 1, b: 2.5 }; io.println("s23 {s23.a}");
+    const s23r = P { b: 2.5, a: 1 }; io.println("s23r {s23r.a}");
+    const s24 = P { a: -1, b: n16 }; io.println("s24 {s24.a}");
+    const s24r = P { b: n16, a: -1 }; io.println("s24r {s24r.a}");
+}
+""", 's01 20\ns01r 20\ns02 500\ns02r 500\ns03 7\ns03r 7\ns04 20\ns04r 20\ns05 2\ns05r 2\ns06 20\ns06r 20\ns07 20\ns07r 20\ns08 5\ns08r 5\ns10 3\ns10r 3\ns11 7\ns11r 7\ns12 1\ns12r 1\ns13 500\ns13r 500\ns14 1048576\ns14r 1048576\ns15 1048576\ns15r 1048576\ns16 1\ns16r 1\ns17 1\ns17r 1\ns18 false\ns18r false\ns19 20\ns19r 20\ns20 7\ns20r 7\ns21 7\ns21r 7\ns22 1.5\ns22r 1.5\ns23 1\ns23r 1\ns24 -1\ns24r -1\n'),
+    "generic_literal_shift_beside_a_narrow_value": ("""import std.io;
+struct P[T] { a: T, b: T }
+fn id[T](x: T) T { ret x; }
+fn main() void {
+    const n = id[u8](20);
+    const s = id[i16](5);
+    const p = P { a: 1 << n, b: s };
+    const q = P { b: s, a: 1 << n };
+    io.println("{p.a} {q.a}");
+}
+""", '1048576 1048576\n'),
+    "generic_literal_parameter_inside_an_array": ("""import std.io;
+struct D[T] { a: [T; 2], b: T }
+fn main() void {
+    const small: u8 = 200;
+    const wide: [i64; 2] = [4, 5];
+    const p = D { a: wide, b: small };
+    const q = D { b: small, a: wide };
+    io.println("{p.b} {q.b}");
+}
+""", '200 200\n'),
+    "generic_literal_choice_beside_a_float": ("""import std.io;
+struct P[T] { a: T, b: T }
+fn main() void {
+    const c = "x".len() == 1;
+    const p = P { a: 2.5, b: if c { 1 } else { 2 } };
+    io.println("{p.a + p.b}");
+}
+""", '3.5\n'),
+    "generic_literal_qualified_none": ("""import std.io;
+struct OO[T] { a: Option[T], b: Option[T] }
+fn main() void {
+    const p = OO { a: Some(1), b: Option.None };
+    io.println("{p.b.is_none()}");
+}
+""", 'true\n'),
+    "generic_literal_nested_first": ("""import std.io;
+struct In[T] { v: T }
+struct Out[T] { i: In[T], v: T }
+fn main() void {
+    const n: i64 = 7;
+    const q = Out { v: n, i: In { v: 1 } };
+    const p = Out { i: In { v: 1 }, v: n };
+    io.println("{p.v} {q.v}");
+}
+""", '7 7\n'),
+    "struct_literal_of_a_specialized_alias": ("""import std.io;
+struct G[T] { v: T, n: i64 }
+type AG = G[i64];
+type AAG = AG;
+fn main() void { const a = AG { v: 1, n: 2 }; const b: G[i64] = AAG { n: 3, v: 4 }; io.println("{a.v} {b.v} {b.n}"); }
+""", '1 4 3\n'),
+    "struct_literal_of_an_alias_moves_fields": ("""import std.io;
+struct G[T] { v: T, n: String }
+type AG = G[String];
+fn main() void { const a = AG { v: "v".to_string(), n: "n".to_string() }; const x = a.v; io.println("{x} {a.n}"); }
+""", 'v n\n'),
+    "reference_rebound_beside_scalars": ("""import std.io;
+struct W { s: String, n: i64 }
+struct H { r: &W, k: i64 }
+fn id(r: &W) &W { ret r; }
+fn mk(n: i64) W { ret W { s: "w{n}", n: n }; }
+fn eat(w: W) i64 { ret w.n; }
+fn some(r: &W) Option[&W] { ret Some(r); }
+fn show(a: &W, k: i64) void { io.println("{a.s} {k}"); }
+fn show2(k: i64, a: &W) void { io.println("{a.s} {k}"); }
+type R = &W;
+fn set(p: &R!, v: &W) i64 { *p = v; ret 1; }
+fn run(a: &W, f: fn() void) void { f(); io.println("{a.s}"); }
+fn ln(a: str, k: i64) i64 { ret a.len() as i64 + k; }
+fn main() void { const a = mk(1); const b = mk(2); var r = &a; const n = r.s.len() as i64 + (r = &b).n + eat(a); io.println("{n} {r.s}"); }
+""", '5 w2\n'),
+    "reference_rebound_before_it_is_read": ("""import std.io;
+struct W { s: String, n: i64 }
+struct H { r: &W, k: i64 }
+fn id(r: &W) &W { ret r; }
+fn mk(n: i64) W { ret W { s: "w{n}", n: n }; }
+fn eat(w: W) i64 { ret w.n; }
+fn some(r: &W) Option[&W] { ret Some(r); }
+fn show(a: &W, k: i64) void { io.println("{a.s} {k}"); }
+fn show2(k: i64, a: &W) void { io.println("{a.s} {k}"); }
+type R = &W;
+fn set(p: &R!, v: &W) i64 { *p = v; ret 1; }
+fn run(a: &W, f: fn() void) void { f(); io.println("{a.s}"); }
+fn ln(a: str, k: i64) i64 { ret a.len() as i64 + k; }
+fn main() void { const a = mk(1); const b = mk(2); var r = &a; const n = ln(r.s.as_str(), 1) + (r = &b).n + eat(a); io.println("{n} {r.s}"); }
+""", '6 w2\n'),
+    "reference_rebound_in_a_method_argument": ("""import std.io;
+struct W { s: String, n: i64 }
+struct H { r: &W, k: i64 }
+fn id(r: &W) &W { ret r; }
+fn mk(n: i64) W { ret W { s: "w{n}", n: n }; }
+fn eat(w: W) i64 { ret w.n; }
+fn some(r: &W) Option[&W] { ret Some(r); }
+fn show(a: &W, k: i64) void { io.println("{a.s} {k}"); }
+fn show2(k: i64, a: &W) void { io.println("{a.s} {k}"); }
+type R = &W;
+fn set(p: &R!, v: &W) i64 { *p = v; ret 1; }
+fn run(a: &W, f: fn() void) void { f(); io.println("{a.s}"); }
+fn ln(a: str, k: i64) i64 { ret a.len() as i64 + k; }
+fn main() void { const a = mk(1); const b = mk(2); var r = &a; const n = r.n + (r = &b).n; io.println("{n} {r.s}"); }
+""", '3 w2\n'),
+    "reference_rebound_in_a_placeholder": ("""import std.io;
+struct W { s: String, n: i64 }
+struct H { r: &W, k: i64 }
+fn id(r: &W) &W { ret r; }
+fn mk(n: i64) W { ret W { s: "w{n}", n: n }; }
+fn eat(w: W) i64 { ret w.n; }
+fn some(r: &W) Option[&W] { ret Some(r); }
+fn show(a: &W, k: i64) void { io.println("{a.s} {k}"); }
+fn show2(k: i64, a: &W) void { io.println("{a.s} {k}"); }
+type R = &W;
+fn set(p: &R!, v: &W) i64 { *p = v; ret 1; }
+fn run(a: &W, f: fn() void) void { f(); io.println("{a.s}"); }
+fn ln(a: str, k: i64) i64 { ret a.len() as i64 + k; }
+fn main() void { const a = mk(1); const b = mk(2); var r = &a; var q = &b; show(id(q), (r = &b).n + eat(a)); io.println("{r.s}"); q = r; io.println("{q.s}"); }
+""", 'w2 3\nw2\nw2\n'),
+    "reference_rebound_in_a_condition": ("""import std.io;
+struct W { s: String, n: i64 }
+struct H { r: &W, k: i64 }
+fn id(r: &W) &W { ret r; }
+fn mk(n: i64) W { ret W { s: "w{n}", n: n }; }
+fn eat(w: W) i64 { ret w.n; }
+fn some(r: &W) Option[&W] { ret Some(r); }
+fn show(a: &W, k: i64) void { io.println("{a.s} {k}"); }
+fn show2(k: i64, a: &W) void { io.println("{a.s} {k}"); }
+type R = &W;
+fn set(p: &R!, v: &W) i64 { *p = v; ret 1; }
+fn run(a: &W, f: fn() void) void { f(); io.println("{a.s}"); }
+fn ln(a: str, k: i64) i64 { ret a.len() as i64 + k; }
+fn main() void { const a = mk(1); const b = mk(2); const c = true; var r = &a; if c { r = &b; } const k = eat(a); io.println("{k}"); }
+""", '1\n'),
+    "reference_rebound_in_match_arms": ("""import std.io;
+struct W { s: String, n: i64 }
+struct H { r: &W, k: i64 }
+fn id(r: &W) &W { ret r; }
+fn mk(n: i64) W { ret W { s: "w{n}", n: n }; }
+fn eat(w: W) i64 { ret w.n; }
+fn some(r: &W) Option[&W] { ret Some(r); }
+fn show(a: &W, k: i64) void { io.println("{a.s} {k}"); }
+fn show2(k: i64, a: &W) void { io.println("{a.s} {k}"); }
+type R = &W;
+fn set(p: &R!, v: &W) i64 { *p = v; ret 1; }
+fn run(a: &W, f: fn() void) void { f(); io.println("{a.s}"); }
+fn ln(a: str, k: i64) i64 { ret a.len() as i64 + k; }
+fn clr(a: &Array[W]!) i64 { *a = Array.new(); ret 1; }
+fn views(a: &Array[W]) Array[&W] { var o: Array[&W] = Array.new(); for i : 0..a.len() { o.push(a.get_ref(i)); } ret o; }
+fn arr2(n: i64) Array[W] { var o: Array[W] = Array.new(); o.push(mk(n)); o.push(mk(n + 1)); ret o; }
+fn three(n: i64, k: i64, a: &W) void { io.println("{a.s} {n} {k}"); }
+fn main() void { const a = mk(1); const b = mk(2); var r = &a; match some(r) { Some(v): r = v, None: r = &b };
+ io.println("{r.s}"); }
+""", 'w1\n'),
+    "reference_rebound_in_a_loop_update": ("""import std.io;
+struct W { s: String, n: i64 }
+struct H { r: &W, k: i64 }
+fn id(r: &W) &W { ret r; }
+fn mk(n: i64) W { ret W { s: "w{n}", n: n }; }
+fn eat(w: W) i64 { ret w.n; }
+fn some(r: &W) Option[&W] { ret Some(r); }
+fn show(a: &W, k: i64) void { io.println("{a.s} {k}"); }
+fn show2(k: i64, a: &W) void { io.println("{a.s} {k}"); }
+type R = &W;
+fn set(p: &R!, v: &W) i64 { *p = v; ret 1; }
+fn run(a: &W, f: fn() void) void { f(); io.println("{a.s}"); }
+fn ln(a: str, k: i64) i64 { ret a.len() as i64 + k; }
+fn clr(a: &Array[W]!) i64 { *a = Array.new(); ret 1; }
+fn views(a: &Array[W]) Array[&W] { var o: Array[&W] = Array.new(); for i : 0..a.len() { o.push(a.get_ref(i)); } ret o; }
+fn arr2(n: i64) Array[W] { var o: Array[W] = Array.new(); o.push(mk(n)); o.push(mk(n + 1)); ret o; }
+fn three(n: i64, k: i64, a: &W) void { io.println("{a.s} {n} {k}"); }
+fn main() void { var a = arr2(1); const b = mk(9); var r = a.get_ref(0); var q = &b; var i = 0; for ; i < 2; q = id(r) { i += 1; r = &b; a = Array.new(); io.println("{q.s}"); } }
+""", 'w9\nw9\n'),
+    "reference_rebound_after_its_loop": ("""import std.io;
+struct W { s: String, n: i64 }
+struct H { r: &W, k: i64 }
+fn id(r: &W) &W { ret r; }
+fn mk(n: i64) W { ret W { s: "w{n}", n: n }; }
+fn eat(w: W) i64 { ret w.n; }
+fn some(r: &W) Option[&W] { ret Some(r); }
+fn show(a: &W, k: i64) void { io.println("{a.s} {k}"); }
+fn show2(k: i64, a: &W) void { io.println("{a.s} {k}"); }
+type R = &W;
+fn set(p: &R!, v: &W) i64 { *p = v; ret 1; }
+fn run(a: &W, f: fn() void) void { f(); io.println("{a.s}"); }
+fn ln(a: str, k: i64) i64 { ret a.len() as i64 + k; }
+fn clr(a: &Array[W]!) i64 { *a = Array.new(); ret 1; }
+fn views(a: &Array[W]) Array[&W] { var o: Array[&W] = Array.new(); for i : 0..a.len() { o.push(a.get_ref(i)); } ret o; }
+fn arr2(n: i64) Array[W] { var o: Array[W] = Array.new(); o.push(mk(n)); o.push(mk(n + 1)); ret o; }
+fn three(n: i64, k: i64, a: &W) void { io.println("{a.s} {n} {k}"); }
+fn main() void { var a = arr2(1); const b = mk(9); var r = a.get_ref(0); for x : [r, r] { io.println("{x.s}"); }
+ r = &b; a = Array.new(); io.println("{r.s} {a.len()}"); }
+""", 'w1\nw1\nw9 0\n'),
+    "reference_rebound_in_a_loop": ("""import std.io;
+struct W { s: String, n: i64 }
+struct H { r: &W, k: i64 }
+fn id(r: &W) &W { ret r; }
+fn mk(n: i64) W { ret W { s: "w{n}", n: n }; }
+fn eat(w: W) i64 { ret w.n; }
+fn some(r: &W) Option[&W] { ret Some(r); }
+fn show(a: &W, k: i64) void { io.println("{a.s} {k}"); }
+fn show2(k: i64, a: &W) void { io.println("{a.s} {k}"); }
+type R = &W;
+fn set(p: &R!, v: &W) i64 { *p = v; ret 1; }
+fn run(a: &W, f: fn() void) void { f(); io.println("{a.s}"); }
+fn ln(a: str, k: i64) i64 { ret a.len() as i64 + k; }
+fn clr(a: &Array[W]!) i64 { *a = Array.new(); ret 1; }
+fn views(a: &Array[W]) Array[&W] { var o: Array[&W] = Array.new(); for i : 0..a.len() { o.push(a.get_ref(i)); } ret o; }
+fn arr2(n: i64) Array[W] { var o: Array[W] = Array.new(); o.push(mk(n)); o.push(mk(n + 1)); ret o; }
+fn three(n: i64, k: i64, a: &W) void { io.println("{a.s} {n} {k}"); }
+fn main() void { var a = arr2(1); const b = mk(9); var r = a.get_ref(0); for var i = 0; i < 2; i += 1 { r = &b; a = arr2(i as i64); r = a.get_ref(1); io.println("{r.s}"); } }
+""", 'w1\nw2\n'),
+    "loop_variable_that_borrows": ("""import std.io;
+struct W { s: String, n: i64 }
+struct H { r: &W, k: i64 }
+fn id(r: &W) &W { ret r; }
+fn mk(n: i64) W { ret W { s: "w{n}", n: n }; }
+fn eat(w: W) i64 { ret w.n; }
+fn some(r: &W) Option[&W] { ret Some(r); }
+fn show(a: &W, k: i64) void { io.println("{a.s} {k}"); }
+fn show2(k: i64, a: &W) void { io.println("{a.s} {k}"); }
+type R = &W;
+fn set(p: &R!, v: &W) i64 { *p = v; ret 1; }
+fn run(a: &W, f: fn() void) void { f(); io.println("{a.s}"); }
+fn ln(a: str, k: i64) i64 { ret a.len() as i64 + k; }
+fn clr(a: &Array[W]!) i64 { *a = Array.new(); ret 1; }
+fn views(a: &Array[W]) Array[&W] { var o: Array[&W] = Array.new(); for i : 0..a.len() { o.push(a.get_ref(i)); } ret o; }
+fn arr2(n: i64) Array[W] { var o: Array[W] = Array.new(); o.push(mk(n)); o.push(mk(n + 1)); ret o; }
+fn three(n: i64, k: i64, a: &W) void { io.println("{a.s} {n} {k}"); }
+fn main() void { var a = arr2(1); const b = mk(9); var r = a.get_ref(0); for var q = r; q.n < 9; q = &b { io.println("{q.s}"); }
+ a = Array.new(); io.println("{a.len()}"); }
+""", 'w1\n0\n'),
+    "reference_passed_through_a_variable": ("""import std.io;
+struct W { s: String, n: i64 }
+struct H { r: &W, k: i64 }
+fn id(r: &W) &W { ret r; }
+fn mk(n: i64) W { ret W { s: "w{n}", n: n }; }
+fn eat(w: W) i64 { ret w.n; }
+fn some(r: &W) Option[&W] { ret Some(r); }
+fn show(a: &W, k: i64) void { io.println("{a.s} {k}"); }
+fn show2(k: i64, a: &W) void { io.println("{a.s} {k}"); }
+type R = &W;
+fn set(p: &R!, v: &W) i64 { *p = v; ret 1; }
+fn run(a: &W, f: fn() void) void { f(); io.println("{a.s}"); }
+fn ln(a: str, k: i64) i64 { ret a.len() as i64 + k; }
+fn clr(a: &Array[W]!) i64 { *a = Array.new(); ret 1; }
+fn views(a: &Array[W]) Array[&W] { var o: Array[&W] = Array.new(); for i : 0..a.len() { o.push(a.get_ref(i)); } ret o; }
+fn arr2(n: i64) Array[W] { var o: Array[W] = Array.new(); o.push(mk(n)); o.push(mk(n + 1)); ret o; }
+fn three(n: i64, k: i64, a: &W) void { io.println("{a.s} {n} {k}"); }
+fn main() void { var a = arr2(1); const b = mk(9); var r = a.get_ref(0); var q = id(r); io.println("{q.s}"); q = &b; r = q; a = Array.new(); io.println("{r.s} {a.len()}"); }
+""", 'w1\nw9 0\n'),
+    "length_of_an_assigned_text": ("""import std.io;
+struct W { s: String, n: i64 }
+struct H { r: &W, k: i64 }
+fn id(r: &W) &W { ret r; }
+fn mk(n: i64) W { ret W { s: "w{n}", n: n }; }
+fn eat(w: W) i64 { ret w.n; }
+fn some(r: &W) Option[&W] { ret Some(r); }
+fn show(a: &W, k: i64) void { io.println("{a.s} {k}"); }
+fn show2(k: i64, a: &W) void { io.println("{a.s} {k}"); }
+type R = &W;
+fn set(p: &R!, v: &W) i64 { *p = v; ret 1; }
+fn run(a: &W, f: fn() void) void { f(); io.println("{a.s}"); }
+fn ln(a: str, k: i64) i64 { ret a.len() as i64 + k; }
+fn clr(a: &Array[W]!) i64 { *a = Array.new(); ret 1; }
+fn views(a: &Array[W]) Array[&W] { var o: Array[&W] = Array.new(); for i : 0..a.len() { o.push(a.get_ref(i)); } ret o; }
+fn arr2(n: i64) Array[W] { var o: Array[W] = Array.new(); o.push(mk(n)); o.push(mk(n + 1)); ret o; }
+fn three(n: i64, k: i64, a: &W) void { io.println("{a.s} {n} {k}"); }
+fn main() void { var s = "ab{1}"; const n = (s = "cd{2}").len(); s.push_str("x"); io.println("{s} {n}"); }
+""", 'cd2x 3\n'),
+    "reference_holder_replaced_in_an_operand": ("""import std.io;
+struct W { s: String, n: i64 }
+struct H { r: &W, k: i64 }
+fn id(r: &W) &W { ret r; }
+fn mk(n: i64) W { ret W { s: "w{n}", n: n }; }
+fn eat(w: W) i64 { ret w.n; }
+fn some(r: &W) Option[&W] { ret Some(r); }
+fn show(a: &W, k: i64) void { io.println("{a.s} {k}"); }
+fn show2(k: i64, a: &W) void { io.println("{a.s} {k}"); }
+type R = &W;
+fn set(p: &R!, v: &W) i64 { *p = v; ret 1; }
+fn run(a: &W, f: fn() void) void { f(); io.println("{a.s}"); }
+fn ln(a: str, k: i64) i64 { ret a.len() as i64 + k; }
+fn clr(a: &Array[W]!) i64 { *a = Array.new(); ret 1; }
+fn views(a: &Array[W]) Array[&W] { var o: Array[&W] = Array.new(); for i : 0..a.len() { o.push(a.get_ref(i)); } ret o; }
+fn arr2(n: i64) Array[W] { var o: Array[W] = Array.new(); o.push(mk(n)); o.push(mk(n + 1)); ret o; }
+fn three(n: i64, k: i64, a: &W) void { io.println("{a.s} {n} {k}"); }
+fn main() void { const a = mk(1); const b = mk(2); var h = H { r: &a, k: 1 }; const k = (h = H { r: &b, k: 2 }).k + eat(a); io.println("{h.r.s} {k}"); }
+""", 'w2 3\n'),
+    "text_assigned_in_a_loop_condition": ("""import std.io;
+struct W { s: String, n: i64 }
+struct H { r: &W, k: i64 }
+fn id(r: &W) &W { ret r; }
+fn mk(n: i64) W { ret W { s: "w{n}", n: n }; }
+fn eat(w: W) i64 { ret w.n; }
+fn some(r: &W) Option[&W] { ret Some(r); }
+fn show(a: &W, k: i64) void { io.println("{a.s} {k}"); }
+fn show2(k: i64, a: &W) void { io.println("{a.s} {k}"); }
+type R = &W;
+fn set(p: &R!, v: &W) i64 { *p = v; ret 1; }
+fn run(a: &W, f: fn() void) void { f(); io.println("{a.s}"); }
+fn ln(a: str, k: i64) i64 { ret a.len() as i64 + k; }
+fn clr(a: &Array[W]!) i64 { *a = Array.new(); ret 1; }
+fn views(a: &Array[W]) Array[&W] { var o: Array[&W] = Array.new(); for i : 0..a.len() { o.push(a.get_ref(i)); } ret o; }
+fn arr2(n: i64) Array[W] { var o: Array[W] = Array.new(); o.push(mk(n)); o.push(mk(n + 1)); ret o; }
+fn three(n: i64, k: i64, a: &W) void { io.println("{a.s} {n} {k}"); }
+fn main() void { var n = 0; var line = "a"; for (line = if n < 3 { "go" } else { "" }).len() > 0 { n += 1; io.println("{line}"); } }
+""", 'go\ngo\ngo\n'),
+})
+REJECTED.update({
+    "passed_reference_rebound_by_a_later_argument": ("""import std.io;
+struct W { s: String, n: i64 }
+fn id(r: &W) &W { ret r; }
+fn eat(w: W) i64 { ret w.n; }
+fn show(a: &W, k: i64) void { io.println("{a.s} {k}"); }
+fn main() void {
+    const a = W { s: "a{1}", n: 1 };
+    const b = W { s: "b{1}", n: 2 };
+    var r = &a;
+    show(id(r), (r = &b).n + eat(a));
+}
+""", 'cannot assign `r` here: an operand evaluated before it may still use what `r` held; assign it in its own statement', "S10"),
+    "passed_reference_rebound_by_a_later_field": ("""import std.io;
+struct W { s: String, n: i64 }
+struct T { x: &W, y: &W }
+fn id(r: &W) &W { ret r; }
+fn eat(w: W) i64 { ret w.n; }
+fn main() void {
+    const a = W { s: "a{1}", n: 1 };
+    const b = W { s: "b{1}", n: 2 };
+    var r = &a;
+    const q = T { x: id(r), y: (r = &b) };
+    eat(a);
+    io.println("{q.x.s}");
+}
+""", 'cannot assign `r` here: an operand evaluated before it may still use what `r` held; assign it in its own statement', "S10"),
+    "passed_reference_rebound_by_a_later_element": ("""import std.io;
+struct W { s: String, n: i64 }
+fn id(r: &W) &W { ret r; }
+fn eat(w: W) i64 { ret w.n; }
+fn main() void {
+    const a = W { s: "a{1}", n: 1 };
+    const b = W { s: "b{1}", n: 2 };
+    var r = &a;
+    const q = [id(r), (r = &b)];
+    eat(a);
+    io.println("{q[0].s}");
+}
+""", 'cannot assign `r` here: an operand evaluated before it may still use what `r` held; assign it in its own statement', "S10"),
+    "iterator_replaced_by_a_later_argument": ("""import std.io;
+struct W { s: String, n: i64 }
+struct It { r: &W, k: i64 }
+impl It { fn next(self: &It!) &W { self.k += 1; ret self.r; } }
+fn eat(w: W) i64 { ret w.n; }
+fn show(a: &W, k: i64) void { io.println("{a.s} {k}"); }
+fn main() void {
+    const a = W { s: "a{1}", n: 1 };
+    const b = W { s: "b{1}", n: 2 };
+    var it = It { r: &a, k: 0 };
+    show(it.next(), (it = It { r: &b, k: 0 }).k + eat(a));
+}
+""", 'cannot assign `it` here: an operand evaluated before it may still use what `it` held; assign it in its own statement', "S10"),
+    "receiver_view_reference_rebound_by_an_argument": ("""import std.io;
+struct W { s: String, n: i64 }
+impl W { fn total(self: &W, k: i64) i64 { ret self.s.len() as i64 + k; } }
+fn id(r: &W) &W { ret r; }
+fn eat(w: W) i64 { ret w.n; }
+fn main() void {
+    const a = W { s: "a{1}", n: 1 };
+    const b = W { s: "b{1}", n: 2 };
+    var r = &a;
+    const n = id(r).total((r = &b).n + eat(a));
+    io.println("{n}");
+}
+""", 'cannot assign `r` here: an operand evaluated before it may still use what `r` held; assign it in its own statement', "S10"),
+    "passed_reference_outlives_its_owner": ("""import std.io;
+struct W { s: String, n: i64 }
+struct T { x: &W, y: &W }
+fn id(r: &W) &W { ret r; }
+fn main() void {
+    const b = W { s: "b{1}", n: 2 };
+    var t = T { x: &b, y: &b };
+    if true {
+        const a = W { s: "a{1}", n: 1 };
+        var r = &a;
+        t = T { x: id(r), y: (r = &b) };
+    }
+    io.println("{t.x.s}");
+}
+""", 'cannot assign `r` here: an operand evaluated before it may still use what `r` held; assign it in its own statement', "S10"),
+    "loop_variable_from_a_rebound_reference": ("""import std.io;
+struct W { s: String, n: i64 }
+fn id(r: &W) &W { ret r; }
+fn main() void {
+    var a = W { s: "a{1}", n: 1 };
+    const b = W { s: "b{1}", n: 2 };
+    var r = &a;
+    for var q = id(r); q.n < 2; q = &b {
+        const text = q.s.as_str();
+        r = &b;
+        a.s = "changed{1}";
+        io.println("{q.s} {text}");
+    }
+}
+""", 'cannot mutate `a` while it is shared-borrowed', "S10"),
+    "loop_variable_from_a_replaced_owner": ("""import std.io;
+struct W { s: String, n: i64 }
+fn id(r: &W) &W { ret r; }
+fn main() void {
+    var b: Array[W] = Array.new();
+    b.push(W { s: "b{1}", n: 2 });
+    const z = W { s: "z{1}", n: 5 };
+    var r = b.get_ref(0);
+    for var q = id(r); q.n < 3; q = &z {
+        r = &z;
+        b = Array.new();
+        io.println("{q.s}");
+    }
+}
+""", 'cannot mutate `b` while it is shared-borrowed', "S10"),
+    "reference_rebound_by_a_later_argument": ("""import std.io;
+struct W { s: String, n: i64 }
+fn eat(w: W) i64 { ret w.n; }
+fn show(a: &W, k: i64) void { io.println("{a.s} {k}"); }
+fn main() void {
+    const a = W { s: "a{1}", n: 1 };
+    const b = W { s: "b{1}", n: 2 };
+    var r = &a;
+    show(r, (r = &b).n + eat(a));
+}
+""", 'cannot assign `r` here: an operand evaluated before it may still use what `r` held; assign it in its own statement', "S10"),
+    "reference_rebound_by_a_later_field": ("""import std.io;
+struct W { s: String, n: i64 }
+struct T { x: &W, y: &W }
+fn main() void {
+    const b = W { s: "b{1}", n: 2 };
+    var t = T { x: &b, y: &b };
+    if true {
+        const a = W { s: "a{1}", n: 1 };
+        var r = &a;
+        t = T { x: r, y: (r = &b) };
+    }
+    io.println("{t.x.s}");
+}
+""", 'cannot assign `r` here: an operand evaluated before it may still use what `r` held; assign it in its own statement', "S10"),
+    "walked_text_view_replaced": ("""import std.io;
+fn main() void {
+    var s = "abc{1}";
+    var r = s.as_str();
+    for x : [r, r] {
+        r = "x";
+        s.push_str("0123456789012345678901234567890");
+        io.println("{x}");
+    }
+}
+""", 'cannot mutate `s` while it is shared-borrowed', "S10"),
+    "walked_reference_rebound": ("""import std.io;
+struct W { s: String, n: i64 }
+fn main() void {
+    var b: Array[W] = Array.new();
+    b.push(W { s: "b{1}", n: 2 });
+    const z = W { s: "z{1}", n: 5 };
+    var r = b.get_ref(0);
+    for x : [r, r] {
+        r = &z;
+        b = Array.new();
+        io.println("{x.s}");
+    }
+}
+""", 'cannot mutate `b` while it is shared-borrowed', "S10"),
+    "view_of_a_reference_rebound_by_an_argument": ("""import std.io;
+struct W { s: String, n: i64 }
+fn id(r: &W) &W { ret r; }
+fn show(a: str, k: i64) void { io.println("{a} {k}"); }
+fn eat(w: W) i64 { ret w.n; }
+fn main() void {
+    const a = W { s: "a{1}", n: 1 };
+    const b = W { s: "b{1}", n: 2 };
+    var r = &a;
+    show(id(r).s.as_str(), (r = &b).n + eat(a));
+}
+""", 'cannot assign `r` here: an operand evaluated before it may still use what `r` held; assign it in its own statement', "S10"),
+    "loop_variable_that_views_a_text": ("""import std.io;
+fn main() void {
+    var s = "abc{1}";
+    const v = s.as_str();
+    for var q = v; q.len() == 4; q = "end of loop" {
+        if q.len() == 4 { s.push_str("0123456789012345678901234567890"); }
+        io.println("{q}");
+    }
+}
+""", 'cannot mutate `s` while it is shared-borrowed', "S10"),
+    "loop_variable_that_refers_to_an_element": ("""import std.io;
+struct W { s: String, n: i64 }
+fn main() void {
+    var b: Array[W] = Array.new();
+    b.push(W { s: "b{1}", n: 2 });
+    const z = W { s: "z{1}", n: 5 };
+    const p = b.get_ref(0);
+    for var q = p; q.n < 3; q = &z {
+        if z.n == 5 { b = Array.new(); }
+        io.println("{q.s}");
+    }
+}
+""", 'cannot mutate `b` while it is shared-borrowed', "S10"),
+    "loop_variable_whose_owner_a_branch_changes": ("""import std.io;
+struct W { s: String, n: i64 }
+fn show(w: &W, text: str) void { io.println("{w.s} {text}"); }
+fn main() void {
+    var b = W { s: "b{1}", n: 2 };
+    const z = W { s: "z{1}", n: 5 };
+    const p = &b;
+    for var q = p; q.n < 3; q = &z {
+        if z.n == 5 { b.s = "changed{1}"; }
+        io.println("{q.s}");
+    }
+}
+""", 'cannot mutate `b` while it is shared-borrowed', "S10"),
+    "view_of_an_assigned_text": ("""import std.io;
+fn show(a: str, n: usize) void { io.println("{a} {n}"); }
+fn main() void {
+    var t = "b{1}";
+    show((t = "new{1}").as_str(), (t = "other{1}").len());
+}
+""", 'cannot mutate `t` while it is shared-borrowed', "S10"),
+    "view_of_an_assigned_field": ("""import std.io;
+struct Z { t: String, n: i64 }
+fn show(a: str, n: usize) void { io.println("{a} {n}"); }
+fn main() void {
+    var z = Z { t: "b{1}", n: 0 };
+    show((z.t = "new{1}").as_str(), (z.t = "other{1}").len());
+}
+""", 'cannot mutate `z` while it is shared-borrowed', "S10"),
+    "view_of_an_assigned_field_beside_its_receiver": ("""import std.io;
+struct Q { t: String }
+struct Z { q: Q, n: i64 }
+impl Q { fn put(self: &Q!, t: str) void { self.t = "other{1}"; io.println("{t}"); } }
+fn main() void {
+    var z = Z { q: Q { t: "b{1}" }, n: 0 };
+    z.q.put((z.q.t = "new{1}").as_str());
+}
+""", 'cannot mutate `z` while it is shared-borrowed', "S10"),
+    "element_of_an_assigned_field": ("""import std.io;
+struct A { items: Array[String], n: i64 }
+impl A { fn add_all(self: &A!, first: &String) void { self.items = Array.new(); io.println("{first}"); } }
+struct Z { a: A, n: i64 }
+fn mk() A { var x: Array[String] = Array.new(); x.push("text{1}"); ret A { items: x, n: 1 }; }
+fn main() void {
+    var z = Z { a: mk(), n: 0 };
+    z.a.add_all((z.a = mk()).items.get_ref(0));
+}
+""", 'cannot mutate `z` while it is shared-borrowed', "S10"),
+    "walked_iterator_reference_rebound": ("""import std.io;
+struct W { s: String, n: i64 }
+impl W { fn me(self: &W) &W { ret self; } fn grow(self: &W!) void { self.s = "GROWN{self.n}"; self.n += 1; } }
+fn mk(n: i64) W { ret W { s: "w{n}", n: n }; }
+fn id(r: &W) &W { ret r; }
+fn eat(w: W) i64 { ret w.n; }
+struct H { r: &W, k: i64 }
+impl H { fn cur(self: &H) &W { ret self.r; } fn next(self: &H!) &W { self.k += 1; ret self.r; } fn opt(self: &H!) Option[&W] { ret Some(self.r); } fn all(self: &H) Array[&W] { var x: Array[&W] = Array.new(); x.push(self.r); ret x; } fn dup(self: &H) H { ret H { r: self.r, k: 9 }; } fn fs(self: &H) &String { ret &self.r.s; } fn st(self: &H) str { ret self.r.s.as_str(); } }
+struct It { r: &W, k: i64 }
+impl It { fn has_next(self: &It!) bool { ret self.k < 3; } fn next(self: &It!) Option[&W] { self.k += 1; ret Some(self.r); } }
+fn mi(r: &W) It { ret It { r: r, k: 0 }; }
+fn main() void { var b: Array[W] = Array.new(); b.push(mk(1)); const z = mk(5); var r = b.get_ref(0);
+ for x : mi(r) {
+   r = &z;
+   b = Array.new();
+   io.println("{x.s}");
+ }
+}
+""", 'cannot mutate `b` while it is shared-borrowed', "S10"),
+    "holder_replaced_by_a_later_argument": ("""import std.io;
+struct W { s: String, n: i64 }
+impl W { fn me(self: &W) &W { ret self; } fn grow(self: &W!) void { self.s = "GROWN{self.n}"; self.n += 1; } }
+fn mk(n: i64) W { ret W { s: "w{n}", n: n }; }
+fn id(r: &W) &W { ret r; }
+fn eat(w: W) i64 { ret w.n; }
+struct H { r: &W, k: i64 }
+impl H { fn cur(self: &H) &W { ret self.r; } fn next(self: &H!) &W { self.k += 1; ret self.r; } fn opt(self: &H!) Option[&W] { ret Some(self.r); } fn all(self: &H) Array[&W] { var x: Array[&W] = Array.new(); x.push(self.r); ret x; } fn dup(self: &H) H { ret H { r: self.r, k: 9 }; } fn fs(self: &H) &String { ret &self.r.s; } fn st(self: &H) str { ret self.r.s.as_str(); } }
+fn two(a: &W, k: i64) void { io.println("{a.s} {k}"); }
+fn main() void { var a = mk(1); var b = mk(2); var h = H { r: &a, k: 0 }; two(h.r, (h = H { r: &b, k: 0 }).k + eat(a)); }
+""", 'cannot assign `h` here: an operand evaluated before it may still use what `h` held; assign it in its own statement', "S10"),
+    "reference_rebound_by_a_later_placeholder": ("""import std.io;
+struct W { s: String, n: i64 }
+impl W { fn me(self: &W) &W { ret self; } fn grow(self: &W!) void { self.s = "GROWN{self.n}"; self.n += 1; } }
+fn mk(n: i64) W { ret W { s: "w{n}", n: n }; }
+fn id(r: &W) &W { ret r; }
+fn eat(w: W) i64 { ret w.n; }
+struct H { r: &W, k: i64 }
+impl H { fn cur(self: &H) &W { ret self.r; } fn next(self: &H!) &W { self.k += 1; ret self.r; } fn opt(self: &H!) Option[&W] { ret Some(self.r); } fn all(self: &H) Array[&W] { var x: Array[&W] = Array.new(); x.push(self.r); ret x; } fn dup(self: &H) H { ret H { r: self.r, k: 9 }; } fn fs(self: &H) &String { ret &self.r.s; } fn st(self: &H) str { ret self.r.s.as_str(); } }
+fn main() void { var a = mk(1); var b = mk(2); var r = &a; io.println("{id(r).s} {(r = &b).n + eat(a)}"); }
+""", 'cannot assign `r` here: an operand evaluated before it may still use what `r` held; assign it in its own statement', "S10"),
+    "field_view_of_a_rebound_reference": ("""import std.io;
+struct W { s: String, n: i64 }
+impl W { fn me(self: &W) &W { ret self; } fn grow(self: &W!) void { self.s = "GROWN{self.n}"; self.n += 1; } }
+fn mk(n: i64) W { ret W { s: "w{n}", n: n }; }
+fn id(r: &W) &W { ret r; }
+fn eat(w: W) i64 { ret w.n; }
+struct H { r: &W, k: i64 }
+impl H { fn cur(self: &H) &W { ret self.r; } fn next(self: &H!) &W { self.k += 1; ret self.r; } fn opt(self: &H!) Option[&W] { ret Some(self.r); } fn all(self: &H) Array[&W] { var x: Array[&W] = Array.new(); x.push(self.r); ret x; } fn dup(self: &H) H { ret H { r: self.r, k: 9 }; } fn fs(self: &H) &String { ret &self.r.s; } fn st(self: &H) str { ret self.r.s.as_str(); } }
+fn two(a: str, k: i64) void { io.println("{a} {k}"); }
+fn main() void { var a = mk(1); var b = mk(2); var r = &a; two(r.s.as_str(), (r = &b).n + eat(a)); }
+""", 'cannot assign `r` here: an operand evaluated before it may still use what `r` held; assign it in its own statement', "S10"),
+    "reference_holder_replaced_beside_its_move": ("""import std.io;
+struct W { s: String, n: i64 }
+struct H { r: &W, k: i64 }
+fn id(r: &W) &W { ret r; }
+fn mk(n: i64) W { ret W { s: "w{n}", n: n }; }
+fn eat(w: W) i64 { ret w.n; }
+fn some(r: &W) Option[&W] { ret Some(r); }
+fn show(a: &W, k: i64) void { io.println("{a.s} {k}"); }
+fn show2(k: i64, a: &W) void { io.println("{a.s} {k}"); }
+type R = &W;
+fn set(p: &R!, v: &W) i64 { *p = v; ret 1; }
+fn run(a: &W, f: fn() void) void { f(); io.println("{a.s}"); }
+fn ln(a: str, k: i64) i64 { ret a.len() as i64 + k; }
+fn main() void { const a = mk(1); const b = mk(2); var h = H { r: &a, k: 1 }; show(id(h.r), (h.r = &b).n + eat(a)); }
+""", 'cannot assign `h` here: an operand evaluated before it may still use what `h` held; assign it in its own statement', "S10"),
+    "text_view_replaced_by_a_later_placeholder": ("""import std.io;
+struct W { s: String, n: i64 }
+struct H { r: &W, k: i64 }
+fn id(r: &W) &W { ret r; }
+fn mk(n: i64) W { ret W { s: "w{n}", n: n }; }
+fn eat(w: W) i64 { ret w.n; }
+fn some(r: &W) Option[&W] { ret Some(r); }
+fn show(a: &W, k: i64) void { io.println("{a.s} {k}"); }
+fn show2(k: i64, a: &W) void { io.println("{a.s} {k}"); }
+type R = &W;
+fn set(p: &R!, v: &W) i64 { *p = v; ret 1; }
+fn run(a: &W, f: fn() void) void { f(); io.println("{a.s}"); }
+fn ln(a: str, k: i64) i64 { ret a.len() as i64 + k; }
+fn main() void { const a = mk(1); const b = mk(2); var v = a.s.as_str(); const n = ln(v, (v = b.s.as_str()).len() as i64 + eat(a)); io.println("{n} {v}"); }
+""", 'cannot assign `v` here: an operand evaluated before it may still use what `v` held; assign it in its own statement', "S10"),
+    "assigned_reference_outlives_its_source": ("""import std.io;
+struct W { s: String, n: i64 }
+struct H { r: &W, k: i64 }
+fn id(r: &W) &W { ret r; }
+fn mk(n: i64) W { ret W { s: "w{n}", n: n }; }
+fn eat(w: W) i64 { ret w.n; }
+fn some(r: &W) Option[&W] { ret Some(r); }
+fn show(a: &W, k: i64) void { io.println("{a.s} {k}"); }
+fn show2(k: i64, a: &W) void { io.println("{a.s} {k}"); }
+type R = &W;
+fn set(p: &R!, v: &W) i64 { *p = v; ret 1; }
+fn run(a: &W, f: fn() void) void { f(); io.println("{a.s}"); }
+fn ln(a: str, k: i64) i64 { ret a.len() as i64 + k; }
+fn clr(a: &Array[W]!) i64 { *a = Array.new(); ret 1; }
+fn views(a: &Array[W]) Array[&W] { var o: Array[&W] = Array.new(); for i : 0..a.len() { o.push(a.get_ref(i)); } ret o; }
+fn arr2(n: i64) Array[W] { var o: Array[W] = Array.new(); o.push(mk(n)); o.push(mk(n + 1)); ret o; }
+fn three(n: i64, k: i64, a: &W) void { io.println("{a.s} {n} {k}"); }
+fn main() void { var a = arr2(1); const b = mk(9); var r = a.get_ref(0); var q = &b; three((q = r).n, (r = &b).n + clr(&a!), q); }
+""", 'cannot exclusively borrow `a` while it is already borrowed', "S10"),
+    "loop_variable_kept_after_its_loop": ("""import std.io;
+struct W { s: String, n: i64 }
+struct H { r: &W, k: i64 }
+fn id(r: &W) &W { ret r; }
+fn mk(n: i64) W { ret W { s: "w{n}", n: n }; }
+fn eat(w: W) i64 { ret w.n; }
+fn some(r: &W) Option[&W] { ret Some(r); }
+fn show(a: &W, k: i64) void { io.println("{a.s} {k}"); }
+fn show2(k: i64, a: &W) void { io.println("{a.s} {k}"); }
+type R = &W;
+fn set(p: &R!, v: &W) i64 { *p = v; ret 1; }
+fn run(a: &W, f: fn() void) void { f(); io.println("{a.s}"); }
+fn ln(a: str, k: i64) i64 { ret a.len() as i64 + k; }
+fn clr(a: &Array[W]!) i64 { *a = Array.new(); ret 1; }
+fn views(a: &Array[W]) Array[&W] { var o: Array[&W] = Array.new(); for i : 0..a.len() { o.push(a.get_ref(i)); } ret o; }
+fn arr2(n: i64) Array[W] { var o: Array[W] = Array.new(); o.push(mk(n)); o.push(mk(n + 1)); ret o; }
+fn three(n: i64, k: i64, a: &W) void { io.println("{a.s} {n} {k}"); }
+fn main() void { var a = arr2(1); const b = mk(9); var r = a.get_ref(0); var best = &b; for x : [r, r] { best = x; }
+ r = &b; a = Array.new(); io.println("{best.s} {r.s}"); }
+""", 'cannot mutate `a` while it is shared-borrowed', "S10"),
+    "reference_assigned_in_a_loop_condition": ("""import std.io;
+struct W { s: String, n: i64 }
+struct H { r: &W, k: i64 }
+fn id(r: &W) &W { ret r; }
+fn mk(n: i64) W { ret W { s: "w{n}", n: n }; }
+fn eat(w: W) i64 { ret w.n; }
+fn some(r: &W) Option[&W] { ret Some(r); }
+fn show(a: &W, k: i64) void { io.println("{a.s} {k}"); }
+fn show2(k: i64, a: &W) void { io.println("{a.s} {k}"); }
+type R = &W;
+fn set(p: &R!, v: &W) i64 { *p = v; ret 1; }
+fn run(a: &W, f: fn() void) void { f(); io.println("{a.s}"); }
+fn ln(a: str, k: i64) i64 { ret a.len() as i64 + k; }
+fn clr(a: &Array[W]!) i64 { *a = Array.new(); ret 1; }
+fn views(a: &Array[W]) Array[&W] { var o: Array[&W] = Array.new(); for i : 0..a.len() { o.push(a.get_ref(i)); } ret o; }
+fn arr2(n: i64) Array[W] { var o: Array[W] = Array.new(); o.push(mk(n)); o.push(mk(n + 1)); ret o; }
+fn three(n: i64, k: i64, a: &W) void { io.println("{a.s} {n} {k}"); }
+fn main() void { var a = arr2(1); const b = mk(9); var r = a.get_ref(0); var q = &b; var i = 0; for (q = id(r)).n < 9 { i += 1; r = &b; a = Array.new(); io.println("{q.s}"); } }
+""", 'cannot mutate `a` while it is shared-borrowed', "S10"),
+    "reference_stored_by_an_earlier_argument": ("""import std.io;
+struct W { s: String, n: i64 }
+struct H { r: &W, k: i64 }
+fn id(r: &W) &W { ret r; }
+fn mk(n: i64) W { ret W { s: "w{n}", n: n }; }
+fn eat(w: W) i64 { ret w.n; }
+fn some(r: &W) Option[&W] { ret Some(r); }
+fn show(a: &W, k: i64) void { io.println("{a.s} {k}"); }
+fn show2(k: i64, a: &W) void { io.println("{a.s} {k}"); }
+type R = &W;
+fn set(p: &R!, v: &W) i64 { *p = v; ret 1; }
+fn run(a: &W, f: fn() void) void { f(); io.println("{a.s}"); }
+fn ln(a: str, k: i64) i64 { ret a.len() as i64 + k; }
+fn clr(a: &Array[W]!) i64 { *a = Array.new(); ret 1; }
+fn views(a: &Array[W]) Array[&W] { var o: Array[&W] = Array.new(); for i : 0..a.len() { o.push(a.get_ref(i)); } ret o; }
+fn arr2(n: i64) Array[W] { var o: Array[W] = Array.new(); o.push(mk(n)); o.push(mk(n + 1)); ret o; }
+fn three(n: i64, k: i64, a: &W) void { io.println("{a.s} {n} {k}"); }
+struct K { r: &W }
+impl K { fn put(self: &K!, r: &W) i64 { self.r = r; ret 1; } }
+fn main() void { var a = arr2(1); const b = mk(9); var r = a.get_ref(0); var k = K { r: &b }; three(k.put(id(r)), (r = &b).n + clr(&a!), k.r); }
+""", 'cannot exclusively borrow `a` while it is already borrowed', "S10"),
+    "struct_literal_of_an_alias_misses_a_field": ("""import std.io;
+struct P { a: i64, b: String }
+type AP = P;
+fn main() void {
+    const e = AP { a: 1 };
+    io.println("{e.b.len()}");
+}
+""", "missing field 'b' in struct 'P'", "S08"),
+    "struct_literal_of_an_alias_unknown_field": ("""import std.io;
+struct P { a: i64, b: i64 }
+type AP = P;
+fn main() void {
+    const e = AP { a: 1, b: 2, c: 5 };
+    io.println("{e.a} {e.b}");
+}
+""", "struct 'P' has no field 'c'", "S07"),
+    "struct_literal_of_a_specialized_alias_wrong_type": ("""import std.io;
+struct G[T] { v: T, n: i64 }
+type AG = G[i64];
+fn main() void { const a = AG { v: "s", n: 2 }; io.println("{a.v}"); }
+""", "field 'v': expected i64, got &str", "S08"),
+    "struct_literal_of_an_alias_wrong_type": ("""import std.io;
+struct P { a: i64, b: String }
+type AP = P;
+fn main() void { const a = AP { a: 1, b: 5 }; io.println("{a.a}"); }
+""", "field 'b': expected String, got i32", "S08"),
+    "struct_literal_of_an_alias_of_an_enum": ("""import std.io;
+enum E { A, B }
+type AE = E;
+fn main() void { const a = AE { a: 1 }; io.println("x"); }
+""", '`AE` is not a struct, so it has no fields to give', "S04"),
+    "struct_literal_of_a_generic_alias": ("""import std.io;
+struct G[T] { v: T, n: i64 }
+type GG[T] = G[T];
+fn main() void {
+    const e: GG[i64] = GG { v: 3, n: 2 };
+    io.println("{e.v}");
+}
+""", 'a struct literal cannot be written with the generic alias `GG`; write the name of the struct', "S04"),
+})
+
+# Third review of batch 21: the fields of a generic literal are checked in
+# written order, and all of them give its type arguments.
+VALID.update({
+    "generic_literal_field_initializes_a_later_one": ("""import std.io;
+struct D[T] { a: [T; 2], b: T }
+fn main() void {
+    var x: i64;
+    const p = D { a: [(x = 5), 6], b: x };
+    io.println("{p.a[0]} {p.b}");
+}
+""", '5 5\n'),
+    "generic_literal_shift_in_a_choice": ("""import std.io;
+struct P[T] { a: T, b: T }
+fn main() void {
+    const n: i8 = 20;
+    const s: i16 = 500;
+    const p = P { a: if s > 1 { 1 << n } else { s }, b: s };
+    const q = [if s > 1 { 1 << n } else { s }, s];
+    io.println("{p.a} {q[0]}");
+}
+""", '1048576 1048576\n'),
+    "generic_literal_shift_in_a_list": ("""import std.io;
+struct D[T] { a: [T; 2], b: T }
+fn main() void {
+    const n: i8 = 20;
+    const s: i16 = 500;
+    const p = D { a: [1 << n, 2], b: s };
+    io.println("{p.a[0]}");
+}
+""", '1048576\n'),
+    "generic_literal_shift_in_a_payload": ("""import std.io;
+struct O[T] { a: Option[T], b: T }
+fn main() void {
+    const n: i8 = 20;
+    const s: i16 = 500;
+    const p = O { a: Some(1 << n), b: s };
+    io.println("{p.a.unwrap()}");
+}
+""", '1048576\n'),
+    "generic_literal_sum_of_a_shift": ("""import std.io;
+struct P[T] { a: T, b: T }
+fn main() void {
+    const n: i8 = 20;
+    const s: i16 = 500;
+    const p = P { a: (1 << n) + s, b: s };
+    const q = P { b: s, a: (1 << n) + s };
+    io.println("{p.a} {q.a}");
+}
+""", '1049076 1049076\n'),
+    "generic_literal_wide_choice": ("""import std.io;
+struct P[T] { a: T, b: T }
+fn wide() i64 { ret 6000000000; }
+fn main() void {
+    const s: i8 = 20;
+    const p = P { a: if s > 1 { wide() } else { 0 }, b: s };
+    io.println("{p.a} {p.b}");
+}
+""", '6000000000 20\n'),
+    "generic_literal_length_in_a_list": ("""import std.io;
+struct D[T] { a: [T; 2], b: T }
+fn main() void {
+    const t = "abc".to_string();
+    const s: u8 = 4;
+    const p = D { a: [t.len(), 0], b: s };
+    io.println("{p.a[0]} {p.b}");
+}
+""", '3 4\n'),
+    "generic_literal_wide_value_in_a_literal": ("""import std.io;
+struct In[T] { v: T }
+struct Out[T] { i: In[T], b: T }
+fn main() void {
+    const w: i64 = 7000000000;
+    const s: i8 = 20;
+    const p = Out { i: In { v: w }, b: s };
+    io.println("{p.i.v} {p.b}");
+}
+""", '7000000000 20\n'),
+    "generic_literal_wide_field_in_a_payload": ("""import std.io;
+struct H { w: i64 }
+struct O[T] { a: Option[T], b: T }
+fn main() void {
+    const h = H { w: 5000000000 };
+    const s: i8 = 20;
+    const p = O { a: Some(h.w), b: s };
+    io.println("{p.a.unwrap()} {p.b}");
+}
+""", '5000000000 20\n'),
+    "generic_literal_result_of_a_type_function": ("""import std.io;
+struct P[T] { a: T, b: T }
+struct Vec2 { x: i64, y: i64 }
+impl Vec2 { fn dot(a: &Vec2, b: &Vec2) i64 { ret a.x * b.x + a.y * b.y; } }
+fn main() void {
+    const u = Vec2 { x: 1, y: 2 };
+    const p = P { a: Vec2.dot(&u, &u), b: 0 };
+    io.println("{p.a} {p.b}");
+}
+""", '5 0\n'),
+    "generic_literal_shift_beside_a_payload": ("""import std.io;
+struct O[T] { a: Option[T], b: T }
+fn main() void {
+    const n: i8 = 20;
+    const s: i16 = 500;
+    const p = O { b: 1 << n, a: Some(s) };
+    io.println("{p.a.unwrap()} {p.b}");
+}
+""", '500 1048576\n'),
+    "generic_literal_two_payloads": ("""import std.io;
+struct OO[T] { a: Option[T], b: Option[T] }
+fn main() void {
+    const w: i64 = 7000000000;
+    const s: i8 = 20;
+    const p = OO { b: Some(w), a: Some(s) };
+    const q = OO { a: Some(s), b: Some(w) };
+    io.println("{p.b.unwrap()} {q.b.unwrap()}");
+}
+""", '7000000000 7000000000\n'),
+    "generic_literal_wide_literal_first": ("""import std.io;
+struct P[T] { a: T, b: T }
+fn main() void {
+    const p = P { a: 5000000000, b: 1 };
+    const q = P { b: 1, a: 5000000000 };
+    io.println("{p.a} {q.a}");
+}
+""", '5000000000 5000000000\n'),
+    "nested_recursive_structs_keep_registers": ("""import std.io;
+struct Ident { name: String, note: String }
+struct TypeRef { id: Ident, args: Array[TypeRef] }
+struct Expr { id: Ident, ty: TypeRef, args: Array[Expr], body: Option[Block] }
+struct Block { stmts: Array[Stmt], tail: Option[Expr] }
+struct Param { id: Ident, ty: TypeRef, init: Expr }
+struct Stmt { target: Expr, value: Expr, cond: Expr }
+struct Loop { init: Stmt, cond: Expr, step: Stmt, body: Block }
+struct Fun { id: Ident, recv: Param, result: TypeRef, body: Block, loops: Array[Loop] }
+fn s(x: str) String { ret x.to_string(); }
+fn id(x: str) Ident { ret Ident { name: s(x), note: s("n") }; }
+fn ty(x: str) TypeRef { ret TypeRef { id: id(x), args: Array.new() }; }
+fn ex(x: str) Expr { ret Expr { id: id(x), ty: ty("t"), args: Array.new(), body: None }; }
+fn bl() Block { ret Block { stmts: Array.new(), tail: None }; }
+fn st(x: str) Stmt { ret Stmt { target: ex(x), value: ex("v"), cond: ex("c") }; }
+fn lo(x: str) Loop { ret Loop { init: st(x), cond: ex("c"), step: st("s"), body: bl() }; }
+fn pa(x: str) Param { ret Param { id: id(x), ty: ty("p"), init: ex("i") }; }
+fn fu(x: str) Fun { ret Fun { id: id(x), recv: pa("self"), result: ty("r"), body: bl(), loops: Array.new() }; }
+fn main() void { const l = lo("x"); io.println("{l.init.target.id.name}"); }
+""", 'x\n'),
+    "field_moved_beside_many_recursive_fields": ("""import std.io;
+struct Ty { s: String, a: String, b: String, c: String, d: String, args: Array[Ty] }
+struct Ex { s: String, a: String, b: String, c: String, d: String, kids: Array[Ex] }
+struct Fun { name: String, r: Ty, p1: Ty, p2: Ty, p3: Ty, p4: Ty, body: Ex, pre: Ex, post: Ex, w: Ex }
+fn s(x: str) String { ret x.to_string(); }
+fn ty(x: str) Ty { ret Ty { s: s(x), a: s("a"), b: s("b"), c: s("c"), d: s("d"), args: Array.new() }; }
+fn ex(x: str) Ex { ret Ex { s: s(x), a: s("a"), b: s("b"), c: s("c"), d: s("d"), kids: Array.new() }; }
+fn main() void {
+    const f = Fun { name: s("f"), r: ty("r"), p1: ty("1"), p2: ty("2"), p3: ty("3"), p4: ty("4"), body: ex("b"), pre: ex("p"), post: ex("q"), w: ex("w") };
+    const n = f.name;
+    io.println("{n} {f.r.s}");
+}
+""", 'f r\n'),
+    "generic_literal_closure_result": ("""import std.io;
+struct P[T] { a: T, b: T }
+struct O[T] { a: Option[T], b: T }
+struct D[T] { a: [T; 2], b: T }
+struct R[T] { a: &T, b: T }
+struct F[T] { f: fn() T, v: T }
+struct FX[T] { f: fn(T) T, v: T }
+struct X[T] { x: Box[T], v: T }
+struct In[T] { v: T, n: i64 }
+struct Out[T] { i: In[T], v: T }
+fn id[T](x: T) T { ret x; }
+fn sz(x: i64) str { ret "i64"; }
+fn main() void { const c = "x".len() == 1; const n8 = id[i8](20); const n16 = id[i16](500); const n64 = id[i64](7); const f4 = id[f32](1.5); const wide: [i64; 2] = [4, 5]; const p = F { f: || n64, v: 1 }; io.println("{p.v}"); }
+
+""", '1\n'),
+})
+REJECTED.update({
+    "generic_literal_reads_a_later_initialized_variable": ("""import std.io;
+struct D[T] { a: [T; 2], b: T }
+fn main() void {
+    var x: String;
+    const p = D { a: [x.len(), 1], b: (x = "abcd".to_string()).len() };
+    io.println("{p.a[0]} {p.b}");
+}
+""", "use of 'x' before initialization", "S02"),
+    "generic_literal_shift_of_an_uninitialized_variable": ("""import std.io;
+struct P[T] { a: T, b: T }
+fn main() void {
+    var x: i32;
+    const p = P { a: 1 << x, b: (x = 5) };
+    io.println("{p.a}");
+}
+""", "use of 'x' before initialization", "S02"),
+    "generic_literal_uninitialized_in_a_loop": ("""import std.io;
+struct D[T] { a: [T; 2], b: T }
+fn main() void {
+    for i : 0..2 {
+        var x: String;
+        const p = D { a: [x.len(), 1], b: (x = "abcd{i}".to_string()).len() };
+        io.println("{p.b}");
+    }
+}
+""", "use of 'x' before initialization", "S02"),
+})
+
+# Third review of batch 21: loans in loop headers and later conditions, and
+# variables that an operand reads before a later one assigns them.
+VALID.update({
+    "view_of_an_assigned_field_stored": ("""import std.io;
+struct Z { t: String, n: i64 }
+fn main() void { var z = Z { t: "a{1}", n: 1 }; const v = (z.t = "new{1}").as_str(); io.println("{v} {z.t}"); }
+""", 'new1 new1\n'),
+    "view_of_an_assigned_text_stored": ("""import std.io;
+fn main() void { var t = "a{1}"; const v = (t = "new{1}").as_str(); io.println("{v} {t}"); }
+""", 'new1 new1\n'),
+    "copied_array_of_a_rebound_reference": ("""import std.io;
+struct Q { w: [i64; 3], s: String }
+fn mk(n: i64) Q { ret Q { w: [n, n, n], s: "q{n}" }; }
+fn main() void {
+    var a = mk(1);
+    const b = mk(5);
+    var r = &a;
+    for x : r.w { r = &b; a = mk(7); io.println("{x} {r.s}"); }
+    io.println("{a.s}");
+}
+""", '1 q5\n1 q5\n1 q5\nq7\n'),
+    "copied_receiver_of_a_rebound_reference": ("""import std.io;
+@derive(Copy)
+struct Pt { x: i64, y: i64 }
+impl Pt { fn add(self: Pt, k: i64) i64 { ret self.x + self.y + k; } }
+struct Nd { p: Pt, s: String }
+fn main() void {
+    const a = Nd { p: Pt { x: 1, y: 2 }, s: "a{1}" };
+    const b = Nd { p: Pt { x: 5, y: 6 }, s: "b{1}" };
+    var r = &a;
+    io.println("{r.p.add((r = &b).p.x)} {r.s}");
+}
+""", '8 b1\n'),
+    "loop_variable_overwritten_by_the_update": ("""import std.io;
+fn main() void {
+    var s = "abc{1}";
+    const r = s.as_str();
+    var n = 0;
+    for var v = r; n < 2; v = "lit" { io.println("{v}"); s.push_str("x"); n += 1; }
+    io.println("{s}");
+}
+""", 'abc1\nlit\nabc1xx\n'),
+    "loop_variable_overwritten_by_the_condition": ("""import std.io;
+fn main() void {
+    var s = "abc{1}";
+    var rest = s.as_str();
+    var line = "";
+    for (line = rest).len() > 0 { io.println("{line}"); rest = ""; s.push_str("x"); }
+    io.println("{s}");
+}
+""", 'abc1\nabc1x\n'),
+    "index_assigned_twice_in_a_list": ("""import std.io;
+fn main() void {
+    const s = ["a", "b", "c"];
+    var k: usize = 0;
+    const t = [s[k], s[(k = k + 1)], s[(k = k + 1)]];
+    io.println("{t[0]}{t[1]}{t[2]}");
+}
+""", 'abc\n'),
+    "text_literal_variable_assigned_twice": ("""import std.io;
+fn show(a: str, x: usize, y: usize) void { io.println("{a} {x} {y}"); }
+fn main() void { var v = "lit"; show(v, (v = "ab").len(), (v = "c").len()); io.println("{v}"); }
+""", 'lit 2 1\nc\n'),
+})
+REJECTED.update({
+    "element_of_an_assigned_array": ("""import std.io;
+fn one(s: str) Array[String] { var o: Array[String] = Array.new(); o.push("{s}!"); ret o; }
+fn clr(a: &Array[String]!) i64 { *a = one("changed"); ret 1; }
+fn show(s: &String, k: i64) void { io.println("{s} {k}"); }
+fn main() void { var t = one("a"); show((t = one("b")).get_ref(0), clr(&t!)); }
+""", 'cannot exclusively borrow `t` while it is already borrowed', "S10"),
+    "field_text_of_an_assigned_struct": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mk(n: i64) W { ret W { s: "w{n}", n: n }; }
+fn eat(w: W) i64 { ret w.n; }
+fn main() void { var t = mk(1); io.println("{(t = mk(3)).s} {eat(t)}"); }
+""", 'cannot move `t` while it is shared-borrowed', "S10"),
+    "text_of_an_assigned_variable": ("""import std.io;
+fn two(a: str, k: i64) void { io.println("{a} {k}"); }
+fn chg(s: &String!) i64 { *s = "changed-{1}-changed-long-text"; ret 1; }
+fn main() void { var t = "a{1}"; two((t = "new{1}").as_str(), chg(&t!)); }
+""", 'cannot exclusively borrow `t` while it is already borrowed', "S10"),
+    "reference_rebound_in_a_later_condition": ("""import std.io;
+fn two(a: str, k: i64) i64 { io.println("{a} {k}"); ret k; }
+fn chg(s: &String!) i64 { *s = "changed-{1}-changed-long-text"; ret 1; }
+fn main() void {
+    var s = "abc{1}";
+    var r = s.as_str();
+    var v = "lit";
+    if (v = r).len() == 0 { io.println("e"); } else if two(v, (v = "x").len() as i64 + (r = "y").len() as i64 + chg(&s!)) > 0 { io.println("f"); }
+}
+""", 'cannot assign `v` here: an operand evaluated before it may still use what `v` held; assign it in its own statement', "S10"),
+    "reference_rebound_in_a_loop_condition": ("""import std.io;
+fn two(a: str, k: i64) i64 { io.println("{a} {k}"); ret k; }
+fn chg(s: &String!) i64 { *s = "changed-{1}-changed-long-text"; ret 1; }
+fn main() void {
+    var s = "abc{1}";
+    var v = "lit";
+    var n = 0;
+    for two(v, (v = "x").len() as i64 + chg(&s!)) < 9 { v = s.as_str(); n += 1; if n > 1 { break; } }
+}
+""", 'cannot assign `v` here: an operand evaluated before it may still use what `v` held; assign it in its own statement', "S10"),
+    "reference_rebound_in_the_next_pass": ("""import std.io;
+fn two(a: str, k: i64) void { io.println("{a} {k}"); }
+fn chg(s: &String!) i64 { *s = "changed-{1}-changed-long-text"; ret 1; }
+fn main() void {
+    var s = "abc{1}";
+    var v = "lit";
+    for i : 0..2 { two(v, (v = "x").len() as i64 + chg(&s!)); v = s.as_str(); }
+}
+""", 'cannot assign `v` here: an operand evaluated before it may still use what `v` held; assign it in its own statement', "S10"),
+    "reference_stored_by_an_earlier_operand": ("""import std.io;
+fn put(p: &str!, s: str) i64 { *p = s; ret 1; }
+fn show(n: i64, a: str, k: i64) void { io.println("{a} {n} {k}"); }
+fn chg(s: &String!) i64 { *s = "changed-{1}-changed-long-text"; ret 1; }
+fn main() void {
+    var s = "abc{1}";
+    var r = s.as_str();
+    var v = "lit";
+    show(put(&v!, r), v, (v = "x").len() as i64 + (r = "y").len() as i64 + chg(&s!));
+}
+""", 'cannot assign `v` here: an operand evaluated before it may still use what `v` held; assign it in its own statement', "S10"),
+    "reference_pushed_by_an_earlier_operand": ("""import std.io;
+struct W { s: String, n: i64 }
+fn put(x: &Array[&W]!, r: &W) usize { x.push(r); ret x.len(); }
+fn show(n: usize, w: &W, k: i64) void { io.println("{w.s} {n} {k}"); }
+fn clr(a: &Array[W]!) i64 { *a = Array.new(); ret 1; }
+fn main() void {
+    var a: Array[W] = Array.new();
+    a.push(W { s: "a{1}", n: 1 });
+    const z = W { s: "z{1}", n: 9 };
+    var r = a.get_ref(0);
+    var x: Array[&W] = Array.new();
+    show(put(&x!, r), x[0], (x = Array.new()).len() as i64 + (r = &z).n + clr(&a!));
+}
+""", 'cannot assign `x` here: an operand evaluated before it may still use what `x` held; assign it in its own statement', "S10"),
+    "reference_rebound_in_a_loop_update_operand": ("""import std.io;
+struct W { s: String, n: i64 }
+impl W { fn me(self: &W) &W { ret self; } fn total(self: &W, k: i64) i64 { ret self.s.len() as i64 + k; } fn txt(self: &W) str { ret self.s.as_str(); } }
+struct H { r: &W, k: i64 }
+impl H { fn cur(self: &H) &W { ret self.r; } fn put(self: &H!, r: &W) i64 { self.r = r; ret 1; } }
+struct V { v: str, k: i64 }
+impl V { fn cur(self: &V) str { ret self.v; } fn put(self: &V!, r: str) i64 { self.v = r; ret 1; } }
+type R = &W;
+fn id(r: &W) &W { ret r; }
+fn mk(n: i64) W { ret W { s: "w{n}", n: n }; }
+fn eat(w: W) i64 { ret w.n; }
+fn eats(s: String) i64 { ret s.len() as i64; }
+fn some(r: &W) Option[&W] { ret Some(r); }
+fn show(a: &W, k: i64) void { io.println("{a.s} {k}"); }
+fn show2(k: i64, a: &W) void { io.println("{a.s} {k}"); }
+fn two(a: str, k: i64) void { io.println("{a} {k}"); }
+fn three(n: i64, k: i64, a: &W) void { io.println("{a.s} {n} {k}"); }
+fn set(p: &R!, v: &W) i64 { *p = v; ret 1; }
+fn chg(s: &String!) i64 { *s = "changed-{1}-changed-long-text"; ret 1; }
+fn clr(a: &Array[W]!) i64 { *a = Array.new(); ret 1; }
+fn arr2(n: i64) Array[W] { var o: Array[W] = Array.new(); o.push(mk(n)); o.push(mk(n + 1)); ret o; }
+fn views(a: &Array[W]) Array[&W] { var o: Array[&W] = Array.new(); for i : 0..a.len() { o.push(a.get_ref(i)); } ret o; }
+fn lk(a: str, k: i64) i64 { io.println("{a} {k}"); ret k; }
+fn main() void { var s = "abc{1}"; var v: str = "lit"; var n: i64 = 0;
+ for ; n < 6; n += lk(v, (v = "x").len() as i64 + chg(&s!)) { v = s.as_str(); } }
+""", 'cannot assign `v` here: an operand evaluated before it may still use what `v` held; assign it in its own statement', "S10"),
+    "loop_variable_read_after_a_break": ("""import std.io;
+fn main() void {
+    var s = "abc{1}";
+    var v = s.as_str();
+    var n = 0;
+    for var i = 0; i < 3; (v = "lit") {
+        if n > 0 { i += 1; }
+        n += 1;
+        if n == 2 { s.push_str("x"); break; }
+        io.println("{v}");
+    }
+    io.println("{v}");
+}
+""", 'cannot mutate `s` while it is shared-borrowed', "S10"),
+    "loop_variable_kept_by_a_choice": ("""import std.io;
+fn main() void {
+    var s = "abc{1}";
+    var v = s.as_str();
+    for var i = 0; i < 3 && (v = "lit").len() > 0; i += 1 {
+        io.println("{v}");
+    }
+    const w = s.as_str();
+    var k = 0;
+    for var u = w; k < 3; u = if k == 1 { "a" } else { u } {
+        k += 1;
+        s.push_str("-changed-long-text");
+        io.println("{u}");
+    }
+}
+""", 'cannot mutate `s` while it is shared-borrowed', "S10"),
 })
 
 

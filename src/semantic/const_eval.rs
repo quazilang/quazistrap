@@ -343,6 +343,23 @@ impl<'a> ConstEvaluator<'a> {
     }
 
     fn expr(&mut self, expr: &Expr) -> Eval<Value> {
+        let value = self.untyped_value(expr)?;
+        // An integer has the type that the type checker gave its expression:
+        // a constant that of its declaration, an `if` or `match` one that
+        // holds every arm. Only a literal still takes that of its context.
+        if let Value::Int(_, own) = value
+            && crate::evaluation::literal_operand_value(expr).is_none()
+            && let Some(ty) = self.type_of(expr)
+            && let Some(kind) = IntKind::of(&ty)
+            && kind != own
+        {
+            return self.convert(value, &ty, expr.span);
+        }
+        Ok(value)
+    }
+
+    /// The value of `expr`; `expr()` gives an integer its checked type.
+    fn untyped_value(&mut self, expr: &Expr) -> Eval<Value> {
         self.tick(expr.span)?;
         // The type checker already folded this expression.
         if let Some(annotation) = self.annotation(expr.span)
@@ -600,7 +617,9 @@ impl<'a> ConstEvaluator<'a> {
                     };
                     return Ok(Value::Int(shifted, kind));
                 }
-                if kind != other {
+                // Of two widths the operation has the wider type (D-051).
+                let kind = if kind.signed == other.signed && other.bits > kind.bits { other } else { kind };
+                if kind.signed != other.signed {
                     return fail(span, "operands of different integer types");
                 }
                 let overflow = |verb: &str| -> Eval<Value> {
@@ -1046,11 +1065,14 @@ impl<'a> ConstEvaluator<'a> {
                 else {
                     return fail(span, "a range needs integer bounds");
                 };
-                // A literal bound takes the type of the other bound; two
-                // literals give the loop variable its checked type.
+                // A literal bound takes the type of the other bound, and of
+                // two types the wider one counts (D-051); two literals give
+                // the loop variable its checked type.
                 let kind = match (start_kind.is_untyped(), end_kind.is_untyped()) {
                     (true, false) => end_kind,
-                    (false, _) => start_kind,
+                    (false, true) => start_kind,
+                    (false, false) if end_kind.bits > start_kind.bits => end_kind,
+                    (false, false) => start_kind,
                     (true, true) => match self.type_of(start).as_ref().and_then(IntKind::of) {
                         Some(kind) => kind,
                         None => return fail(span, "the range has no known integer type"),

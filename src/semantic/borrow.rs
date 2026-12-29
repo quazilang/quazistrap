@@ -89,6 +89,9 @@ enum ViewOrigin {
     UnverifiedCall,
 }
 
+/// Part of the message of `bc_reject_assignment_of_read_reference`.
+const READ_BEFORE_ASSIGNMENT: &str = "an operand evaluated before it";
+
 /// Stable across branch clones; lexical spelling/depth alone can identify a
 /// different declaration after shadowing or a scope has ended.
 /// What `type_may_contain_query` looks for in a type.
@@ -106,6 +109,17 @@ struct BindingId {
     start: usize,
     end: usize,
     ordinal: usize,
+}
+
+impl BindingId {
+    /// The hidden variable that holds what `for x : iterable` walks.
+    fn loop_iterable(iterable: Span) -> Self {
+        Self { start: iterable.start, end: iterable.end, ordinal: usize::MAX }
+    }
+
+    fn is_loop_iterable(self) -> bool {
+        self.ordinal == usize::MAX
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -163,6 +177,13 @@ impl Loan {
             _ => true,
         }
     }
+}
+
+/// A place whose address is taken for an exclusive borrow that starts after
+/// the remaining operands, with what its root had pending before.
+struct ReservedPlace {
+    root: String,
+    previous: Option<Loan>,
 }
 
 /// The capability a resolved direct call requires for one explicit argument.
@@ -377,6 +398,12 @@ impl MoveEnv {
 
     fn enter_scope(&mut self) {
         self.scopes.push(HashMap::new());
+    }
+
+    fn release_reserved_place(&mut self, place: ReservedPlace) {
+        if let Some(variable) = self.lookup_mut(&place.root) {
+            variable.pending_storage = place.previous;
+        }
     }
 
     fn enter_observation_scope(&mut self) {
@@ -828,7 +855,43 @@ impl MoveEnv {
             }
         }
         for key in ended {
-            self.end_loan(key);
+            if !self.pass_loan_on(key, holder) {
+                self.end_loan(key);
+            }
+        }
+    }
+
+    /// The last recorded holder of a loan lets it go. Holders are recorded
+    /// where a statement ends, so a variable bound within the statement
+    /// (`f((q = r).n, (r = &b).n, q)`) or by a loop header holds the loan
+    /// without a record: its origins name the root. Such variables take it.
+    fn pass_loan_on(&mut self, key: (BindingId, bool), from: BindingId) -> bool {
+        let heirs: BTreeSet<(BindingId, String)> = self
+            .scopes
+            .iter()
+            .flatten()
+            .filter(|(_, var)| {
+                var.binding != from
+                    && var.binding != key.0
+                    && var.view_origins.iter().any(|origin| origin.storage_root().is_some_and(|root| root.binding == key.0))
+            })
+            .map(|(name, var)| (var.binding, name.clone()))
+            .collect();
+        let passed = !heirs.is_empty();
+        if passed {
+            self.loan_holders.insert(key, heirs);
+        }
+        passed
+    }
+
+    /// The hidden variable `holder` of a `for` statement holds every loan of
+    /// `roots` that ends with its holders.
+    fn hold_through_loop(&mut self, holder: BindingId, roots: &BTreeSet<ViewOrigin>) {
+        let roots: BTreeSet<BindingId> = roots.iter().filter_map(|origin| origin.storage_root()).map(|root| root.binding).collect();
+        for ((root, _), holders) in self.loan_holders.iter_mut() {
+            if roots.contains(root) {
+                holders.insert((holder, "<iterable>".to_string()));
+            }
         }
     }
 
@@ -1068,7 +1131,7 @@ impl MoveEnv {
                 continue;
             };
             holders.retain(|(binding, _)| *binding != holder);
-            if holders.is_empty() {
+            if holders.is_empty() && !self.pass_loan_on(key, holder) {
                 self.loan_holders.remove(&key);
                 if let Some(variable) = self.root_mut(root) {
                     if exclusive {
@@ -1290,7 +1353,7 @@ impl MoveEnv {
             }
             let filtered: BTreeSet<(BindingId, String)> = holders
                 .iter()
-                .filter(|(holder, _)| bindings.contains(holder))
+                .filter(|(holder, _)| bindings.contains(holder) || holder.is_loop_iterable())
                 .cloned()
                 .collect();
             if !filtered.is_empty() {
@@ -1421,7 +1484,9 @@ impl MoveEnv {
                 continue;
             }
             let entry = self.loan_holders.entry(*key).or_default();
-            entry.extend(holders.iter().filter(|(holder, _)| bindings.contains(holder)).cloned());
+            entry.extend(
+                holders.iter().filter(|(holder, _)| bindings.contains(holder) || holder.is_loop_iterable()).cloned(),
+            );
         }
     }
 
@@ -1493,6 +1558,178 @@ fn explicit_borrow_receiver(object: &Box<Expr>) -> &Box<Expr> {
         } if assignment_root_ident(inner).is_some() => inner,
         _ => object,
     }
+}
+
+/// Whether evaluating `expr` may run a call or an assignment.
+fn evaluates_a_call(expr: &Expr) -> bool {
+    struct Effects(bool);
+    impl crate::parser::visit::MutVisitor for Effects {
+        fn visit_expr(&mut self, expr: &mut Expr) {
+            match &expr.node {
+                ExprKind::Call { .. }
+                | ExprKind::MethodCall { .. }
+                | ExprKind::Assign { .. }
+                | ExprKind::CompoundAssign { .. }
+                | ExprKind::IncDec { .. } => self.0 = true,
+                _ => crate::parser::visit::walk_expr(self, expr),
+            }
+        }
+    }
+    let mut effects = Effects(false);
+    crate::parser::visit::MutVisitor::visit_expr(&mut effects, &mut expr.clone());
+    effects.0
+}
+
+/// The target of each assignment written in `expr`.
+fn assignments_within(expr: &Expr) -> Vec<Expr> {
+    struct Assignments(Vec<Expr>);
+    impl crate::parser::visit::MutVisitor for Assignments {
+        fn visit_expr(&mut self, expr: &mut Expr) {
+            if let ExprKind::Assign { target, .. } = &expr.node {
+                self.0.push((**target).clone());
+            }
+            for mut value in placeholder_values(expr) {
+                self.visit_expr(&mut value);
+            }
+            crate::parser::visit::walk_expr(self, expr);
+        }
+    }
+    let mut assignments = Assignments(Vec::new());
+    crate::parser::visit::MutVisitor::visit_expr(&mut assignments, &mut expr.clone());
+    assignments.0
+}
+
+/// Turn the names that are live after `expr` into those live before it: what
+/// `expr` always assigns is not, unless `expr` may read it as well.
+fn live_before(expr: &Expr, live: &mut BTreeSet<String>) {
+    fn overwritten(expr: &Expr, names: &mut Vec<String>) {
+        match &expr.node {
+            ExprKind::Assign { target, value } => {
+                overwritten(value, names);
+                match &strip_groups(target).node {
+                    ExprKind::Ident(name) => names.push(name.clone()),
+                    _ => overwritten(target, names),
+                }
+            }
+            // What may not run overwrites nothing for certain.
+            ExprKind::Binary { left, op: BinOpKind::AndAnd | BinOpKind::OrOr, .. } => overwritten(left, names),
+            ExprKind::Match { scrutinee, .. } => overwritten(scrutinee, names),
+            ExprKind::Closure { .. } => {}
+            _ => crate::parser::captures::children(expr).into_iter().for_each(|child| overwritten(child, names)),
+        }
+    }
+    let (mut read, mut assigned) = (Vec::new(), Vec::new());
+    super::typecheck::collect_expr_identifiers(expr, &mut read);
+    overwritten(expr, &mut assigned);
+    for name in assigned {
+        // One mention is the assignment; any other one may read the variable.
+        if let Some(mention) = read.iter().position(|mentioned| *mentioned == name) {
+            read.swap_remove(mention);
+        }
+        live.remove(&name);
+    }
+    live.extend(read);
+}
+
+/// Whether `expr` may contain an assignment.
+fn may_assign(expr: &Expr) -> bool {
+    match &expr.node {
+        ExprKind::Assign { .. } => true,
+        ExprKind::Literal(Literal::String(text)) => text.contains('{') && text.contains('='),
+        _ => crate::parser::captures::children(expr).into_iter().any(may_assign),
+    }
+}
+
+/// The variable whose value the assignment to `target` changes.
+fn assigned_variable(target: &Expr) -> Option<&str> {
+    match &target.node {
+        ExprKind::Ident(name) => Some(name),
+        ExprKind::Group(inner)
+        | ExprKind::Cast { expr: inner, .. }
+        | ExprKind::Unary { op: UnaryOpKind::Deref, expr: inner }
+        | ExprKind::Field { object: inner, .. }
+        | ExprKind::Index { object: inner, .. } => assigned_variable(inner),
+        _ => None,
+    }
+}
+
+/// The expressions of `stmt` itself, not those of its blocks.
+fn stmt_expressions(stmt: &Stmt) -> Vec<&Expr> {
+    match &stmt.node {
+        StmtKind::Var { value: Some(value), .. }
+        | StmtKind::Const { value, .. }
+        | StmtKind::Return(Some(value))
+        | StmtKind::ExprStmt(value) => vec![value],
+        // The later conditions run in the state that the first one left.
+        StmtKind::If { condition, .. } => vec![condition],
+        StmtKind::For { kind, .. } => match kind {
+            ForLoop::Each { iter: ForIter::Iter(iterable), .. } => vec![iterable],
+            ForLoop::Each { iter: ForIter::Range { start, end, .. }, .. } => vec![start, end],
+            // These run again in every pass (`bc_loop_header_expr`).
+            ForLoop::CStyle { .. } | ForLoop::Cond { .. } => Vec::new(),
+        },
+        _ => Vec::new(),
+    }
+}
+
+/// The values that the placeholders of the text literal `expr` read.
+fn placeholder_values(expr: &Expr) -> Vec<Expr> {
+    if !matches!(expr.node, ExprKind::Literal(Literal::String(_))) {
+        return Vec::new();
+    }
+    crate::parser::format::expand_format_call_args(std::slice::from_ref(expr))
+        .map(|expanded| expanded.args)
+        .unwrap_or_default()
+}
+
+/// The way from its variable to a place: the field names, `[k]` for a literal
+/// index and `[*]` for any other. References on the way are not named.
+fn place_steps(place: &Expr) -> Vec<String> {
+    let (holder, step) = match &place.node {
+        ExprKind::Group(inner)
+        | ExprKind::Cast { expr: inner, .. }
+        | ExprKind::Unary { op: UnaryOpKind::Deref, expr: inner } => return place_steps(inner),
+        ExprKind::Field { object, name } => (object, name.clone()),
+        ExprKind::Index { object, indices } => {
+            let index = match indices.as_slice() {
+                [index] => match &strip_groups(index).node {
+                    ExprKind::Literal(Literal::Int(index)) => format!("[{index}]"),
+                    _ => "[*]".to_string(),
+                },
+                _ => "[*]".to_string(),
+            };
+            (object, index)
+        }
+        _ => return Vec::new(),
+    };
+    let mut steps = place_steps(holder);
+    steps.push(step);
+    steps
+}
+
+/// The index operands of a place, in the order they run.
+fn place_indices(place: &Expr) -> Vec<&Expr> {
+    match &place.node {
+        ExprKind::Group(inner)
+        | ExprKind::Cast { expr: inner, .. }
+        | ExprKind::Unary { op: UnaryOpKind::Deref, expr: inner }
+        | ExprKind::Field { object: inner, .. } => place_indices(inner),
+        ExprKind::Index { object, indices } => {
+            let mut operands = place_indices(object);
+            operands.extend(indices);
+            operands
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Whether the place at `outer` may be the one at `inner` or hold it.
+fn may_hold_place(outer: &[String], inner: &[String]) -> bool {
+    let unknown = |step: &String| step == "[*]";
+    outer.len() <= inner.len()
+        && outer.iter().zip(inner).all(|(left, right)| {
+            left == right || (left.starts_with('[') && right.starts_with('[') && (unknown(left) || unknown(right)))
+        })
 }
 
 fn projection_root_ident(expr: &Expr) -> Option<&str> {
@@ -4551,7 +4788,18 @@ impl Analyzer {
                     .collect();
             }
             // The value of `(p = &w)` is the assigned one.
-            ExprKind::Assign { value, .. } => return self.bc_owner_origins(value, env),
+            // `(t = make()).as_str()` views `t`, which owns the value now.
+            ExprKind::Assign { target, value } => {
+                let mut origins = self.bc_owner_origins(value, env);
+                if self.bc_type_of_target(target, env).is_some_and(|ty| self.bc_is_move_type(&ty)) {
+                    origins.remove(&ViewOrigin::Temporary);
+                    origins.extend(self.bc_owner_origins(target, env));
+                    if let ExprKind::Ident(name) = &strip_groups(target).node {
+                        origins.extend(env.owner_root(name).map(ViewOrigin::Owner));
+                    }
+                }
+                return origins;
+            }
             // A reference returned by a method points into what its receiver
             // or any argument lends (`k.pick(&w)` returning `w`, plan C20ju);
             // with result-retention facts, only into the retained ones.
@@ -5237,8 +5485,10 @@ impl Analyzer {
                         // body (review of C20cs: `match`, call and branch
                         // iterables escaped the back-edge check).
                         let iteration_item = by_reference && !owned_iterator_item && may_view_iterator;
+                        // A copy of a plain value refers to nothing.
+                        let plain_copy = copied_element && ty.as_ref().is_some_and(|ty| !self.bc_may_hold_borrow(ty));
                         let origins = match self.bc_view_element_container(iter) {
-                            _ if owned_iterator_item => BTreeSet::new(),
+                            _ if owned_iterator_item || plain_copy => BTreeSet::new(),
                             _ if iteration_item => {
                                 let owner = format!("<item of the iteration {ordinal}>");
                                 loop_env.declare(owner.clone(), Some(TypeKind::Named { name: "String".to_string(), type_args: Vec::new() }), stmt.span, vars.len() + ordinal);
@@ -5319,19 +5569,19 @@ impl Analyzer {
             }
             ForLoop::CStyle { condition, update, .. } => {
                 if let Some(cond) = condition {
-                    self.bc_expr(cond, loop_env, false);
+                    self.bc_loop_header_expr(cond, loop_env);
                     self.bc_record_loop_exit(loop_env);
                 }
                 self.bc_block(body, loop_env);
                 let reachable = self.bc_join_back_edge(body, loop_env);
                 if reachable && let Some(upd) = update {
-                    self.bc_expr(upd, loop_env, false);
+                    self.bc_loop_header_expr(upd, loop_env);
                 }
                 reachable
             }
             ForLoop::Cond { condition } => {
                 if let Some(cond) = condition {
-                    self.bc_expr(cond, loop_env, false);
+                    self.bc_loop_header_expr(cond, loop_env);
                     if !matches!(strip_groups(cond).node, ExprKind::Literal(Literal::Bool(true))) {
                         self.bc_record_loop_exit(loop_env);
                     }
@@ -5340,6 +5590,195 @@ impl Analyzer {
                 self.bc_join_back_edge(body, loop_env)
             }
         }
+    }
+
+    /// The condition or the update of a loop. What it assigns holds loans in
+    /// the body, as after a statement.
+    fn bc_loop_header_expr(&mut self, expr: &Expr, env: &mut MoveEnv) {
+        self.bc_reject_assignment_of_read_reference(expr, env);
+        let before = env.loan_snapshot();
+        self.bc_expr(expr, env, false);
+        if may_assign(expr) {
+            let stmt = Spanned { node: StmtKind::ExprStmt(expr.clone()), span: expr.span };
+            self.bc_track_loop_header(&stmt, &before, env);
+        }
+    }
+
+    /// Record the holders of the loans that a part of a loop header made or
+    /// passed on. Every variable is live there: the loop may run again.
+    fn bc_track_loop_header(
+        &self,
+        stmt: &Stmt,
+        before: &BTreeMap<(BindingId, bool), (String, Span, Option<u64>)>,
+        env: &mut MoveEnv,
+    ) {
+        let live: BTreeSet<String> = env.scopes.iter().flat_map(|scope| scope.keys().cloned()).collect();
+        let depth = env.scopes.len() - 1;
+        self.bc_track_loan_holders(stmt, &live, &live, before, depth, env);
+    }
+
+    /// `show(id(r), (r = &b).n + eat(a))`: an evaluated operand keeps what it
+    /// refers to until its expression ends, but the loan belongs to the
+    /// variable `r` it was read from. A later operand cannot give `r` another
+    /// reference or view.
+    fn bc_reject_assignment_of_read_reference(&mut self, expr: &Expr, env: &MoveEnv) {
+        if !may_assign(expr) {
+            return;
+        }
+        let mut assigned = Vec::new();
+        self.bc_collect_assigned_after_read(expr, env, &mut assigned);
+        for (name, at) in assigned {
+            // A variable that borrows nothing ends no loan, unless the
+            // expression itself gave it one before.
+            let borrows = env.lookup(&name).is_none_or(|variable| {
+                !variable.view_origins.is_empty()
+                    || env.loan_holders.values().flatten().any(|(holder, _)| *holder == variable.binding)
+            });
+            if !borrows && !self.bc_gives_borrow_to(expr, &name) {
+                continue;
+            }
+            let message = format!(
+                "cannot assign `{name}` here: {READ_BEFORE_ASSIGNMENT} may still use what `{name}` held; assign it in its own statement"
+            );
+            if !self.errors.iter().any(|error| error.span.start == at.start && error.span.end == at.end && error.message == message) {
+                self.push_error(at, "S10", message);
+            }
+        }
+    }
+
+    /// Whether `expr` may give the variable `name` a reference or a view before
+    /// it assigns it last: by another assignment or an exclusive use of it.
+    fn bc_gives_borrow_to(&self, expr: &Expr, name: &str) -> bool {
+        fn uses<'e>(expr: &'e Expr, visit: &mut dyn FnMut(&Expr)) {
+            visit(expr);
+            for child in crate::parser::captures::children(expr) {
+                uses(child, visit);
+            }
+            for value in placeholder_values(expr) {
+                uses(&value, visit);
+            }
+        }
+        let (mut assignments, mut may_borrow, mut exclusive) = (0, false, false);
+        uses(expr, &mut |expr| match &expr.node {
+            ExprKind::Assign { target, value } if assigned_variable(target) == Some(name) => {
+                assignments += 1;
+                may_borrow |= !matches!(strip_groups(value).node, ExprKind::Literal(_));
+            }
+            ExprKind::Unary { op: UnaryOpKind::RefMut, expr } => exclusive |= assigned_variable(expr) == Some(name),
+            ExprKind::MethodCall { object, .. } => {
+                exclusive |= assigned_variable(object) == Some(name)
+                    && self
+                        .latest_annotation(expr.span)
+                        .and_then(|annotation| annotation.declared_fn())
+                        .is_none_or(|method| self.explicit_exclusive_receiver_methods.contains(method));
+            }
+            _ => {}
+        });
+        exclusive || (assignments > 1 && may_borrow)
+    }
+
+    fn bc_collect_assigned_after_read(&self, expr: &Expr, env: &MoveEnv, assigned: &mut Vec<(String, Span)>) {
+        let operands = self.bc_operands_in_order(expr);
+        for (position, (operand, _)) in operands.iter().enumerate().skip(1) {
+            for target in assignments_within(operand) {
+                if let Some(name) = assigned_variable(&target)
+                    && self.bc_type_of_target(&target, env).is_none_or(|ty| self.bc_may_hold_borrow(&ty))
+                    && operands[..position].iter().any(|(earlier, by_place)| {
+                        let mut read = Vec::new();
+                        super::typecheck::collect_expr_identifiers(earlier, &mut read);
+                        read.iter().any(|read| read == name)
+                            && (self.bc_may_hold_any_borrow(earlier) || self.bc_is_read_through_reference(earlier, *by_place))
+                    })
+                {
+                    assigned.push((name.to_string(), target.span));
+                }
+            }
+        }
+        for child in crate::parser::captures::children(expr) {
+            self.bc_collect_assigned_after_read(child, env, assigned);
+        }
+        for value in placeholder_values(expr) {
+            self.bc_collect_assigned_after_read(&value, env, assigned);
+        }
+    }
+
+    /// The operands of `expr` whose values wait for the later ones, in the
+    /// order they run, and whether each is used in place (a receiver, an
+    /// operand of an operator or text that is shown) or taken by value.
+    fn bc_operands_in_order(&self, expr: &Expr) -> Vec<(Expr, bool)> {
+        let taken = |values: &mut dyn Iterator<Item = &Expr>| values.map(|value| (value.clone(), false)).collect::<Vec<_>>();
+        match &expr.node {
+            ExprKind::Literal(_) => placeholder_values(expr).into_iter().map(|value| (value, true)).collect(),
+            ExprKind::Binary { op: BinOpKind::AndAnd | BinOpKind::OrOr, .. } => Vec::new(),
+            ExprKind::Binary { left, right, .. } => vec![((**left).clone(), true), ((**right).clone(), true)],
+            ExprKind::Call { callee, args, named_args, .. } => {
+                taken(&mut std::iter::once(&**callee).chain(args).chain(named_args.iter().map(|(_, value)| value)))
+            }
+            ExprKind::MethodCall { object, args, named_args, .. } => {
+                let mut operands = Vec::new();
+                if !self.bc_finds_receiver_after_arguments(expr, object) {
+                    let by_value = self
+                        .latest_annotation(expr.span)
+                        .and_then(|annotation| self.resolve_symbol(annotation.declared_fn()?))
+                        .and_then(|method| method.params.into_iter().next())
+                        .is_some_and(|receiver| !matches!(receiver, TypeKind::Ref { .. } | TypeKind::MutRef { .. }));
+                    operands.push(((**object).clone(), !by_value));
+                }
+                operands.extend(taken(&mut args.iter().chain(named_args.iter().map(|(_, value)| value))));
+                operands
+            }
+            ExprKind::StructInit { fields, .. } => taken(&mut fields.iter().map(|(_, value)| value)),
+            ExprKind::ArrayLit(elements) => taken(&mut elements.iter()),
+            ExprKind::Index { object, indices } => {
+                let mut operands = vec![((**object).clone(), true)];
+                operands.extend(taken(&mut indices.iter()));
+                operands
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The type of the target of an assignment. A variable has no annotation
+    /// there, since it is not read.
+    fn bc_type_of_target(&self, target: &Expr, env: &MoveEnv) -> Option<TypeKind> {
+        self.bc_annotated_type(target).or_else(|| match &strip_groups(target).node {
+            ExprKind::Ident(name) => env.lookup(name)?.ty.clone(),
+            _ => None,
+        })
+    }
+
+    fn bc_may_hold_borrow(&self, ty: &TypeKind) -> bool {
+        self.bc_may_hold_borrowed_views(ty) || self.bc_may_hold_storage_reference(ty)
+    }
+
+    /// Whether the value of `expr` may hold a reference or a view.
+    fn bc_may_hold_any_borrow(&self, expr: &Expr) -> bool {
+        self.bc_annotated_type(expr).is_none_or(|ty| self.bc_may_hold_borrow(&ty))
+    }
+
+    /// Whether the operand `place` stays in the storage that a reference
+    /// points to: `r.name` of `r: &W`, used in place or shown.
+    fn bc_is_read_through_reference(&self, place: &Expr, by_place: bool) -> bool {
+        let stays = self.bc_annotated_type(place).is_none_or(|ty| {
+            if by_place { !is_scalar_kind(&self.resolve_type_aliases(&ty)) } else { self.bc_is_move_type(&ty) }
+        });
+        let mut place = strip_casts(place);
+        while stays {
+            place = match &place.node {
+                ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => strip_casts(object),
+                ExprKind::Unary { op: UnaryOpKind::Deref, .. } => return true,
+                _ => return false,
+            };
+            if self.bc_annotated_type(place).is_some_and(|ty| {
+                matches!(
+                    self.resolve_type_aliases(&ty),
+                    TypeKind::Ref { .. } | TypeKind::MutRef { .. } | TypeKind::RawPtr { .. }
+                )
+            }) {
+                return true;
+            }
+        }
+        false
     }
 
     fn bc_loan_view_argument(&self, value: &Expr, env: &mut MoveEnv) {
@@ -5689,12 +6128,187 @@ impl Analyzer {
         env.field_access = saved;
     }
 
-    /// The place an assignment writes: its address is taken before the value
-    /// runs, so the storage that holds it must stay.
-    fn bc_place_observation(&mut self, target: &Expr, env: &mut MoveEnv) {
+    /// Whether the place of `target` is found after the assigned value ran
+    /// (D-052): it is a part of a variable, reached without a call.
+    fn bc_finds_place_after_value(&self, target: &Expr) -> bool {
+        let builtin_index = |container: &Expr| {
+            self.bc_annotated_type(container).is_some_and(|ty| {
+                let ty = match self.resolve_type_aliases(&ty) {
+                    TypeKind::Ref { inner } | TypeKind::MutRef { inner } => self.resolve_type_aliases(&inner.node),
+                    ty => ty,
+                };
+                matches!(ty, TypeKind::Array { .. } | TypeKind::Slice { .. } | TypeKind::FlexibleArray { .. })
+                    || matches!(ty, TypeKind::Named { name, .. } if name == "Array")
+            })
+        };
+        crate::evaluation::finds_place_after_value(target, &builtin_index)
+    }
+
+    /// The operands of an assignment target. A place that is found before the
+    /// value ran also keeps the storage that holds it; for one found after it,
+    /// the value may not rebind the reference that the target goes through
+    /// (`r.n = (r = &b!).n`): the write would go to another place than the one
+    /// written.
+    fn bc_place_observation(&mut self, target: &Expr, value: &Expr, env: &mut MoveEnv) {
+        if !self.bc_finds_place_after_value(target) {
+            self.bc_observe_place(target, env);
+            return;
+        }
+        // Observing the place would widen a loan its variable already has
+        // (`g[0][0] = f()` beside a live `&g[1][1]`), so it runs on a copy;
+        // only the index operands count.
+        let loaned = projection_root_ident(target)
+            .and_then(|name| env.lookup(name))
+            .is_some_and(|variable| variable.shared_borrow.is_some() || variable.pending_storage.is_some());
+        if loaned {
+            let mut observed = env.clone();
+            observed.enter_observation_scope();
+            self.bc_observe_place(target, &mut observed);
+            let reported = self.errors.len();
+            for index in place_indices(target) {
+                self.bc_expr(index, env, false);
+            }
+            self.errors.truncate(reported);
+        } else {
+            env.enter_observation_scope();
+            self.bc_observe_place(target, env);
+            env.exit_scope();
+        }
+        self.bc_reject_rebound_place(target, false, &[target, value], env);
+    }
+
+    /// The operands `values` run before the place `place` is found, so none of
+    /// them may rebind a reference that it goes through (`itself`: or that it
+    /// is). A raw pointer was read before them.
+    fn bc_reject_rebound_place(&mut self, place: &Expr, itself: bool, values: &[&Expr], env: &MoveEnv) {
+        let Some(name) = projection_root_ident(place) else {
+            return;
+        };
+        let mut references = Vec::new();
+        let mut current = strip_groups(place);
+        let mut passes = itself;
+        loop {
+            let ty = match &current.node {
+                ExprKind::Ident(name) => env.lookup(name).and_then(|variable| variable.ty.clone()),
+                _ => self.bc_annotated_type(current),
+            };
+            if passes
+                && ty.is_some_and(|ty| {
+                    matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. })
+                })
+            {
+                references.push(place_steps(current));
+            }
+            current = match &current.node {
+                ExprKind::Field { object: holder, .. }
+                | ExprKind::Index { object: holder, .. }
+                | ExprKind::Cast { expr: holder, .. }
+                | ExprKind::Unary { op: UnaryOpKind::Deref, expr: holder } => strip_groups(holder),
+                _ => break,
+            };
+            passes = true;
+        }
+        let rebinding = values.iter().flat_map(|value| assignments_within(value)).find(|assigned| {
+            let steps = place_steps(assigned);
+            // `*r = value` replaces what `r` refers to, not `r`.
+            let referent = matches!(strip_groups(assigned).node, ExprKind::Unary { op: UnaryOpKind::Deref, .. });
+            projection_root_ident(assigned) == Some(name)
+                && references.iter().any(|reference| {
+                    may_hold_place(&steps, reference) && !(referent && steps.len() == reference.len())
+                })
+        });
+        if let Some(rebinding) = rebinding {
+            self.push_error(
+                rebinding.span,
+                "S10",
+                if itself {
+                    format!("cannot rebind a reference of `{name}` in an argument of a method that writes through `{name}`; rebind it in its own statement")
+                } else {
+                    format!("cannot rebind a reference of `{name}` in the value that is assigned through `{name}`; rebind it in its own statement")
+                },
+            );
+        }
+    }
+
+    /// The value of an assignment may have moved what holds the target
+    /// (`w.q.v = eat(w.q)`, batch 20 review: written into freed storage). An
+    /// element at a computed index may be any moved one, and then the old value
+    /// of `a[i] = eat(a[0])` is gone as well; `reads`: the old value of the
+    /// target itself is used (`t += eat(t)`).
+    fn bc_reject_write_into_moved(&mut self, target: &Expr, reads: bool, env: &MoveEnv) {
+        let Some(name) = projection_root_ident(target) else {
+            return;
+        };
+        let Some(variable) = env.lookup(name) else {
+            return;
+        };
+        let steps = place_steps(target);
+        let replaced = !reads && steps.iter().all(|step| step != "[*]");
+        let moved = variable.moved_at.map(|at| (name.to_string(), at)).or_else(|| {
+            (variable.moved_fields.iter())
+                .find(|(path, _)| {
+                    let moved: Vec<String> = path.split('.').map(str::to_string).collect();
+                    may_hold_place(&moved, &steps) && !(replaced && moved.len() == steps.len())
+                })
+                .map(|(path, at)| {
+                    let part = if path.starts_with('[') { path.clone() } else { format!(".{path}") };
+                    (format!("{name}{part}"), *at)
+                })
+        });
+        if let Some((moved, at)) = moved {
+            self.push_error(
+                target.span,
+                "S10",
+                format!("cannot assign to a part of `{moved}`: the assigned value moved it (moved at {})", self.loan_label(at)),
+            );
+        }
+    }
+
+    /// The value of an assignment. What it borrows only to compute a value
+    /// that holds no borrow is free again when the assignment writes, as after
+    /// `const n = f(&w);`.
+    fn bc_assigned_value(&mut self, value: &Expr, env: &mut MoveEnv, consumed: bool) {
+        let owned = self
+            .bc_annotated_type(value)
+            .is_some_and(|ty| !self.bc_may_hold_storage_reference(&ty) && !self.bc_may_hold_borrowed_views(&ty));
+        if owned {
+            env.enter_scope();
+        }
+        self.bc_expr(value, env, consumed);
+        if owned {
+            env.exit_scope();
+        }
+    }
+
+    /// The value of an assignment may have stored a reference to what the
+    /// assignment then replaces (`w = keep(&w, &h!)`: `h` read freed text).
+    /// A value that itself refers to the target has its own rule; what it
+    /// stored elsewhere (`v = V { s: v.s, o: f((n = v.o.as_str())) }`) counts.
+    fn bc_reject_write_borrowed_by_value(&mut self, target: &Expr, value: &Expr, projected: bool, env: &mut MoveEnv) {
+        if crate::evaluation::leaves_places_alone(value) || (projected && !self.bc_finds_place_after_value(target)) {
+            return;
+        }
+        let binding = projection_root_ident(target).and_then(|name| env.lookup(name)).map(|variable| variable.binding);
+        let borrows_target = |origins: &BTreeSet<ViewOrigin>| {
+            origins.iter().filter_map(ViewOrigin::storage_root).any(|root| Some(root.binding) == binding)
+        };
+        let stored_elsewhere = || {
+            let (mut sinks, mut arguments) = (Vec::new(), Vec::new());
+            let statement = Spanned { node: StmtKind::ExprStmt(value.clone()), span: value.span };
+            collect_stmt_sinks(&statement, &mut sinks, &mut arguments, &|_| true);
+            (sinks.iter().chain(&arguments))
+                .filter_map(|name| env.lookup(name))
+                .any(|variable| Some(variable.binding) != binding && borrows_target(&variable.view_origins))
+        };
+        if !borrows_target(&self.bc_referent_view_origins(value, env)) || stored_elsewhere() {
+            self.bc_reject_borrowed_write_through(target, env, projected);
+        }
+    }
+
+    fn bc_observe_place(&mut self, target: &Expr, env: &mut MoveEnv) {
         self.bc_note_lent_place(target);
         match &target.node {
-            ExprKind::Group(inner) => self.bc_place_observation(inner, env),
+            ExprKind::Group(inner) => self.bc_observe_place(inner, env),
             ExprKind::Ident(_) => {}
             ExprKind::Field { object, name } => {
                 self.bc_expr_with_field_access(object, name, env);
@@ -5883,6 +6497,9 @@ impl Analyzer {
     }
 
     fn bc_stmt(&mut self, stmt: &Stmt, env: &mut MoveEnv) {
+        for expr in stmt_expressions(stmt) {
+            self.bc_reject_assignment_of_read_reference(expr, env);
+        }
         match &stmt.node {
             StmtKind::Var {
                 name, ty, value, ..
@@ -6035,6 +6652,7 @@ impl Analyzer {
                 let mut condition_env = env.clone();
                 for (else_if_cond, else_if_block) in else_if {
                     let before_ei = condition_env.loan_snapshot();
+                    self.bc_reject_assignment_of_read_reference(else_if_cond, &condition_env);
                     self.bc_expr(else_if_cond, &mut condition_env, false);
                     let ei_cond_stmt = Spanned {
                         node: StmtKind::ExprStmt(else_if_cond.clone()),
@@ -6205,13 +6823,27 @@ impl Analyzer {
                         let depth = loop_env.scopes.len() - 1;
                         loop_env.extend_holder_loan(&root, true, iterable.span, depth);
                     }
+                    // The loop reads the iterable until it ends, whatever the
+                    // body gives to the variables named in it
+                    // (`for x : [r, r] { r = &z; .. }`).
+                    // A fixed array of plain values is walked in a copy.
+                    let copied = self.bc_annotated_type(iterable).is_some_and(|ty| {
+                        matches!(self.resolve_type_aliases(&ty), TypeKind::Array { .. }) && !self.bc_may_hold_borrow(&ty)
+                    });
+                    if !copied {
+                        let mut held = self.bc_borrowed_argument_origins(iterable, &loop_env);
+                        held.extend(self.bc_view_origins(iterable, &loop_env));
+                        loop_env.hold_through_loop(BindingId::loop_iterable(iterable.span), &held);
+                    }
                 }
                 // Initialization runs once; its owners persist across iterations.
                 if let ForLoop::CStyle {
                     init: Some(init), ..
                 } = kind
                 {
+                    let before = loop_env.loan_snapshot();
                     self.bc_stmt(init, &mut loop_env);
+                    self.bc_track_loop_header(init, &before, &mut loop_env);
                 }
                 loop_env.loop_depth += 1;
                 env.forget_field_origins();
@@ -6226,19 +6858,13 @@ impl Analyzer {
                     .last()
                     .map(|(_, live)| live.clone())
                     .unwrap_or_default();
+                // What the next pass reads, unless the header gives it another
+                // value first.
                 let (mut loop_live_out, _) = Self::bc_block_live_after(&body.stmts, &outer_after_for);
-                loop_live_out.extend(outer_after_for.iter().cloned());
                 match kind {
                     ForLoop::CStyle { condition, update, .. } => {
-                        if let Some(c) = condition {
-                            let mut names = Vec::new();
-                            super::typecheck::collect_expr_identifiers(c, &mut names);
-                            loop_live_out.extend(names);
-                        }
-                        if let Some(u) = update {
-                            let mut names = Vec::new();
-                            super::typecheck::collect_expr_identifiers(u, &mut names);
-                            loop_live_out.extend(names);
+                        for part in condition.iter().chain(update) {
+                            live_before(part, &mut loop_live_out);
                         }
                     }
                     ForLoop::Each { iter, .. } => match iter {
@@ -6256,12 +6882,11 @@ impl Analyzer {
                     },
                     ForLoop::Cond { condition } => {
                         if let Some(c) = condition {
-                            let mut names = Vec::new();
-                            super::typecheck::collect_expr_identifiers(c, &mut names);
-                            loop_live_out.extend(names);
+                            live_before(c, &mut loop_live_out);
                         }
                     }
                 }
+                loop_live_out.extend(outer_after_for.iter().cloned());
                 self.bc_stmt_liveness.push((None, loop_live_out));
                 let reachable = self.bc_loop_iteration(stmt, kind, body, &outer, &mut loop_env);
                 let mut exits = self.bc_loop_exits.pop().unwrap_or_default();
@@ -6353,7 +6978,8 @@ impl Analyzer {
                             let conflict = error.message.contains("borrowed")
                                 || error.message.contains("string view")
                                 || error.message.contains("unavailable owner")
-                                || error.message.contains("outlive");
+                                || error.message.contains("outlive")
+                                || error.message.contains(READ_BEFORE_ASSIGNMENT);
                             let key = (error.span.start, error.span.end, error.message.clone());
                             if conflict && known.insert(key) {
                                 self.errors.push(error);
@@ -6394,6 +7020,9 @@ impl Analyzer {
                 }
                 for state in &exits.break_states {
                     env.join_exit_borrows(state);
+                }
+                if let ForLoop::Each { iter: ForIter::Iter(iterable), .. } = kind {
+                    env.forget_holder(BindingId::loop_iterable(iterable.span));
                 }
                 self.bc_stmt_liveness.pop();
             }
@@ -6749,6 +7378,24 @@ impl Analyzer {
             }
         }
         for LentArgument { argument, exclusive, receiver_of } in borrowed {
+            // `r = next(r)`, `h.r = next(h.r)`: a shared reference read out of
+            // a variable or a field is passed as it is. The result may refer
+            // to what it refers to, not to `r` or `h`.
+            if matches!(strip_casts(argument).node, ExprKind::Ident(_) | ExprKind::Field { .. })
+                && self
+                    .bc_annotated_type(argument)
+                    .is_some_and(|ty| matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { .. }) && !crate::evaluation::is_string_view_type(&ty))
+            {
+                self.bc_loan_held_references(argument, false, expr.span, env);
+                continue;
+            }
+            // `it.next()` of an iterator that only holds shared references
+            // returns one of them: it borrows what they refer to, and `it`
+            // may move on (plan C20kx, C20hr).
+            if receiver_of.is_some_and(|call| self.bc_result_passes_receiver_by(call, argument)) {
+                self.bc_loan_held_references(argument, false, expr.span, env);
+                continue;
+            }
             let mut place = argument;
             // `&q[0]` lends the array it is an element of (plan C20jk), and
             // so does the receiver of `q[0].me()`, of `q[0].opt().unwrap()`
@@ -6799,8 +7446,20 @@ impl Analyzer {
             // `(if c { a } else { b }).me()` borrows the place of either arm.
             if let Some(call) = receiver_of {
                 let depth = env.reference_loan_depth();
+                // `r = id(r).me()`: `id` returned what `r` refers to, and `r`
+                // itself is free to change.
+                let referent = self.bc_annotated_type(argument).is_some_and(|ty| {
+                    matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { inner }
+                        if !matches!(self.resolve_type_aliases(&inner.node), TypeKind::Ref { .. } | TypeKind::MutRef { .. }))
+                });
                 for origin in self.bc_lent_receiver_origins(call, argument, env) {
                     if let Some(root) = origin.storage_root() {
+                        let reference_variable = env.root(root).and_then(|variable| variable.ty.as_ref()).is_some_and(|ty| {
+                            matches!(self.resolve_type_aliases(ty), TypeKind::Ref { .. })
+                        });
+                        if referent && reference_variable {
+                            continue;
+                        }
                         env.extend_holder_loan(root, exclusive, expr.span, depth);
                     }
                 }
@@ -7109,8 +7768,10 @@ impl Analyzer {
                     );
                 }
                 // `a = ...` with `a` a reference variable rebinds it.
-                self.bc_reject_borrowed_write_through(target, env, assignment_target_ident(target).is_none());
                 let projected = assignment_target_ident(target).is_none();
+                let reported = self.errors.len();
+                self.bc_reject_borrowed_write_through(target, env, projected);
+                let writable = self.errors.len() == reported;
                 // `p.a = value` after `p.a` moved out reinitializes that
                 // field (D-038 item 9): the target is not a read of the
                 // moved field, and the field is whole again afterwards.
@@ -7129,7 +7790,7 @@ impl Analyzer {
                 if projected {
                     env.enter_observation_scope();
                     if restored_field.is_none() {
-                        self.bc_place_observation(target, env);
+                        self.bc_place_observation(target, value, env);
                     }
                 }
                 // Mark target as being re-assigned so move-in-loop is suppressed
@@ -7157,7 +7818,13 @@ impl Analyzer {
                 }
                 // `w.r = p` with `p: &T!` reborrows into the field (D-037).
                 let consumed_value = !(projected && self.bc_is_exclusive_capability(value));
-                self.bc_expr(value, env, consumed_value);
+                self.bc_assigned_value(value, env, consumed_value);
+                if projected {
+                    self.bc_reject_write_into_moved(target, false, env);
+                }
+                if writable {
+                    self.bc_reject_write_borrowed_by_value(target, value, projected, env);
+                }
                 // The value may itself move the field out (`p.a = f(p.a)`).
                 // An element assigned again is owned again (D-048).
                 if let Some((root, path)) = field_place(target).or_else(|| match &strip_groups(target).node {
@@ -7438,16 +8105,22 @@ impl Analyzer {
 
             ExprKind::CompoundAssign { target, value, .. } => {
                 // Read-modify-write: no ownership transfer.
+                let reported = self.errors.len();
                 self.bc_reject_borrowed_write(target, env);
+                let writable = self.errors.len() == reported;
                 let projected = assignment_target_ident(target).is_none();
                 if projected {
                     env.enter_observation_scope();
-                    self.bc_place_observation(target, env);
+                    self.bc_place_observation(target, value, env);
                 } else {
                     self.bc_expr(target, env, false);
                 }
-                self.bc_expr(value, env, false);
+                self.bc_assigned_value(value, env, false);
+                if writable {
+                    self.bc_reject_write_borrowed_by_value(target, value, true, env);
+                }
                 if projected {
+                    self.bc_reject_write_into_moved(target, true, env);
                     env.exit_scope();
                 }
             }
@@ -7455,7 +8128,16 @@ impl Analyzer {
             ExprKind::IncDec { expr: inner, .. } => {
                 // In-place mutation: not a move.
                 self.bc_reject_borrowed_write(inner, env);
-                self.bc_expr(inner, env, false);
+                if assignment_target_ident(inner).is_some() {
+                    self.bc_expr(inner, env, false);
+                } else {
+                    // An index of the place may neither replace nor move
+                    // what holds it (`a.v[rebuild(&a!)]++`).
+                    env.enter_observation_scope();
+                    self.bc_place_observation(inner, inner, env);
+                    self.bc_reject_write_into_moved(inner, true, env);
+                    env.exit_scope();
+                }
             }
 
             ExprKind::Call {
@@ -7513,11 +8195,15 @@ impl Analyzer {
                     .map(|argument| self.bc_referent_view_origins(argument, env))
                     .collect();
                 for (index, name, arg) in self.bc_argument_schedule(expr) {
+                    let reserved = self.bc_reserve_earlier_arguments(&all_arguments, arg, env);
                     self.bc_call_argument(
                         arg,
                         self.bc_call_argument_effect(expr, index, name),
                         env,
                     );
+                    for place in reserved.into_iter().rev() {
+                        env.release_reserved_place(place);
+                    }
                 }
                 if direct_call || view_arguments || owned_callee {
                     env.exit_scope();
@@ -7577,6 +8263,9 @@ impl Analyzer {
                 named_args,
                 ..
             } => {
+                // `w.items.push(w.next())` finds `w.items` after `w.next()`
+                // ran (D-052), so nothing has to keep what holds it.
+                let late_receiver = self.bc_finds_receiver_after_arguments(expr, object);
                 // `(&w!).n_mut()` borrows `w` for the call exactly as the
                 // automatic receiver borrow of `w.n_mut()` does; checking the
                 // explicit `&w!` as a value first made the receiver
@@ -7698,7 +8387,15 @@ impl Analyzer {
                         self.bc_loan_observation(object, env);
                     }
                 }
+                let reserved =
+                    if exclusive_receiver && !late_receiver { self.bc_reserve_exclusive_place(object, env) } else { None };
+                if late_receiver {
+                    let arguments: Vec<&Expr> =
+                        args.iter().chain(named_args.iter().map(|(_, arg)| arg)).chain([object.as_ref()]).collect();
+                    self.bc_reject_rebound_place(object, true, &arguments, env);
+                }
                 for (index, name, arg) in self.bc_argument_schedule(expr) {
+                    let reserved_arguments = self.bc_reserve_earlier_arguments(&method_arguments, arg, env);
                     if direct_call || self.bc_is_display_variadic_call(expr) {
                         self.bc_call_argument(
                             arg,
@@ -7719,6 +8416,12 @@ impl Analyzer {
                         self.bc_expr(arg, env, consumed);
                         self.bc_loan_view_argument(arg, env);
                     }
+                    for place in reserved_arguments.into_iter().rev() {
+                        env.release_reserved_place(place);
+                    }
+                }
+                if let Some(place) = reserved {
+                    env.release_reserved_place(place);
                 }
                 if exclusive_receiver {
                     self.bc_activate_exclusive_receiver(object, env, expr.span);
@@ -8432,19 +9135,10 @@ impl Analyzer {
             }
             ExprKind::Literal(_) => {}
 
-            ExprKind::StructInit { name, fields } => {
+            ExprKind::StructInit { fields, .. } => {
                 let operands: Vec<&Expr> = fields.iter().map(|(_, value)| value).collect();
                 self.bc_reject_aliased_carried_capabilities(&operands, false, env);
-                // Fields execute in declaration order, including move effects.
-                let mut schedule = fields.iter().collect::<Vec<_>>();
-                if let Some(definition) = self.struct_defs.get(name) {
-                    schedule.sort_by_key(|(field, _)| {
-                        definition
-                            .iter()
-                            .position(|(declared, _)| declared == field)
-                            .unwrap_or(usize::MAX)
-                    });
-                }
+                // Fields run in written order, including move effects (D-049).
                 // D-037: a view in a field makes the aggregate a view value
                 // (`bc_view_origins` unions the fields); where it is bound,
                 // returned or stored decides, like for a `str`.
@@ -8452,7 +9146,7 @@ impl Analyzer {
                 // fields are evaluated (`W { a: s.as_str(), n: take(s) }`,
                 // plan C20bd).
                 env.enter_scope();
-                for (_, fval) in schedule {
+                for (_, fval) in fields {
                     // An exclusive capability stored in a field is reborrowed:
                     // the holder keeps its root exclusively borrowed instead.
                     let consumed = !self.bc_is_exclusive_capability(fval);
@@ -8743,6 +9437,7 @@ impl Analyzer {
         match effect {
             CallArgumentEffect::Consume => {
                 self.bc_reject_moved_holder_capability(argument, env);
+                self.bc_reject_reserved_capability(argument, env);
                 self.bc_expr(argument, env, true)
             }
             // Explicit `&value` / `&value!` expressions already create the
@@ -9287,7 +9982,7 @@ impl Analyzer {
                     }
                     None => super::typecheck::collect_expr_identifiers(operand, &mut names),
                 }
-                other != position && names.iter().any(|name| name == root)
+                other != position && names.iter().any(|name| name == root) && !self.bc_only_reads_a_scalar(operand)
             });
             if aliased {
                 self.push_error(
@@ -9296,6 +9991,45 @@ impl Analyzer {
                     format!("cannot pass the exclusive reference `{root}` together with another use of `{root}` in the same call"),
                 );
             }
+        }
+    }
+
+    /// An operand that reads a number or `bool` and changes nothing (`p.n +
+    /// 1`, `p.len()`): it is evaluated before the call starts and leaves no
+    /// alias, so `p.set(p.n + 1)` is the two-phase borrow of `p`.
+    fn bc_only_reads_a_scalar(&self, operand: &Expr) -> bool {
+        self.bc_annotated_type(operand)
+            .is_some_and(|ty| is_primitive_scalar(&self.resolve_type_aliases(&ty)))
+            && self.bc_only_reads(operand)
+    }
+
+    fn bc_only_reads(&self, operand: &Expr) -> bool {
+        match &operand.node {
+            ExprKind::Literal(Literal::String(text)) => !text.contains('{'),
+            ExprKind::Literal(_) | ExprKind::Ident(_) => true,
+            ExprKind::Group(inner) | ExprKind::Cast { expr: inner, .. } | ExprKind::Field { object: inner, .. } => {
+                self.bc_only_reads(inner)
+            }
+            ExprKind::Unary { op, expr: inner } => {
+                matches!(op, UnaryOpKind::Neg | UnaryOpKind::Not | UnaryOpKind::Deref) && self.bc_only_reads(inner)
+            }
+            ExprKind::Binary { left, right, .. } => self.bc_only_reads(left) && self.bc_only_reads(right),
+            ExprKind::Index { object, indices } => {
+                self.bc_only_reads(object) && indices.iter().all(|index| self.bc_only_reads(index))
+            }
+            ExprKind::MethodCall { object, args, named_args, .. } => {
+                self.bc_has_explicit_shared_receiver(operand)
+                    && self.bc_only_reads(object)
+                    && (args.iter().chain(named_args.iter().map(|(_, argument)| argument)))
+                        .all(|argument| self.bc_only_reads_a_scalar(argument))
+            }
+            // A named function given numbers reaches no place of its caller.
+            ExprKind::Call { args, named_args, .. } => {
+                self.bc_resolved_direct_call(operand)
+                    && (args.iter().chain(named_args.iter().map(|(_, argument)| argument)))
+                        .all(|argument| self.bc_only_reads_a_scalar(argument))
+            }
+            _ => false,
         }
     }
 
@@ -9317,8 +10051,13 @@ impl Analyzer {
                 let aliased = operands.iter().enumerate().any(|(other, candidate)| {
                     let mut names = Vec::new();
                     super::typecheck::collect_expr_identifiers(candidate, &mut names);
+                    // Operands run as written: a number read before the
+                    // capability starts (`R { n: v.n, x: &v! }`) is a copy.
+                    let read_before =
+                        candidate.span.end <= operand.span.start && self.bc_only_reads_a_scalar(candidate);
                     other != position
                         && names.iter().any(|name| *name == root.name)
+                        && !read_before
                         && !self.bc_borrows_other_fields(candidate, &root, env)
                 });
                 if aliased {
@@ -10957,7 +11696,42 @@ impl Analyzer {
         let (Some(result), Some(receiver)) = (self.bc_annotated_type(call), self.bc_annotated_type(object)) else {
             return true;
         };
-        self.bc_reference_may_address(&result, &receiver)
+        self.bc_value_may_address(&result, &receiver, &mut HashSet::new())
+    }
+
+    /// Whether a reference that a `value` is or holds (`Option[&C]`, a struct
+    /// with a `&C` field) can point into the storage of a `receiver` value.
+    fn bc_value_may_address(&self, value: &TypeKind, receiver: &TypeKind, visiting: &mut HashSet<String>) -> bool {
+        let value = self.resolve_type_aliases(value);
+        match &value {
+            TypeKind::Ref { .. } | TypeKind::MutRef { .. } => self.bc_reference_may_address(&value, receiver),
+            TypeKind::Void => false,
+            _ if control_flow::is_plain_scalar(&value) => false,
+            TypeKind::Array { elem_ty, .. } => self.bc_value_may_address(&elem_ty.node, receiver, visiting),
+            TypeKind::Named { name, type_args } if matches!(name.as_str(), "Option" | "Result" | "Array") => {
+                type_args.iter().any(|argument| self.bc_value_may_address(&argument.node, receiver, visiting))
+            }
+            TypeKind::Named { name, .. } if name == "String" => false,
+            TypeKind::Named { name, type_args } if type_args.is_empty() => {
+                let Some(fields) = self.struct_defs.get(name) else {
+                    return true;
+                };
+                visiting.insert(name.clone())
+                    && fields.iter().any(|(_, field)| self.bc_value_may_address(field, receiver, visiting))
+            }
+            _ => true,
+        }
+    }
+
+    /// Whether the reference a method call returns neither points into its
+    /// receiver nor can be changed through it: the receiver is a value that
+    /// reaches no exclusive reference, raw pointer or unknown type.
+    fn bc_result_passes_receiver_by(&self, call: &Expr, object: &Expr) -> bool {
+        self.bc_is_implicit_receiver_borrow(call, object)
+            && !self.bc_result_may_address_receiver(call, object)
+            && self
+                .bc_annotated_type(object)
+                .is_some_and(|ty| !self.bc_reaches_exclusive_reference(&ty, &mut HashSet::new()))
     }
 
     /// `bc_result_may_address_receiver` for `object[..]` of a user `Index`.
@@ -11991,6 +12765,82 @@ impl Analyzer {
         has_action
     }
 
+    /// Until a two-phase exclusive borrow of the field `place` starts, the
+    /// storage that holds the field must stay: its address is taken before
+    /// the later operands run, and `o.i.w.set(o.rebuild())` replaced `o.i`
+    /// under it. A whole local (`a.push(a.pop())`) and an element of a local
+    /// array keep their address in the frame.
+    fn bc_reserve_exclusive_place(&self, place: &Expr, env: &mut MoveEnv) -> Option<ReservedPlace> {
+        let place = strip_groups(place);
+        let name = projection_root_ident(place)?;
+        let mut projection = place;
+        let through_field = loop {
+            match &projection.node {
+                ExprKind::Field { .. } => break true,
+                ExprKind::Group(inner) | ExprKind::Index { object: inner, .. } => projection = inner,
+                _ => break false,
+            }
+        };
+        if !through_field {
+            return None;
+        }
+        let field = self.bc_root_field(place, env);
+        let depth = env.scopes.len().saturating_sub(1);
+        let variable = env.lookup_mut(name)?;
+        let previous = variable.pending_storage;
+        match &mut variable.pending_storage {
+            Some(loan) => loan.join_field(field),
+            loan @ None => *loan = Some(Loan { field, ..Loan::whole(place.span, depth) }),
+        }
+        Some(ReservedPlace { root: name.to_string(), previous })
+    }
+
+    /// `two(&o.i.w!, o.rebuild())`: the address of `o.i.w` is taken first, so
+    /// `argument` may not replace what holds it. A plain `&o.n!` replaces
+    /// nothing.
+    fn bc_reserve_earlier_arguments(&self, arguments: &[&Expr], argument: &Expr, env: &mut MoveEnv) -> Vec<ReservedPlace> {
+        if matches!(strip_groups(argument).node, ExprKind::Unary { op: UnaryOpKind::RefMut, .. }) && !evaluates_a_call(argument) {
+            return Vec::new();
+        }
+        (arguments.iter())
+            .filter(|earlier| earlier.span.end <= argument.span.start)
+            .filter_map(|earlier| match &strip_groups(earlier).node {
+                ExprKind::Unary { op: UnaryOpKind::RefMut, expr: place } => self.bc_reserve_exclusive_place(place, env),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether code generation finds the receiver `object` of `call` after
+    /// the arguments ran (`compile_late_receiver_call`): the method writes it,
+    /// and it is a part of a variable reached without a call.
+    fn bc_finds_receiver_after_arguments(&self, call: &Expr, object: &Expr) -> bool {
+        !matches!(strip_groups(object).node, ExprKind::Ident(_))
+            && !self.bc_is_dynamic_receiver(object)
+            && self
+                .latest_annotation(call.span)
+                .and_then(|annotation| annotation.declared_fn())
+                .is_some_and(|name| {
+                    self.explicit_exclusive_receiver_methods.contains(name)
+                        && self.resolve_symbol(name).is_some_and(|symbol| !symbol.variadic)
+                })
+            && self.bc_finds_place_after_value(object)
+    }
+
+    /// `two(&o.i.w!, rebuild(o))` with `o: &O!`: the callee may replace the
+    /// storage an evaluated operand needs.
+    fn bc_reject_reserved_capability(&mut self, argument: &Expr, env: &MoveEnv) {
+        if self.bc_is_exclusive_capability(argument)
+            && let Some(name) = projection_root_ident(argument)
+            && let Some(loan) = env.lookup(name).and_then(|var| var.pending_storage)
+            && loan.overlaps(self.bc_root_field(argument, env))
+        {
+            self.push_error(argument.span, "S10", format!(
+                "cannot replace `{name}` while an evaluated operand needs its storage (observed at {})",
+                self.loan_label(loan.at)));
+        }
+    }
+
     /// The activation of a two-phase exclusive receiver borrow, after the
     /// arguments: the receiver must still be available and not borrowed by
     /// anything that lives into the call.
@@ -12169,7 +13019,9 @@ impl Analyzer {
                 crate::runtime_layout::runtime_move_kind(&self.resolve_type_aliases(&ty))
                     == crate::runtime_layout::MoveKind::Owned
             });
-        if replaces_storage && let Some(loan) = env.lookup(name).and_then(|var| var.pending_storage)
+        if replaces_storage
+            && let Some(loan) = env.lookup(name).and_then(|var| var.pending_storage)
+            && loan.overlaps(self.bc_root_field(target, env))
         {
             self.push_error(target.span, "S10", format!(
                 "cannot replace `{name}` while an evaluated operand needs its storage (observed at {})",
@@ -12227,6 +13079,7 @@ impl Analyzer {
 
     fn bc_reject_exclusive_capability_write(&mut self, argument: &Expr, env: &MoveEnv) {
         self.bc_reject_moved_holder_capability(argument, env);
+        self.bc_reject_reserved_capability(argument, env);
         if !self.bc_is_exclusive_capability(argument)
             || !self
                 .bc_annotated_type(argument)
@@ -12536,7 +13389,6 @@ fn borrowed(owner: &Owner) str { ret owner.view(); }
             "fn main() void { var owner=make(); var equal=owner.view()==(owner=make()).view(); }",
             "fn main() void { var owner=make(); var text=owner.view()+(owner=make()).view(); }",
             "fn main() i32 { var owner=make(); ret owner.view()[(owner=make()).view().len()-1]; }",
-            "fn main() void { var owner=make(); owner.text=(owner=make()).text; }",
             "fn one(x:i32)i32{ret 1;} fn two(x:i32)i32{ret 2;} fn main()i32{var f:fn(i32)i32=one;ret f((f=two)(0));}",
             "enum E{Value(i32),Other,} fn main()i32{var e:E=E.Value(1);ret match e{Value(x) if((e=E.Value(2))==E.Other):x,Value(y):y,_:0,};}",
         ] {
@@ -12549,6 +13401,25 @@ fn borrowed(owner: &Owner) str { ret owner.view(); }
                 report.errors
             );
         }
+    }
+
+    #[test]
+    fn assignment_places_are_found_after_the_value() {
+        for (body, message) in [
+            ("fn main() void { var owner=make(); owner.text=(owner=make()).text; }", "inside `owner` itself"),
+            ("fn eat(o:Owner)str{ret \"new\";} fn main() void { var owner=make(); owner.text=eat(owner); }", "the assigned value moved it"),
+            ("struct Number{value:i32,} fn main()void{var a=Number{value:1};var b=Number{value:2};var r=&a!;r.value=(r=&b!).value;}", "cannot rebind a reference"),
+        ] {
+            let report = analyze(body);
+            assert!(
+                report.errors.iter().any(|error| error.code == "S10" && error.message.contains(message)),
+                "{body}: {:?}",
+                report.errors
+            );
+        }
+        let replaced = "struct Number{value:i32,} fn main()i32{var n=Number{value:1};n.value=(n=Number{value:2}).value+1;ret n.value;}";
+        let report = analyze(replaced);
+        assert!(report.errors.is_empty(), "{replaced}: {:?}", report.errors);
     }
 
     #[test]
@@ -12590,13 +13461,12 @@ fn borrowed(owner: &Owner) str { ret owner.view(); }
     }
 
     #[test]
-    fn ownership_checks_follow_written_arguments_and_declared_fields() {
-        // Call arguments, named ones included, run in written order
-        // (asks.txt В57 -> А, plan C20dz); struct literal fields run in
-        // declared order.
+    fn ownership_checks_follow_written_arguments_and_fields() {
+        // Call arguments, named ones included, and the fields of a struct
+        // literal run in written order (D-049).
         for body in [
             "fn take(first:usize,second:Owner)void{second.free();} fn main()void{var owner=make();take(second=owner,first=(owner=make()).text.len());owner.free();}",
-            "struct Pair{first:Owner,second:usize,} fn main()void{var owner=make();var pair=Pair{second:(owner=make()).text.len(),first:owner};owner.free();}",
+            "struct Pair{first:usize,second:Owner,} fn main()void{var owner=make();var pair=Pair{second:owner,first:(owner=make()).text.len()};owner.free();}",
             "struct Reader{value:i32,} impl Reader{fn take(self:&Reader,first:usize,second:Owner)void{second.free();}} fn main()void{var reader=Reader{value:1};var owner=make();reader.take(second=owner,first=(owner=make()).text.len());owner.free();}",
         ] {
             let report = analyze(body);
@@ -12604,7 +13474,7 @@ fn borrowed(owner: &Owner) str { ret owner.view(); }
         }
         for body in [
             "fn take(first:Owner,second:usize)void{first.free();} fn main()void{var owner=make();take(second=(owner=make()).text.len(),first=owner);owner.free();}",
-            "struct Pair{first:usize,second:Owner,} fn main()void{var owner=make();var pair=Pair{second:owner,first:(owner=make()).text.len()};owner.free();}",
+            "struct Pair{first:Owner,second:usize,} fn main()void{var owner=make();var pair=Pair{second:(owner=make()).text.len(),first:owner};owner.free();}",
             "struct Reader{value:i32,} impl Reader{fn take(self:&Reader,first:Owner,second:usize)void{first.free();}} fn main()void{var reader=Reader{value:1};var owner=make();reader.take(second=(owner=make()).text.len(),first=owner);owner.free();}",
         ] {
             let report = analyze(body);
@@ -13210,7 +14080,13 @@ fn collect_stmt_sinks(
             ExprKind::Closure { body, .. } => {
                 super::typecheck::collect_expr_identifiers(body, names);
             }
-            ExprKind::Literal(_) | ExprKind::Ident(_) => {}
+            // `"{(v = x.as_str()).len()}"` stores into `v`.
+            ExprKind::Literal(_) => {
+                for value in placeholder_values(expr) {
+                    expr_sinks(&value, names, arguments, receiver_may_store);
+                }
+            }
+            ExprKind::Ident(_) => {}
         }
     }
     let block = |block: &Block, names: &mut Vec<String>, arguments: &mut Vec<String>| {

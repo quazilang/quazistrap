@@ -446,6 +446,65 @@ fn statement_may_change(statement: &Stmt, name: &str, changes: &dyn Fn(&Expr) ->
     }
 }
 
+/// The places `root.a.b` with two or more fields named in `block`, by root.
+pub(crate) fn nested_field_chains(block: &Block, chains: &mut HashMap<String, Vec<Expr>>) {
+    for statement in &block.stmts {
+        nested_field_chains_of(statement, chains);
+    }
+}
+
+fn nested_field_chains_of(statement: &Stmt, chains: &mut HashMap<String, Vec<Expr>>) {
+    match &statement.node {
+        StmtKind::Const { value, .. }
+        | StmtKind::ExprStmt(value)
+        | StmtKind::Var { value: Some(value), .. }
+        | StmtKind::Return(Some(value)) => nested_field_chains_in(value, chains),
+        StmtKind::Var { value: None, .. } | StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+        StmtKind::If { condition, then_block, else_if, else_block } => {
+            nested_field_chains_in(condition, chains);
+            nested_field_chains(then_block, chains);
+            for (condition, block) in else_if {
+                nested_field_chains_in(condition, chains);
+                nested_field_chains(block, chains);
+            }
+            if let Some(block) = else_block {
+                nested_field_chains(block, chains);
+            }
+        }
+        StmtKind::For { kind, body } => {
+            match kind {
+                ForLoop::Each { iter: ForIter::Range { start, end, .. }, .. } => {
+                    nested_field_chains_in(start, chains);
+                    nested_field_chains_in(end, chains);
+                }
+                ForLoop::Each { iter: ForIter::Iter(iterable), .. } => nested_field_chains_in(iterable, chains),
+                ForLoop::CStyle { init, condition, update } => {
+                    if let Some(init) = init {
+                        nested_field_chains_of(init, chains);
+                    }
+                    condition.iter().chain(update).for_each(|value| nested_field_chains_in(value, chains));
+                }
+                ForLoop::Cond { condition } => condition.iter().for_each(|value| nested_field_chains_in(value, chains)),
+            }
+            nested_field_chains(body, chains);
+        }
+        StmtKind::CfgBlock { body, .. } | StmtKind::UnsafeBlock { body } => nested_field_chains(body, chains),
+    }
+}
+
+/// `nested_field_chains` of the places named in `expr`.
+pub(crate) fn nested_field_chains_in(expr: &Expr, chains: &mut HashMap<String, Vec<Expr>>) {
+    if let ExprKind::Field { object, .. } = &expr.node
+        && matches!(ungrouped(object).node, ExprKind::Field { .. })
+        && let Some(root) = place_root(expr)
+    {
+        chains.entry(root.to_string()).or_default().push(expr.clone());
+    }
+    for child in children(expr) {
+        nested_field_chains_in(child, chains);
+    }
+}
+
 /// Every `{...}` placeholder of a string literal in `body` (nested ones too),
 /// with the names bound around it (closure parameters, match bindings) on
 /// top of `bound`.
@@ -578,9 +637,9 @@ fn is_reference(expr: &Expr, reference: &str) -> bool {
     matches!(&expr.node, ExprKind::Ident(ident) if ident == reference)
 }
 
-/// Direct sub-expressions of `expr`, except a match's arms (patterns rebind
-/// names; callers that care walk them).
-fn children(expr: &Expr) -> Vec<&Expr> {
+/// Direct sub-expressions of `expr`. The patterns of a match rebind names:
+/// callers that care walk its arms themselves.
+pub(crate) fn children(expr: &Expr) -> Vec<&Expr> {
     match &expr.node {
         ExprKind::Literal(_) | ExprKind::Ident(_) => Vec::new(),
         ExprKind::Group(inner) | ExprKind::Spread(inner) | ExprKind::Try { expr: inner } => vec![inner],

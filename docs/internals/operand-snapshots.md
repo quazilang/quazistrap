@@ -17,20 +17,33 @@ closed at the QZI register budget.
 
 Eager binary operands, comparison branches, call arguments and indirect callees,
 format inputs, aggregate fields/payloads, and range bounds use stable values.
-Named calls and struct fields retain declaration-slot evaluation order. Match
+Named calls and struct fields evaluate in written order (D-049). Match
 results reserve/copy their complete block. Slice aliases copy pointer plus length;
 length observations and indexing use the same captured descriptor. Taking a
 reference pins its complete block. Borrowed receivers adapt original storage
 before their argument value is captured.
 
-`compute_lvalue_addr` evaluates a destination once before its RHS. It freezes
-heap handles, reference/raw pointers and indexes; fixed arrays retain their
-actual frame storage. Bounds checks precede RHS evaluation. Compound assignment
-also captures the old loaded scalar before evaluating its RHS. Field and flexible
-C-array places retain width, signedness and f32 conversion through load/store.
-A raw C aggregate dereference retains its inline storage address; ordinary
-Quazi aggregate pointers still load their value handle. A value snapshot does not deep-copy pointees or turn a place into independent
-storage.
+`compute_lvalue_addr` finds the destination of an assignment. When the target
+is a part of a variable (`evaluation::finds_place_after_value`) and the RHS
+runs a call or an assignment, `evaluate_target_operands` first captures the
+index operands and raw pointers, the RHS runs, and `find_target_place`
+computes the address after it, with its bounds checks (D-052). The borrow
+checker uses the same predicate: such a target holds no pending storage while
+the RHS runs, and is checked again after it (`bc_reject_write_into_moved`,
+`bc_reject_write_borrowed_by_value`). A target with a call of its own is
+computed once before its RHS and keeps its roots pending. The receiver of a
+method that takes `&Self!` follows the same rule: `compile_late_receiver_call`
+runs the operands of the receiver, then the arguments, then finds the receiver
+(`bc_finds_receiver_after_arguments` in the borrow checker; a variadic method
+is excluded in both). Any other exclusively borrowed place (`&place!`, a
+receiver with a call of its own) keeps its holder reserved until the call.
+Compound assignment
+captures the old loaded scalar before evaluating its RHS and computes the
+address again after it. Field and flexible C-array places retain width,
+signedness and f32 conversion through load/store. A raw C aggregate
+dereference retains its inline storage address; ordinary Quazi aggregate
+pointers still load their value handle. A value snapshot does not deep-copy
+pointees or turn a place into independent storage.
 
 Bit copies never create another cleanup owner. Pending full-expression owner
 slots retain transferred arguments, fields and consuming receivers until the

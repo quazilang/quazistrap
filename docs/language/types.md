@@ -361,7 +361,20 @@ concrete instantiation.
 
 A generic struct literal takes its type arguments from the declared type when
 there is one (`const h: Holder[i64] = Holder { item: 5 };`), so literal fields
-take the field type. Field values follow the assignment conversion rules.
+take the field type. Otherwise all values together give them, in whatever order
+the fields are written: `Node { next: None, val: n }` of `n: i64` is a
+`Node[i64]`, and `P { b: x, a: y }` of a `u8` and an `i64` is a `P[i64]`, also
+when they are parts of lists, choices or `Some(..)`. Number literals take the
+type of the values beside them. A computed literal (`1 << n`) stays an `i32`
+beside a narrower signed integer, as in an array. A value whose type names the
+parameter inside another type (a variable of `[i64; 2]` for `[T; 2]`) gives
+exactly that type. The values still run in written order, and they follow the
+assignment conversion rules.
+
+An alias of a struct names it in a literal, with the type arguments that the
+alias gives: `IntPair { a: 1, b: 2 }` of `type IntPair = Pair[i64]` is a
+`Pair[i64]`. A generic alias and `Self` cannot be used so, and only a struct
+has such literals: `En { a: 0 }` of an enum is S04.
 
 A literal or a `Type.function(..)` call that is only a part of the
 initialized expression (`[Bag.of(4)][0]`, `id(Bag.new()).tagged(5)`) takes a
@@ -588,6 +601,10 @@ fn main() i32 {
     ret 1;
 }
 ```
+
+The operands of an integer operator follow the same rule: the narrower one
+widens, so `byte + word` of a `u8` and a `u32` is a `u32` in either order
+([D-051](../decisions/evaluation-order-and-operators.md)).
 
 Literals take the type their context needs (`const x: u8 = 200;`,
 `const half: f32 = 0.5;`) as long as the value fits. An integer literal

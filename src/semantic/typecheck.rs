@@ -4717,13 +4717,13 @@ impl Analyzer {
                     }
                     _ => None,
                 };
-                let literal = |operand: &Expr| crate::evaluation::literal_operand_value(operand).is_some();
                 if let Some(requirement) = requirement {
+                    let (left_literal, right_literal) = (self.is_untyped_integer(left), self.is_untyped_integer(right));
                     self.check_arithmetic_operands(
                         expr.span,
                         requirement,
-                        (left_eval.ty.as_ref(), literal(left)),
-                        (right_eval.ty.as_ref(), literal(right)),
+                        (left_eval.ty.as_ref(), left_literal),
+                        (right_eval.ty.as_ref(), right_literal),
                     );
                     self.mark_arithmetic_operand_autoderef(left, left_eval.ty.as_ref());
                     self.mark_arithmetic_operand_autoderef(right, right_eval.ty.as_ref());
@@ -4810,7 +4810,14 @@ impl Analyzer {
                     } else {
                         self.infer_binary_type(expr.span, op, &left_eval.ty, &right_eval.ty)
                     };
-                    let width_operand = crate::evaluation::integer_width_operand(op, left, right);
+                    let width_operand = crate::evaluation::arithmetic_width_operand(op, left, right, |operand| {
+                        let eval = if std::ptr::eq(operand, left.as_ref()) { &left_eval } else { &right_eval };
+                        let ty = match self.resolve_type_aliases(eval.ty.as_ref()?) {
+                            TypeKind::Ref { inner } | TypeKind::MutRef { inner } => self.resolve_type_aliases(&inner.node),
+                            ty => ty,
+                        };
+                        Self::integer_bits(&ty)
+                    });
                     // `1 + x` has the type of `x`: integer literals are `i32`
                     // only for want of a typed operand. So it is of `x: T`.
                     let ty = match (&ty, &right_eval.ty) {
@@ -5128,7 +5135,7 @@ impl Analyzer {
                 };
                 // Errors of the arguments make the call wrong already.
                 let errors_before_arguments = self.errors.len();
-                self.note_format_template(template_callee.as_deref(), args, false);
+                self.note_format_template(template_callee.as_deref(), args, named_args, false);
                 // A generic function called without type arguments with a
                 // closure argument (`map(|a| a + 1, 3)`): the closure is
                 // checked after the other arguments fixed its `T`.
@@ -5563,7 +5570,7 @@ impl Analyzer {
                             (params, names)
                         })
                     });
-                    self.note_format_template(module_method.as_deref(), args, false);
+                    self.note_format_template(module_method.as_deref(), args, named_args, false);
                     // Errors of the arguments make the call wrong already.
                     let reported_before_call = self.errors.len();
                     let arg_evals = self.type_check_call_arguments(
@@ -5852,7 +5859,7 @@ impl Analyzer {
                                     .iter()
                                     .map(|param| contextual_call_parameter(param, &struct_params, &subst))
                                     .collect();
-                                self.note_format_template(Some(&method_full), args, false);
+                                self.note_format_template(Some(&method_full), args, named_args, false);
                                 let all_evals = self.type_check_call_arguments(
                                     args,
                                     named_args,
@@ -6421,7 +6428,12 @@ impl Analyzer {
                             }
                         });
                     if !reference_receiver_is_compatible
-                        || self.expr_dereferences_shared_reference(object)
+                        || (self.expr_dereferences_shared_reference(object)
+                            && !self.receiver_reaches_through_references(
+                                object,
+                                shared_receiver_is_explicit,
+                                exclusive_receiver_is_explicit,
+                            ))
                     {
                         let message = if object_eval.ty.as_ref().is_some_and(|ty| self.is_nested_trait_object(ty)) {
                             format!(
@@ -6534,7 +6546,7 @@ impl Analyzer {
                             type_name.rsplit('.').next().unwrap_or(&type_name)
                         );
                         let name = if self.resolve_symbol(&mangled).is_some() { mangled } else { leaf };
-                        self.note_format_template(Some(&name), args, true);
+                        self.note_format_template(Some(&name), args, named_args, true);
                         method_callee = Some(name);
                     }
                     let all_evals = self.type_check_call_arguments(
@@ -6625,7 +6637,10 @@ impl Analyzer {
                                     // value through every level (plan C20ha).
                                     let mut receiver_value_ty = receiver_value_ty;
                                     while let TypeKind::Ref { inner } | TypeKind::MutRef { inner } = receiver_value_ty
-                                        && matches!(expected_receiver, TypeKind::Named { name, .. } if !impl_params.contains(name))
+                                        && match expected_receiver {
+                                            TypeKind::Named { name, .. } => !impl_params.contains(name),
+                                            other => Self::is_integer(other) || Self::is_float(other) || matches!(other, TypeKind::Bool),
+                                        }
                                     {
                                         receiver_value_ty = &inner.node;
                                     }
@@ -6926,7 +6941,7 @@ impl Analyzer {
                                     // A method without a template (`fn cnt(self: &L,
                                     // ...xs: Display)`) formats nothing.
                                     let fixed = sym.params.len().saturating_sub(2);
-                                    if fixed >= 1
+                                    if has_template_parameter(&sym)
                                         && let Some(expanded) = crate::parser::format::expand_format_call_args(
                                             &crate::parser::format::format_template_and_values(args, fixed),
                                         )
@@ -7445,7 +7460,23 @@ impl Analyzer {
                     .get(name)
                     .map(|binding| binding.name.clone())
                     .unwrap_or_else(|| name.clone());
-                let name = &canonical;
+                let written = &canonical;
+                // An alias of a struct names it, with the type arguments that
+                // the alias gives (`type IntPair = Pair[i64]`).
+                let takes_arguments =
+                    self.type_aliases.get(written).is_some_and(|(parameters, _)| !parameters.is_empty());
+                let literal_type = if takes_arguments {
+                    TypeKind::Error
+                } else {
+                    self.resolve_type_aliases(&TypeKind::Named { name: written.clone(), type_args: Vec::new() })
+                };
+                let (target, alias_arguments) = match &literal_type {
+                    TypeKind::Named { name, type_args } if self.struct_defs.contains_key(name) => {
+                        (name.clone(), type_args.clone())
+                    }
+                    _ => (written.clone(), Vec::new()),
+                };
+                let name = &target;
                 if self
                     .resolve_symbol(name)
                     .is_some_and(|symbol| symbol.attributes.iter().any(|attr| attr == "opaque"))
@@ -7459,10 +7490,6 @@ impl Analyzer {
                 // The runtime String owns its text; a literal outside its
                 // declaring file could wrap a borrowed view (`String { data: v
                 // }`) and free it later. Its constructors copy instead.
-                let literal_type = self.resolve_type_aliases(&TypeKind::Named {
-                    name: name.clone(),
-                    type_args: Vec::new(),
-                });
                 if let Some(abi) = &self.checked_string_abi
                     && (abi.declaration.name == *name || abi.matches_type(&literal_type))
                     && !self.same_source_file(abi.declaration.span, expr.span)
@@ -7509,7 +7536,9 @@ impl Analyzer {
                 let mut substitution = std::collections::HashMap::new();
                 // `const h: Holder[i64] = Holder { item: 5 }` takes its type
                 // arguments from the declared type before field inference.
-                if !generic_params.is_empty()
+                if !generic_params.is_empty() && alias_arguments.len() == generic_params.len() {
+                    substitution.extend(known_type_arguments(&generic_params, alias_arguments));
+                } else if !generic_params.is_empty()
                     && let Some(TypeKind::Named { name: expected_name, type_args }) = self
                                     .contextual_expected_types
                                     .last()
@@ -7539,14 +7568,27 @@ impl Analyzer {
                             .collect();
                         self.take_open_guesses(&generic_params, &guess, &values, &mut substitution);
                     }
-                    let mut scheduled_fields: Vec<_> = fields.iter().collect();
-                    scheduled_fields.sort_by_key(|(name, _)| {
-                        field_defs
+                    // Fields run in written order, like call arguments
+                    // (D-049): definite initialization follows them. The type
+                    // arguments come from the forms of all values first. Where
+                    // these do not tell, a value that leaves its type open
+                    // goes last: it reads no variable (`Node { next: None,
+                    // val: load() }`).
+                    let mut order: Vec<&(String, Expr)> = fields.iter().collect();
+                    let inferred: Vec<String> =
+                        generic_params.iter().filter(|param| !substitution.contains_key(*param)).cloned().collect();
+                    if !inferred.is_empty() {
+                        let values: Vec<(&TypeKind, &Expr)> = fields
                             .iter()
-                            .position(|(declared, _)| declared == name)
-                            .unwrap_or(usize::MAX)
-                    });
-                    for (fname, fval) in scheduled_fields {
+                            .filter_map(|(field, value)| Some((&field_defs.iter().find(|(declared, _)| declared == field)?.1, value)))
+                            .collect();
+                        substitution.extend(self.told_type_arguments(&inferred, &values));
+                        if inferred.iter().any(|param| !substitution.contains_key(param)) {
+                            order.sort_by_key(|(_, value)| self.type_openness(value));
+                        }
+                    }
+                    let mut checked = Vec::new();
+                    for (fname, fval) in order {
                         // A field value sees its own field type as context,
                         // never the enclosing literal's (`Box2 { item: Box2 {..} }`).
                         // Parameters the declared type bound (`ret HashMap { keys:
@@ -7570,53 +7612,24 @@ impl Analyzer {
                         if let Some((_, expected_ty)) =
                             field_defs.iter().find(|(fn_, _)| fn_ == fname)
                         {
-                            if let Some(got_ty) = &val_eval.ty {
+                            if let Some(got_ty) = val_eval.ty {
                                 infer_struct_type_subst(
                                     expected_ty,
-                                    got_ty,
+                                    &got_ty,
                                     &generic_params,
                                     &mut substitution,
                                 );
-                                let concrete_expected =
-                                    substitute_type_kind(expected_ty, &substitution);
-                                // Generic struct instantiation can produce a
-                                // field shape the declaration check could not
-                                // see; concrete structs are gated at declaration.
-                                if !generic_params.is_empty() {
-                                    let resolved_expected =
-                                        self.resolve_type_aliases(&concrete_expected);
-                                    if !matches!(resolved_expected, TypeKind::Error)
-                                        && crate::runtime_layout::runtime_value_layout(
-                                            &resolved_expected,
-                                        )
-                                        .slot_count()
-                                        .is_none()
-                                    {
-                                        self.push_error(
-                                            fval.span,
-                                            "S14",
-                                            format!(
-                                                "field '{fname}' cannot store `{resolved_expected}` through the current one-slot aggregate representation"
-                                            ),
-                                        );
-                                    }
+                                // `P { b: x, a: y }` of a `u8` and an `i64` is a
+                                // `P[i64]`, whichever is written first.
+                                if let TypeKind::Named { name: param, type_args } = expected_ty
+                                    && type_args.is_empty()
+                                    && inferred.contains(param)
+                                    && self.type_openness(fval) == 0
+                                    && substitution.get(param).is_some_and(|bound| self.number_widens(bound, &got_ty))
+                                {
+                                    substitution.insert(param.clone(), got_ty.clone());
                                 }
-                                // Field values follow the assignment rules:
-                                // literals take the field type, numbers convert
-                                // only by lossless widening or `as`.
-                                if !self.check_expr_compat(fval, &concrete_expected, got_ty) {
-                                    self.push_error(
-                                        fval.span,
-                                        "S08",
-                                        format!(
-                                            "field '{}': expected {}, got {}{}",
-                                            fname,
-                                            concrete_expected,
-                                            got_ty,
-                                            self.dyn_impl_target_note(&concrete_expected, got_ty)
-                                        ),
-                                    );
-                                }
+                                checked.push((fname, fval, expected_ty.clone(), got_ty));
                             }
                         } else {
                             self.push_error(
@@ -7626,8 +7639,61 @@ impl Analyzer {
                             );
                         }
                     }
+                    for (fname, fval, expected_ty, got_ty) in &checked {
+                        let concrete_expected =
+                            substitute_type_kind(expected_ty, &substitution);
+                        // Generic struct instantiation can produce a
+                        // field shape the declaration check could not
+                        // see; concrete structs are gated at declaration.
+                        if !generic_params.is_empty() {
+                            let resolved_expected =
+                                self.resolve_type_aliases(&concrete_expected);
+                            if !matches!(resolved_expected, TypeKind::Error)
+                                && crate::runtime_layout::runtime_value_layout(
+                                    &resolved_expected,
+                                )
+                                .slot_count()
+                                .is_none()
+                            {
+                                self.push_error(
+                                    fval.span,
+                                    "S14",
+                                    format!(
+                                        "field '{fname}' cannot store `{resolved_expected}` through the current one-slot aggregate representation"
+                                    ),
+                                );
+                            }
+                        }
+                        // Field values follow the assignment rules:
+                        // literals take the field type, numbers convert
+                        // only by lossless widening or `as`.
+                        if !self.check_expr_compat(fval, &concrete_expected, got_ty) {
+                            self.push_error(
+                                fval.span,
+                                "S08",
+                                format!(
+                                    "field '{}': expected {}, got {}{}",
+                                    fname,
+                                    concrete_expected,
+                                    got_ty,
+                                    self.dyn_impl_target_note(&concrete_expected, got_ty)
+                                ),
+                            );
+                        }
+                    }
                 } else {
-                    // Unknown struct — type-check all field values anyway
+                    // `En { a: 0 }` of an enum built a block that its `match`
+                    // read as a variant (batch 21 review).
+                    if !self.errors.iter().any(|error| error.span == expr.span) {
+                        let message = if name == "Self" {
+                            "a struct literal cannot be written with `Self`; write the name of the struct".to_string()
+                        } else if takes_arguments {
+                            format!("a struct literal cannot be written with the generic alias `{name}`; write the name of the struct")
+                        } else {
+                            format!("`{name}` is not a struct, so it has no fields to give")
+                        };
+                        self.push_error(expr.span, "S04", message);
+                    }
                     for (_, fval) in fields {
                         self.type_check_expr(fval, reachable);
                     }
@@ -8210,11 +8276,16 @@ impl Analyzer {
                 }
                 // A literal arm beside a `u8` one is a `u8` (plan C20gb).
                 if let Some(result) = &result_ty {
+                    let literals_only = self.is_untyped_integer(expr);
                     for arm in arms {
                         if !integer_literal_arms_only {
                             self.check_literal_parts_range(&arm.expr, result);
                         }
-                        self.type_untyped_integer(&arm.expr, result);
+                        if literals_only {
+                            self.type_literals_together(&arm.expr, result);
+                        } else {
+                            self.type_untyped_integer(&arm.expr, result);
+                        }
                     }
                 }
                 // Integer literal arms of a float result are that float (C20fq).
@@ -8300,7 +8371,7 @@ impl Analyzer {
                     break 'compound eval;
                 }
                 let mut value_eval = value_eval;
-                let literal = crate::evaluation::literal_operand_value(value).is_some();
+                let literal = self.is_untyped_integer(value);
                 self.integer_beside_integer(&bin_op, value, &mut value_eval, target, &target_eval);
                 self.check_arithmetic_operands(
                     expr.span,
@@ -8312,7 +8383,28 @@ impl Analyzer {
                 // is S01 (C20fq).
                 self.check_binary_signedness(expr.span, &bin_op, target, value, &target_eval, &value_eval);
                 let ty = match self.integer_operand_as_float(value, &mut value_eval, target_eval.ty.as_ref()) {
-                    Ok(()) => self.infer_binary_type(expr.span, &bin_op, &target_eval.ty, &value_eval.ty),
+                    Ok(()) => {
+                        let ty = self.infer_binary_type(expr.span, &bin_op, &target_eval.ty, &value_eval.ty);
+                        // `b += w` is `b = b + w`: the `u32` sum of `b: u8`
+                        // and `w: u32` is no `u8` (D-051).
+                        let referent = |ty: &TypeKind| match self.resolve_type_aliases(ty) {
+                            TypeKind::Ref { inner } | TypeKind::MutRef { inner } => self.resolve_type_aliases(&inner.node),
+                            ty => ty,
+                        };
+                        if let (Some(target_ty), Some(value_ty)) =
+                            (target_eval.ty.as_ref().map(referent), value_eval.ty.as_ref().map(referent))
+                            && Self::is_wider_integer(&value_ty, &target_ty)
+                        {
+                            self.push_error(
+                                value.span,
+                                "S01",
+                                format!(
+                                    "type mismatch in compound assignment: the result is a `{value_ty}`, which does not fit the `{target_ty}` target; convert the value with `as {target_ty}`"
+                                ),
+                            );
+                        }
+                        ty
+                    }
                     Err(float_ty) => {
                         let value_ty = value_eval.ty.as_ref().map_or("?".to_string(), ToString::to_string);
                         self.push_error(
@@ -8592,11 +8684,16 @@ impl Analyzer {
                 }
                 // A literal beside a `u8` value is a `u8` (`[x, 300]`).
                 if let Some(element) = &elem_ty {
+                    let literals_only = self.is_untyped_integer(expr);
                     for elem in elems {
                         if !integer_literal_elements_only {
                             self.check_literal_parts_range(elem, element);
                         }
-                        self.type_untyped_integer(elem, element);
+                        if literals_only {
+                            self.type_literals_together(elem, element);
+                        } else {
+                            self.type_untyped_integer(elem, element);
+                        }
                     }
                 }
                 // Integer literal elements of a float array are that float.
@@ -9522,7 +9619,7 @@ impl Analyzer {
 
     /// Locals and parameters shadow module namespaces, including the current
     /// module's own name (`const time = ...; time.method()` inside `time`).
-    fn is_local_binding(&self, name: &str) -> bool {
+    pub(super) fn is_local_binding(&self, name: &str) -> bool {
         self.scopes.iter().skip(1).any(|scope| scope.contains_key(name))
     }
 
@@ -9532,7 +9629,7 @@ impl Analyzer {
     /// actual mangled target so codegen can use the real function name. Returns
     /// `None` if the name is shadowed by a local variable/parameter or does not
     /// name a function.
-    fn resolve_bare_fn_name(&self, name: &str) -> Option<String> {
+    pub(super) fn resolve_bare_fn_name(&self, name: &str) -> Option<String> {
         // Check local scopes (skip the global scope at index 0) for non-function
         // shadowing. If a local variable or parameter uses this name, the identifier
         // refers to that local, not a top-level function.
@@ -10023,8 +10120,46 @@ impl Analyzer {
         }
     }
 
+    /// How little `value` alone tells of the type it stands for: 0 for a value
+    /// that has its type, then a float literal, an integer literal, and `None`
+    /// or a constructor without arguments (`Array.new()`). An operation, a list
+    /// or a sum value of these tells what its best part does.
+    fn type_openness(&self, value: &Expr) -> u8 {
+        const NOTHING: u8 = 3;
+        let best = |values: &mut dyn Iterator<Item = &Expr>| values.map(|value| self.type_openness(value)).min().unwrap_or(NOTHING);
+        match &strip_expr_groups(value).node {
+            ExprKind::Literal(Literal::Float(_)) => 1,
+            ExprKind::Literal(Literal::Int(_)) => 2,
+            ExprKind::Unary { op: UnaryOpKind::Neg, expr } => self.type_openness(expr),
+            ExprKind::Binary { left, right, .. } => self.type_openness(left).min(self.type_openness(right)),
+            ExprKind::Ident(name) if name == "None" && !self.is_local_binding(name) => NOTHING,
+            ExprKind::ArrayLit(elements) => best(&mut elements.iter()),
+            ExprKind::Call { callee, args, named_args, .. }
+                if named_args.is_empty()
+                    && matches!(&callee.node, ExprKind::Ident(name) if matches!(name.as_str(), "Some" | "Ok" | "Err")) =>
+            {
+                best(&mut args.iter())
+            }
+            ExprKind::MethodCall { type_args, args, named_args, .. }
+                if type_args.is_empty()
+                    && args.is_empty()
+                    && named_args.is_empty()
+                    && self.constructed_receiver_type(value).is_some() =>
+            {
+                NOTHING
+            }
+            _ => 0,
+        }
+    }
+
+    /// Whether every number of type `from` is one of the wider type `to`.
+    pub(super) fn number_widens(&self, from: &TypeKind, to: &TypeKind) -> bool {
+        let (from, to) = (self.resolve_type_aliases(from), self.resolve_type_aliases(to));
+        Self::integer_widens(&from, &to) || matches!((&from, &to), (TypeKind::Float32, TypeKind::Float64))
+    }
+
     /// `T` of `T.new()`: the type whose own function `expr` calls.
-    fn constructed_receiver_type<'e>(&self, expr: &'e Expr) -> Option<&'e str> {
+    pub(super) fn constructed_receiver_type<'e>(&self, expr: &'e Expr) -> Option<&'e str> {
         let ExprKind::MethodCall { object, method, .. } = &strip_expr_groups(expr).node else {
             return None;
         };
@@ -10158,6 +10293,23 @@ impl Analyzer {
                 if self.resolve_symbol(name).is_some_and(|symbol| {
                     symbol.attributes.iter().any(|attribute| attribute == "str_variadic")
                 })));
+        // The callee takes one tail, either the forwarded one or one built
+        // from the placeholders of a literal template. A template without a
+        // `{}` shows no forwarded value.
+        let template = callee.filter(|symbol| forwards_text && has_template_parameter(symbol)).and_then(|symbol| {
+            let index = symbol.params.len().checked_sub(usize::from(receiver) + 2)?;
+            crate::parser::format::expand_format_call_args(args.get(index..)?)
+        });
+        if template.is_some_and(|template| {
+            template.args.len() > 1 && template.args.iter().any(|value| matches!(value.node, ExprKind::Spread(_)))
+        }) {
+            self.push_error(
+                args[spread].span,
+                "S08",
+                "a template with `{expr}` placeholders cannot forward `...values` as well: only one of them gives the values of the tail; format the text first".to_string(),
+            );
+            return;
+        }
         let supported = spread + 1 == args.len()
             && named_args.is_empty()
             && callee.is_some_and(|symbol| {
@@ -10165,8 +10317,7 @@ impl Analyzer {
                 // placeholders over the tail; a bare `...ds: Display` tail
                 // takes each forwarded value as it is.
                 let params = symbol.params.len().saturating_sub(usize::from(receiver));
-                let formats = symbol.attributes.iter().any(|attribute| attribute == "str_variadic")
-                    && params > 1;
+                let formats = has_template_parameter(symbol);
                 symbol.variadic && params == args.len() && (forwards_text || !formats)
             });
         if !supported {
@@ -10470,7 +10621,7 @@ impl Analyzer {
         if format_tail {
             let from = self.current_function.last().cloned().unwrap_or_else(|| "__program__".to_string());
             self.add_dependency_edge(DependencyKind::Call, &from, "fmt.format");
-            if fixed >= 1
+            if has_template_parameter(sym)
                 && let Some(expanded) = crate::parser::format::expand_format_call_args(
                     &crate::parser::format::format_template_and_values(args, fixed),
                 )
@@ -10593,8 +10744,30 @@ impl Analyzer {
     /// `fn cnt(self: &L, ...xs: Display)`) formats nothing: its first literal
     /// is an ordinary value whose placeholders run there (batch 5 review
     /// round 2: they were checked as a template's but never ran).
-    fn note_format_template(&mut self, callee: Option<&str>, args: &[Expr], receiver: bool) {
-        let Some(first) = args.first() else { return };
+    fn note_format_template(
+        &mut self,
+        callee: Option<&str>,
+        args: &[Expr],
+        named_args: &[(String, Expr)],
+        receiver: bool,
+    ) {
+        let Some(symbol) = callee.and_then(|name| self.resolve_symbol(name)) else {
+            return;
+        };
+        let template = if self.is_runtime_panic(&symbol) {
+            0
+        } else if has_template_parameter(&symbol) {
+            symbol.params.len() - 2 - usize::from(receiver)
+        } else {
+            return;
+        };
+        // `log(level="info", template="n={n}")`.
+        let named = || {
+            let names = self.fn_param_names.get(callee?)?;
+            let name = names.len().checked_sub(2).and_then(|index| names.get(index))?;
+            named_args.iter().find(|(argument, _)| argument == name).map(|(_, value)| value)
+        };
+        let Some(first) = args.get(template).or_else(named) else { return };
         let ExprKind::Literal(Literal::String(text)) = &first.node else {
             return;
         };
@@ -10606,16 +10779,7 @@ impl Analyzer {
         ) {
             return;
         }
-        if callee
-            .and_then(|name| self.resolve_symbol(name))
-            .is_some_and(|symbol| {
-                symbol.attributes.iter().any(|attribute| attribute == "str_variadic")
-                    && symbol.params.len() >= 2 + usize::from(receiver)
-            })
-        {
-            self.format_template_literals
-                .insert((first.span.start, first.span.end));
-        }
+        self.format_template_literals.insert((first.span.start, first.span.end));
     }
 
     /// The `{expr}` placeholders of a string literal run where it is
@@ -11109,10 +11273,11 @@ impl Analyzer {
             self.add_dependency_edge(DependencyKind::Call, &from, "fmt.format");
             // The explicit arguments and the template's placeholders were
             // checked as call arguments (`type_check_template_placeholders`).
-            // The fixed parameters after the template are not values (plan
-            // C20ej).
-            let fixed = sym.params.len().saturating_sub(1);
-            if fixed >= 1
+            // The fixed parameters before the template are not values (plan
+            // C20ej). A panic message is the first argument of its call.
+            let panics = self.is_runtime_panic(&sym);
+            let fixed = if panics { 1 } else { sym.params.len().saturating_sub(1) };
+            if (panics || has_template_parameter(&sym))
                 && let Some(expanded) = crate::parser::format::expand_format_call_args(
                     &crate::parser::format::format_template_and_values(args, fixed),
                 )
@@ -11705,7 +11870,9 @@ impl Analyzer {
                         {
                             self.require_language_panic();
                         }
-                        Some(l.clone())
+                        // Of two widths the result has the wider one, in
+                        // either order (D-051).
+                        Some(if Self::is_wider_integer(r, l) { r.clone() } else { l.clone() })
                     }
                     (Some(l), Some(r)) => {
                         self.push_error(
@@ -11803,14 +11970,7 @@ impl Analyzer {
             BinOpKind::BitAnd | BinOpKind::BitOr | BinOpKind::BitXor => match (&left, &right) {
                 // The bits of the wider operand need its type: `a | b` of
                 // `a: u8` and `b: u32` is a `u32` (plan C20jm).
-                // A pair of mixed signedness is rejected already.
-                (Some(l), Some(r))
-                    if Self::integer_widens(l, r)
-                        && !Self::integer_widens(r, l)
-                        && Self::integer_range(l).map(|(min, _)| min == 0) == Self::integer_range(r).map(|(min, _)| min == 0) =>
-                {
-                    Some(r.clone())
-                }
+                (Some(l), Some(r)) if Self::is_wider_integer(r, l) => Some(r.clone()),
                 (Some(l), Some(r)) if self.types_compatible(l, r) => Some(l.clone()),
                 // Reported with the operator's own rule (S06).
                 (Some(TypeKind::Bool), Some(other)) | (Some(other), Some(TypeKind::Bool)) if Self::is_integer(other) => None,
@@ -12042,6 +12202,8 @@ impl Analyzer {
             self.annotation_binders
                 .insert((expr.span.start, expr.span.end), binders);
         }
+        // Checked again (another specialization), it has a type of its own.
+        self.untyped_shifts.remove(&(expr.span.start, expr.span.end));
         self.annotated_exprs.push(ExprAnnotation {
             span: expr.span,
             binding_span: binding_occurrence_span(expr, resolved_binding.as_ref()),
@@ -12504,7 +12666,9 @@ impl Analyzer {
                 .bound_trait_signatures(bound)
                 .and_then(|methods| methods.get(method).cloned())
             {
-                let result = signature.return_ty.clone();
+                // `x.next()` of `x: &X` returns the `X` that `&Self` means.
+                let receiver = TypeKind::Named { name: param.clone(), type_args: Vec::new() };
+                let result = substitute_self_type(&signature.return_ty, &receiver);
                 let by_value = !signature.has_explicit_receiver
                     || !signature.params.first().is_some_and(|ty| {
                         matches!(
@@ -13912,8 +14076,29 @@ impl Analyzer {
         }
     }
 
+    /// Two integer types that are both signed or both unsigned: an operator
+    /// takes no other pair (`check_binary_signedness`).
+    pub(super) fn integers_share_signedness(left: &TypeKind, right: &TypeKind) -> bool {
+        match (Self::integer_range(left), Self::integer_range(right)) {
+            (Some((left_min, _)), Some((right_min, _))) => (left_min == 0) == (right_min == 0),
+            _ => false,
+        }
+    }
+
+    /// Whether `ty` is an integer type of more bits than `than`, with the
+    /// same signedness: the type of their sum (D-051).
+    pub(super) fn is_wider_integer(ty: &TypeKind, than: &TypeKind) -> bool {
+        Self::integers_share_signedness(ty, than) && Self::integer_widens(than, ty) && !Self::integer_widens(ty, than)
+    }
+
     pub(super) fn is_unsigned_integer(ty: &TypeKind) -> bool {
         Self::integer_range(ty).is_some_and(|(min, _)| min == 0)
+    }
+
+    /// The width of an integer type.
+    fn integer_bits(ty: &TypeKind) -> Option<u32> {
+        let (min, max) = Self::integer_range(ty)?;
+        Some(i128::BITS - max.leading_zeros() + u32::from(min < 0))
     }
 
     pub(super) fn integer_range(ty: &TypeKind) -> Option<(i128, i128)> {
@@ -14016,7 +14201,7 @@ impl Analyzer {
 
     /// The type of an integer literal that nothing else types: `i32`, or the
     /// `i64` or `u64` that its value needs (`5000000000`, plan C20ke).
-    fn literal_integer_type(value: i128) -> Option<TypeKind> {
+    pub(super) fn literal_integer_type(value: i128) -> Option<TypeKind> {
         [TypeKind::Int32, TypeKind::Int64, TypeKind::Uint64]
             .into_iter()
             .find(|ty| Self::integer_range(ty).is_some_and(|(min, max)| (min..=max).contains(&value)))
@@ -14049,7 +14234,7 @@ impl Analyzer {
     /// and of two values one type must hold the other's (`u32` of `[a, w]`
     /// with `a: u8`, `w: u32`, plan C20kb). None when neither does, or when
     /// both types are the same.
-    fn joined_integer_type(
+    pub(super) fn joined_integer_type(
         &self,
         left: (&TypeKind, IntegerSource),
         right: (&TypeKind, IntegerSource),
@@ -14089,19 +14274,9 @@ impl Analyzer {
     }
 
     fn integer_source(&self, expr: &Expr) -> IntegerSource {
-        fn computes(expr: &Expr) -> bool {
-            match &expr.node {
-                _ if crate::evaluation::literal_operand_value(expr).is_some() => false,
-                ExprKind::Group(inner) | ExprKind::Unary { expr: inner, .. } => computes(inner),
-                ExprKind::Match { arms, .. } => arms.iter().any(|arm| computes(&arm.expr)),
-                ExprKind::ArrayLit(elems) => elems.iter().any(computes),
-                ExprKind::Binary { .. } => true,
-                _ => false,
-            }
-        }
         if !self.is_untyped_integer(expr) {
             IntegerSource::Value
-        } else if computes(expr) {
+        } else if computes_an_integer(expr) {
             IntegerSource::Computed
         } else {
             IntegerSource::Literal
@@ -14148,6 +14323,9 @@ impl Analyzer {
     /// Whether the shift `shift` of the untyped integer `shifted` has the
     /// type that its literal has for want of another.
     fn has_literal_type(&self, shift: &Expr, shifted: &Expr) -> bool {
+        if self.untyped_shifts.contains(&(shift.span.start, shift.span.end)) {
+            return true;
+        }
         let own = crate::evaluation::literal_operand_value(shifted)
             .and_then(Self::literal_integer_type)
             .or_else(|| self.annotated_type_at(shifted.span));
@@ -14167,7 +14345,55 @@ impl Analyzer {
         if self.innermost_integer(&resolved).is_none() && !self.is_bare_type_parameter(&resolved) {
             return None;
         }
-        self.is_untyped_integer(expr).then(|| self.type_integer_parts(expr, &resolved)).flatten()
+        if !self.is_untyped_integer(expr) {
+            return None;
+        }
+        let value = self.type_integer_parts(expr, &resolved);
+        self.note_untyped_shifts(expr, false);
+        value
+    }
+
+    /// `type_untyped_integer` for a type that only literals beside `expr`
+    /// gave it: a value beside them all still decides
+    /// (`w & ((1 << n) | 0xFFFF0000)` of a `u32`).
+    fn type_literals_together(&mut self, expr: &Expr, ty: &TypeKind) -> Option<ConstValue> {
+        let untyped = self.is_untyped_integer(expr);
+        let value = self.type_untyped_integer(expr, ty);
+        if untyped {
+            self.note_untyped_shifts(expr, true);
+        }
+        value
+    }
+
+    /// Whether the shifts in the untyped integer `expr` still take a type.
+    fn note_untyped_shifts(&mut self, expr: &Expr, untyped: bool) {
+        match &expr.node {
+            ExprKind::Group(inner) | ExprKind::Unary { expr: inner, .. } => self.note_untyped_shifts(inner, untyped),
+            ExprKind::Match { arms, .. } => {
+                for arm in arms {
+                    self.note_untyped_shifts(&arm.expr, untyped);
+                }
+            }
+            ExprKind::ArrayLit(elems) => {
+                for elem in elems {
+                    self.note_untyped_shifts(elem, untyped);
+                }
+            }
+            ExprKind::Binary { left, op: BinOpKind::Shl | BinOpKind::Shr, .. } => {
+                let span = (expr.span.start, expr.span.end);
+                if untyped {
+                    self.untyped_shifts.insert(span);
+                } else {
+                    self.untyped_shifts.remove(&span);
+                }
+                self.note_untyped_shifts(left, untyped);
+            }
+            ExprKind::Binary { left, right, .. } => {
+                self.note_untyped_shifts(left, untyped);
+                self.note_untyped_shifts(right, untyped);
+            }
+            _ => {}
+        }
     }
 
     fn type_integer_parts(&mut self, expr: &Expr, ty: &TypeKind) -> Option<ConstValue> {
@@ -14360,7 +14586,7 @@ impl Analyzer {
                     self.joined_integer_type((left_ty, IntegerSource::Computed), (right_ty, IntegerSource::Computed))
             {
                 for (operand, eval) in [(left, left_eval), (right, right_eval)] {
-                    eval.const_value = self.type_untyped_integer(operand, &joined);
+                    eval.const_value = self.type_literals_together(operand, &joined);
                     eval.ty = Some(joined.clone());
                 }
             }
@@ -16809,6 +17035,46 @@ impl Analyzer {
         }
     }
 
+    /// Whether a method with a borrowing receiver can be called on `object`,
+    /// a place reached through `*r`: `(*r).get()`, `(*q)[i].get()` and
+    /// `(*r).p.get()` borrow what `r` points to and copy nothing, also when
+    /// it is `Copy`. The program is analyzed again with `r.get()`, which
+    /// decides on the exclusive access. A reference copied out of another
+    /// one (`(*rr).get()` of `rr: &&T`) is an ordinary shared receiver.
+    fn receiver_reaches_through_references(&mut self, object: &Expr, shared: bool, exclusive: bool) -> bool {
+        if !shared && !exclusive {
+            return false;
+        }
+        let mut place = object;
+        loop {
+            match &place.node {
+                ExprKind::Group(inner) => place = inner,
+                ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => place = object,
+                ExprKind::Unary { op: UnaryOpKind::Deref, expr: reference } => {
+                    let operand = self
+                        .annotated_exprs
+                        .iter()
+                        .rev()
+                        .find(|annotation| {
+                            annotation.span.start == reference.span.start && annotation.span.end == reference.span.end
+                        })
+                        .and_then(|annotation| annotation.ty.as_ref())
+                        .map(|ty| self.resolve_type_aliases(ty));
+                    let Some(TypeKind::Ref { inner } | TypeKind::MutRef { inner }) = operand else {
+                        return false;
+                    };
+                    let referent = self.resolve_type_aliases(&inner.node);
+                    if matches!(referent, TypeKind::Ref { .. } | TypeKind::MutRef { .. }) {
+                        return shared;
+                    }
+                    self.accessed_referents.insert((place.span.start, place.span.end));
+                    return self.names_referent_place(place.span, &referent);
+                }
+                _ => return false,
+            }
+        }
+    }
+
     fn expr_dereferences_shared_reference(&self, expr: &Expr) -> bool {
         match &expr.node {
             ExprKind::Group(inner) => self.expr_dereferences_shared_reference(inner),
@@ -17320,10 +17586,25 @@ fn builtin_constructor_kind(name: &str, symbol: &Symbol) -> Option<&'static str>
     }
 }
 
+/// Whether the integer `expr` of literals is an operation that a constant does
+/// not replace (`1 << n`).
+fn computes_an_integer(expr: &Expr) -> bool {
+    if crate::evaluation::literal_operand_value(expr).is_some() {
+        return false;
+    }
+    match &expr.node {
+        ExprKind::Group(inner) | ExprKind::Unary { expr: inner, .. } => computes_an_integer(inner),
+        ExprKind::Match { arms, .. } => arms.iter().any(|arm| computes_an_integer(&arm.expr)),
+        ExprKind::ArrayLit(elems) => elems.iter().any(computes_an_integer),
+        ExprKind::Binary { .. } => true,
+        _ => false,
+    }
+}
+
 /// Where an integer gets its type from, in the order in which arms or
 /// elements together count as one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum IntegerSource {
+pub(super) enum IntegerSource {
     /// A literal, or a choice of literals: the type of its place.
     Literal,
     /// Computed from literals (`1 << n`): the type of its place, unless its
@@ -17502,7 +17783,7 @@ fn bind_impl_params_from_result(
 }
 
 /// Generic intrinsics and imports dispatch on their arguments directly.
-fn dispatches_on_arguments(symbol: &Symbol) -> bool {
+pub(super) fn dispatches_on_arguments(symbol: &Symbol) -> bool {
     symbol.attributes.iter().any(|attribute| matches!(attribute.as_str(), "intrinsic" | "syscall" | "api"))
 }
 
@@ -17707,7 +17988,7 @@ fn is_scalar_copy_type(ty: &TypeKind) -> bool {
 }
 
 /// Whether a trait signature type names `Self`.
-fn type_mentions_self(ty: &TypeKind) -> bool {
+pub(super) fn type_mentions_self(ty: &TypeKind) -> bool {
     match ty {
         TypeKind::Named { name, type_args } => {
             name == "Self" || type_args.iter().any(|argument| type_mentions_self(&argument.node))
@@ -17749,7 +18030,7 @@ fn parse_method_suffix(ty: &TypeKind) -> Option<&'static str> {
 
 /// Infer generic parameters embedded in a struct field type. Unlike variadic
 /// call inference, this follows the shape of arrays and slices on both sides.
-fn infer_struct_type_subst(
+pub(super) fn infer_struct_type_subst(
     field_ty: &TypeKind,
     value_ty: &TypeKind,
     generic_params: &[String],
@@ -18517,6 +18798,12 @@ fn expr_mutates_ident_with(
     }
 }
 
+/// Whether a call of `symbol` formats the literal right before its `...:
+/// Display` tail (D-050).
+fn has_template_parameter(symbol: &Symbol) -> bool {
+    symbol.attributes.iter().any(|attribute| attribute == crate::parser::format::FORMAT_TEMPLATE)
+}
+
 pub(super) fn collect_expr_identifiers(expr: &Expr, names: &mut Vec<String>) {
     match &expr.node {
         ExprKind::Ident(name) => names.push(name.clone()),
@@ -18646,7 +18933,7 @@ fn is_number_literals(expr: &Expr) -> bool {
     }
 }
 
-fn strip_expr_groups(expr: &Expr) -> &Expr {
+pub(super) fn strip_expr_groups(expr: &Expr) -> &Expr {
     match &expr.node {
         ExprKind::Group(inner) => strip_expr_groups(inner),
         _ => expr,
