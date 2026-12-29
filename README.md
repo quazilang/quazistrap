@@ -67,10 +67,10 @@ counts come from the current plan of borrow-checker and soundness fixes.
 
 | Measure | Status |
 | --- | --- |
-| Tasks | **356 done, 37 open, 393 total** in the current plan (open: 2 leaks, false rejections and diagnostics, the full borrow-checker audit) |
+| Tasks | **368 done, 33 open, 401 total** in the current plan (open: one hole, 2 leaks, false rejections and diagnostics, the full borrow-checker audit) |
 | Implementation | Original compiler checklist complete except the borrow checker plan item ([D-038](docs/decisions/borrow-checker-completion.md)): 52/54 D-038 items closed (open: 11 full audit, 53 remaining "not yet" diagnostics) |
-| Verification | Every closed task has positive and negative regressions and passes the full suite: `cargo test` 1268, 89 `scripts/check_*.py`, std tests 111 (also under valgrind), borrow audit 1062 unsafe programs rejected and 917 safe ones exact; native Windows (tiny11 VM) and NetBSD runs of the std suite. The independent borrow-checker audit (D-038 item 11) is in progress; its rounds and reviews are logged in [docs/STATUS.md](docs/STATUS.md#borrow-checker-audit-log) |
-| Production-readiness blockers | Borrow checker not fully audited (D-038 item 11). No confirmed hole is open. Every review round so far found new ones, so more are likely |
+| Verification | Every closed task has positive and negative regressions and passes the full suite: `cargo test` 1268, 89 `scripts/check_*.py`, std tests 111 (also under valgrind), borrow audit 1165 unsafe programs rejected and 999 safe ones exact; native Windows (tiny11 VM) and NetBSD runs of the std suite. The independent borrow-checker audit (D-038 item 11) is in progress; its rounds and reviews are logged in [docs/STATUS.md](docs/STATUS.md#borrow-checker-audit-log) |
+| Production-readiness blockers | Borrow checker not fully audited (D-038 item 11). One confirmed hole is open: an empty literal `[]` passes for a value of any type. Every review round so far found new ones, so more are likely |
 
 Detailed notes and port reports: [docs/STATUS.md](docs/STATUS.md).
 

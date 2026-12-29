@@ -47,6 +47,7 @@ mod power_tests;
 mod string_abi;
 mod type_context;
 mod type_visibility;
+mod type_walk;
 #[cfg(test)]
 mod string_abi_tests;
 use power::PowerFacts;
@@ -5216,7 +5217,9 @@ impl Analyzer {
     /// reference (`&T`, `&T!`) to such a value (`b.len()` with `b: &String`,
     /// `v.push(n)` with `v: Array[usize]`), and the result is `void` or such
     /// a value (`Array.new()`). No argument can then hold a view, so the
-    /// callee has nowhere to store one, and its result carries none. Like
+    /// callee has nowhere to store one, and its result carries none. The
+    /// result may be of any type when no operand is a reference or a view
+    /// (`Array.new()` as an `Array[str]`). Like
     /// `is_inert_format_call`, this rests on safe code having no other
     /// escape (no safe mutable statics).
     fn resolve_typed_inert_calls(&mut self) {
@@ -5225,14 +5228,7 @@ impl Analyzer {
             // A value holding no view, a `str`, or a reference to such a
             // value: none of them can hold a view, so the callee has nothing
             // it could store into one and nowhere to store it.
-            let value_free = |ty: &TypeKind| {
-                // `bytes` is a view of static data today; kept out in case a
-                // safe API ever borrows one from an argument.
-                !matches!(
-                    ty,
-                    TypeKind::Ref { .. } | TypeKind::MutRef { .. } | TypeKind::RawPtr { .. } | TypeKind::Str | TypeKind::Bytes
-                ) && !self.bc_may_hold_borrowed_views(ty)
-            };
+            let value_free = |ty: &TypeKind| self.bc_holds_nothing_borrowed(ty);
             let borrow_free = |span: Span| {
                 self.latest_annotation(span).and_then(|annotation| annotation.ty.as_ref()).is_some_and(|ty| {
                     match self.resolve_type_aliases(ty) {
@@ -5266,8 +5262,15 @@ impl Analyzer {
             if !safe_source {
                 continue;
             }
-            let receiver_free = receiver.is_none_or(borrow_free);
-            if !free_result || !receiver_free || !args.iter().all(|span| borrow_free(*span)) {
+            let operands = || receiver.into_iter().chain(args.iter().copied());
+            // Operands that are no reference or view themselves give the
+            // result nothing to borrow (`Array.new()` as an `Array[str]`).
+            let owned = |span: Span| {
+                self.latest_annotation(span)
+                    .and_then(|annotation| annotation.ty.as_ref())
+                    .is_some_and(|ty| value_free(&self.resolve_type_aliases(ty)))
+            };
+            if !(free_result && operands().all(borrow_free) || operands().all(owned)) {
                 continue;
             }
             self.typed_inert_calls.insert((caller, index));

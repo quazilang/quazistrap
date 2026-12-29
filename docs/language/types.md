@@ -514,7 +514,8 @@ too (`[x, K { a: 2 }]`, `if c { x } else { K { a: 1 } }` of `x: dyn Val`),
 while a trait object never becomes a concrete type. Where a `dyn Val` or a
 `[dyn Val; N]` is expected, the elements and arms may have different concrete
 types, in any order (`[K { a: 2 }, M { .. }]`, `if c { K { .. } } else { M {
-.. } }`). Without an expected type the first element decides: `[K { a: 2 },
+.. } }`), also as payloads (`if c { Some(K { .. }) } else { None }` as an
+`Option[dyn Val]`, `Ok(..)` of a `Result[dyn Val, E]`). Without an expected type the first element decides: `[K { a: 2 },
 x]` is S01, `[x, K { a: 2 }]` is a `[dyn Val; 2]`. A closure returning `[dyn Val; N]`
 converts a literal body the same way (`|| [K { a: 3 }]`).
 

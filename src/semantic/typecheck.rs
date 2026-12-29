@@ -3206,9 +3206,12 @@ impl Analyzer {
         }
         if let Some(expected) = expected {
             self.contextual_expected_types.push(expected.clone());
-            // A trait object converts the whole expression once, not each arm.
+            // A trait object converts the whole expression once, not each arm;
+            // a value that holds one (`Some(K { .. })` for `Option[dyn Val]`,
+            // plan C20lc) is built with it in every arm.
+            let resolved = self.resolve_type_aliases(expected);
             if let ExprKind::Match { .. } = &expr.node
-                && !self.resolve_type_aliases(expected).to_string().contains("dyn ")
+                && (matches!(resolved, TypeKind::Named { .. }) || !resolved.to_string().contains("dyn "))
             {
                 self.match_expected_types.insert((expr.span.start, expr.span.end), expected.clone());
             }
@@ -3837,9 +3840,10 @@ impl Analyzer {
                 && body_eval.ty.as_ref().is_some_and(|actual| self.is_plain_copy_type(actual))));
         // A body of literals takes the declared numeric result type
         // (`const f: fn() usize = || 0;`, `[1, 2]` for `[f64; 2]`), like
-        // `ret 0` in a function.
+        // `ret 0` in a function, and so does a choice of them.
         let literal_body = body_eval.ty.clone().is_some_and(|actual| {
-            is_number_literals(body) && self.check_expr_compat(body, &expected_return, &actual)
+            (is_number_literals(body) || self.is_untyped_integer(body))
+                && self.check_expr_compat(body, &expected_return, &actual)
         });
         if let Some(actual) = &body_eval.ty
             && !matches!(expected_return, TypeKind::Error)
@@ -10099,10 +10103,13 @@ impl Analyzer {
     }
 
     /// Whether `value` alone does not tell the type parameter it stands for:
-    /// a number literal, when `guessed` is a type of such numbers, `None`,
-    /// or a constructor without arguments (`Array.new()`).
+    /// a number literal or a choice of them, when `guessed` is a type of such
+    /// numbers, `None`, or a constructor without arguments (`Array.new()`).
     fn leaves_type_open(&self, value: &Expr, guessed: &TypeKind) -> bool {
         let guessed = self.resolve_type_aliases(guessed);
+        if Self::is_integer(&guessed) && self.is_untyped_integer(value) {
+            return true;
+        }
         match &strip_expr_groups(value).node {
             ExprKind::Unary { op: UnaryOpKind::Neg, expr } => {
                 matches!(strip_expr_groups(expr).node, ExprKind::Literal(_)) && self.leaves_type_open(expr, &guessed)

@@ -156,6 +156,13 @@ The verification notes the README carried until 2026-12-23, kept whole
   checked; destructors of mutually recursive types; references rebound beside
   their readers and in loops are S10. Verified: `cargo test` 1268, scripts
   89/89, std 111 and valgrind 111, borrow audit 1062 rejected / 917 exact.
+- Batch 22 (2026-12-30): fewer false rejections (generic drop hooks, `str`
+  fields read through references, stores under an `if`, builder methods,
+  containers of the own type, choices of literals in closure bodies and trait
+  object payloads); a view stored beside its owner through a reference is S10;
+  the borrow checker's questions about types share one walk that also sees the
+  payloads of `Result`, in linear time. Verified: `cargo test` 1268, scripts
+  89/89, std 111 and valgrind 111, borrow audit 1165 rejected / 999 exact.
 
 ## History (checkpoint notes, oldest last)
 

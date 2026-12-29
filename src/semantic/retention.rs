@@ -1427,34 +1427,31 @@ impl<F: FnMut() -> Result<(), Cancelled>> Evaluation<'_, '_, F> {
         let writes_nothing = effect == Some(RetentionIntrinsic::Read);
         // A bodiless callee whose parameters are all scalars or `str` views
         // (`open(path, flags, mode)`) has no address through which to store
-        // into the caller's memory.
-        let no_writable_parameters = !instance_receiver
-            && resolved
-                .and_then(|name| self.analyzer.resolve_symbol(name))
-                .is_some_and(|symbol| {
-                    // C variadics (`...`) can pass pointers in their tail.
+        // into the caller's memory. Neither has a built-in method of a `str`
+        // or a scalar (`s.len()`, plan C20ky: a later `a.push("x")` seemed to
+        // store `s`).
+        let address_free = |ty: &TypeKind| {
+            let ty = self.analyzer.resolve_type_aliases(ty);
+            matches!(ty, TypeKind::Str) || super::control_flow::is_plain_scalar(&ty)
+        };
+        let value_operand = |operand: &Expr| self.analyzer.retention_expr_type(operand).is_some_and(|ty| address_free(&ty));
+        let value_receiver = match &expr.node {
+            ExprKind::MethodCall { object, .. } if instance_receiver => value_operand(object),
+            _ => !instance_receiver,
+        };
+        let no_writable_parameters = value_receiver
+            && match resolved.and_then(|name| self.analyzer.resolve_symbol(name)) {
+                // C variadics (`...`) can pass pointers in their tail.
+                Some(symbol) => {
                     !symbol.variadic
                         && !symbol.attributes.iter().any(|attribute| attribute == "c_variadic")
-                        && symbol.params.iter().all(|param| {
-                            matches!(
-                                self.analyzer.resolve_type_aliases(param),
-                                TypeKind::Str
-                                    | TypeKind::Bool
-                                    | TypeKind::Int8
-                                    | TypeKind::Int16
-                                    | TypeKind::Int32
-                                    | TypeKind::Int64
-                                    | TypeKind::Isize
-                                    | TypeKind::Uint8
-                                    | TypeKind::Uint16
-                                    | TypeKind::Uint32
-                                    | TypeKind::Uint64
-                                    | TypeKind::Usize
-                                    | TypeKind::Float32
-                                    | TypeKind::Float64
-                            )
-                        })
-                });
+                        && symbol.params.iter().all(address_free)
+                }
+                None => {
+                    instance_receiver
+                        && args.iter().chain(named_args.iter().map(|(_, argument)| argument)).all(value_operand)
+                }
+            };
         if declaration.is_none() && !fresh_allocation && !writes_nothing && !no_writable_parameters
         {
             // Unavailable effects cannot establish that incoming storage was

@@ -460,7 +460,8 @@ Current closure limitations:
   whose result is a plain `Copy` value, which is discarded
   (`|| (|| n += 1)()`); a body of number literals, also as array elements
   or arms, takes the declared result type (`fn() usize = || 0`,
-  `fn() f64 = || 1`, `fn() [f64; 2] = || [1, 2]`).
+  `fn() f64 = || 1`, `fn() [f64; 2] = || [1, 2]`), and so does a sum or a
+  shift of them (`fn(u16) u16 = |w| 1 + (if c { 2 } else { 3 })`).
 
 See [closures migration](../migrations/closures.md).
 
