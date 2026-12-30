@@ -31590,6 +31590,1150 @@ fn main() void {
 """, 'no method `len` on type `fn() i64`', "S04"),
 })
 
+# Batch 24: open types of arms and elements, types in placeholders (C20mr,
+# C20lw, C20lu), and views that a copied text must keep (review of C20mt).
+VALID.update({
+    "open_type_completed_a1": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mk(n: i64) W { ret W { s: "w{n} long text to be on the heap", n: n }; }
+fn sh(o: Option[W]) void { match o { Some(w): io.println("{w.s}"), None: io.println("none") }; }
+fn sho(o: Option[i64]) void { match o { Some(w): io.println("{w}"), None: io.println("none") }; }
+fn res(r: Result[i64, String]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn id[T](t: T) T { ret t; }
+fn one(c: bool) void {
+    const x: i64 = 1099511627776;
+    const o = if c { Some(x) } else { None }; sho(o);
+}
+fn main() void { one(true); one(false); }
+""", '1099511627776\nnone\n'),
+    "open_type_completed_a2": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mk(n: i64) W { ret W { s: "w{n} long text to be on the heap", n: n }; }
+fn sh(o: Option[W]) void { match o { Some(w): io.println("{w.s}"), None: io.println("none") }; }
+fn sho(o: Option[i64]) void { match o { Some(w): io.println("{w}"), None: io.println("none") }; }
+fn res(r: Result[i64, String]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn id[T](t: T) T { ret t; }
+fn one(c: bool) void {
+    const x: i64 = 1099511627776;
+    const o = if c { None } else { Some(x) }; sho(o);
+}
+fn main() void { one(true); one(false); }
+""", 'none\n1099511627776\n'),
+    "open_type_completed_a3": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mk(n: i64) W { ret W { s: "w{n} long text to be on the heap", n: n }; }
+fn sh(o: Option[W]) void { match o { Some(w): io.println("{w.s}"), None: io.println("none") }; }
+fn sho(o: Option[i64]) void { match o { Some(w): io.println("{w}"), None: io.println("none") }; }
+fn res(r: Result[i64, String]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn id[T](t: T) T { ret t; }
+fn one(c: bool) void {
+    const x: i64 = 1099511627776;
+    io.println("{(if c { None } else { Some(x) }).unwrap_or(5)}");
+}
+fn main() void { one(true); one(false); }
+""", '5\n1099511627776\n'),
+    "open_type_completed_a4": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mk(n: i64) W { ret W { s: "w{n} long text to be on the heap", n: n }; }
+fn sh(o: Option[W]) void { match o { Some(w): io.println("{w.s}"), None: io.println("none") }; }
+fn sho(o: Option[i64]) void { match o { Some(w): io.println("{w}"), None: io.println("none") }; }
+fn res(r: Result[i64, String]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn id[T](t: T) T { ret t; }
+fn one(c: bool) void {
+    const x: i64 = 1099511627776;
+    const o = if c { None } else { Some(mk(1)) }; sh(o);
+}
+fn main() void { one(true); one(false); }
+""", 'none\nw1 long text to be on the heap\n'),
+    "open_type_completed_a5": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mk(n: i64) W { ret W { s: "w{n} long text to be on the heap", n: n }; }
+fn sh(o: Option[W]) void { match o { Some(w): io.println("{w.s}"), None: io.println("none") }; }
+fn sho(o: Option[i64]) void { match o { Some(w): io.println("{w}"), None: io.println("none") }; }
+fn res(r: Result[i64, String]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn id[T](t: T) T { ret t; }
+fn one(c: bool) void {
+    const x: i64 = 1099511627776;
+    const o = if c { Some(mk(1)) } else { None }; sh(o);
+}
+fn main() void { one(true); one(false); }
+""", 'w1 long text to be on the heap\nnone\n'),
+    "open_type_completed_a6": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mk(n: i64) W { ret W { s: "w{n} long text to be on the heap", n: n }; }
+fn sh(o: Option[W]) void { match o { Some(w): io.println("{w.s}"), None: io.println("none") }; }
+fn sho(o: Option[i64]) void { match o { Some(w): io.println("{w}"), None: io.println("none") }; }
+fn res(r: Result[i64, String]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn id[T](t: T) T { ret t; }
+fn one(c: bool) void {
+    const x: i64 = 1099511627776;
+    const r = if c { Ok(x) } else { Err("e{1} long text on the heap") }; res(r);
+}
+fn main() void { one(true); one(false); }
+""", 'ok 1099511627776\nerr e1 long text on the heap\n'),
+    "open_type_completed_a7": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mk(n: i64) W { ret W { s: "w{n} long text to be on the heap", n: n }; }
+fn sh(o: Option[W]) void { match o { Some(w): io.println("{w.s}"), None: io.println("none") }; }
+fn sho(o: Option[i64]) void { match o { Some(w): io.println("{w}"), None: io.println("none") }; }
+fn res(r: Result[i64, String]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn id[T](t: T) T { ret t; }
+fn one(c: bool) void {
+    const x: i64 = 1099511627776;
+    const r = if c { Err("e{1} long text on the heap") } else { Ok(x) }; res(r);
+}
+fn main() void { one(true); one(false); }
+""", 'err e1 long text on the heap\nok 1099511627776\n'),
+    "open_type_completed_a8": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mk(n: i64) W { ret W { s: "w{n} long text to be on the heap", n: n }; }
+fn sh(o: Option[W]) void { match o { Some(w): io.println("{w.s}"), None: io.println("none") }; }
+fn sho(o: Option[i64]) void { match o { Some(w): io.println("{w}"), None: io.println("none") }; }
+fn res(r: Result[i64, String]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn id[T](t: T) T { ret t; }
+fn one(c: bool) void {
+    const x: i64 = 1099511627776;
+    const o = if c { if x > 5 { None } else { None } } else { Some(x) }; sho(o);
+}
+fn main() void { one(true); one(false); }
+""", 'none\n1099511627776\n'),
+    "open_type_completed_a9": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mk(n: i64) W { ret W { s: "w{n} long text to be on the heap", n: n }; }
+fn sh(o: Option[W]) void { match o { Some(w): io.println("{w.s}"), None: io.println("none") }; }
+fn sho(o: Option[i64]) void { match o { Some(w): io.println("{w}"), None: io.println("none") }; }
+fn res(r: Result[i64, String]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn id[T](t: T) T { ret t; }
+fn one(c: bool) void {
+    const x: i64 = 1099511627776;
+    const o = if c { Some(None) } else { Some(Some(x)) }; match o { Some(p): sho(p), None: io.println("n") };
+}
+fn main() void { one(true); one(false); }
+""", 'none\n1099511627776\n'),
+    "open_type_completed_b2": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mk(n: i64) W { ret W { s: "w{n} long text to be on the heap", n: n }; }
+fn sh(o: Option[W]) void { match o { Some(w): io.println("{w.s}"), None: io.println("none") }; }
+fn sho(o: Option[i64]) void { match o { Some(w): io.println("{w}"), None: io.println("none") }; }
+fn res(r: Result[i64, String]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn id[T](t: T) T { ret t; }
+fn one(c: bool) void {
+    const x: i64 = 1099511627776;
+    const a = [if c { None } else { Some(x) }, None]; for o : a { sho(o); }
+
+}
+fn main() void { one(true); one(false); }
+""", 'none\nnone\n1099511627776\nnone\n'),
+    "open_type_completed_b3": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mk(n: i64) W { ret W { s: "w{n} long text to be on the heap", n: n }; }
+fn sh(o: Option[W]) void { match o { Some(w): io.println("{w.s}"), None: io.println("none") }; }
+fn sho(o: Option[i64]) void { match o { Some(w): io.println("{w}"), None: io.println("none") }; }
+fn res(r: Result[i64, String]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn id[T](t: T) T { ret t; }
+fn one(c: bool) void {
+    const x: i64 = 1099511627776;
+    const o = match x { 1: None, 2: Some(mk(2)), _: if c { None } else { Some(mk(3)) } }; sh(o);
+}
+fn main() void { one(true); one(false); }
+""", 'none\nw3 long text to be on the heap\n'),
+    "open_type_completed_b5": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mk(n: i64) W { ret W { s: "w{n} long text to be on the heap", n: n }; }
+fn sh(o: Option[W]) void { match o { Some(w): io.println("{w.s}"), None: io.println("none") }; }
+fn sho(o: Option[i64]) void { match o { Some(w): io.println("{w}"), None: io.println("none") }; }
+fn res(r: Result[i64, String]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn id[T](t: T) T { ret t; }
+fn one(c: bool) void {
+    const x: i64 = 1099511627776;
+    sho(if c { None } else { Some(x) });
+}
+fn main() void { one(true); one(false); }
+""", 'none\n1099511627776\n'),
+    "open_type_completed_b6": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mk(n: i64) W { ret W { s: "w{n} long text to be on the heap", n: n }; }
+fn sh(o: Option[W]) void { match o { Some(w): io.println("{w.s}"), None: io.println("none") }; }
+fn sho(o: Option[i64]) void { match o { Some(w): io.println("{w}"), None: io.println("none") }; }
+fn res(r: Result[i64, String]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn id[T](t: T) T { ret t; }
+fn one(c: bool) void {
+    const x: i64 = 1099511627776;
+    const o = id(if c { None } else { Some(x) }); sho(o);
+}
+fn main() void { one(true); one(false); }
+""", 'none\n1099511627776\n'),
+    "open_type_completed_b7": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mk(n: i64) W { ret W { s: "w{n} long text to be on the heap", n: n }; }
+fn sh(o: Option[W]) void { match o { Some(w): io.println("{w.s}"), None: io.println("none") }; }
+fn sho(o: Option[i64]) void { match o { Some(w): io.println("{w}"), None: io.println("none") }; }
+fn res(r: Result[i64, String]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn id[T](t: T) T { ret t; }
+fn one(c: bool) void {
+    const x: i64 = 1099511627776;
+    var o = if c { None } else { Some("lit") }; o = Some("other"); const u = o.unwrap_or("d"); io.println(u);
+}
+fn main() void { one(true); one(false); }
+""", 'other\nother\n'),
+    "open_type_completed_b8": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mk(n: i64) W { ret W { s: "w{n} long text to be on the heap", n: n }; }
+fn sh(o: Option[W]) void { match o { Some(w): io.println("{w.s}"), None: io.println("none") }; }
+fn sho(o: Option[i64]) void { match o { Some(w): io.println("{w}"), None: io.println("none") }; }
+fn res(r: Result[i64, String]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn id[T](t: T) T { ret t; }
+fn one(c: bool) void {
+    const x: i64 = 1099511627776;
+    const o = if c { None } else { Some("s{1} long text on the heap") }; match o { Some(s): io.println("{s}"), None: io.println("none") };
+}
+fn main() void { one(true); one(false); }
+""", 'none\ns1 long text on the heap\n'),
+    "open_type_completed_b9": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mk(n: i64) W { ret W { s: "w{n} long text to be on the heap", n: n }; }
+fn sh(o: Option[W]) void { match o { Some(w): io.println("{w.s}"), None: io.println("none") }; }
+fn sho(o: Option[i64]) void { match o { Some(w): io.println("{w}"), None: io.println("none") }; }
+fn res(r: Result[i64, String]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn id[T](t: T) T { ret t; }
+fn one(c: bool) void {
+    const x: i64 = 1099511627776;
+    const o = if c { None } else { Some(1) }; const k: i64 = 3; io.println("{o.unwrap_or(7) + k}");
+}
+fn main() void { one(true); one(false); }
+""", '10\n4\n'),
+    "open_type_completed_c4": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mk(n: i64) W { ret W { s: "w{n} long text to be on the heap", n: n }; }
+fn sh(o: Option[W]) void { match o { Some(w): io.println("{w.s}"), None: io.println("none") }; }
+fn sho(o: Option[i64]) void { match o { Some(w): io.println("{w}"), None: io.println("none") }; }
+fn res(r: Result[i64, String]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn id[T](t: T) T { ret t; }
+fn one(c: bool) void {
+    const x: i64 = 1099511627776;
+    const w = mk(4); const o = if c { None } else { Some(&w) }; match o { Some(v): io.println("{v.s}"), None: io.println("none") };
+}
+fn main() void { one(true); one(false); }
+""", 'none\nw4 long text to be on the heap\n'),
+    "open_type_completed_c5": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mk(n: i64) W { ret W { s: "w{n} long text to be on the heap", n: n }; }
+fn sh(o: Option[W]) void { match o { Some(w): io.println("{w.s}"), None: io.println("none") }; }
+fn sho(o: Option[i64]) void { match o { Some(w): io.println("{w}"), None: io.println("none") }; }
+fn res(r: Result[i64, String]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn id[T](t: T) T { ret t; }
+fn one(c: bool) void {
+    const x: i64 = 1099511627776;
+    const o = if c { None } else { Some([mk(1), mk(2)]) }; io.println("{o.is_some()}");
+}
+fn main() void { one(true); one(false); }
+""", 'false\ntrue\n'),
+    "open_type_completed_c6": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mk(n: i64) W { ret W { s: "w{n} long text to be on the heap", n: n }; }
+fn sh(o: Option[W]) void { match o { Some(w): io.println("{w.s}"), None: io.println("none") }; }
+fn sho(o: Option[i64]) void { match o { Some(w): io.println("{w}"), None: io.println("none") }; }
+fn res(r: Result[i64, String]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn id[T](t: T) T { ret t; }
+fn one(c: bool) void {
+    const x: i64 = 1099511627776;
+    match (if c { None } else { Some(mk(5)) }) { Some(v): io.println("{v.s}"), None: io.println("none") };
+}
+fn main() void { one(true); one(false); }
+""", 'none\nw5 long text to be on the heap\n'),
+    "open_type_completed_c8": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mk(n: i64) W { ret W { s: "w{n} long text to be on the heap", n: n }; }
+fn sh(o: Option[W]) void { match o { Some(w): io.println("{w.s}"), None: io.println("none") }; }
+fn sho(o: Option[i64]) void { match o { Some(w): io.println("{w}"), None: io.println("none") }; }
+fn res(r: Result[i64, String]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn id[T](t: T) T { ret t; }
+fn one(c: bool) void {
+    const x: i64 = 1099511627776;
+    const o = if c { Some(mk(1)) } else { None };
+ if o.is_some() { sh(o); }
+
+}
+fn main() void { one(true); one(false); }
+""", 'w1 long text to be on the heap\n'),
+    "open_type_completed_c9": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mk(n: i64) W { ret W { s: "w{n} long text to be on the heap", n: n }; }
+fn sh(o: Option[W]) void { match o { Some(w): io.println("{w.s}"), None: io.println("none") }; }
+fn sho(o: Option[i64]) void { match o { Some(w): io.println("{w}"), None: io.println("none") }; }
+fn res(r: Result[i64, String]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn id[T](t: T) T { ret t; }
+fn one(c: bool) void {
+    const x: i64 = 1099511627776;
+    const o = (if c { None } else { Some(x) }).is_some(); io.println("{o}");
+}
+fn main() void { one(true); one(false); }
+""", 'false\ntrue\n'),
+    "open_type_completed_d1": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mk(n: i64) W { ret W { s: "w{n} long text to be on the heap", n: n }; }
+fn sh(o: Option[W]) void { match o { Some(w): io.println("{w.s}"), None: io.println("none") }; }
+fn sho(o: Option[i64]) void { match o { Some(w): io.println("{w}"), None: io.println("none") }; }
+fn res(r: Result[i64, String]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn id[T](t: T) T { ret t; }
+fn one(c: bool) void {
+    const x: i64 = 1099511627776;
+    const o = if c { None } else { Some("lit") }; const p = if c { Some("a{1}") } else { None }; io.println("{o.is_some()} {p.is_some()}");
+}
+fn main() void { one(true); one(false); }
+""", 'false true\ntrue false\n'),
+    "open_type_completed_d2": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mk(n: i64) W { ret W { s: "w{n} long text to be on the heap", n: n }; }
+fn sh(o: Option[W]) void { match o { Some(w): io.println("{w.s}"), None: io.println("none") }; }
+fn sho(o: Option[i64]) void { match o { Some(w): io.println("{w}"), None: io.println("none") }; }
+fn res(r: Result[i64, String]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn id[T](t: T) T { ret t; }
+fn one(c: bool) void {
+    const x: i64 = 1099511627776;
+    const o = if c { None } else { Some(2.5) }; io.println("{o.unwrap_or(1.5)}");
+}
+fn main() void { one(true); one(false); }
+""", '1.5\n2.5\n'),
+    "open_type_joined_e03": ("""//nopre
+import std.io;
+fn r() Result[u8, String] { ret Err("e{1}"); }
+fn main() void {
+    const k: i64 = 9999999999;
+    const o = match k { 0: Ok(None), 9999999999: Ok(Some(k)), _: Err(5) };
+    match o { Ok(Some(v)): io.println("{v}"), Ok(None): io.println("n"), Err(e): io.println("e") };
+}
+""", '9999999999\n'),
+    "open_type_joined_e15": ("""import std.io;
+trait Sp { fn say(self: &Self) i64; }
+struct K { n: i64, s: String }
+struct M { s: String, a: i64, b: i64 }
+impl Sp for K { fn say(self: &K) i64 { ret self.n; } }
+impl Sp for M { fn say(self: &M) i64 { ret self.a * 1000 + self.b; } }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk(n: i64) K { ret K { n: n, s: big(n) }; }
+fn mm(n: i64) M { ret M { s: big(n), a: n, b: n + 1 }; }
+fn oi(o: Option[i64]) void { match o { Some(w): io.println("some {w}"), None: io.println("none") }; }
+fn ob(o: Option[u8]) void { match o { Some(w): io.println("some8 {w}"), None: io.println("none") }; }
+fn of(o: Option[f64]) void { match o { Some(w): io.println("somef {w}"), None: io.println("none") }; }
+fn os(o: Option[String]) void { match o { Some(w): io.println("somes {w}"), None: io.println("none") }; }
+fn ok(o: Option[K]) void { match o { Some(w): io.println("somek {w.s} {w.n}"), None: io.println("none") }; }
+fn ris(r: Result[i64, String]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn rsi(r: Result[String, i64]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn id[T](t: T) T { ret t; }
+fn t(k: i64, w: Option[Result[Option[String], i64]]) void {
+    const o = match k { 0: None, 1: Some(Ok(None)), 2: Some(Ok(Some(big(1)))), 3: Some(Err(5 as i64)), _: w };
+    match o { Some(Ok(Some(v))): io.println(v.as_str()), Some(Ok(None)): io.println("okn"), Some(Err(e)): io.println("err {e}"), None: io.println("n") };
+}
+fn main() void { for i : 0..5 { t(i, Some(Ok(Some(big(7))))); }
+}
+""", 'n\nokn\nbig1 long text to be on the heap\nerr 5\nbig7 long text to be on the heap\n'),
+    "open_type_joined_e16": ("""import std.io;
+trait Sp { fn say(self: &Self) i64; }
+struct K { n: i64, s: String }
+struct M { s: String, a: i64, b: i64 }
+impl Sp for K { fn say(self: &K) i64 { ret self.n; } }
+impl Sp for M { fn say(self: &M) i64 { ret self.a * 1000 + self.b; } }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk(n: i64) K { ret K { n: n, s: big(n) }; }
+fn mm(n: i64) M { ret M { s: big(n), a: n, b: n + 1 }; }
+fn oi(o: Option[i64]) void { match o { Some(w): io.println("some {w}"), None: io.println("none") }; }
+fn ob(o: Option[u8]) void { match o { Some(w): io.println("some8 {w}"), None: io.println("none") }; }
+fn of(o: Option[f64]) void { match o { Some(w): io.println("somef {w}"), None: io.println("none") }; }
+fn os(o: Option[String]) void { match o { Some(w): io.println("somes {w}"), None: io.println("none") }; }
+fn ok(o: Option[K]) void { match o { Some(w): io.println("somek {w.s} {w.n}"), None: io.println("none") }; }
+fn ris(r: Result[i64, String]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn rsi(r: Result[String, i64]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn id[T](t: T) T { ret t; }
+fn t(k: i64) void {
+    const o = match k { 0: Some(Err(None)), 1: None, 2: Some(Ok(Some(big(1)))), 3: Some(Err(Some(5 as i64))), _: Some(Ok(None)) };
+    match o { Some(Ok(Some(v))): io.println(v.as_str()), Some(Ok(None)): io.println("okn"), Some(Err(Some(e))): io.println("err {e}"), Some(Err(None)): io.println("errn"), None: io.println("n") };
+}
+fn main() void { for i : 0..5 { t(i); }
+}
+""", 'errn\nn\nbig1 long text to be on the heap\nerr 5\nokn\n'),
+    "open_type_joined_e17": ("""import std.io;
+trait Sp { fn say(self: &Self) i64; }
+struct K { n: i64, s: String }
+struct M { s: String, a: i64, b: i64 }
+impl Sp for K { fn say(self: &K) i64 { ret self.n; } }
+impl Sp for M { fn say(self: &M) i64 { ret self.a * 1000 + self.b; } }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk(n: i64) K { ret K { n: n, s: big(n) }; }
+fn mm(n: i64) M { ret M { s: big(n), a: n, b: n + 1 }; }
+fn oi(o: Option[i64]) void { match o { Some(w): io.println("some {w}"), None: io.println("none") }; }
+fn ob(o: Option[u8]) void { match o { Some(w): io.println("some8 {w}"), None: io.println("none") }; }
+fn of(o: Option[f64]) void { match o { Some(w): io.println("somef {w}"), None: io.println("none") }; }
+fn os(o: Option[String]) void { match o { Some(w): io.println("somes {w}"), None: io.println("none") }; }
+fn ok(o: Option[K]) void { match o { Some(w): io.println("somek {w.s} {w.n}"), None: io.println("none") }; }
+fn ris(r: Result[i64, String]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn rsi(r: Result[String, i64]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn id[T](t: T) T { ret t; }
+fn t(k: i64) void {
+    const o = match k { 0: None, 1: Some(Ok(1)), _: Some(Err(2)) };
+    match o { Some(Ok(v)): io.println("{v}"), Some(Err(e)): io.println("err {e}"), None: io.println("n") };
+}
+fn main() void { for i : 0..3 { t(i); }
+}
+""", 'n\n1\nerr 2\n'),
+    "open_type_joined_o01": ("""//nopre
+import std.io;
+fn main() void { const k: i64 = 7; const s = "a{1}"; const o = match k { 0: None, 1: Some(Ok(k)), _: Some(Err(s)) }; io.println("{o.is_some()}"); }
+""", 'true\n'),
+    "open_type_joined_o02": ("""//nopre
+import std.io;
+fn main() void { const k: i64 = 7; const s = "a{1}"; const o = match k { 0: Some(Ok(k)), 1: None, _: Some(Err(s)) }; io.println("{o.is_some()}"); }
+""", 'true\n'),
+    "open_type_joined_o04": ("""//nopre
+import std.io;
+fn main() void { const k: i64 = 7; const o = match k { 0: Some(Option.None), _: Some(Some(k)) }; io.println("{o.is_some()}"); }
+""", 'true\n'),
+    "open_type_joined_d20": ("""import std.io;
+trait Sp { fn say(self: &Self) i64; }
+struct K { n: i64, s: String }
+struct M { s: String, a: i64, b: i64 }
+impl Sp for K { fn say(self: &K) i64 { ret self.n; } }
+impl Sp for M { fn say(self: &M) i64 { ret self.a * 1000 + self.b; } }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk(n: i64) K { ret K { n: n, s: big(n) }; }
+fn mm(n: i64) M { ret M { s: big(n), a: n, b: n + 1 }; }
+fn oi(o: Option[i64]) void { match o { Some(w): io.println("some {w}"), None: io.println("none") }; }
+fn ob(o: Option[u8]) void { match o { Some(w): io.println("some8 {w}"), None: io.println("none") }; }
+fn of(o: Option[f64]) void { match o { Some(w): io.println("somef {w}"), None: io.println("none") }; }
+fn os(o: Option[String]) void { match o { Some(w): io.println("somes {w}"), None: io.println("none") }; }
+fn ok(o: Option[K]) void { match o { Some(w): io.println("somek {w.s} {w.n}"), None: io.println("none") }; }
+fn ris(r: Result[i64, String]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn rsi(r: Result[String, i64]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn id[T](t: T) T { ret t; }
+fn t(k: i64) void { const o = if k == 0 { if k == 1 { None } else { Some(Ok(k)) } } else { Some(Err(big(1))) }; match o { Some(v): ris(v), None: io.println("o") }; }
+fn main() void { t(9999999999); t(0); }
+""", 'err big1 long text to be on the heap\nok 0\n'),
+    "open_type_joined_d24": ("""import std.io;
+trait Sp { fn say(self: &Self) i64; }
+struct K { n: i64, s: String }
+struct M { s: String, a: i64, b: i64 }
+impl Sp for K { fn say(self: &K) i64 { ret self.n; } }
+impl Sp for M { fn say(self: &M) i64 { ret self.a * 1000 + self.b; } }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk(n: i64) K { ret K { n: n, s: big(n) }; }
+fn mm(n: i64) M { ret M { s: big(n), a: n, b: n + 1 }; }
+fn oi(o: Option[i64]) void { match o { Some(w): io.println("some {w}"), None: io.println("none") }; }
+fn ob(o: Option[u8]) void { match o { Some(w): io.println("some8 {w}"), None: io.println("none") }; }
+fn of(o: Option[f64]) void { match o { Some(w): io.println("somef {w}"), None: io.println("none") }; }
+fn os(o: Option[String]) void { match o { Some(w): io.println("somes {w}"), None: io.println("none") }; }
+fn ok(o: Option[K]) void { match o { Some(w): io.println("somek {w.s} {w.n}"), None: io.println("none") }; }
+fn ris(r: Result[i64, String]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn rsi(r: Result[String, i64]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn id[T](t: T) T { ret t; }
+fn t(k: i64) void { const o = match k { 0: None, 1: Some(Ok(k)), _: Some(Err(big(1))) }; match o { Some(v): ris(v), None: io.println("o") }; }
+fn main() void { t(9999999999); t(0); t(1); }
+""", 'err big1 long text to be on the heap\no\nok 1\n'),
+    "open_type_joined_l04": ("""//nopre
+import std.io;
+fn f[T](r: Result[Option[T], String]) void { match r { Ok(Some(v)): sh(v), _: io.println("e") }; }
+fn sh[T: Display](v: T) void { io.println("{v}"); }
+fn main() void { for k : 0..3 { f(Ok(match k { 0: None, 1: Some("c{1}"), _: Some("b{1}") })); }
+}
+""", 'e\nc1\nb1\n'),
+    "open_type_joined_l06": ("""//nopre
+import std.io;
+fn main() void { const y: i64 = 9999999999; for k : 0..4 { const o = match k { 0: Some(None), 1: Some(match k { 5: None, 1: Some(y), _: None }), 2: None, _: Some(Some(y)) }; match o { Some(Some(v)): io.println("{v}"), Some(None): io.println("sn"), None: io.println("n") }; }
+}
+""", 'sn\n9999999999\nn\n9999999999\n'),
+    "open_type_beside_an_alias": ("""import std.io;
+type OI = Option[i64];
+fn main() void { const w: OI = Some(9999999999); for c : [true, false] { const o = if c { None } else { w }; io.println("{o.unwrap_or(1)}"); } }
+""", '1\n9999999999\n'),
+    "open_type_beside_an_alias_reversed": ("""import std.io;
+type OI = Option[i64];
+fn main() void { const w: OI = Some(9999999999); for c : [true, false] { const o = if c { w } else { None }; io.println("{o.unwrap_or(1)}"); } }
+""", '9999999999\n1\n'),
+    "open_type_beside_an_alias_in_a_list": ("""import std.io;
+type OI = Option[i64];
+fn main() void { var w: OI = Some(9999999999); const o = [None, w]; io.println("{o[1].unwrap_or(1)}"); }
+""", '9999999999\n'),
+    "open_type_in_an_alias": ("""import std.io;
+trait Sp { fn say(self: &Self) i64; }
+struct K { n: i64, s: String }
+struct M { s: String, a: i64, b: i64 }
+impl Sp for K { fn say(self: &K) i64 { ret self.n; } }
+impl Sp for M { fn say(self: &M) i64 { ret self.a * 1000 + self.b; } }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk(n: i64) K { ret K { n: n, s: big(n) }; }
+fn mm(n: i64) M { ret M { s: big(n), a: n, b: n + 1 }; }
+fn oi(o: Option[i64]) void { match o { Some(w): io.println("some {w}"), None: io.println("none") }; }
+fn ob(o: Option[u8]) void { match o { Some(w): io.println("some8 {w}"), None: io.println("none") }; }
+fn of(o: Option[f64]) void { match o { Some(w): io.println("somef {w}"), None: io.println("none") }; }
+fn os(o: Option[String]) void { match o { Some(w): io.println("somes {w}"), None: io.println("none") }; }
+fn ok(o: Option[K]) void { match o { Some(w): io.println("somek {w.s} {w.n}"), None: io.println("none") }; }
+fn ris(r: Result[i64, String]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn rsi(r: Result[String, i64]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn id[T](t: T) T { ret t; }
+type OI = Option[i64];
+fn main() void { const x: OI = Some(9999999999); for c : [0, 1, 2] { const o = match c { 0: Some(None), 1: Some(x), _: None }; match o { Some(v): oi(v), None: io.println("no") }; }
+}
+""", 'none\nsome 9999999999\nno\n'),
+})
+REJECTED.update({
+    "open_type_not_completed": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mk(n: i64) W { ret W { s: "w{n} long text to be on the heap", n: n }; }
+fn sh(o: Option[W]) void { match o { Some(w): io.println("{w.s}"), None: io.println("none") }; }
+fn sho(o: Option[i64]) void { match o { Some(w): io.println("{w}"), None: io.println("none") }; }
+fn res(r: Result[i64, String]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn id[T](t: T) T { ret t; }
+fn one(c: bool) void {
+    const x: i64 = 1099511627776;
+    const o = if c { None } else { None }; io.println("{o.is_some()}");
+}
+fn main() void { one(true); one(false); }
+""", 'cannot infer a complete runtime type; add an explicit type annotation', "S14"),
+    "open_type_beside_a_diverging_arm": ("""import std.io;
+struct W { s: String, n: i64 }
+fn mk(n: i64) W { ret W { s: "w{n} long text to be on the heap", n: n }; }
+fn sh(o: Option[W]) void { match o { Some(w): io.println("{w.s}"), None: io.println("none") }; }
+fn sho(o: Option[i64]) void { match o { Some(w): io.println("{w}"), None: io.println("none") }; }
+fn res(r: Result[i64, String]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn id[T](t: T) T { ret t; }
+fn one(c: bool) void {
+    const x: i64 = 1099511627776;
+    const o = if c { None } else { panic("x") }; io.println("{o.is_some()}");
+}
+fn main() void { one(true); one(false); }
+""", 'cannot infer a complete runtime type; add an explicit type annotation', "S14"),
+    "unknown_type_in_a_placeholder": ("""import std.io;
+fn main() void { const n: u64 = 3; io.println("{n as Foo}"); const s: String = "{n as FsError}"; io.println(s); }
+""", "unknown type 'Foo'", "S04"),
+    "method_through_a_dereference_in_a_placeholder": ("""import std.io;
+struct W { s: String, n: i64 }
+struct HR { r: &W }
+struct TV { t: str, n: i64 }
+impl TV { fn get(self: &TV) str { ret self.t; } }
+impl W { fn pick(self: &W, o: &W) &W { ret o; } fn get(self: &W) i64 { ret self.n; } }
+fn mk(n: i64) W { ret W { s: "w{n} long text to be on the heap", n: n }; }
+fn some(w: &W) Option[&W] { ret Some(w); }
+struct F[T] { f: fn() T, v: T }
+fn main() void { const w = mk(6); const r = &w; io.println("{(*r).get()}"); }
+""", 'a placeholder cannot reach through `(*r)`; write `r.name` or `r.method()`, which reads the same value', "S10"),
+    "open_type_mismatch_c02": ("""import std.io;
+trait Sp { fn say(self: &Self) i64; }
+struct K { n: i64, s: String }
+struct M { s: String, a: i64, b: i64 }
+impl Sp for K { fn say(self: &K) i64 { ret self.n; } }
+impl Sp for M { fn say(self: &M) i64 { ret self.a * 1000 + self.b; } }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk(n: i64) K { ret K { n: n, s: big(n) }; }
+fn mm(n: i64) M { ret M { s: big(n), a: n, b: n + 1 }; }
+fn oi(o: Option[i64]) void { match o { Some(w): io.println("some {w}"), None: io.println("none") }; }
+fn ob(o: Option[u8]) void { match o { Some(w): io.println("some8 {w}"), None: io.println("none") }; }
+fn of(o: Option[f64]) void { match o { Some(w): io.println("somef {w}"), None: io.println("none") }; }
+fn os(o: Option[String]) void { match o { Some(w): io.println("somes {w}"), None: io.println("none") }; }
+fn ok(o: Option[K]) void { match o { Some(w): io.println("somek {w.s} {w.n}"), None: io.println("none") }; }
+fn ris(r: Result[i64, String]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn rsi(r: Result[String, i64]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn id[T](t: T) T { ret t; }
+fn g[T](k: i64, x: T, y: i64) void { const o = match k { 0: Ok(y), 1: Ok(x), _: Err(big(1)) }; ris(o); }
+fn main() void { g(0, big(5), 7); g(1, big(5), 7); }
+""", 'expected `Result[i64, String]`, got `Result[String, String]` (`Result[i64, String]` and `Result[T, String]` in the generic body)', "S01"),
+    "open_type_mismatch_c05": ("""import std.io;
+trait Sp { fn say(self: &Self) i64; }
+struct K { n: i64, s: String }
+struct M { s: String, a: i64, b: i64 }
+impl Sp for K { fn say(self: &K) i64 { ret self.n; } }
+impl Sp for M { fn say(self: &M) i64 { ret self.a * 1000 + self.b; } }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk(n: i64) K { ret K { n: n, s: big(n) }; }
+fn mm(n: i64) M { ret M { s: big(n), a: n, b: n + 1 }; }
+fn oi(o: Option[i64]) void { match o { Some(w): io.println("some {w}"), None: io.println("none") }; }
+fn ob(o: Option[u8]) void { match o { Some(w): io.println("some8 {w}"), None: io.println("none") }; }
+fn of(o: Option[f64]) void { match o { Some(w): io.println("somef {w}"), None: io.println("none") }; }
+fn os(o: Option[String]) void { match o { Some(w): io.println("somes {w}"), None: io.println("none") }; }
+fn ok(o: Option[K]) void { match o { Some(w): io.println("somek {w.s} {w.n}"), None: io.println("none") }; }
+fn ris(r: Result[i64, String]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn rsi(r: Result[String, i64]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn id[T](t: T) T { ret t; }
+fn g[T](k: i64, x: T, y: i64) void { const o = match k { 0: Some(None), 1: Some(Some(x)), _: Some(Some(y)) }; match o { Some(v): io.println("s"), None: io.println("n") }; }
+fn main() void { g(0, big(5), 7); g(1, big(5), 7); }
+""", 'expected `Option[Option[String]]`, got `Option[Option[i64]]` (`Option[Option[T]]` and `Option[Option[i64]]` in the generic body)', "S01"),
+    "open_type_mismatch_c07": ("""import std.io;
+trait Sp { fn say(self: &Self) i64; }
+struct K { n: i64, s: String }
+struct M { s: String, a: i64, b: i64 }
+impl Sp for K { fn say(self: &K) i64 { ret self.n; } }
+impl Sp for M { fn say(self: &M) i64 { ret self.a * 1000 + self.b; } }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk(n: i64) K { ret K { n: n, s: big(n) }; }
+fn mm(n: i64) M { ret M { s: big(n), a: n, b: n + 1 }; }
+fn oi(o: Option[i64]) void { match o { Some(w): io.println("some {w}"), None: io.println("none") }; }
+fn ob(o: Option[u8]) void { match o { Some(w): io.println("some8 {w}"), None: io.println("none") }; }
+fn of(o: Option[f64]) void { match o { Some(w): io.println("somef {w}"), None: io.println("none") }; }
+fn os(o: Option[String]) void { match o { Some(w): io.println("somes {w}"), None: io.println("none") }; }
+fn ok(o: Option[K]) void { match o { Some(w): io.println("somek {w.s} {w.n}"), None: io.println("none") }; }
+fn ris(r: Result[i64, String]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn rsi(r: Result[String, i64]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn id[T](t: T) T { ret t; }
+fn g[T](k: i64, x: T, y: i64) void { const o = [Ok(y), Ok(x), Err(big(1))]; match &o[k] { Ok(ref v): io.println("{*v}"), Err(ref e): io.println("e") }; }
+fn main() void { g(0, big(5), 7); g(1, big(5), 7); }
+""", 'expected `Result[i64, String]`, got `Result[String, String]` (`Result[i64, String]` and `Result[T, String]` in the generic body)', "S01"),
+    "open_type_mismatch_c09": ("""//nopre
+import std.io;
+fn g[T](k: i64, x: T) Result[T, i64] { const o = match k { 0: Ok(x), 1: Ok(k), _: Err(k) }; ret o; }
+fn main() void { match g(1, "a{1}") { Ok(v): io.println(v.as_str()), Err(e): io.println("e") }; }
+""", 'expected `Result[String, i64]`, got `Result[i64, i64]` (`Result[T, i64]` and `Result[i64, i64]` in the generic body)', "S01"),
+    "open_type_mismatch_e01": ("""//nopre
+import std.io;
+fn r() Result[String, String] { ret Err("e{1}"); }
+fn main() void {
+    const k: i64 = 7;
+    const o = match k { 0: None, 7: Some(Ok(k)), _: Some(r()) };
+    match o { Some(Ok(v)): io.println(v.as_str()), Some(Err(e)): io.println("e"), None: io.println("n") };
+}
+""", 'match arm type mismatch: expected Option[Result[i64, String]], got Option[Result[String, String]]', "S01"),
+    "open_type_mismatch_e09": ("""//nopre
+import std.io;
+fn r() Result[String, i64] { ret Err(4); }
+fn main() void {
+    const k: i64 = 7;
+    const o = [Some(None), Some(Some(Ok(k))), Some(Some(r()))];
+    match &o[1] { Some(ref q): match q { Some(ref z): match z { Ok(ref v): io.println(v.as_str()), Err(ref e): io.println("e") }, None: io.println("n") }, None: io.println("n") };
+}
+""", 'array element type mismatch: expected Option[Option[Result[i64, i64]]], got Option[Option[Result[String, i64]]]', "S01"),
+    "open_type_mismatch_e14": ("""//nopre
+import std.io;
+fn t(k: i64, w: Option[Result[Option[String], i64]]) void {
+    const o = match k { 0: None, 1: Some(Ok(None)), 2: Some(Ok(Some(k))), _: w };
+    match o { Some(Ok(Some(v))): io.println(v.as_str()), _: io.println("n") };
+}
+fn main() void { t(2, None); }
+""", 'match arm type mismatch: expected Option[Result[Option[i64], i64]], got Option[Result[Option[String], i64]]', "S01"),
+    "open_type_mismatch_n01": ("""//nopre
+import std.io;
+fn f[T](r: Option[Option[T]], a: T) void { match r { Some(Some(v)): io.println("{v}"), _: io.println("e") }; }
+fn main() void { const k = 1; const y: i64 = 9999999999; f(Some(if k == 1 { Some(y) } else { Some(y) }), "a{1}"); }
+""", 'arg 2: expected i64, got String', "S08"),
+    "open_type_mismatch_n02": ("""//nopre
+import std.io;
+fn f[T](r: Option[Option[T]], a: T) void { match r { Some(Some(v)): io.println("{v}"), _: io.println("e") }; }
+fn main() void { const k = 1; const y: i64 = 9999999999; f(Some(if k == 1 { Some(y) } else { None }), "a{1}"); }
+""", 'arg 2: expected i64, got String', "S08"),
+    "open_type_mismatch_l01": ("""//nopre
+import std.io;
+fn f[T](r: Result[Option[T], String], a: T) void { match r { Ok(Some(v)): sh(v), _: io.println("e") }; }
+fn sh[T: Display](v: T) void { io.println("{v}"); }
+fn main() void { const k = 1; const y: i64 = 9999999999; f(Ok(match k { 0: None, 1: Some(y), _: Some("b{1}") }), "a{1}"); }
+""", 'match arm type mismatch: expected Option[i64], got Option[String]', "S01"),
+    "open_type_mismatch_m09": ("""//nopre
+import std.io;
+impl B { fn go[T](self: &B, r: Option[Option[T]], a: T) void { match r { Some(Some(v)): sh(v), _: io.println("e") }; } }
+struct B { n: i64 }
+fn sh[T: Display](v: T) void { io.println("{v}"); }
+fn main() void { const k = 1; const y: i64 = 9999999999; B { n: 1 }.go(Some(if k == 2 { None } else { Some(y) }), "a{1}"); }
+""", 'arg 2: expected i64, got String', "S08"),
+    "open_type_mismatch_j01": ("""//nopre
+import std.io;
+fn opt[T](x: T) Option[T] { ret Some(x); }
+fn main() void { const o = [opt(None), Some(Some(5))]; io.println("{o.len()}"); }
+""", 'cannot infer a complete runtime type; add an explicit type annotation', "S14"),
+    "open_type_mismatch_j04": ("""//nopre
+import std.io;
+fn main() void { const c = true; const o = if c { None } else { 5 }; io.println("x"); }
+""", 'match arm type mismatch: expected Option[<error>], got i32', "S01"),
+    "open_type_mismatch_j05": ("""//nopre
+import std.io;
+fn main() void { const c = true; const o = if c { 5 } else { None }; io.println("x"); }
+""", 'match arm type mismatch: expected i32, got Option[<error>]', "S01"),
+    "open_type_mismatch_j07": ("""//nopre
+import std.io;
+fn main() void { const o = [None, 5]; io.println("x"); }
+""", 'array element type mismatch: expected i32, got Option[<error>]', "S01"),
+    "open_type_mismatch_a17": ("""import std.io;
+trait Sp { fn say(self: &Self) i64; }
+struct K { n: i64, s: String }
+struct M { s: String, a: i64, b: i64 }
+impl Sp for K { fn say(self: &K) i64 { ret self.n; } }
+impl Sp for M { fn say(self: &M) i64 { ret self.a * 1000 + self.b; } }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk(n: i64) K { ret K { n: n, s: big(n) }; }
+fn mm(n: i64) M { ret M { s: big(n), a: n, b: n + 1 }; }
+fn oi(o: Option[i64]) void { match o { Some(w): io.println("some {w}"), None: io.println("none") }; }
+fn ob(o: Option[u8]) void { match o { Some(w): io.println("some8 {w}"), None: io.println("none") }; }
+fn of(o: Option[f64]) void { match o { Some(w): io.println("somef {w}"), None: io.println("none") }; }
+fn os(o: Option[String]) void { match o { Some(w): io.println("somes {w}"), None: io.println("none") }; }
+fn ok(o: Option[K]) void { match o { Some(w): io.println("somek {w.s} {w.n}"), None: io.println("none") }; }
+fn ris(r: Result[i64, String]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn rsi(r: Result[String, i64]) void { match r { Ok(v): io.println("ok {v}"), Err(e): io.println("err {e}") }; }
+fn id[T](t: T) T { ret t; }
+fn t(c: bool) void { const o = if c { [None] } else { [Some(1), Some(2)] }; io.println("{o.len()}"); }
+fn main() void { t(true); t(false); }
+""", 'match arm type mismatch: expected [Option[<error>]; 1], got [Option[i32]; 2]', "S01"),
+    "text_field_view_u01": ("""import std.io;
+struct I { t: str, u: String }
+struct L { src: String, cur: str, last: str, toks: Array[str], in: I, list: Array[I], n: i64 }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk(t: str) L { ret L { src: big(1), cur: t, last: t, toks: Array.new(), in: I { t: t, u: big(2) }, list: Array.new(), n: 0 }; }
+fn sh(l: &L) void { io.println("{l.cur} {l.last} {l.in.t} {l.toks.len()}"); }
+fn go(l: L) str { ret l.src.as_str(); }
+fn main() void { io.println(go(mk("x"))); }
+""", 'cannot return a borrowed value (string view, reference or closure capturing one): it borrows `l`, which does not outlive this function', "S10"),
+    "text_field_view_u02": ("""import std.io;
+struct I { t: str, u: String }
+struct L { src: String, cur: str, last: str, toks: Array[str], in: I, list: Array[I], n: i64 }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk(t: str) L { ret L { src: big(1), cur: t, last: t, toks: Array.new(), in: I { t: t, u: big(2) }, list: Array.new(), n: 0 }; }
+fn sh(l: &L) void { io.println("{l.cur} {l.last} {l.in.t} {l.toks.len()}"); }
+fn go(l: &L!) void { l.cur = l.src.as_str(); }
+fn main() void { var l = mk("x"); go(&l!); l.src = big(2); sh(&l); }
+""", 'cannot store a view of or reference to `l` inside `l` itself', "S10"),
+    "text_field_view_u03": ("""import std.io;
+struct I { t: str, u: String }
+struct L { src: String, cur: str, last: str, toks: Array[str], in: I, list: Array[I], n: i64 }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk(t: str) L { ret L { src: big(1), cur: t, last: t, toks: Array.new(), in: I { t: t, u: big(2) }, list: Array.new(), n: 0 }; }
+fn sh(l: &L) void { io.println("{l.cur} {l.last} {l.in.t} {l.toks.len()}"); }
+fn go(l: &L!) void { const k = l.src.as_str(); l.src = big(2); l.last = k; }
+fn main() void { var l = mk("x"); go(&l!); sh(&l); }
+""", 'cannot mutate through `l` while a string view or reference borrows owner `l`', "S10"),
+    "text_field_view_u04": ("""import std.io;
+struct I { t: str, u: String }
+struct L { src: String, cur: str, last: str, toks: Array[str], in: I, list: Array[I], n: i64 }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk(t: str) L { ret L { src: big(1), cur: t, last: t, toks: Array.new(), in: I { t: t, u: big(2) }, list: Array.new(), n: 0 }; }
+fn sh(l: &L) void { io.println("{l.cur} {l.last} {l.in.t} {l.toks.len()}"); }
+
+fn main() void { var l = mk("x"); var k = l.cur; if true { const own = big(9); l.cur = own.as_str(); k = l.cur; }
+ io.println(k); }
+""", '`l` would outlive `own`, whose view is stored in it', "S10"),
+    "text_field_view_u06": ("""import std.io;
+struct I { t: str, u: String }
+struct L { src: String, cur: str, last: str, toks: Array[str], in: I, list: Array[I], n: i64 }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk(t: str) L { ret L { src: big(1), cur: t, last: t, toks: Array.new(), in: I { t: t, u: big(2) }, list: Array.new(), n: 0 }; }
+fn sh(l: &L) void { io.println("{l.cur} {l.last} {l.in.t} {l.toks.len()}"); }
+fn go(l: &L!) str { const k = l.cur; ret k; }
+fn main() void { var k = ""; if true { const own = big(9); var l = mk(own.as_str()); k = go(&l!); }
+ io.println(k); }
+""", 'string view binding `k` would outlive its owner `own`', "S10"),
+    "text_field_view_u08": ("""import std.io;
+struct I { t: str, u: String }
+struct L { src: String, cur: str, last: str, toks: Array[str], in: I, list: Array[I], n: i64 }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk(t: str) L { ret L { src: big(1), cur: t, last: t, toks: Array.new(), in: I { t: t, u: big(2) }, list: Array.new(), n: 0 }; }
+fn sh(l: &L) void { io.println("{l.cur} {l.last} {l.in.t} {l.toks.len()}"); }
+fn go(l: &L!) void { const k = l.in.u.as_str(); l.in = I { t: "a", u: big(3) }; l.last = k; }
+fn main() void { var l = mk("x"); go(&l!); sh(&l); }
+""", 'cannot mutate through `l` while a string view or reference borrows owner `l`', "S10"),
+    "text_field_view_u09": ("""import std.io;
+struct I { t: str, u: String }
+struct L { src: String, cur: str, last: str, toks: Array[str], in: I, list: Array[I], n: i64 }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk(t: str) L { ret L { src: big(1), cur: t, last: t, toks: Array.new(), in: I { t: t, u: big(2) }, list: Array.new(), n: 0 }; }
+fn sh(l: &L) void { io.println("{l.cur} {l.last} {l.in.t} {l.toks.len()}"); }
+fn go(l: &L!) void { const k = l.list.get_ref(0).u.as_str(); l.list = Array.new(); l.last = k; }
+fn main() void { var l = mk("x"); l.list.push(I { t: "q", u: big(1) }); go(&l!); sh(&l); }
+""", 'cannot mutate through `l` while a string view or reference borrows owner `l`', "S10"),
+    "text_field_view_u11": ("""import std.io;
+struct I { t: str, u: String }
+struct L { src: String, cur: str, last: str, toks: Array[str], in: I, list: Array[I], n: i64 }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk(t: str) L { ret L { src: big(1), cur: t, last: t, toks: Array.new(), in: I { t: t, u: big(2) }, list: Array.new(), n: 0 }; }
+fn sh(l: &L) void { io.println("{l.cur} {l.last} {l.in.t} {l.toks.len()}"); }
+
+fn main() void { var a = mk("x"); var b = mk("y"); a.cur = b.src.as_str(); const k = a.cur; b.src = big(4); io.println(k); }
+""", 'cannot mutate `b` while it is shared-borrowed', "S10"),
+    "text_field_view_u13": ("""import std.io;
+struct I { t: str, u: String }
+struct L { src: String, cur: str, last: str, toks: Array[str], in: I, list: Array[I], n: i64 }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk(t: str) L { ret L { src: big(1), cur: t, last: t, toks: Array.new(), in: I { t: t, u: big(2) }, list: Array.new(), n: 0 }; }
+fn sh(l: &L) void { io.println("{l.cur} {l.last} {l.in.t} {l.toks.len()}"); }
+fn go(l: &L!, m: &L) void { l.cur = m.src.as_str(); const k = l.cur; l.last = k; }
+fn main() void { var a = mk("x"); var b = mk("y"); go(&a!, &b); b.src = big(4); sh(&a); }
+""", 'cannot mutate through `l` while a string view or reference borrows owner `l`', "S10"),
+    "text_field_view_u15": ("""import std.io;
+struct I { t: str, u: String }
+struct L { src: String, cur: str, last: str, toks: Array[str], in: I, list: Array[I], n: i64 }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk(t: str) L { ret L { src: big(1), cur: t, last: t, toks: Array.new(), in: I { t: t, u: big(2) }, list: Array.new(), n: 0 }; }
+fn sh(l: &L) void { io.println("{l.cur} {l.last} {l.in.t} {l.toks.len()}"); }
+fn pt(d: &str!, s: str) void { *d = s; }
+fn main() void { var a = mk("x"); pt(&a.cur!, a.src.as_str()); const k = a.cur; a.src = big(3); io.println(k); }
+""", 'cannot store a view of or reference to `a` inside `a` itself', "S10"),
+    "text_field_view_u16": ("""import std.io;
+struct I { t: str, u: String }
+struct L { src: String, cur: str, last: str, toks: Array[str], in: I, list: Array[I], n: i64 }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk(t: str) L { ret L { src: big(1), cur: t, last: t, toks: Array.new(), in: I { t: t, u: big(2) }, list: Array.new(), n: 0 }; }
+fn sh(l: &L) void { io.println("{l.cur} {l.last} {l.in.t} {l.toks.len()}"); }
+fn pt(d: &str!, s: str) void { *d = s; }
+fn go(l: &L!) void { const d = &l.cur!; pt(d, l.src.as_str()); }
+fn main() void { var a = mk("x"); go(&a!); a.src = big(3); sh(&a); }
+""", 'cannot use `l` while it is exclusively borrowed', "S10"),
+    "text_field_view_u17": ("""import std.io;
+struct I { t: str, u: String }
+struct L { src: String, cur: str, last: str, toks: Array[str], in: I, list: Array[I], n: i64 }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk(t: str) L { ret L { src: big(1), cur: t, last: t, toks: Array.new(), in: I { t: t, u: big(2) }, list: Array.new(), n: 0 }; }
+fn sh(l: &L) void { io.println("{l.cur} {l.last} {l.in.t} {l.toks.len()}"); }
+fn pt(d: &Array[str]!, s: str) void { d.push(s); }
+impl L { fn go(self: &L!) void { const d = &self.toks!; const s = self.src.view(0, 5); pt(d, s); } }
+fn main() void { var a = mk("x"); a.go(); a.src = big(3); io.println(a.toks[0]); }
+""", 'cannot mutate through `d` while a string view or reference borrows owner `self`', "S10"),
+    "text_field_view_u19": ("""import std.io;
+struct I { t: str, u: String }
+struct L { src: String, cur: str, last: str, toks: Array[str], in: I, list: Array[I], n: i64 }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk(t: str) L { ret L { src: big(1), cur: t, last: t, toks: Array.new(), in: I { t: t, u: big(2) }, list: Array.new(), n: 0 }; }
+fn sh(l: &L) void { io.println("{l.cur} {l.last} {l.in.t} {l.toks.len()}"); }
+struct P { l: L, k: str }
+fn go(p: &P!) void { p.k = p.l.src.as_str(); }
+fn main() void { var p = P { l: mk("x"), k: "q" }; go(&p!); p.l.src = big(3); io.println(p.k); }
+""", 'cannot store a view of or reference to `p` inside `p` itself', "S10"),
+    "text_of_the_owner_after_a_copy_x01": ("""import std.io;
+struct L { cur: str, last: str, u: String, o: Option[String], toks: Array[str], rs: Array[&String], n: i64 }
+struct Bx { l: L, k: str }
+enum E { A(String), B }
+struct Q { e: E, v: str, w: str }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk() L { ret L { cur: "c", last: "l", u: big(1), o: Some(big(2)), toks: Array.new(), rs: Array.new(), n: 0 }; }
+fn sh(l: &L) void { io.println("{l.cur} {l.last} {l.toks.len()}"); }
+impl L { fn sv(self: &L) str { ret self.u.as_str(); } fn cu(self: &L) str { ret self.cur; } fn rf(self: &L) &String { ret &self.u; } }
+fn pass(s: str) str { ret s; }
+fn two(a: str, b: str) str { ret if a.len() > 1 { a } else { b }; }
+fn gv(o: &Option[String]) str { ret match o { Some(ref v): v.as_str(), None: "" }; }
+fn go(l: &L!) void { const v = match &l.o { Some(ref v): v.as_str(), None: "" }; l.cur = v; }
+fn main() void { var l = mk(); go(&l!); l.u = big(8); l.o = None; sh(&l); }
+""", 'cannot mutate through `l` while a string view or reference borrows owner `l`', "S10"),
+    "text_of_the_owner_after_a_copy_x05": ("""import std.io;
+struct L { cur: str, last: str, u: String, o: Option[String], toks: Array[str], rs: Array[&String], n: i64 }
+struct Bx { l: L, k: str }
+enum E { A(String), B }
+struct Q { e: E, v: str, w: str }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk() L { ret L { cur: "c", last: "l", u: big(1), o: Some(big(2)), toks: Array.new(), rs: Array.new(), n: 0 }; }
+fn sh(l: &L) void { io.println("{l.cur} {l.last} {l.toks.len()}"); }
+impl L { fn sv(self: &L) str { ret self.u.as_str(); } fn cu(self: &L) str { ret self.cur; } fn rf(self: &L) &String { ret &self.u; } }
+fn pass(s: str) str { ret s; }
+fn two(a: str, b: str) str { ret if a.len() > 1 { a } else { b }; }
+fn gv(o: &Option[String]) str { ret match o { Some(ref v): v.as_str(), None: "" }; }
+fn go(l: &L!) void { const k = l.cur; l.last = k; l.last = pass(l.sv()); }
+fn main() void { var l = mk(); go(&l!); l.u = big(8); l.o = None; sh(&l); }
+""", 'cannot mutate through `l` while a string view or reference borrows owner `l`', "S10"),
+    "text_of_the_owner_after_a_copy_x06": ("""import std.io;
+struct L { cur: str, last: str, u: String, o: Option[String], toks: Array[str], rs: Array[&String], n: i64 }
+struct Bx { l: L, k: str }
+enum E { A(String), B }
+struct Q { e: E, v: str, w: str }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk() L { ret L { cur: "c", last: "l", u: big(1), o: Some(big(2)), toks: Array.new(), rs: Array.new(), n: 0 }; }
+fn sh(l: &L) void { io.println("{l.cur} {l.last} {l.toks.len()}"); }
+impl L { fn sv(self: &L) str { ret self.u.as_str(); } fn cu(self: &L) str { ret self.cur; } fn rf(self: &L) &String { ret &self.u; } }
+fn pass(s: str) str { ret s; }
+fn two(a: str, b: str) str { ret if a.len() > 1 { a } else { b }; }
+fn gv(o: &Option[String]) str { ret match o { Some(ref v): v.as_str(), None: "" }; }
+fn go(l: &L!) void { l.last = l.cur; l.last = two(l.cur, l.sv()); }
+fn main() void { var l = mk(); go(&l!); l.u = big(8); l.o = None; sh(&l); }
+""", 'cannot store a view of or reference to `l` inside `l` itself', "S10"),
+    "text_of_the_owner_after_a_copy_x07": ("""import std.io;
+struct L { cur: str, last: str, u: String, o: Option[String], toks: Array[str], rs: Array[&String], n: i64 }
+struct Bx { l: L, k: str }
+enum E { A(String), B }
+struct Q { e: E, v: str, w: str }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk() L { ret L { cur: "c", last: "l", u: big(1), o: Some(big(2)), toks: Array.new(), rs: Array.new(), n: 0 }; }
+fn sh(l: &L) void { io.println("{l.cur} {l.last} {l.toks.len()}"); }
+impl L { fn sv(self: &L) str { ret self.u.as_str(); } fn cu(self: &L) str { ret self.cur; } fn rf(self: &L) &String { ret &self.u; } }
+fn pass(s: str) str { ret s; }
+fn two(a: str, b: str) str { ret if a.len() > 1 { a } else { b }; }
+fn gv(o: &Option[String]) str { ret match o { Some(ref v): v.as_str(), None: "" }; }
+fn go(l: &L!) void { l.toks.push(l.cur); l.last = gv(&l.o); }
+fn main() void { var l = mk(); go(&l!); l.u = big(8); l.o = None; sh(&l); }
+""", 'cannot mutate through `l` while a string view or reference borrows owner `l`', "S10"),
+    "text_of_the_owner_after_a_copy_x08": ("""import std.io;
+struct L { cur: str, last: str, u: String, o: Option[String], toks: Array[str], rs: Array[&String], n: i64 }
+struct Bx { l: L, k: str }
+enum E { A(String), B }
+struct Q { e: E, v: str, w: str }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk() L { ret L { cur: "c", last: "l", u: big(1), o: Some(big(2)), toks: Array.new(), rs: Array.new(), n: 0 }; }
+fn sh(l: &L) void { io.println("{l.cur} {l.last} {l.toks.len()}"); }
+impl L { fn sv(self: &L) str { ret self.u.as_str(); } fn cu(self: &L) str { ret self.cur; } fn rf(self: &L) &String { ret &self.u; } }
+fn pass(s: str) str { ret s; }
+fn two(a: str, b: str) str { ret if a.len() > 1 { a } else { b }; }
+fn gv(o: &Option[String]) str { ret match o { Some(ref v): v.as_str(), None: "" }; }
+fn go(l: &L!) void { l.toks.push(l.cur); match &l.o { Some(ref v): l.last = v.as_str(), None: l.last = "" }; }
+fn main() void { var l = mk(); go(&l!); l.u = big(8); l.o = None; sh(&l); }
+""", 'cannot mutate through `l` while a string view or reference borrows owner `l`', "S10"),
+    "text_of_the_owner_after_a_copy_x09": ("""import std.io;
+struct L { cur: str, last: str, u: String, o: Option[String], toks: Array[str], rs: Array[&String], n: i64 }
+struct Bx { l: L, k: str }
+enum E { A(String), B }
+struct Q { e: E, v: str, w: str }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk() L { ret L { cur: "c", last: "l", u: big(1), o: Some(big(2)), toks: Array.new(), rs: Array.new(), n: 0 }; }
+fn sh(l: &L) void { io.println("{l.cur} {l.last} {l.toks.len()}"); }
+impl L { fn sv(self: &L) str { ret self.u.as_str(); } fn cu(self: &L) str { ret self.cur; } fn rf(self: &L) &String { ret &self.u; } }
+fn pass(s: str) str { ret s; }
+fn two(a: str, b: str) str { ret if a.len() > 1 { a } else { b }; }
+fn gv(o: &Option[String]) str { ret match o { Some(ref v): v.as_str(), None: "" }; }
+fn go(l: &L!) void { l.toks.push(l.cur); const o = &l.o; const v = match o { Some(ref v): v.as_str(), None: "" }; l.last = v; }
+fn main() void { var l = mk(); go(&l!); l.u = big(8); l.o = None; sh(&l); }
+""", 'cannot mutate through `l` while a string view or reference borrows owner `l`', "S10"),
+    "text_of_the_owner_after_a_copy_x10": ("""import std.io;
+struct L { cur: str, last: str, u: String, o: Option[String], toks: Array[str], rs: Array[&String], n: i64 }
+struct Bx { l: L, k: str }
+enum E { A(String), B }
+struct Q { e: E, v: str, w: str }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk() L { ret L { cur: "c", last: "l", u: big(1), o: Some(big(2)), toks: Array.new(), rs: Array.new(), n: 0 }; }
+fn sh(l: &L) void { io.println("{l.cur} {l.last} {l.toks.len()}"); }
+impl L { fn sv(self: &L) str { ret self.u.as_str(); } fn cu(self: &L) str { ret self.cur; } fn rf(self: &L) &String { ret &self.u; } }
+fn pass(s: str) str { ret s; }
+fn two(a: str, b: str) str { ret if a.len() > 1 { a } else { b }; }
+fn gv(o: &Option[String]) str { ret match o { Some(ref v): v.as_str(), None: "" }; }
+fn go(q: &Q!) void { q.w = q.v; const v = match &q.e { E.A(ref s): s.as_str(), E.B: "" }; q.w = v; }
+fn main() void { var q = Q { e: E.A(big(1)), v: "a", w: "b" }; go(&q!); q.e = E.B; io.println(q.w); }
+""", 'cannot mutate through `q` while a string view or reference borrows owner `q`', "S10"),
+    "text_of_the_owner_after_a_copy_x13": ("""import std.io;
+struct L { cur: str, last: str, u: String, o: Option[String], toks: Array[str], rs: Array[&String], n: i64 }
+struct Bx { l: L, k: str }
+enum E { A(String), B }
+struct Q { e: E, v: str, w: str }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk() L { ret L { cur: "c", last: "l", u: big(1), o: Some(big(2)), toks: Array.new(), rs: Array.new(), n: 0 }; }
+fn sh(l: &L) void { io.println("{l.cur} {l.last} {l.toks.len()}"); }
+impl L { fn sv(self: &L) str { ret self.u.as_str(); } fn cu(self: &L) str { ret self.cur; } fn rf(self: &L) &String { ret &self.u; } }
+fn pass(s: str) str { ret s; }
+fn two(a: str, b: str) str { ret if a.len() > 1 { a } else { b }; }
+fn gv(o: &Option[String]) str { ret match o { Some(ref v): v.as_str(), None: "" }; }
+fn go(b: &Bx!) void { b.k = b.l.cur; b.k = b.l.sv(); }
+fn main() void { var b = Bx { l: mk(), k: "z" }; go(&b!); b.l = mk(); io.println(b.k); }
+""", 'cannot store a view of or reference to `b` inside `b` itself', "S10"),
+    "text_of_the_owner_after_a_copy_x14": ("""import std.io;
+struct L { cur: str, last: str, u: String, o: Option[String], toks: Array[str], rs: Array[&String], n: i64 }
+struct Bx { l: L, k: str }
+enum E { A(String), B }
+struct Q { e: E, v: str, w: str }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk() L { ret L { cur: "c", last: "l", u: big(1), o: Some(big(2)), toks: Array.new(), rs: Array.new(), n: 0 }; }
+fn sh(l: &L) void { io.println("{l.cur} {l.last} {l.toks.len()}"); }
+impl L { fn sv(self: &L) str { ret self.u.as_str(); } fn cu(self: &L) str { ret self.cur; } fn rf(self: &L) &String { ret &self.u; } }
+fn pass(s: str) str { ret s; }
+fn two(a: str, b: str) str { ret if a.len() > 1 { a } else { b }; }
+fn gv(o: &Option[String]) str { ret match o { Some(ref v): v.as_str(), None: "" }; }
+fn go(l: &L!) void { l.rs.push(&l.u); }
+fn main() void { var l = mk(); go(&l!); l.u = big(8); l.o = None; sh(&l); }
+""", 'cannot mutate through `l` while a string view or reference borrows owner `l`', "S10"),
+    "text_of_the_owner_after_a_copy_x15": ("""import std.io;
+struct L { cur: str, last: str, u: String, o: Option[String], toks: Array[str], rs: Array[&String], n: i64 }
+struct Bx { l: L, k: str }
+enum E { A(String), B }
+struct Q { e: E, v: str, w: str }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk() L { ret L { cur: "c", last: "l", u: big(1), o: Some(big(2)), toks: Array.new(), rs: Array.new(), n: 0 }; }
+fn sh(l: &L) void { io.println("{l.cur} {l.last} {l.toks.len()}"); }
+impl L { fn sv(self: &L) str { ret self.u.as_str(); } fn cu(self: &L) str { ret self.cur; } fn rf(self: &L) &String { ret &self.u; } }
+fn pass(s: str) str { ret s; }
+fn two(a: str, b: str) str { ret if a.len() > 1 { a } else { b }; }
+fn gv(o: &Option[String]) str { ret match o { Some(ref v): v.as_str(), None: "" }; }
+fn go(l: &L!) void { l.last = l.cur; const r = l.rf(); l.last = r.as_str(); }
+fn main() void { var l = mk(); go(&l!); l.u = big(8); l.o = None; sh(&l); }
+""", 'cannot mutate through `l` while a string view or reference borrows owner `l`', "S10"),
+    "text_of_the_owner_after_a_copy_x17": ("""import std.io;
+struct L { cur: str, last: str, u: String, o: Option[String], toks: Array[str], rs: Array[&String], n: i64 }
+struct Bx { l: L, k: str }
+enum E { A(String), B }
+struct Q { e: E, v: str, w: str }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk() L { ret L { cur: "c", last: "l", u: big(1), o: Some(big(2)), toks: Array.new(), rs: Array.new(), n: 0 }; }
+fn sh(l: &L) void { io.println("{l.cur} {l.last} {l.toks.len()}"); }
+impl L { fn sv(self: &L) str { ret self.u.as_str(); } fn cu(self: &L) str { ret self.cur; } fn rf(self: &L) &String { ret &self.u; } }
+fn pass(s: str) str { ret s; }
+fn two(a: str, b: str) str { ret if a.len() > 1 { a } else { b }; }
+fn gv(o: &Option[String]) str { ret match o { Some(ref v): v.as_str(), None: "" }; }
+fn go(l: &L!) void { for t : 0..2 { l.last = l.cur; l.cur = l.u.view(0, 3); } }
+fn main() void { var l = mk(); go(&l!); l.u = big(8); l.o = None; sh(&l); }
+""", 'cannot store a view of or reference to `l` inside `l` itself', "S10"),
+    "text_of_the_owner_after_a_copy_x18": ("""import std.io;
+struct L { cur: str, last: str, u: String, o: Option[String], toks: Array[str], rs: Array[&String], n: i64 }
+struct Bx { l: L, k: str }
+enum E { A(String), B }
+struct Q { e: E, v: str, w: str }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk() L { ret L { cur: "c", last: "l", u: big(1), o: Some(big(2)), toks: Array.new(), rs: Array.new(), n: 0 }; }
+fn sh(l: &L) void { io.println("{l.cur} {l.last} {l.toks.len()}"); }
+impl L { fn sv(self: &L) str { ret self.u.as_str(); } fn cu(self: &L) str { ret self.cur; } fn rf(self: &L) &String { ret &self.u; } }
+fn pass(s: str) str { ret s; }
+fn two(a: str, b: str) str { ret if a.len() > 1 { a } else { b }; }
+fn gv(o: &Option[String]) str { ret match o { Some(ref v): v.as_str(), None: "" }; }
+fn go(l: &L!, m: &L!) void { l.cur = m.cur; m.last = l.cur; m.cur = l.sv(); }
+fn main() void { var l = mk(); var m = mk(); go(&l!, &m!); l.u = big(8); sh(&m); }
+""", 'cannot mutate through `m` while a string view or reference borrows owner `m`', "S10"),
+    "text_of_the_owner_after_a_copy_x20": ("""import std.io;
+struct L { cur: str, last: str, u: String, o: Option[String], toks: Array[str], rs: Array[&String], n: i64 }
+struct Bx { l: L, k: str }
+enum E { A(String), B }
+struct Q { e: E, v: str, w: str }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk() L { ret L { cur: "c", last: "l", u: big(1), o: Some(big(2)), toks: Array.new(), rs: Array.new(), n: 0 }; }
+fn sh(l: &L) void { io.println("{l.cur} {l.last} {l.toks.len()}"); }
+impl L { fn sv(self: &L) str { ret self.u.as_str(); } fn cu(self: &L) str { ret self.cur; } fn rf(self: &L) &String { ret &self.u; } }
+fn pass(s: str) str { ret s; }
+fn two(a: str, b: str) str { ret if a.len() > 1 { a } else { b }; }
+fn gv(o: &Option[String]) str { ret match o { Some(ref v): v.as_str(), None: "" }; }
+fn go(l: L) L { var k = l; k.cur = k.last; k.last = k.sv(); ret k; }
+fn main() void { const l = go(mk()); sh(&l); }
+""", 'cannot store a view of or reference to `k` inside `k` itself', "S10"),
+    "text_view_keeps_its_owner_through_a_list": ("""import std.io;
+struct M { a: str, b: String }
+fn main() void {
+    var m = M { a: "x", b: "one{1} long text to be on the heap" };
+    const v = [m.b.as_str()];
+    const k = v[0];
+    m.b = "two{2} long text to be on the heap";
+    io.println(k);
+}
+""", 'cannot mutate `m` while it is shared-borrowed', "S10"),
+    "text_view_keeps_its_owner_through_an_array": ("""import std.io;
+struct M { a: str, b: String }
+struct N { a: str, m: M, xs: Array[M] }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk(t: str) M { ret M { a: t, b: big(1) }; }
+fn nk(t: str) N { ret N { a: t, m: mk(t), xs: Array.new() }; }
+fn main() void { var m = mk("lit"); var a: Array[str] = Array.new(); a.push(m.b.as_str()); const k = a[0]; m.b = big(3); io.println(k); }
+""", 'cannot mutate `m` while it is shared-borrowed', "S10"),
+    "text_view_keeps_its_owner_returned": ("""import std.io;
+struct M { a: str, b: String }
+struct N { a: str, m: M, xs: Array[M] }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk(t: str) M { ret M { a: t, b: big(1) }; }
+fn nk(t: str) N { ret N { a: t, m: mk(t), xs: Array.new() }; }
+fn f() str { var m = mk("lit"); var a: Array[str] = Array.new(); a.push(m.b.as_str()); ret a[0]; }
+fn main() void { const k = f(); io.println(k); }
+""", 'cannot return a borrowed value (string view, reference or closure capturing one): it borrows `m`, which does not outlive this function', "S10"),
+    "text_view_keeps_its_owner_in_a_list_of_owners": ("""import std.io;
+struct M { a: str, b: String }
+struct N { a: str, m: M, xs: Array[M] }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk(t: str) M { ret M { a: t, b: big(1) }; }
+fn nk(t: str) N { ret N { a: t, m: mk(t), xs: Array.new() }; }
+fn main() void { var ms: Array[M] = Array.new(); ms.push(mk("q")); const a = [ms.get_ref(0).b.as_str()]; const k = a[0]; ms = Array.new(); io.println(k); }
+""", 'cannot mutate `ms` while it is shared-borrowed', "S10"),
+    "text_view_keeps_its_owner_stored_through_a_field_reference": ("""import std.io;
+struct M { a: str, b: String }
+fn go(m: &M!) void {
+    const p = &m.a!;
+    *p = m.b.as_str();
+}
+fn main() void {
+    var m = M { a: "x", b: "one{1} long text to be on the heap" };
+    go(&m!);
+    m.b = "two{2} long text to be on the heap";
+    io.println(m.a);
+}
+""", 'cannot use `m` while it is exclusively borrowed', "S10"),
+    "text_view_keeps_its_owner_through_an_escaping_field_reference": ("""import std.io;
+struct M { a: str, b: String }
+struct H { r: &str! }
+fn main() void {
+    var s = "s";
+    var h = H { r: &s! };
+    if true { var m = M { a: "x", b: "one{1}" }; var p = &m!; const q = &p.a!; h.r = q; }
+    if true { var z = M { a: "second", b: "two{2}" }; *h.r = "bad"; io.println(z.a); }
+}
+""", '`h` would outlive `m`, whose view is stored in it', "S10"),
+    "text_view_keeps_its_owner_returned_field_reference": ("""import std.io;
+struct M { a: str, b: String }
+struct N { a: str, m: M, xs: Array[M] }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk(t: str) M { ret M { a: t, b: big(1) }; }
+fn nk(t: str) N { ret N { a: t, m: mk(t), xs: Array.new() }; }
+fn f(t: str) &str! { var m = mk(t); var p = &m!; const q = &p.a!; ret q; }
+fn main() void { const r = f("first"); const s = f("second"); io.println(*r); *r = "zz"; io.println(*s); }
+""", 'cannot return a borrowed value (string view, reference or closure capturing one): it borrows `m`, which does not outlive this function', "S10"),
+    "text_view_keeps_its_owner_stored_by_a_value_holder": ("""import std.io;
+struct H { r: &str!, s: &String }
+fn st(h: H) void { *h.r = h.s.as_str(); }
+fn main() void {
+    var c = "x";
+    var o: String = "one{1} long text to be on the heap";
+    st(H { r: &c!, s: &o });
+    o = "two{2} long text to be on the heap";
+    io.println(c);
+}
+""", 'cannot store a view of or reference to `h` inside `h` itself', "S10"),
+    "text_view_keeps_its_owner_stored_by_a_call": ("""import std.io;
+struct M { a: str, b: String }
+fn st(d: &str!, s: &String) void { *d = s.as_str(); }
+fn go(m: &M!) void {
+    st(&m.a!, &m.b);
+    const k = m.a;
+    m.b = "two{2} long text to be on the heap";
+    io.println(k);
+}
+fn main() void { var m = M { a: "x", b: "one{1} long text to be on the heap" }; go(&m!); }
+""", 'cannot mutate through `m` while a string view or reference borrows owner `m`', "S10"),
+    "text_view_keeps_its_owner_stored_from_a_temporary": ("""import std.io;
+struct M { a: str, b: String }
+struct N { a: str, m: M, xs: Array[M] }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk(t: str) M { ret M { a: t, b: big(1) }; }
+fn nk(t: str) N { ret N { a: t, m: mk(t), xs: Array.new() }; }
+struct R { x: str, y: i64 }
+fn go(m: &M!) void { m.a = R { x: m.b.as_str(), y: 1 }.x; const k = m.a; m.b = big(3); io.println(k); }
+fn main() void { var n = mk("lit"); go(&n!); }
+""", 'cannot mutate through `m` while a string view or reference borrows owner `m`', "S10"),
+    "open_type_against_an_alias_d01": ("""import std.io;
+type OI = Option[String];
+fn main() void { const w: OI = Some("text {1} on the heap"); const c = w.is_some(); const x: i64 = 7; const o = if c { if !c { None } else { w } } else { Some(x) }; io.println("{o.unwrap_or(1)}"); }
+""", 'match arm type mismatch: expected Option[String], got Option[i64]', "S01"),
+    "open_type_against_an_alias_d03": ("""import std.io;
+type OI = Option[String];
+fn f[T: Display](o: Option[T], d: T) void { io.println("{o.unwrap_or(d)}"); }
+fn main() void { const w: OI = Some("text {1} on the heap"); const c = w.is_some(); const x: i64 = 7; f(if !c { None } else { w }, x); }
+""", 'arg 2: expected String, got i64', "S08"),
+    "open_type_against_an_alias_d04": ("""import std.io;
+type OI = Option[String];
+fn main() void { const w: OI = Some("text {1} on the heap"); const c = w.is_some(); const x: i64 = 7; const o = if c { Some(if !c { None } else { w }) } else { Some(Some(x)) }; match o { Some(Some(v)): io.println("{v}"), _: io.println("n") }; }
+""", 'match arm type mismatch: expected Option[Option[String]], got Option[Option[i64]]', "S01"),
+    "open_type_against_an_alias_d05": ("""import std.io;
+type OI = Option[&String];
+fn main() void { const s = "text {1} on the heap"; const w: OI = Some(&s); const c = w.is_some(); const x: i64 = 7; const o = [Some(x), if !c { None } else { w }]; io.println("{o[1].unwrap_or(1)}"); }
+""", 'array element type mismatch: expected Option[i64], got Option[&String]', "S01"),
+    "open_type_against_an_alias_d18": ("""import std.io;
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+type R[E] = Result[i64, E];
+fn main() void { const w: R[String] = Err(big(1)); const x: i64 = 7; const c = x > 3; const o = if c { if !c { Ok(x) } else { w } } else { Err(x) }; match o { Ok(v): io.println("ok{v}"), Err(e): io.println("err{e}") }; }
+""", 'match arm type mismatch: expected Result[i64, String], got Result[i64, i64]', "S01"),
+    "open_type_against_an_alias_e07": ("""import std.io;
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+type OS = Option[String];
+fn f[T: Display](r: Result[i64, Option[T]], d: T) void { match r { Ok(v): io.println("{v}"), Err(e): io.println("{e.unwrap_or(d)}") }; }
+fn main() void { const w: OS = Some(big(1)); const c = w.is_some(); const d: i64 = 3; f(Err(if !c { None } else { w }), d); }
+""", 'arg 2: expected String, got i64', "S08"),
+    "open_type_against_an_alias_e11": ("""import std.io;
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+type R[T] = Result[String, T];
+fn main() void { const w: R[i64] = Ok(big(1)); const x: i64 = 3; const k = x - 2; const o = match k { 0: Err(x), 1: if x == 9 { Err(x) } else { w }, _: Ok(x) }; match o { Ok(v): io.println("{v}"), Err(e): io.println("e{e}") }; }
+""", 'match arm type mismatch: expected Result[String, i64], got Result[i64, i64]', "S01"),
+    "open_type_against_an_alias_h03": ("""import std.io;
+type OI = Option[i64];
+fn main() void { const w: OI = Some(4096); const c = w.is_some(); const o = if c { if !c { None } else { w } } else { Some("a{1}") }; match o { Some(s): io.println(s.as_str()), None: io.println("n") }; }
+""", 'match arm type mismatch: expected Option[i64], got Option[String]', "S01"),
+    "none_beside_a_diverging_payload_f01": ("""import std.io;
+fn main() void { var k = 0; k += 1; const o = if k == 1 { None } else { Some(panic("p")) }; io.println("{o.is_some()}"); }
+""", 'cannot infer a complete runtime type; add an explicit type annotation', "S14"),
+    "none_beside_a_diverging_payload_f03": ("""import std.io;
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn main() void { var k = 0; k += 1; const o = [Ok(k), Err(4), Ok(k + 1)]; const p = if k == 1 { Ok(big(1)) } else { Err(panic("p")) }; match p { Ok(v): io.println("{v}"), Err(e): io.println("e") }; io.println("{o.len()}"); }
+""", 'cannot infer a complete runtime type; add an explicit type annotation', "S14"),
+    "none_beside_a_diverging_payload_g10": ("""import std.io;
+fn main() void { var k = 0; k += 1; const o = if k == 2 { Some(panic("p")) } else { None }; const v: i64 = o.unwrap_or(5); io.println("after {v}"); io.println("end"); }
+""", 'cannot infer a complete runtime type; add an explicit type annotation', "S14"),
+    "none_beside_a_diverging_payload_h01": ("""import std.io;
+fn main() void { var k = 0; k += 1; const o = if k == 1 { None } else { Some(panic("p")) }; const v: String = o.unwrap_or("five {5}"); io.println(v.as_str()); }
+""", 'arg 1: expected T, got String', "S08"),
+})
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

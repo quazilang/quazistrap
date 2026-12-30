@@ -115,7 +115,8 @@ slot: `println("{p(10)} {} {p(20)}", p(1))` runs `p(10)`, `p(20)`, `p(1)`.
 An explicit argument that no `{}` takes is still evaluated, and its text is
 not printed (as with a template known only at run time). A placeholder shows
 what `{}` shows: a number, `bool`, string or `Display` type; an array or a
-function value is S06. A placeholder's text
+function value is S06. A type named in a placeholder must be visible in the
+module (`"{n as Foo}"` of an unknown `Foo` is S04). A placeholder's text
 stays in use until the call returns, so `println("{s} {}", take(s))` moves `s`
 while it is borrowed (S10).
 A `qo` call is the exception: its explicit arguments are evaluated when the

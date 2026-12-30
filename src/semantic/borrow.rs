@@ -1579,7 +1579,7 @@ fn assignments_within(expr: &Expr) -> Vec<Expr> {
             if let ExprKind::Assign { target, .. } = &expr.node {
                 self.0.push((**target).clone());
             }
-            for mut value in placeholder_values(expr) {
+            for mut value in crate::parser::format::placeholder_values(expr) {
                 self.visit_expr(&mut value);
             }
             crate::parser::visit::walk_expr(self, expr);
@@ -1661,16 +1661,6 @@ fn stmt_expressions(stmt: &Stmt) -> Vec<&Expr> {
         },
         _ => Vec::new(),
     }
-}
-
-/// The values that the placeholders of the text literal `expr` read.
-fn placeholder_values(expr: &Expr) -> Vec<Expr> {
-    if !matches!(expr.node, ExprKind::Literal(Literal::String(_))) {
-        return Vec::new();
-    }
-    crate::parser::format::expand_format_call_args(std::slice::from_ref(expr))
-        .map(|expanded| expanded.args)
-        .unwrap_or_default()
 }
 
 /// The way from its variable to a place: the field names, `[k]` for a literal
@@ -5362,7 +5352,7 @@ impl Analyzer {
             for child in crate::parser::captures::children(expr) {
                 uses(child, visit);
             }
-            for value in placeholder_values(expr) {
+            for value in crate::parser::format::placeholder_values(expr) {
                 uses(&value, visit);
             }
         }
@@ -5405,7 +5395,7 @@ impl Analyzer {
         for child in crate::parser::captures::children(expr) {
             self.bc_collect_assigned_after_read(child, env, assigned);
         }
-        for value in placeholder_values(expr) {
+        for value in crate::parser::format::placeholder_values(expr) {
             self.bc_collect_assigned_after_read(&value, env, assigned);
         }
     }
@@ -5416,7 +5406,7 @@ impl Analyzer {
     fn bc_operands_in_order(&self, expr: &Expr) -> Vec<(Expr, bool)> {
         let taken = |values: &mut dyn Iterator<Item = &Expr>| values.map(|value| (value.clone(), false)).collect::<Vec<_>>();
         match &expr.node {
-            ExprKind::Literal(_) => placeholder_values(expr).into_iter().map(|value| (value, true)).collect(),
+            ExprKind::Literal(_) => crate::parser::format::placeholder_values(expr).into_iter().map(|value| (value, true)).collect(),
             ExprKind::Binary { op: BinOpKind::AndAnd | BinOpKind::OrOr, .. } => Vec::new(),
             ExprKind::Binary { left, right, .. } => vec![((**left).clone(), true), ((**right).clone(), true)],
             ExprKind::Call { callee, args, named_args, .. } => {
@@ -13988,7 +13978,7 @@ fn collect_stmt_sinks(
             }
             // `"{(v = x.as_str()).len()}"` stores into `v`.
             ExprKind::Literal(_) => {
-                for value in placeholder_values(expr) {
+                for value in crate::parser::format::placeholder_values(expr) {
                     expr_sinks(&value, names, arguments, receiver_may_store);
                 }
             }

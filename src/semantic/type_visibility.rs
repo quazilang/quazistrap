@@ -266,7 +266,7 @@ impl Visibility<'_> {
             return;
         }
         match &expr.node {
-            ExprKind::Literal(_) => {}
+            ExprKind::Literal(_) => self.check_exprs(&crate::parser::format::placeholder_values(expr), scope),
             // A constant or function of this file hides another file's type.
             ExprKind::Ident(name) if self.declares_value(name, expr.span) => {}
             ExprKind::Ident(name) => self.check_type_head(name, expr.span, scope),

@@ -109,6 +109,14 @@ pub fn format_template_and_values(args: &[Expr], fixed: usize) -> Vec<Expr> {
         .to_vec()
 }
 
+/// The values that the placeholders of the text literal `expr` read.
+pub fn placeholder_values(expr: &Expr) -> Vec<Expr> {
+    if !matches!(expr.node, ExprKind::Literal(Literal::String(_))) {
+        return Vec::new();
+    }
+    expand_format_call_args(std::slice::from_ref(expr)).map(|expanded| expanded.args).unwrap_or_default()
+}
+
 /// Parse `{}` and `{expr}` / `{expr:spec}` placeholders in a format template string.
 ///
 /// Positional `{}` placeholders consume explicit trailing arguments in order;

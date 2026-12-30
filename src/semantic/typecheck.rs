@@ -3426,6 +3426,45 @@ impl Analyzer {
         Some(eval)
     }
 
+    /// Two values of one choice or list tell each other's open types (`None`
+    /// beside `Some(1)`, `Ok(1)` beside `Err("x")`). Returns the type of
+    /// `value`. What two values said while a type was open is compared again
+    /// once it is complete (`complete_open_values`).
+    fn join_open_types(&self, current: &mut TypeKind, mut value: TypeKind) -> TypeKind {
+        if type_contains_error(current) {
+            *current = self.resolve_type_aliases(current);
+            fill_open_type(current, &self.resolve_type_aliases(&value));
+        }
+        if type_contains_error(&value) {
+            value = self.resolve_type_aliases(&value);
+            fill_open_type(&mut value, &self.resolve_type_aliases(current));
+        }
+        value
+    }
+
+    /// The arms or elements `values`, of the types they had, all have the
+    /// type `joined` now. A comparison made while a type was open passed, or
+    /// was not deferred to the specializations of a generic body, so each is
+    /// repeated with the complete types.
+    fn complete_open_values(&mut self, values: &[(&Expr, TypeKind)], joined: &TypeKind, what: &str) {
+        if !values.iter().any(|(_, ty)| type_contains_error(ty)) {
+            return;
+        }
+        let resolved = self.resolve_type_aliases(joined);
+        for (value, ty) in values {
+            self.complete_sum_argument(value, ty, joined);
+            let mut completed = self.resolve_type_aliases(ty);
+            fill_open_type(&mut completed, &resolved);
+            if !self.compatible_in_template(value, joined, &completed)
+                && !self.errors.iter().any(|error| {
+                    error.code == "S01" && error.span.start <= value.span.start && value.span.end <= error.span.end
+                })
+            {
+                self.push_error(value.span, "S01", format!("{what} type mismatch: expected {joined}, got {completed}"));
+            }
+        }
+    }
+
     /// Fill the unused variant's type once the other arguments have fixed
     /// the callee's generic signature. The payload was already checked.
     fn complete_sum_argument(&mut self, argument: &Expr, actual: &TypeKind, parameter: &TypeKind) {
@@ -3446,8 +3485,29 @@ impl Analyzer {
         if name != expected_name || type_args.len() != expected_args.len() {
             return;
         }
+        // The open type of any other call belongs to its own type arguments
+        // (`opt(None)` of `fn opt[T](x: T) Option[T]`).
+        if !is_sum_constructor_or_value(argument) {
+            return;
+        }
         let mut completed = actual.clone();
         fill_open_type(&mut completed, &parameter);
+        // So are the arms of a choice (`if c { None } else { None }`).
+        if let ExprKind::Match { arms, .. } = &strip_expr_groups(argument).node {
+            for arm in arms {
+                if let Some(ty) = self.latest_annotation(arm.expr.span).and_then(|annotation| annotation.ty.clone()) {
+                    self.complete_sum_argument(&arm.expr, &ty, &parameter);
+                    // What an arm already said must be what the others fixed.
+                    if !type_contains_error(&ty) && !self.compatible_in_template(&arm.expr, &parameter, &ty) {
+                        self.push_error(
+                            arm.expr.span,
+                            "S01",
+                            format!("match arm type mismatch: expected {parameter}, got {ty}"),
+                        );
+                    }
+                }
+            }
+        }
         // So is the payload's own (`Some(None)`).
         if let ExprKind::Call { callee, args, .. } = &strip_expr_groups(argument).node
             && let ExprKind::Ident(constructor) = &callee.node
@@ -6479,14 +6539,16 @@ impl Analyzer {
                                 _ => true,
                             }
                         });
-                    if !reference_receiver_is_compatible
+                    // A receiver without a type was reported with its error.
+                    let reported = matches!(object_eval.ty, None | Some(TypeKind::Error)) && !self.errors.is_empty();
+                    let unusable = !reference_receiver_is_compatible
                         || (self.expr_dereferences_shared_reference(object)
                             && !self.receiver_reaches_through_references(
                                 object,
                                 shared_receiver_is_explicit,
                                 exclusive_receiver_is_explicit,
-                            ))
-                    {
+                            ));
+                    if unusable && !reported {
                         let message = if object_eval.ty.as_ref().is_some_and(|ty| self.is_nested_trait_object(ty)) {
                             format!(
                                 "method `{method}` of a trait object is called through one reference; copy the inner reference out first (`const r = *x;`)"
@@ -7899,7 +7961,11 @@ impl Analyzer {
                 let mut initialization_match =
                     self.initialization_match(match_scrutinee_ty.as_ref(), &scrutinee_eval);
                 let mut arm_infos = Vec::new();
-                let arm_expected = self.match_expected_types.remove(&(expr.span.start, expr.span.end));
+                let arm_context = self.match_expected_types.remove(&(expr.span.start, expr.span.end));
+                // A type that is still open (`Option[T]` of a call that binds
+                // `T` from its arguments) compares equal to every arm, so the
+                // arms are joined as if nothing was expected.
+                let arm_expected = arm_context.clone().filter(|ty| !type_contains_error(ty));
                 // In context each arm is checked against the expected type,
                 // which also types an arm such as `None`.
                 let mut result_ty: Option<TypeKind> = arm_expected.clone();
@@ -8104,7 +8170,7 @@ impl Analyzer {
                         let assigned = self.type_check_expr(&arm.expr, reachable);
                         ExprEval { ty: assigned.ty.map(|_| TypeKind::Void), const_value: None }
                     } else {
-                        self.type_check_expr_expected(&arm.expr, reachable, arm_expected.as_ref())
+                        self.type_check_expr_expected(&arm.expr, reachable, arm_context.as_ref())
                     };
                     let output = if guard_condition.truthy.is_some() {
                         self.take_initialization_condition(&arm.expr, &arm_eval)
@@ -8188,6 +8254,10 @@ impl Analyzer {
                         if !arm_diverges {
                             valued_arms.push((&arm.expr, arm_ty.clone()));
                         }
+                        let arm_ty = match &mut result_ty {
+                            Some(current) if arm_expected.is_none() => self.join_open_types(current, arm_ty),
+                            _ => arm_ty,
+                        };
                         if let Some(current) = &result_ty {
                             let (current_resolved, arm_resolved) =
                                 (self.resolve_type_aliases(current), self.resolve_type_aliases(&arm_ty));
@@ -8325,6 +8395,10 @@ impl Analyzer {
                     scrutinee_ty: match_scrutinee_ty,
                     arms: arm_infos,
                 });
+
+                if let Some(result) = &result_ty {
+                    self.complete_open_values(&valued_arms, result, "match arm");
+                }
 
                 // An aggregate holding references (`Option[&T]`, a struct with
                 // a `&T` field) is tracked per arm by the borrow checker; a
@@ -8614,6 +8688,10 @@ impl Analyzer {
                     if let (Some(got), false) = (&got, diverges) {
                         valued.push((elem, got.clone()));
                     }
+                    let got = match (&mut elem_ty, got) {
+                        (Some(current), Some(got)) => Some(self.join_open_types(current, got)),
+                        (_, got) => got,
+                    };
                     if let (Some(current), Some(got)) = (&elem_ty, &got)
                         && self.exclusive_elements_lend_as(current, got)
                     {
@@ -8737,6 +8815,9 @@ impl Analyzer {
                     if !diverges {
                         elements_source = elements_source.max(self.integer_source(elem));
                     }
+                }
+                if let Some(element) = &elem_ty {
+                    self.complete_open_values(&valued, element, "array element");
                 }
                 // The element type is the first element's, so a literal
                 // before a `T` element (`[1, x]`) is deferred too.
@@ -17868,8 +17949,22 @@ fn known_type_arguments(params: &[String], arguments: Vec<Type>) -> impl Iterato
         .filter(|(_, argument)| !matches!(argument, TypeKind::Error))
 }
 
-/// Replace the open parts of `ty` by those of `known`, a type of the same
-/// form.
+/// Whether `value` is no call, or one of `Some`, `Ok` or `Err`.
+fn is_sum_constructor_or_value(value: &Expr) -> bool {
+    match &strip_expr_groups(value).node {
+        ExprKind::Call { callee, .. } => matches!(&callee.node, ExprKind::Ident(name)
+            if matches!(name.rsplit('.').next(), Some("Some" | "Ok" | "Err"))),
+        ExprKind::MethodCall { object, method, .. } => {
+            matches!(&object.node, ExprKind::Ident(name) if name == "Option" || name == "Result")
+                && matches!(method.as_str(), "Some" | "Ok" | "Err")
+        }
+        _ => true,
+    }
+}
+
+/// Fill the open parts of `ty` from the same places of `known`. What `ty`
+/// already says stays: a place where the two differ is for the caller to
+/// compare.
 fn fill_open_type(ty: &mut TypeKind, known: &TypeKind) {
     match (ty, known) {
         (TypeKind::Named { name, type_args }, TypeKind::Named { name: known_name, type_args: known_args })
@@ -17879,9 +17974,33 @@ fn fill_open_type(ty: &mut TypeKind, known: &TypeKind) {
                 fill_open_type(&mut argument.node, &known.node);
             }
         }
-        (open, known) if type_contains_error(open) => *open = known.clone(),
+        (TypeKind::Array { elem_ty, len }, TypeKind::Array { elem_ty: known, len: known_len }) if len == known_len => {
+            fill_open_type(&mut elem_ty.node, &known.node);
+        }
+        (TypeKind::Fn { return_ty, .. }, TypeKind::Fn { return_ty: known, .. }) => {
+            fill_open_type(&mut return_ty.node, &known.node);
+        }
+        (open @ TypeKind::Error, known) => *open = without_diverging_payloads(known.clone()),
         _ => {}
     }
+}
+
+/// `ty` with its `!` payloads left open: `Some(panic(..))` is no value, so it
+/// does not make the `None` beside it an `Option[!]`.
+fn without_diverging_payloads(mut ty: TypeKind) -> TypeKind {
+    match &mut ty {
+        TypeKind::Never => return TypeKind::Error,
+        TypeKind::Named { type_args, .. } => {
+            for argument in type_args {
+                argument.node = without_diverging_payloads(std::mem::replace(&mut argument.node, TypeKind::Error));
+            }
+        }
+        TypeKind::Array { elem_ty, .. } => {
+            elem_ty.node = without_diverging_payloads(std::mem::replace(&mut elem_ty.node, TypeKind::Error));
+        }
+        _ => {}
+    }
+    ty
 }
 
 /// Whether the declared result type can bind `param`

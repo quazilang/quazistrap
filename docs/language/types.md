@@ -387,6 +387,13 @@ type argument from the declared type of the whole when it builds the same
 generic type and its own arguments leave the type open: a number literal,
 `None` or a call without arguments. Any other argument decides by itself.
 
+Arms and list elements complete each other's `Option` and `Result` types, in
+any order: `if c { None } else { Some(x) }` and `[None, Some(x)]` of `x: i64`
+are of `Option[i64]`, and an `Ok(a)` arm beside an `Err(b)` arm makes a
+`Result` of both types. This covers values written with `None`, `Some`, `Ok`
+and `Err`, also inside each other. Any other open type (`G { v: None }`, a
+list of `None`, `Array.new()`) needs a declared type (S14).
+
 ### Trait bounds
 
 A type parameter may require traits, `T: Trait` or `T: A + B`. Inside the

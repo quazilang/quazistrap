@@ -170,6 +170,12 @@ The verification notes the README carried until 2026-12-23, kept whole
   ones; built-in methods of other types are S04. Verified: `cargo test` 1268,
   scripts 89/89, std 111 and valgrind 111, borrow audit 1236 rejected /
   1045 exact.
+- Batch 24 (2026-12-30): arms and list elements complete each other's open
+  `Option` and `Result` types in any order; types named in placeholders must
+  be visible; no second message follows an untyped receiver. The review found
+  six older holes, open in the plan (C20mz to C20nd, C20ng). Verified: `cargo test`
+  1268, scripts 89/89, std 111 and valgrind 111, borrow audit 1304
+  rejected / 1083 exact.
 
 ## History (checkpoint notes, oldest last)
 
