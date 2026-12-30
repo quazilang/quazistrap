@@ -458,7 +458,20 @@ reference is never `Copy`, and a call cannot pass an exclusive reference
 together with another use of its root (`both(w.r, &w)`). A view stored
 through a call result that took the capability out of a holder
 (`o.unwrap().push(v)` with `o: Option[&Array[str]!]`) lands in the
-capability's owner, as through `const r = o.unwrap(); r.push(v)`. Inside a
+capability's owner, as through `const r = o.unwrap(); r.push(v)`. A callee
+may also store what a holder holds through a reference that the same holder
+holds:
+
+```quazi
+struct Job { out: &str!, text: str }
+fn run(j: Job) void { *j.out = j.text; }
+```
+
+After `run(Job { out: &line!, text: owner.as_str() })` the variable `line`
+keeps `owner` borrowed as long as `line` is used. The same holds for a call
+that the source does not write out: the `to_string` of a value shown in a text
+(`"{job}"`) and a user `index` (`job[0]`). `&line!` refers to the text
+variable itself, not to the text, so it cannot outlive `line`. Inside a
 loop, a holder that the body mentions again keeps its referent borrowed for
 the whole iteration.
 

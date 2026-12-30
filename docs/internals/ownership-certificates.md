@@ -128,7 +128,9 @@ record (`Analyzer::certified_borrows`):
 
 - *retained* slots (result retention): `returned ∪ stored`, plus `unknown`;
 - *stores* `(target, source)`: `writes_through` targets that are `&T!`
-  parameters (a value parameter was moved or copied in) × stored sources;
+  parameters or hold a `&T!` (any other value parameter was moved or copied
+  in) × stored sources. Target and source may be the same slot: the callee
+  stores what a holder holds through a reference that the holder holds;
 - *captures*: retained slots whose type may hold `&T!`.
 
 A slot reached only through loads counts unless the parameter reaches only

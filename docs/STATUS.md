@@ -176,6 +176,16 @@ The verification notes the README carried until 2026-12-23, kept whole
   six older holes, open in the plan (C20mz to C20nd, C20ng). Verified: `cargo test`
   1268, scripts 89/89, std 111 and valgrind 111, borrow audit 1304
   rejected / 1083 exact.
+- Batch 25 (2026-12-30): the six holes of batch 24 and those that its two
+  reviews found (C20nk, C20nr, C20ns) are closed. A callee that stores what a
+  holder holds through a reference of the same holder tells its callers (also
+  from a compiled package, and for the implicit calls of `to_string` and
+  `index`); a value cannot end up with a view of itself through a call, a
+  temporary, a variable or an arm; `&line!` of a text variable refers to the
+  variable. Functions that only print or measure a text no longer keep its
+  owner borrowed. Verified: `cargo test` 1268, scripts 89/89, std 111 and
+  valgrind 111, borrow audit 1486 rejected / 1178 exact. Open: C20nv (hole),
+  C20nw (a false rejection that this batch introduced).
 
 ## History (checkpoint notes, oldest last)
 

@@ -184,6 +184,9 @@ pub struct Analyzer {
     /// `(top_expr_span, live_after)` for the currently checked statement in
     /// enclosing blocks (plans C20di, C20dm, C20dn).
     bc_stmt_liveness: Vec<(Option<Span>, BTreeSet<String>)>,
+    /// What the statement being checked stored: the root a stored view
+    /// borrows, and the variable that holds it now.
+    bc_stored_loans: BTreeSet<borrow::StoredLoan>,
     alias_resolution_errors: std::cell::RefCell<std::collections::BTreeMap<String, Span>>,
     pub(super) symbolic_specialization_names: HashSet<String>,
     concrete_specialization_ids: BTreeSet<OwnershipCallableId>,
@@ -289,6 +292,10 @@ pub struct Analyzer {
     pub(super) unreachable_functions: BTreeSet<String>,
     /// Nesting depth of `unsafe` blocks/functions (0 = safe context).
     pub(super) unsafe_depth: usize,
+    /// Functions with an `unsafe` block, and the types out of whose numbers
+    /// one of them may make a text (`bc_collect_text_makers`).
+    pub(super) unsafe_bodies: HashSet<String>,
+    pub(super) text_made_from: HashSet<String>,
     /// Nesting depth of loops (0 = outside any loop).
     pub(super) loop_depth: usize,
     initialization_loops: Vec<InitializationLoop>,
@@ -2974,6 +2981,7 @@ impl Analyzer {
             bc_release_points: Vec::new(),
             bc_lent_places: HashSet::new(),
             bc_stmt_liveness: Vec::new(),
+            bc_stored_loans: BTreeSet::new(),
             alias_resolution_errors: std::cell::RefCell::new(std::collections::BTreeMap::new()),
             symbolic_specialization_names: HashSet::new(),
             concrete_specialization_ids: BTreeSet::new(),
@@ -3027,6 +3035,8 @@ impl Analyzer {
             lazy_import_hints: Vec::new(),
             unreachable_functions: BTreeSet::new(),
             unsafe_depth: 0,
+            unsafe_bodies: HashSet::new(),
+            text_made_from: HashSet::new(),
             loop_depth: 0,
             initialization_loops: Vec::new(),
             initialization_condition: None,
@@ -4198,6 +4208,8 @@ impl Analyzer {
         self.inert_method_calls.clear();
         self.format_method_calls.clear();
         self.typed_inert_candidates.clear();
+        self.unsafe_bodies.clear();
+        self.text_made_from.clear();
         self.typed_inert_calls.clear();
         self.uncertified_loans.clear();
         self.param_view_stores.clear();
@@ -5073,6 +5085,7 @@ impl Analyzer {
             .into_iter()
             .map(|summary| (summary.callable.clone(), summary))
             .collect();
+        self.text_made_from = self.bc_collect_text_makers();
     }
 
     /// A method call: opaque until `resolve_method_call_effects` finds its
@@ -5090,10 +5103,11 @@ impl Analyzer {
 
     /// A call of the Display-variadic function `callee` (D-024) that cannot
     /// reach the caller (plan C20f): each variadic value arrives as its
-    /// display text, every fixed argument is a literal, and the result is a
-    /// plain scalar or `void`, so the callee can keep no text and has no
-    /// exclusive argument to store one into. `literal_prefix[i]` says
-    /// whether positional argument `i` is a literal. Variadic bodies are
+    /// display text, every fixed argument is a literal, a text or a number
+    /// (`io.println(v)`, plan C20ni), and the result is a plain scalar or
+    /// `void`, so the callee can keep no text and has no exclusive argument to
+    /// store one into. `literal_prefix[i]` says whether positional argument
+    /// `i` is a literal. Variadic bodies are
     /// never verified, so this rests on the signature and on safe code having
     /// no other escape for a text (no safe mutable statics; threads and `qo`
     /// are checked separately, D-036): a safe static or interior-mutable
@@ -5112,7 +5126,10 @@ impl Analyzer {
                 matches!(ty, TypeKind::Void | TypeKind::Bool) || Self::is_integer(&ty) || Self::is_float(&ty)
             })
             && literal_prefix.len() >= fixed
-            && literal_prefix[..fixed].iter().all(|literal| *literal)
+            && symbol.params.iter().zip(&literal_prefix[..fixed]).all(|(ty, literal)| {
+                let ty = self.resolve_type_aliases(ty);
+                *literal || matches!(ty, TypeKind::Str) || control_flow::is_plain_scalar(&ty)
+            })
     }
 
     pub(super) fn is_literal_argument(expr: &Expr) -> bool {
@@ -5275,7 +5292,13 @@ impl Analyzer {
             };
             let safe_source = match effect {
                 Some(OwnershipCallEffect::Direct(target)) => safe_function(target),
-                Some(OwnershipCallEffect::Opaque) => path_target.as_deref().is_some_and(safe_function),
+                Some(OwnershipCallEffect::Opaque) => {
+                    receiver.is_none_or(|span| {
+                        self.latest_annotation(span)
+                            .and_then(|annotation| annotation.ty.as_ref())
+                            .is_some_and(|ty| matches!(self.resolve_type_aliases(ty), TypeKind::Str))
+                    }) && path_target.as_deref().is_some_and(safe_function)
+                }
                 _ => false,
             };
             if !safe_source {

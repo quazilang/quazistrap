@@ -32734,6 +32734,2309 @@ fn main() void { var k = 0; k += 1; const o = if k == 1 { None } else { Some(pan
 """, 'arg 1: expected T, got String', "S08"),
 })
 
+# Batch 25: values that keep a view of themselves, or store through a
+# reference that they hold, and references to text variables (C20mz, C20na to
+# C20nd, C20ng).
+VALID.update({
+    "holder_store_g01": ("""import std.io;
+struct C { s: String }
+fn dup(a: &Array[&C]!) void { const r = a[0]; a.push(r); }
+fn main() void { const c = C { s: "one{1} long text to be on the heap" }; var a: Array[&C] = Array.new(); a.push(&c); dup(&a!); io.println("{a.len()} {a[1].s}"); }
+""", '2 one1 long text to be on the heap\n'),
+    "holder_store_g03": ("""import std.io;
+struct P { a: str, b: str }
+fn st(d: &str!, s: str) void { *d = s; }
+fn go(p: &P!) void { const r = p.b; st(&p.a!, r); st(&p.a!, p.b); }
+fn main() void { var p = P { a: "x", b: "y" }; go(&p!); io.println(p.a); }
+""", 'y\n'),
+    "holder_store_g04": ("""import std.io;
+struct P { a: str, b: str }
+fn id(d: &str!) &str! { ret d; }
+fn go(p: &P!) void { *id(&p.a!) = p.b; const r = p.b; *id(&p.a!) = r; }
+fn main() void { var p = P { a: "x", b: "y" }; go(&p!); io.println(p.a); }
+""", 'y\n'),
+    "holder_store_g05": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn main() void { var c = "lit"; const o: String = "owner{1} long text to be on the heap"; st(H { r: &c!, v: o.as_str() }); io.println(c); }
+""", 'owner1 long text to be on the heap\n'),
+    "held_reference_j01": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn main() void { var o: String = "owner{1} long text to be on the heap"; var c = "lit"; for i: 0..2 { const q = &c!; st(H { r: q, v: o.as_str() }); }
+ io.println(c); c = "new"; io.println(c); }
+""", 'owner1 long text to be on the heap\nnew\n'),
+    "held_reference_j02": ("""import std.io;
+struct N { r: &i64!, v: str }
+fn st(h: N) void { *h.r = h.v.len() as i64; }
+fn main() void { var c: i64 = 1; var o: String = "owner{1} long text to be on the heap"; for i: 0..2 { st(N { r: &c!, v: o.as_str() }); }
+ o = "other{2} long text to be on the heap"; io.println("{c} {o}"); }
+""", '34 other2 long text to be on the heap\n'),
+    "held_reference_j03": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn main() void { var c = "lit"; if true { var o: String = "owner{1} long text to be on the heap"; const n = H { r: &c!, v: o.as_str() }; io.println(n.v); }
+ io.println(c); }
+""", 'owner1 long text to be on the heap\nlit\n'),
+    "held_reference_j04": ("""import std.io;
+struct R { out: &Array[i64]!, src: str }
+fn run(p: &R!) void { p.out.push(p.src.len() as i64); }
+fn f() Array[i64] { var c: Array[i64] = Array.new(); var o: String = "owner{1} long text to be on the heap"; var p = R { out: &c!, src: o.as_str() }; run(&p!); run(&p!); ret c; }
+fn main() void { const l = f(); io.println("{l.len()} {l[1]}"); }
+""", '2 34\n'),
+    "text_slot_m02": ("""import std.io;
+struct M { a: str, n: i64 }
+struct MO { a: str, b: String }
+fn put(d: &str!, t: str) void { *d = t; }
+fn get(d: &str!) str { ret *d; }
+fn idm(d: &str!) &str! { ret d; }
+fn main() void { var c = "x"; const q = &c!; const t = *q; c = "y"; io.println("{t} {c}"); }
+""", 'x y\n'),
+    "text_slot_m03": ("""import std.io;
+struct M { a: str, n: i64 }
+struct MO { a: str, b: String }
+fn put(d: &str!, t: str) void { *d = t; }
+fn get(d: &str!) str { ret *d; }
+fn idm(d: &str!) &str! { ret d; }
+fn main() void { var c = "x"; const q = &c!; const t = get(q); c = "y"; io.println("{t} {c}"); }
+""", 'x y\n'),
+    "text_slot_m04": ("""import std.io;
+struct M { a: str, n: i64 }
+struct MO { a: str, b: String }
+fn put(d: &str!, t: str) void { *d = t; }
+fn get(d: &str!) str { ret *d; }
+fn idm(d: &str!) &str! { ret d; }
+fn main() void { var c = "x"; const t = get(&c!); c = "y"; io.println("{t} {c}"); }
+""", 'x y\n'),
+    "text_slot_m05": ("""import std.io;
+struct M { a: str, n: i64 }
+struct MO { a: str, b: String }
+fn put(d: &str!, t: str) void { *d = t; }
+fn get(d: &str!) str { ret *d; }
+fn idm(d: &str!) &str! { ret d; }
+fn f() str { var c = "x"; const q = &c!; *q = "z"; ret *q; }
+fn main() void { io.println(f()); }
+""", 'z\n'),
+    "text_slot_m06": ("""import std.io;
+struct M { a: str, n: i64 }
+struct MO { a: str, b: String }
+fn put(d: &str!, t: str) void { *d = t; }
+fn get(d: &str!) str { ret *d; }
+fn idm(d: &str!) &str! { ret d; }
+fn f(t: str) str { var c = t; const q = &c!; const r = *q; ret r; }
+fn main() void { io.println(f("abc")); }
+""", 'abc\n'),
+    "text_slot_m07": ("""import std.io;
+struct M { a: str, n: i64 }
+struct MO { a: str, b: String }
+fn put(d: &str!, t: str) void { *d = t; }
+fn get(d: &str!) str { ret *d; }
+fn idm(d: &str!) &str! { ret d; }
+fn f(t: str) str { var p = M { a: t, n: 1 }; const q = &p.a!; const r = *q; ret r; }
+fn main() void { io.println(f("abc")); }
+""", 'abc\n'),
+    "text_slot_m08": ("""import std.io;
+struct M { a: str, n: i64 }
+struct MO { a: str, b: String }
+fn put(d: &str!, t: str) void { *d = t; }
+fn get(d: &str!) str { ret *d; }
+fn idm(d: &str!) &str! { ret d; }
+fn f(t: str) str { var p = M { a: t, n: 1 }; const q = &p.a!; ret *q; }
+fn main() void { io.println(f("abc")); }
+""", 'abc\n'),
+    "text_slot_m12": ("""import std.io;
+struct M { a: str, n: i64 }
+struct MO { a: str, b: String }
+fn put(d: &str!, t: str) void { *d = t; }
+fn get(d: &str!) str { ret *d; }
+fn idm(d: &str!) &str! { ret d; }
+fn main() void { var c = "x"; for i: 0..3 { const q = &c!; put(q, "z"); }
+ c = "w"; io.println(c); }
+""", 'w\n'),
+    "text_slot_m13": ("""import std.io;
+struct M { a: str, n: i64 }
+struct MO { a: str, b: String }
+fn put(d: &str!, t: str) void { *d = t; }
+fn get(d: &str!) str { ret *d; }
+fn idm(d: &str!) &str! { ret d; }
+fn main() void { var o: String = "owner{1} long text to be on the heap"; var c = "x"; const q = &c!; put(q, o.as_str()); const t = *q; io.println(t); io.println(o.as_str()); }
+""", 'owner1 long text to be on the heap\nowner1 long text to be on the heap\n'),
+    "text_slot_m16": ("""import std.io;
+struct M { a: str, n: i64 }
+struct MO { a: str, b: String }
+fn put(d: &str!, t: str) void { *d = t; }
+fn get(d: &str!) str { ret *d; }
+fn idm(d: &str!) &str! { ret d; }
+struct K { r: &str! }
+fn main() void { var c = "x"; const k = K { r: &c! }; const t = *k.r; put(k.r, "y"); io.println(t); c = "z"; io.println(c); }
+""", 'x\nz\n'),
+    "text_slot_m17": ("""import std.io;
+struct M { a: str, n: i64 }
+struct MO { a: str, b: String }
+fn put(d: &str!, t: str) void { *d = t; }
+fn get(d: &str!) str { ret *d; }
+fn idm(d: &str!) &str! { ret d; }
+fn main() void { var a = [ "x", "y" ]; const q = &a[1]!; const t = *q; a[0] = "z"; io.println("{t} {a[0]}"); }
+""", 'y z\n'),
+    "text_slot_m18": ("""import std.io;
+struct M { a: str, n: i64 }
+struct MO { a: str, b: String }
+fn put(d: &str!, t: str) void { *d = t; }
+fn get(d: &str!) str { ret *d; }
+fn idm(d: &str!) &str! { ret d; }
+fn sw(a: &str!, b: &str!) void { const t = *a; *a = *b; *b = t; }
+fn main() void { var p = M { a: "x", n: 1 }; var c = "c"; sw(&p.a!, &c!); p.a = "q"; io.println("{p.a} {c}"); }
+""", 'q x\n'),
+    "text_slot_m19": ("""import std.io;
+struct M { a: str, n: i64 }
+struct MO { a: str, b: String }
+fn put(d: &str!, t: str) void { *d = t; }
+fn get(d: &str!) str { ret *d; }
+fn idm(d: &str!) &str! { ret d; }
+fn main() void { var n = 5; var r = &n; const q = &r!; const z = 7; *q = &z; const v = *q; r = &n; io.println("{*v} {*r}"); }
+""", '7 5\n'),
+    "text_slot_m20": ("""import std.io;
+struct M { a: str, n: i64 }
+struct MO { a: str, b: String }
+fn put(d: &str!, t: str) void { *d = t; }
+fn get(d: &str!) str { ret *d; }
+fn idm(d: &str!) &str! { ret d; }
+fn main() void { var c = "x"; const f = if c.len() > 0 { &c! } else { &c! }; const t = *f; c = "y"; io.println("{t} {c}"); }
+""", 'x y\n'),
+    "text_slot_y05": ("""import std.io;
+struct Q { a: &Array[str]!, b: &Array[str]! }
+fn mix(q: Q) void { q.a.push(q.b[0]); q.b.push("k"); }
+fn main() void { var a: Array[str] = Array.new(); var b: Array[str] = Array.new(); b.push("b"); mix(Q { a: &a!, b: &b! }); a.push("x"); b.push("y"); mix(Q { a: &a!, b: &b! }); io.println("{a.len()} {b.len()} {a[0]}"); }
+""", '3 4 b\n'),
+    "reference_copied_between_fields_p2": ("""import std.io;
+@derive(Copy)
+struct W { n: i64, m: i64 }
+struct H { z: W, r: &W, k: i64 }
+struct B { r: &W }
+fn mk(n: i64) W { ret W { n: n, m: 0 }; }
+fn upd(p: &W!) i64 { p.n = p.n + 100; ret 0; }
+fn val(p: &W) i64 { ret p.n; }
+fn id(a: &W) &W { ret a; }
+fn main() void { var w1 = mk(28); var w2 = mk(23); var fa3 = [&w1, &w2]; var aa4: Array[&W] = Array.new(); aa4.push(fa3[1]); upd(&w2!); io.println("{w2.n}"); }
+""", '123\n'),
+    "reference_copied_between_fields_p5": ("""import std.io;
+@derive(Copy)
+struct W { n: i64, m: i64 }
+struct H { z: W, r: &W, k: i64 }
+struct B { r: &W }
+fn mk(n: i64) W { ret W { n: n, m: 0 }; }
+fn upd(p: &W!) i64 { p.n = p.n + 100; ret 0; }
+fn val(p: &W) i64 { ret p.n; }
+fn id(a: &W) &W { ret a; }
+fn main() void { var w1 = mk(2); var b = B { r: &w1 }; var c = B { r: b.r }; w1 = mk(23); io.println("{w1.n}"); }
+""", '23\n'),
+    "reference_copied_between_fields_p6": ("""import std.io;
+@derive(Copy)
+struct W { n: i64, m: i64 }
+struct H { z: W, r: &W, k: i64 }
+struct B { r: &W }
+fn mk(n: i64) W { ret W { n: n, m: 0 }; }
+fn upd(p: &W!) i64 { p.n = p.n + 100; ret 0; }
+fn val(p: &W) i64 { ret p.n; }
+fn id(a: &W) &W { ret a; }
+fn main() void { var w1 = mk(2); var w3 = mk(4); var c = B { r: &w3 }; const r = &w1; c.r = r; w1 = mk(23); io.println("{w1.n}"); }
+""", '23\n'),
+    "reference_copied_between_fields_q1": ("""import std.io;
+@derive(Copy)
+struct W { n: i64, m: i64 }
+struct SL { r: &W, q: &W }
+struct B { r: &W }
+fn mk(n: i64) W { ret W { n: n, m: 0 }; }
+fn upd(p: &W!) i64 { p.n = p.n + 100; ret 0; }
+fn val(p: &W) i64 { ret p.n; }
+fn cf(a: &W, s: &SL!) void { s.r = a; s.q = s.r; s.r = a; s.q = s.r; }
+fn main() void { var wa = mk(1); var ws = mk(2); var sl = SL { r: &ws, q: &ws }; cf(&wa, &sl!); io.println("{val(sl.q)}"); wa = mk(3); io.println("{wa.n}"); }
+""", '1\n3\n'),
+    "reference_copied_between_fields_q2": ("""import std.io;
+@derive(Copy)
+struct W { n: i64, m: i64 }
+struct SL { r: &W, q: &W }
+struct B { r: &W }
+fn mk(n: i64) W { ret W { n: n, m: 0 }; }
+fn upd(p: &W!) i64 { p.n = p.n + 100; ret 0; }
+fn val(p: &W) i64 { ret p.n; }
+fn main() void { var s: i64 = 0; var w5 = mk(5); var w4 = mk(4); var bs: [B; 2] = [B { r: &w5 }, B { r: &w5 }]; bs[0].r = &w4; if val(&w5) > 1 { s += val(bs[0].r); var h = B { r: &w4 }; var aa: Array[&W] = Array.new(); aa.push(h.r); h.r = &w4; }
+ s += upd(&w4!); io.println("{s} {w4.n}"); }
+""", '4 104\n'),
+    "reference_copied_between_fields_n4": ("""import std.io;
+struct H { r: &str!, v: str }
+struct N { r: &i64!, v: str }
+struct A { r: &Array[str]!, v: str }
+fn q(h: H) void { *h.r = "z"; }
+fn main() void { var c = "lit"; var o = String.from("an owner whose text is long enough for the heap"); q(H { r: &c!, v: o.as_str() }); o = String.from("another text that is long enough for the heap"); io.println(c); }
+""", 'z\n'),
+    "reference_copied_between_fields_n5": ("""import std.io;
+struct H { r: &str!, v: str }
+struct N { r: &i64!, v: str }
+struct A { r: &Array[str]!, v: str }
+fn q(h: N) void { *h.r = h.v.len() as i64; }
+fn main() void { var c: i64 = 1; var o = String.from("an owner whose text is long enough for the heap"); q(N { r: &c!, v: o.as_str() }); o = String.from("another text that is long enough for the heap"); io.println("{c}"); }
+""", '47\n'),
+    "reference_copied_between_fields_n6": ("""import std.io;
+struct H { r: &str!, v: str }
+struct N { r: &i64!, v: str }
+struct A { r: &Array[str]!, v: str }
+fn q(h: A) void { h.r.push("t"); }
+fn main() void { var c: Array[str] = Array.new(); var o = String.from("an owner whose text is long enough for the heap"); q(A { r: &c!, v: o.as_str() }); o = String.from("another text that is long enough for the heap"); io.println(c[0]); }
+""", 't\n'),
+    "holder_in_everyday_code_a01": ("""import std.io;
+struct Lexer { src: str, pos: i64, toks: &Array[str]! }
+impl Lexer { fn step(self: &Lexer!) bool { if self.pos >= 3 { ret false; }
+ self.pos += 1; self.toks.push("t"); ret true; } }
+fn lex(s: str) Array[str] { var out: Array[str] = Array.new(); var l = Lexer { src: s, pos: 0, toks: &out! }; for i: 0..5 { l.step(); }
+ ret out; }
+fn main() void { var o: String = "owner{1} long text to be on the heap"; const t = lex(o.as_str()); io.println("{t.len()} {t[0]}"); }
+""", '3 t\n'),
+    "holder_in_everyday_code_a06": ("""import std.io;
+struct S { a: str, b: String }
+fn set(d: &str!, t: str) void { *d = t; }
+fn f(s: &S!, t: str) void { set(&s.a!, t); s.b = "new{1}"; }
+fn main() void { var s = S { a: "1", b: "x{1}" }; f(&s!, "q"); io.println("{s.a} {s.b}"); }
+""", 'q new1\n'),
+    "holder_in_everyday_code_a07": ("""import std.io;
+fn max(a: &i64!, b: &i64!) &i64! { if *a > *b { ret a; }
+ ret b; }
+fn main() void { var x: i64 = 1; var y: i64 = 2; *max(&x!, &y!) = 9; io.println("{x} {y}"); }
+""", '1 9\n'),
+    "holder_in_everyday_code_a08": ("""import std.io;
+fn first(a: &str!, b: &str!) &str! { ret a; }
+fn main() void { var x = "a"; var y = "b"; *first(&x!, &y!) = "c"; x = "d"; io.println("{x} {y}"); }
+""", 'd b\n'),
+    "holder_in_everyday_code_a09": ("""import std.io;
+struct It { xs: &Array[str], i: i64, best: &str! }
+fn scan(it: &It!) void { for i: 0..2 { *it.best = "k"; it.i += 1; }
+ }
+fn main() void { var xs: Array[str] = Array.new(); xs.push("p"); var b = "none"; var it = It { xs: &xs, i: 0, best: &b! }; scan(&it!); io.println("{it.i}"); io.println(b); b = "z"; io.println(b); }
+""", '2\nk\nz\n'),
+    "holder_in_everyday_code_a12": ("""import std.io;
+fn upd(xs: &Array[str]!) void { const n = xs.len(); for i: 0..n { const t = xs[i]; xs.push(t); }
+ }
+fn main() void { var a: Array[str] = Array.new(); a.push("1"); a.push("2"); upd(&a!); io.println("{a.len()} {a[3]}"); }
+""", '4 2\n'),
+    "holder_in_everyday_code_a13": ("""import std.io;
+struct M { cur: str, all: Array[str], own: Array[i64] }
+fn go(m: &M!) void { const c = m.all[0]; m.cur = c; m.all.push(c); m.all.push(m.cur); }
+fn main() void { var m = M { cur: "", all: Array.new(), own: Array.new() }; m.all.push("z"); go(&m!); io.println("{m.cur} {m.all.len()}"); }
+""", 'z 3\n'),
+})
+REJECTED.update({
+    "reference_to_a_text_field_escapes": ("""import std.io;
+struct M { a: str, n: i64 }
+fn f(t: str) &str! { var m = M { a: t, n: 1 }; var p = &m!; const q = &p.a!; ret q; }
+fn main() void { const r = f("first"); const s = f("second"); io.println(*r); *r = "zz"; io.println(*s); }
+""", 'cannot return a borrowed value (string view, reference or closure capturing one): it borrows `m`, which does not outlive this function', "S10"),
+    "holder_stores_what_it_holds": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; st(H { r: &c!, v: o.as_str() }); o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "holder_pushes_what_it_holds": ("""import std.io;
+struct H { r: &Array[str]!, s: &String }
+fn st(h: H) void { h.r.push(h.s.as_str()); }
+fn main() void { var c: Array[str] = Array.new(); var o: String = "owner{1} long text to be on the heap"; st(H { r: &c!, s: &o }); o = "other{2} long text to be on the heap"; io.println(c[0]); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "holder_stores_into_a_struct": ("""import std.io;
+struct M { a: str }
+struct H { r: &M!, s: str }
+fn st(h: H) void { h.r.a = h.s; }
+fn main() void { var c = M { a: "lit" }; var o: String = "owner{1} long text to be on the heap"; st(H { r: &c!, s: o.as_str() }); o = "other{2} long text to be on the heap"; io.println(c.a); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "call_stores_a_view_into_its_owner": ("""import std.io;
+struct M { a: str, b: String }
+fn st(d: &str!, s: &String) void { *d = s.as_str(); }
+fn go(m: &M!) void { st(&m.a!, &m.b); }
+fn main() void {
+    var m = M { a: "x", b: "one{1} long text to be on the heap" };
+    go(&m!);
+    m.b = "two{2} long text to be on the heap";
+    io.println(m.a);
+}
+""", 'cannot store a view of or reference to `m` inside `m` itself', "S10"),
+    "view_of_the_owner_read_out_of_a_literal": ("""import std.io;
+struct M { a: str, b: String }
+struct R { x: str, n: i64 }
+fn go(m: &M!) void { m.a = R { x: m.b.as_str(), n: 1 }.x; }
+fn main() void {
+    var m = M { a: "x", b: "one{1} long text to be on the heap" };
+    go(&m!);
+    m.b = "two{2} long text to be on the heap";
+    io.println(m.a);
+}
+""", 'cannot store a view of or reference to `m` inside `m` itself', "S10"),
+    "view_of_the_owner_from_a_user_index": ("""import std.io;
+struct M { a: str, b: String }
+struct N { a: str, m: M, xs: Array[M] }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk(t: str) M { ret M { a: t, b: big(1) }; }
+fn nk(t: str) N { ret N { a: t, m: mk(t), xs: Array.new() }; }
+impl Index[i64, str] for M { fn index(self: &M, i: i64) str { ret self.b.as_str(); } }
+fn go(n: &N!) void { n.a = n.m[0]; n.m.b = big(3); io.println(n.a); }
+fn main() void { var n = nk("lit"); go(&n!); }
+""", 'cannot store a view of or reference to `n` inside `n` itself', "S10"),
+    "view_stored_through_a_call_result": ("""import std.io;
+struct M { a: str, b: String }
+fn id(d: &str!) &str! { ret d; }
+fn go(m: &M!) void { *id(&m.a!) = m.b.as_str(); }
+fn main() void {
+    var m = M { a: "x", b: "one{1} long text to be on the heap" };
+    go(&m!);
+    m.b = "two{2} long text to be on the heap";
+    io.println(m.a);
+}
+
+""", 'cannot store a view of or reference to `m` inside `m` itself', "S10"),
+    "call_stores_a_view_into_its_owner_d01": ("""import std.io;
+struct I { t: str, u: String }
+struct L { src: String, cur: str, last: str, toks: Array[str], in: I, list: Array[I], n: i64 }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk(t: str) L { ret L { src: big(1), cur: t, last: t, toks: Array.new(), in: I { t: t, u: big(2) }, list: Array.new(), n: 0 }; }
+fn sh(l: &L) void { io.println("{l.cur} {l.last} {l.in.t} {l.toks.len()}"); }
+fn st(d: &str!, s: &String) void { *d = s.as_str(); }
+fn go(l: &L!) void { st(&l.cur!, &l.src); l.src = big(3); io.println(l.cur); }
+fn main() void { var l = mk("lit"); go(&l!); }
+""", 'cannot store a view of or reference to `l` inside `l` itself', "S10"),
+    "call_stores_a_view_into_its_owner_d02": ("""import std.io;
+struct I { t: str, u: String }
+struct L { src: String, cur: str, last: str, toks: Array[str], in: I, list: Array[I], n: i64 }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk(t: str) L { ret L { src: big(1), cur: t, last: t, toks: Array.new(), in: I { t: t, u: big(2) }, list: Array.new(), n: 0 }; }
+fn sh(l: &L) void { io.println("{l.cur} {l.last} {l.in.t} {l.toks.len()}"); }
+fn st(d: &str!, s: &String) void { *d = s.as_str(); }
+fn go(l: &L!) void { st(&l.cur!, &l.src); }
+fn main() void { var l = mk("lit"); go(&l!); l.src = big(3); io.println(l.cur); }
+""", 'cannot store a view of or reference to `l` inside `l` itself', "S10"),
+    "call_stores_a_view_into_its_owner_d05": ("""import std.io;
+struct I { t: str, u: String }
+struct L { src: String, cur: str, last: str, toks: Array[str], in: I, list: Array[I], n: i64 }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk(t: str) L { ret L { src: big(1), cur: t, last: t, toks: Array.new(), in: I { t: t, u: big(2) }, list: Array.new(), n: 0 }; }
+fn sh(l: &L) void { io.println("{l.cur} {l.last} {l.in.t} {l.toks.len()}"); }
+fn st(d: &Array[str]!, s: &String) void { d.push(s.as_str()); }
+fn go(l: &L!) void { st(&l.toks!, &l.src); }
+fn main() void { var l = mk("lit"); go(&l!); l.src = big(3); io.println(l.toks[0]); }
+""", 'cannot store a view of or reference to `l` inside `l` itself', "S10"),
+    "call_stores_a_view_into_its_owner_o13": ("""import std.io;
+struct M { a: str, b: String }
+struct N { a: str, m: M, xs: Array[M] }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk(t: str) M { ret M { a: t, b: big(1) }; }
+fn nk(t: str) N { ret N { a: t, m: mk(t), xs: Array.new() }; }
+fn st(d: &str!, s: &String) void { *d = s.as_str(); }
+fn go(m: &M!) &M! { st(&m.a!, &m.b); ret m; }
+fn main() void { var m = mk("x"); go(&m!).b = big(3); io.println(m.a); }
+""", 'cannot store a view of or reference to `m` inside `m` itself', "S10"),
+    "view_of_the_owner_out_of_a_temporary_l04": ("""import std.io;
+struct M { a: str, b: String }
+struct N { a: str, m: M, xs: Array[M] }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk(t: str) M { ret M { a: t, b: big(1) }; }
+fn nk(t: str) N { ret N { a: t, m: mk(t), xs: Array.new() }; }
+struct R { x: str, y: i64 }
+fn go(m: &M!) void { m.a = R { x: m.b.as_str(), y: 1 }.x; }
+fn main() void { var n = mk("lit"); go(&n!); n.b = big(3); io.println(n.a); }
+""", 'cannot store a view of or reference to `m` inside `m` itself', "S10"),
+    "view_of_the_owner_out_of_a_temporary_l05": ("""import std.io;
+struct M { a: str, b: String }
+struct N { a: str, m: M, xs: Array[M] }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk(t: str) M { ret M { a: t, b: big(1) }; }
+fn nk(t: str) N { ret N { a: t, m: mk(t), xs: Array.new() }; }
+struct R { x: str, y: i64 }
+fn f(m: &M) R { ret R { x: m.b.as_str(), y: 1 }; }
+fn go(m: &M!) void { m.a = f(m).x; }
+fn main() void { var n = mk("lit"); go(&n!); n.b = big(3); io.println(n.a); }
+""", 'cannot store a view of or reference to `m` inside `m` itself', "S10"),
+    "view_of_the_owner_out_of_a_temporary_u18": ("""import std.io;
+struct P { x: str, y: str }
+impl Copy for P {}
+struct M { p: P, arr: [str; 2], a: str, b: String, o: Option[str] }
+fn big(n: i64) String { ret "big{n} long text to be on the heap"; }
+fn mk(t: str) M { ret M { p: P { x: t, y: t }, arr: [t, t], a: t, b: big(1), o: Some(t) }; }
+fn sho(o: Option[str]) void { match o { Some(s): io.println(s), None: io.println("none") }; }
+fn go(m: &M!) void { m.a = P { x: m.b.view(0, 4), y: "z" }.x; m.b = big(3); io.println(m.a); }
+fn main() void { var m = mk("lit"); go(&m!); }
+
+""", 'cannot store a view of or reference to `m` inside `m` itself', "S10"),
+    "holder_store_h05": ("""import std.io;
+struct G[T] { r: &T!, v: T }
+fn st[T: Copy](h: G[T]) void { *h.r = h.v; }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; st(G { r: &c!, v: o.as_str() }); o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "holder_store_h06": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; const f: fn(H) void = st; f(H { r: &c!, v: o.as_str() }); o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "holder_store_h07": ("""import std.io;
+struct H { r: &str!, v: str }
+trait T { fn st(self: Self) void; }
+impl T for H { fn st(self: H) void { *self.r = self.v; } }
+fn go[X: T](x: X) void { x.st(); }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; go(H { r: &c!, v: o.as_str() }); o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "holder_store_h08": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { const q = h.r; *q = h.v; }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; st(H { r: &c!, v: o.as_str() }); o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "holder_store_h10": ("""import std.io;
+struct H { r: &str!, v: str }
+fn mk(c: &str!, s: str) H { ret H { r: c, v: s }; }
+fn st(h: H) void { *h.r = h.v; }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; st(mk(&c!, o.as_str())); o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "holder_store_h11": ("""import std.io;
+struct H { r: &str!, v: str }
+fn in1(x: H) void { *x.r = x.v; }
+fn st(h: Option[H]) void { match h { Some(x): in1(x), None: io.println("n") }; }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; st(Some(H { r: &c!, v: o.as_str() })); o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "holder_store_h14": ("""import std.io;
+struct D { a: &Array[str]!, b: &String! }
+fn run(d: D) void { d.a.push(d.b.as_str()); }
+fn main() void { var c: Array[str] = Array.new(); var o: String = "owner{1} long text to be on the heap"; run(D { a: &c!, b: &o! }); o = "other{2} long text to be on the heap"; io.println(c[0]); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "holder_store_r01": ("""import std.io;
+struct M { a: str, b: String }
+fn st(d: &str!, s: &String) void { *d = s.as_str(); }
+fn go(m: &M!) void { const r = &m.b; st(&m.a!, r); }
+fn main() void {
+    var m = M { a: "x", b: "one{1} long text to be on the heap" };
+    go(&m!);
+    m.b = "two{2} long text to be on the heap";
+    io.println(m.a);
+}
+""", 'cannot store a view of or reference to `m` inside `m` itself', "S10"),
+    "holder_store_r09": ("""import std.io;
+struct M { a: str, b: String }
+fn st(d: &Array[str]!, s: &String) void { d.push(s.as_str()); }
+struct L { l: Array[str], b: String }
+fn go(m: &L!) void { const r = &m.b; st(&m.l!, r); }
+fn main() void { var m = L { l: Array.new(), b: "one{1} long text to be on the heap" }; go(&m!); m.b = "two{2} long text to be on the heap"; io.println(m.l[0]); }
+""", 'cannot store a view of or reference to `m` inside `m` itself', "S10"),
+    "held_reference_h01": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn g(h: H) void { st(h); }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; g(H { r: &c!, v: o.as_str() }); o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "held_reference_h02": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn g(p: &str!, t: str) void { st(H { r: p, v: t }); }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; g(&c!, o.as_str()); o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "held_reference_h03": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn g(p: &str!) void { var o: String = "owner{1} long text to be on the heap"; st(H { r: p, v: o.as_str() }); }
+fn main() void { var c = "lit"; g(&c!); io.println(c); }
+""", 'this call may store a view of or reference to `o` through a reference that a parameter holds, which would outlive it', "S10"),
+    "held_reference_h04": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+struct W { h: H, n: i64 }
+fn s2(w: W) void { st(w.h); }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; s2(W { h: H { r: &c!, v: o.as_str() }, n: 1 }); o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "held_reference_h05": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+struct W { h: H, t: str }
+fn s2(w: W) void { *w.h.r = w.t; }
+fn g(h: H) void { var o: String = "owner{1} long text to be on the heap"; s2(W { h: h, t: o.as_str() }); }
+fn main() void { var c = "lit"; g(H { r: &c!, v: "x" }); io.println(c); }
+""", 'this call may store a view of or reference to `o` through a reference that a parameter holds, which would outlive it', "S10"),
+    "held_reference_h06": ("""import std.io;
+struct P { out: &Array[str]!, src: str }
+fn run(p: P) void { p.out.push(p.src); }
+fn main() void { var c: Array[str] = Array.new(); var o: String = "owner{1} long text to be on the heap"; run(P { out: &c!, src: o.as_str() }); o = "other{2} long text to be on the heap"; io.println(c[0]); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "held_reference_h07": ("""import std.io;
+struct P { out: &Array[str]!, src: str }
+fn run(p: P) void { p.out.push(p.src); }
+fn f() Array[str] { var c: Array[str] = Array.new(); var o: String = "owner{1} long text to be on the heap"; run(P { out: &c!, src: o.as_str() }); ret c; }
+fn main() void { const l = f(); io.println(l[0]); }
+""", 'cannot return a borrowed value (string view, reference or closure capturing one): it borrows `o`, which does not outlive this function', "S10"),
+    "held_reference_h10": ("""import std.io;
+struct D { a: &Array[str]!, b: String }
+fn run(d: D) void { d.a.push(d.b.as_str()); }
+fn main() void { var c: Array[str] = Array.new(); run(D { a: &c!, b: "owner{1} long text to be on the heap" }); io.println(c[0]); }
+""", 'cannot store a view of or reference to `d` inside `d` itself', "S10"),
+    "held_reference_h11": ("""import std.io;
+struct Q { a: &Array[str]!, b: &Array[String]! }
+fn run(q: Q) void { q.a.push(q.b.get_ref(0).as_str()); }
+fn main() void { var x: Array[str] = Array.new(); var y: Array[String] = Array.new(); y.push("owner{1} long text to be on the heap"); run(Q { a: &x!, b: &y! }); y.push("z{2}"); const t = y.remove(0); y = Array.new(); io.println("{x[0]} {t.len()}"); }
+""", 'cannot mutate `y` while it is shared-borrowed', "S10"),
+    "held_reference_h12": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; const hs = [H { r: &c!, v: o.as_str() }]; all(hs); o = "other{2} long text to be on the heap"; io.println(c); }
+fn all(hs: [H; 1]) void { *hs[0].r = hs[0].v; }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "held_reference_h13": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; all([H { r: &c!, v: o.as_str() }]); o = "other{2} long text to be on the heap"; io.println(c); }
+fn all(hs: [H; 1]) void { *hs[0].r = hs[0].v; }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "held_reference_h14": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn all(hs: Array[H]) void { for h: hs { st(h); }
+ }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; var hs: Array[H] = Array.new(); hs.push(H { r: &c!, v: o.as_str() }); all(hs); o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "held_reference_h16": ("""import std.io;
+fn id(d: &str!) &str! { ret d; }
+fn g(d: &str!, t: str) void { *id(d) = t; }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; g(&c!, o.as_str()); o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "held_reference_h18": ("""import std.io;
+struct H { r: &str!, v: str }
+impl H { fn st(self: H) void { *self.r = self.v; } }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; H { r: &c!, v: o.as_str() }.st(); o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "held_reference_h21": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { swap(h); }
+fn swap(h: H) void { const t = *h.r; *h.r = h.v; io.println(t); }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; st(H { r: &c!, v: o.as_str() }); o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "held_reference_h22": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; const q = &c!; st(H { r: q, v: o.as_str() }); o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "held_reference_h24": ("""import std.io;
+struct M { a: str, b: String }
+fn st(d: &str!, s: &String) void { *d = s.as_str(); }
+fn go(m: &M!) void { const f: fn(&str!, &String) void = st; f(&m.a!, &m.b); }
+fn main() void { var m = M { a: "x", b: "one{1} long text to be on the heap" }; go(&m!); m.b = "two{2} long text to be on the heap"; io.println(m.a); }
+""", 'cannot store a view of or reference to `m` inside `m` itself', "S10"),
+    "held_reference_i02": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; const q = &c!; const p = q; st(H { r: p, v: o.as_str() }); o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "held_reference_i03": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn pick(a: &str!, b: &str!, f: bool) &str! { if f { ret a; }
+ ret b; }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; var d = "d"; const q = pick(&d!, &c!, false); st(H { r: q, v: o.as_str() }); o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "held_reference_i04": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; var d = "d"; const f = o.len() > 3; const q = if f { &c! } else { &d! }; st(H { r: q, v: o.as_str() }); o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "held_reference_i05": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; var h = H { r: &c!, v: "z" }; h.v = o.as_str(); st(h); o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "held_reference_i07": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: &H!) void { const p = &h.r!; **p = h.v; }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; var h = H { r: &c!, v: "z" }; h.v = o.as_str(); st(&h!); o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "held_reference_l03": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn put(d: &str!, t: str) void { *d = t; }
+struct K { r: &str! }
+fn pk(k: K, t: str) void { *k.r = t; }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; const k = K { r: &c! }; pk(k, o.as_str()); o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "held_reference_l04": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn put(d: &str!, t: str) void { *d = t; }
+struct K { r: &str! }
+fn pk(k: K, t: str) void { *k.r = t; }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; const q = &c!; pk(K { r: q }, o.as_str()); o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "held_reference_l05": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn put(d: &str!, t: str) void { *d = t; }
+struct K { r: &str! }
+fn pk(k: K, t: str) void { *k.r = t; }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; const k = K { r: &c! }; put(k.r, o.as_str()); o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "held_reference_l08": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn put(d: &str!, t: str) void { *d = t; }
+struct K { r: &str! }
+fn pk(k: K, t: str) void { *k.r = t; }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; const q = &c!; const k = [K { r: q }]; pk(k[0], o.as_str()); o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "reference_copied_between_fields_x1": ("""import std.io;
+@derive(Copy)
+struct W { n: i64, m: i64 }
+struct H { z: W, r: &W, k: i64 }
+struct B { r: &W }
+fn mk(n: i64) W { ret W { n: n, m: 0 }; }
+fn upd(p: &W!) i64 { p.n = p.n + 100; ret 0; }
+fn val(p: &W) i64 { ret p.n; }
+fn id(a: &W) &W { ret a; }
+fn main() void { var w1 = mk(2); var b = B { r: &w1 }; var c = B { r: b.r }; w1 = mk(23); io.println("{c.r.n}"); }
+""", 'cannot mutate `w1` while it is shared-borrowed', "S10"),
+    "reference_copied_between_fields_x2": ("""import std.io;
+@derive(Copy)
+struct W { n: i64, m: i64 }
+struct H { z: W, r: &W, k: i64 }
+struct B { r: &W }
+fn mk(n: i64) W { ret W { n: n, m: 0 }; }
+fn upd(p: &W!) i64 { p.n = p.n + 100; ret 0; }
+fn val(p: &W) i64 { ret p.n; }
+fn id(a: &W) &W { ret a; }
+fn main() void { var w1 = mk(2); var w3 = mk(4); var c = B { r: &w3 }; const r = &w1; c.r = r; w1 = mk(23); io.println("{c.r.n}"); }
+""", 'cannot mutate `w1` while it is shared-borrowed', "S10"),
+    "reference_copied_between_fields_x3": ("""import std.io;
+@derive(Copy)
+struct W { n: i64, m: i64 }
+struct SL { r: &W, q: &W }
+struct B { r: &W }
+fn mk(n: i64) W { ret W { n: n, m: 0 }; }
+fn upd(p: &W!) i64 { p.n = p.n + 100; ret 0; }
+fn val(p: &W) i64 { ret p.n; }
+fn cf(s: &SL!, a: &W) void { s.r = a; s.q = s.r; }
+fn main() void { var wa = mk(1); var ws = mk(2); var sl = SL { r: &ws, q: &ws }; cf(&sl!, &wa); wa = mk(3); io.println("{val(sl.q)}"); }
+""", 'cannot mutate `wa` while it is shared-borrowed', "S10"),
+    "text_slot_x02": ("""import std.io;
+struct M { a: str, n: i64 }
+struct MO { a: str, b: String }
+fn put(d: &str!, t: str) void { *d = t; }
+fn get(d: &str!) str { ret *d; }
+fn idm(d: &str!) &str! { ret d; }
+fn f() &str! { var c = "x"; ret idm(&c!); }
+fn main() void { io.println(*f()); }
+""", 'cannot return a borrowed value (string view, reference or closure capturing one): it borrows `c`, which does not outlive this function', "S10"),
+    "text_slot_x05": ("""import std.io;
+struct M { a: str, n: i64 }
+struct MO { a: str, b: String }
+fn put(d: &str!, t: str) void { *d = t; }
+fn get(d: &str!) str { ret *d; }
+fn idm(d: &str!) &str! { ret d; }
+struct K { r: &str! }
+fn f() K { var c = "x"; const k = K { r: &c! }; ret k; }
+fn main() void { io.println(*f().r); }
+""", 'cannot return a borrowed value (string view, reference or closure capturing one): it borrows `c`, which does not outlive this function', "S10"),
+})
+
+# The review of batch 25: a text lies where the variable that names it points,
+# also when it arrives through another variable or the arm of a `match`.
+VALID.update({
+    "held_text_r01": ("""import std.io;
+struct R { out: &Array[str]!, pre: str }
+fn say(r: &R!, m: str) void { r.out.push(m); io.println(m); }
+fn main() void { var l: Array[str] = Array.new(); var r = R { out: &l!, pre: "p" }; say(&r!, "a"); say(&r!, "b"); }
+""", 'a\nb\n'),
+    "held_text_r02": ("""import std.io;
+struct H { r: &str!, v: str }
+fn two(a: H, b: H) void { *a.r = b.v; }
+fn main() void { var c = "c"; var d = "d"; two(H { r: &c!, v: "1" }, H { r: &d!, v: "2" }); io.println(d); io.println(c); }
+""", 'd\n2\n'),
+    "held_text_sd01": ("""import std.io;
+struct H { r: &str!, v: str }
+fn g(h: &H!) void { *h.r = h.v; }
+fn main() void { var c = "lit"; if true { var h = H { r: &c!, v: "k" }; g(&h!); }
+ io.println(c); }
+""", 'k\n'),
+    "held_text_sd13": ("""import std.io;
+struct H { r: &str!, v: str }
+fn two(a: H, b: H) void { *a.r = b.v; *b.r = a.v; }
+fn main() void { io.println("z"); }
+""", 'z\n'),
+    "held_text_sj01": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn main() void { var c = "lit"; const h1 = H { r: &c!, v: "k" }; const h2 = H { r: h1.r, v: "z" }; st(h2); io.println(c); }
+""", 'z\n'),
+    "held_text_sj05": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn g(h: &H!) void { *h.r = h.v; }
+fn main() void { var c = "lit"; var h = H { r: &c!, v: "k" }; g(&h!); h.v = "z"; g(&h!); io.println(c); }
+""", 'z\n'),
+    "held_text_sj08": ("""import std.io;
+struct Tok { kind: i64, text: str }
+struct Lx { src: str, pos: i64, tok: &Tok! }
+fn adv(l: &Lx!) void { l.pos += 1; l.tok.kind = l.pos; l.tok.text = l.src; }
+fn main() void { var t = Tok { kind: 0, text: "" }; if true { var l = Lx { src: "s", pos: 0, tok: &t! }; adv(&l!); adv(&l!); }
+ io.println("{t.kind} {t.text}"); }
+""", '2 s\n'),
+    "held_text_sg11": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+struct W { a: str, b: str, s: String }
+fn main() void { var w = W { a: "1", b: "2", s: "s{1}" }; st(H { r: &w.a!, v: w.b }); io.println(w.a); w.s = "t{1}"; io.println("{w.a} {w.s}"); }
+""", '2\n2 t1\n'),
+    "held_text_sg12": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+struct W { a: str, b: str, s: String }
+fn go(w: &W!) void { st(H { r: &w.a!, v: w.b }); w.s = "t{1}"; }
+fn main() void { var w = W { a: "1", b: "2", s: "s{1}" }; go(&w!); io.println("{w.a} {w.s}"); }
+""", '2 t1\n'),
+    "held_text_sg16": ("""import std.io;
+struct St { cur: &str!, best: &i64!, names: Array[str] }
+fn upd(s: &St!, i: i64) void { if i > *s.best { *s.best = i; *s.cur = s.names[i as i64]; } }
+fn main() void { var c = "none"; var b: i64 = 0; if true { var s = St { cur: &c!, best: &b!, names: Array.new() }; s.names.push("a"); s.names.push("b"); upd(&s!, 1); }
+ io.println("{b}"); io.println(c); }
+""", '1\nb\n'),
+    "held_text_sc13": ("""import std.io;
+struct Ctx { names: &Array[str]!, cur: str }
+fn walk(names: &Array[str]!, cur: str, n: i64) void { if n == 0 { ret; }
+ names.push(cur); if true { var c = Ctx { names: names, cur: cur }; sub(&c!, n - 1); } }
+fn sub(c: &Ctx!, n: i64) void { walk(c.names, c.cur, n); }
+fn main() void { var l: Array[str] = Array.new(); walk(&l!, "a", 3); io.println("{l.len()}"); }
+""", '3\n'),
+    "held_text_sh01": ("""import std.io;
+struct K { r: &str! }
+fn put(ks: &Array[K]!, k: K) void { ks.push(k); }
+fn main() void { var c = "x"; var ks: Array[K] = Array.new(); put(&ks!, K { r: &c! }); io.println("{ks.len()}"); }
+""", '1\n'),
+    "held_text_sh09": ("""import std.io;
+struct K { r: &str! }
+fn main() void { var c = "x"; const o = Some(K { r: &c! }); match o { Some(k): *k.r = "w", None: io.println("n") }; io.println(c); }
+""", 'w\n'),
+    "held_text_sh10": ("""import std.io;
+struct K { r: &str! }
+fn w(k: K) void { *k.r = "w"; }
+fn main() void { var c = "x"; const o = Some(K { r: &c! }); match o { Some(k): w(k), None: io.println("n") }; io.println(c); }
+""", 'w\n'),
+    "held_text_sh12": ("""import std.io;
+struct K { r: &str! }
+fn main() void { var c = "x"; const k = K { r: &c! }; match k { K { r }: *r = "w" }; io.println(c); }
+""", 'w\n'),
+    "held_text_sa01": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+trait Sink { fn put(self: &Self!) void; }
+impl Sink for H { fn put(self: &H!) void { *self.r = self.v; } }
+fn run[T: Sink](t: &T!) void { t.put(); }
+fn main() void { var c = "lit"; var h = H { r: &c!, v: "k" }; run(&h!); io.println(c); }
+""", 'k\n'),
+    "held_text_sa06": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+trait Sink { fn put(self: &Self!) void; }
+impl Sink for H { fn put(self: &H!) void { *self.r = self.v; } }
+fn run(t: &dyn Sink!) void { t.put(); }
+fn main() void { var c = "lit"; if true { var h: dyn Sink = H { r: &c!, v: "k" }; run(&h!); }
+ io.println(c); }
+""", 'k\n'),
+    "held_text_sa07": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+struct W { h: &H! }
+fn g(w: W) void { *w.h.r = w.h.v; }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; if true { var h = H { r: &c!, v: o.as_str() }; g(W { h: &h! }); }
+ io.println(c); }
+""", 'owner1 long text to be on the heap\n'),
+    "held_text_sa08": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+struct W { h: &H!, t: str }
+fn g(w: W) void { w.h.v = w.t; }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; var h = H { r: &c!, v: "z" }; g(W { h: &h!, t: o.as_str() }); st(h); io.println(c); }
+""", 'owner1 long text to be on the heap\n'),
+    "held_text_sb01": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+trait Sink { fn put(self: &Self!) void; }
+impl Sink for H { fn put(self: &H!) void { io.println(self.v); } }
+fn run[T: Sink](t: &T!) void { t.put(); }
+fn main() void { var c = "lit"; var h = H { r: &c!, v: "k" }; run(&h!); io.println(c); }
+""", 'k\nlit\n'),
+    "held_text_sb03": ("""import std.io;
+struct P { out: &Array[str]!, name: str }
+trait Sink { fn put(self: &Self!, s: str) void; }
+impl Sink for P { fn put(self: &P!, s: str) void { self.out.push(s); } }
+fn run[T: Sink](t: &T!, s: str) void { t.put(s); }
+fn main() void { var l: Array[str] = Array.new(); var h = P { out: &l!, name: "k" }; run(&h!, "z"); run(&h!, "y"); io.println("{l.len()}"); }
+""", '2\n'),
+    "held_text_sk17": ("""import std.io;
+struct Rep { out: &Array[str]!, pre: str }
+fn say(r: Rep) void { r.out.push("q"); io.println(r.pre); }
+fn main() void { var l: Array[str] = Array.new(); var o: String = "owner{1} long text to be on the heap"; say(Rep { out: &l!, pre: o.as_str() }); o = "other{2} long text to be on the heap"; io.println("{l.len()}"); }
+""", 'owner1 long text to be on the heap\n1\n'),
+    "holder_in_everyday_code_a03": ("""import std.io;
+struct Cfg { name: str, tags: Array[str] }
+fn add(c: &Cfg!, t: str) void { c.tags.push(t); c.name = t; }
+fn main() void { var c = Cfg { name: "n", tags: Array.new() }; add(&c!, "a"); const n = c.name; add(&c!, n); c.tags.push(n); io.println("{c.name} {c.tags.len()}"); }
+""", 'a 3\n'),
+    "holder_in_everyday_code_a05": ("""import std.io;
+struct S { a: str, b: str, n: i64 }
+fn swap(s: &S!) void { const t = s.a; s.a = s.b; s.b = t; s.n += 1; }
+fn main() void { var s = S { a: "1", b: "2", n: 0 }; swap(&s!); io.println("{s.a}{s.b}{s.n}"); }
+""", '211\n'),
+    "text_only_printed_or_measured_n2": ("""import std.io;
+struct H { r: &str!, v: str }
+fn quiet(h: H) i32 { ret h.v.len() as i32; }
+fn main() void { var c = "lit"; var o = String.from("an owner whose text is long enough for the heap"); const n = quiet(H { r: &c!, v: o.as_str() }); io.println("{n}"); o = String.from("another text that is long enough for the heap"); io.println(c); }
+""", '47\nlit\n'),
+    "text_only_printed_or_measured_n3": ("""import std.io;
+struct H { r: &str!, v: str }
+struct N { r: &i64!, v: str }
+struct A { r: &Array[str]!, v: str }
+fn q(h: H) void { io.println(h.v); }
+fn main() void { var c = "lit"; var o = String.from("an owner whose text is long enough for the heap"); q(H { r: &c!, v: o.as_str() }); o = String.from("another text that is long enough for the heap"); io.println(c); }
+""", 'an owner whose text is long enough for the heap\nlit\n'),
+    "text_only_printed_or_measured_n8": ("""import std.io;
+struct H { r: &str!, v: str }
+struct N { r: &i64!, v: str }
+struct A { r: &Array[str]!, v: str }
+fn q(r: &str!, v: str) void { io.println(v); *r = "k"; }
+fn main() void { var c = "lit"; var o = String.from("an owner whose text is long enough for the heap"); q(&c!, o.as_str()); o = String.from("another text that is long enough for the heap"); io.println(c); }
+""", 'an owner whose text is long enough for the heap\nk\n'),
+    "text_only_printed_or_measured_n9": ("""import std.io;
+struct H { r: &str!, v: str }
+struct N { r: &i64!, v: str }
+struct A { r: &Array[str]!, v: str }
+fn q(h: H) i64 { ret h.v.len() as i64; }
+fn main() void { var c = "lit"; var o = String.from("an owner whose text is long enough for the heap"); if q(H { r: &c!, v: o.as_str() }) > 3 { io.println("y"); }
+ o = String.from("another text that is long enough for the heap"); io.println(c); }
+""", 'y\nlit\n'),
+    "text_only_printed_or_measured_s2": ("""import std.io;
+struct H { r: &str!, v: str }
+fn q(r: &str!, v: str) void { const n = v.len(); *r = "k"; }
+fn main() void { var c = "lit"; var o = String.from("an owner whose text is long enough for the heap"); q(&c!, o.as_str()); o = String.from("another text that is long enough for the heap"); io.println(c); }
+""", 'k\n'),
+    "text_beside_its_target_g01": ("""import std.io;
+struct H { r: &str!, v: str }
+struct K { r: &str! }
+struct B { r: &str!, b: &String! }
+struct S { r: &str!, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn main() void { var c = "l"; const k = K { r: &c! }; match k { K { r }: *r = "w" }; c = "q"; io.println(c); }
+""", 'q\n'),
+    "text_beside_its_target_g02": ("""import std.io;
+struct H { r: &str!, v: str }
+struct K { r: &str! }
+struct B { r: &str!, b: &String! }
+struct S { r: &str!, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn main() void { var c = "l"; var o: String = "owner{1} long text to be on the heap"; if o.len() > 3 { var h = H { r: &c!, v: "k" }; h.v = "m"; st(h); }
+ o = "other{2} long text to be on the heap";  io.println(c); io.println(o.as_str()); }
+""", 'm\nother2 long text to be on the heap\n'),
+    "text_beside_its_target_g03": ("""import std.io;
+struct H { r: &str!, v: str }
+struct K { r: &str! }
+struct B { r: &str!, b: &String! }
+struct S { r: &str!, s: String }
+fn st(h: H) void { *h.r = h.v; }
+struct W { a: str, b: str, s: String }
+fn main() void { var w = W { a: "x", b: "y", s: "one{1}" }; st(H { r: &w.a!, v: w.b }); w.s = "two{2}"; io.println("{w.a} {w.s}"); }
+""", 'y two2\n'),
+    "text_beside_its_target_g04": ("""import std.io;
+struct H { r: &str!, v: str }
+struct K { r: &str! }
+struct B { r: &str!, b: &String! }
+struct S { r: &str!, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn say(r: &Array[str]!, v: str) void { io.println("{v} {v.len()}"); io.println(v); r.push("k"); }
+fn main() void { var c: Array[str] = Array.new(); var o: String = "owner{1} long text to be on the heap"; say(&c!, o.as_str()); o = "other{2} long text to be on the heap";  io.println(c[0]); }
+""", 'owner1 long text to be on the heap 34\nowner1 long text to be on the heap\nk\n'),
+    "text_beside_its_target_g05": ("""import std.io;
+struct H { r: &str!, v: str }
+struct K { r: &str! }
+struct B { r: &str!, b: &String! }
+struct S { r: &str!, s: String }
+fn st(h: H) void { *h.r = h.v; }
+struct L { src: str, pos: usize, out: &str! }
+fn step(l: &L!) bool { if l.pos >= l.src.len() { ret false; }
+ l.pos += 1; *l.out = l.src; ret true; }
+fn main() void { var c = "l"; var o: String = "owner{1} long text to be on the heap"; if true { var l = L { src: o.as_str(), pos: 0, out: &c! }; for i: 0..3 { step(&l!); }
+ }
+ io.println(c); o = "other{2} long text to be on the heap";  io.println(o.as_str()); }
+""", 'owner1 long text to be on the heap\nother2 long text to be on the heap\n'),
+    "text_beside_its_target_k01": ("""import std.io;
+struct H { r: &str!, v: str }
+struct V { v: str }
+struct M { r: &str!, v: V }
+struct W { a: str, b: str, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn sm(m: M) void { *m.r = m.v.v; }
+fn main() void { var w = W { a: "x", b: "y", s: "one{1} long text to be on the heap" }; const t = w.b; st(H { r: &w.a!, v: t }); w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'y\n'),
+    "text_beside_its_target_k02": ("""import std.io;
+struct H { r: &str!, v: str }
+struct V { v: str }
+struct M { r: &str!, v: V }
+struct W { a: str, b: str, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn sm(m: M) void { *m.r = m.v.v; }
+fn main() void { var w = W { a: "x", b: "y", s: "one{1} long text to be on the heap" }; const o: String = "own{7}"; const t = o.as_str(); st(H { r: &w.a!, v: t }); w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'own7\n'),
+    "text_beside_its_target_k03": ("""import std.io;
+struct H { r: &str!, v: str }
+struct V { v: str }
+struct M { r: &str!, v: V }
+struct W { a: str, b: str, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn sm(m: M) void { *m.r = m.v.v; }
+fn main() void { var w = W { a: "x", b: "y", s: "one{1} long text to be on the heap" }; const t = V { v: w.b }; sm(M { r: &w.a!, v: t }); w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'y\n'),
+    "text_beside_its_target_k04": ("""import std.io;
+struct H { r: &str!, v: str }
+struct V { v: str }
+struct M { r: &str!, v: V }
+struct W { a: str, b: str, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn sm(m: M) void { *m.r = m.v.v; }
+fn main() void { var w = W { a: "x", b: "y", s: "one{1} long text to be on the heap" }; var t = w.s.as_str(); io.println(t); t = "k"; st(H { r: &w.a!, v: t }); w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'one1 long text to be on the heap\nk\n'),
+    "text_beside_its_target_k05": ("""import std.io;
+struct H { r: &str!, v: str }
+struct V { v: str }
+struct M { r: &str!, v: V }
+struct W { a: str, b: str, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn sm(m: M) void { *m.r = m.v.v; }
+fn main() void { var c = "l"; const t = c; st(H { r: &c!, v: t }); io.println(c); }
+""", 'l\n'),
+    "text_from_an_arm_q1": ("""import std.io;
+struct H { r: &str!, v: str }
+struct W { a: str, b: str, o: Option[str], s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn p2(r: &str!, v: str) void { *r = v; }
+fn opt(v: str) Option[str] { ret Some(v); }
+fn main() void { var w = W { a: "x", b: "y", o: Some("z"), s: "one{1} long text to be on the heap" }; match w.o { Some(x): st(H { r: &w.a!, v: x }), None: io.println("n") }; w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'z\n'),
+    "text_from_an_arm_q5": ("""import std.io;
+struct H { r: &str!, v: str }
+struct W { a: str, b: str, o: Option[str], s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn p2(r: &str!, v: str) void { *r = v; }
+fn opt(v: str) Option[str] { ret Some(v); }
+fn main() void { var w = W { a: "x", b: "y", o: Some("z"), s: "one{1} long text to be on the heap" }; const o: String = "own{7}"; match Some(o.as_str()) { Some(x): st(H { r: &w.a!, v: x }), None: io.println("n") }; w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'own7\n'),
+})
+REJECTED.update({
+    "held_text_ud10": ("""import std.io;
+struct W { a: str, s: String }
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn main() void { var w = W { a: "x", s: "one{1} long text to be on the heap" }; st(H { r: &w.a!, v: w.s.as_str() }); w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+    "held_text_uf01": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+struct W { a: str, s: String }
+fn go(w: &W!) void { st(H { r: &w.a!, v: w.s.as_str() }); }
+fn main() void { var w = W { a: "x", s: "one{1} long text to be on the heap" }; go(&w!); w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+    "held_text_uf02": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+struct W { a: str, s: String }
+fn main() void { var w = W { a: "x", s: "one{1} long text to be on the heap" }; const h = H { r: &w.a!, v: w.s.as_str() }; st(h); w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+    "held_text_uf03": ("""import std.io;
+struct A { r: &Array[str]!, v: str }
+fn sa(h: A) void { h.r.push(h.v); }
+struct W { l: Array[str], s: String }
+fn main() void { var w = W { l: Array.new(), s: "one{1} long text to be on the heap" }; sa(A { r: &w.l!, v: w.s.as_str() }); w.s = "two{2} long text to be on the heap"; io.println(w.l[0]); }
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+    "held_text_uf04": ("""import std.io;
+struct R { r: &Array[&String]!, v: &String }
+fn sr(h: R) void { h.r.push(h.v); }
+struct W { l: Array[&String], s: String }
+fn main() void { var w = W { l: Array.new(), s: "one{1} long text to be on the heap" }; sr(R { r: &w.l!, v: &w.s }); w.s = "two{2} long text to be on the heap"; io.println(w.l[0].as_str()); }
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+    "held_text_uf05": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+struct W { a: str, s: String }
+fn mk(p: &str!, t: &String) H { ret H { r: p, v: t.as_str() }; }
+fn main() void { var w = W { a: "x", s: "one{1} long text to be on the heap" }; st(mk(&w.a!, &w.s)); w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+    "held_text_uf06": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+struct W { a: str, s: String }
+fn mv(w: W) W { ret w; }
+fn f() W { var w = W { a: "x", s: "one{1} long text to be on the heap" }; st(H { r: &w.a!, v: w.s.as_str() }); ret w; }
+fn main() void { var w = f(); w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+    "held_text_uj01": ("""import std.io;
+type SR = &String;
+struct R { r: &SR!, v: &String }
+fn sr(h: R) void { *h.r = h.v; }
+fn main() void { var z: String = "z{1}"; var p = &z; var o: String = "owner{1} long text to be on the heap"; sr(R { r: &p!, v: &o }); o = "other{2} long text to be on the heap"; io.println(p.as_str()); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "held_text_uj03": ("""import std.io;
+struct K[T] { r: &T!, v: T }
+fn sr[T: Copy](k: K[T]) void { *k.r = k.v; }
+fn main() void { var z: String = "z{1}"; var p = &z; if true { var o: String = "owner{1} long text to be on the heap"; sr(K { r: &p!, v: &o }); }
+ io.println(p.as_str()); }
+""", 'this call may store a view of or reference to `o` into `p`, which would outlive it', "S10"),
+    "held_text_uj06": ("""import std.io;
+type SR = &String;
+struct R { r: &SR!, v: &String }
+fn sr(h: &R!) void { *h.r = h.v; }
+fn main() void { var z: String = "z{1}"; var p = &z; if true { var o: String = "owner{1} long text to be on the heap"; var h = R { r: &p!, v: &o }; sr(&h!); }
+ io.println(p.as_str()); }
+""", 'this call may store a view of or reference to `o` into `p`, which would outlive it', "S10"),
+    "held_text_uj07": ("""import std.io;
+type SR = &String;
+struct R { r: &SR!, v: &String }
+fn sr(h: R) void { *h.r = h.v; }
+fn f(z: &String) &String { var p = z; var o: String = "owner{1} long text to be on the heap"; sr(R { r: &p!, v: &o }); ret p; }
+fn main() void { var z: String = "z{1}"; io.println(f(&z).as_str()); }
+""", 'this call may store a view of or reference to `o` into `p`, which would outlive it', "S10"),
+    "held_text_uj11": ("""import std.io;
+type SN = &i64;
+struct R { r: &SN!, v: &i64 }
+fn sr(h: R) void { *h.r = h.v; }
+fn main() void { var z: i64 = 1; var p = &z; if true { var o: i64 = 2; sr(R { r: &p!, v: &o }); }
+ var q: i64 = 77; io.println("{*p} {q}"); }
+""", 'this call may store a view of or reference to `o` into `p`, which would outlive it', "S10"),
+    "held_text_ui18": ("""import std.io;
+type SR = &String;
+struct R { r: &SR!, v: &String }
+fn sr(h: R) void { *h.r = h.v; }
+fn main() void { var z: String = "z{1}"; var p = &z; if true { var o: String = "owner{1} long text to be on the heap"; sr(R { r: &p!, v: &o }); }
+ io.println(p.as_str()); }
+""", 'this call may store a view of or reference to `o` into `p`, which would outlive it', "S10"),
+    "held_text_ui19": ("""import std.io;
+trait Sink { fn put(self: &Self) void; }
+struct H { r: &str!, v: str }
+impl Sink for H { fn put(self: &H) void { *self.r = self.v; } }
+struct W { s: &dyn Sink }
+fn go(w: W) void { w.s.put(); }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; if true { const d: dyn Sink = H { r: &c!, v: o.as_str() }; go(W { s: &d }); }
+ o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "held_text_ua21": ("""import std.io;
+struct G { r: &str!, v: str, n: i64 }
+impl G { fn has_next(self: &G!) bool { ret self.n < 2; }
+ fn next(self: &G!) Option[i64] { self.n += 1; *self.r = self.v; ret Some(self.n); } }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; for x: G { r: &c!, v: o.as_str(), n: 0 } { io.println("{x}"); }
+ o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "held_text_ug15": ("""import std.io;
+struct G { r: &str!, v: str, n: i64 }
+impl G { fn has_next(self: &G!) bool { ret self.n < 2; }
+ fn next(self: &G!) Option[i64] { self.n += 1; *self.r = self.v; ret Some(self.n); } }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; if true { const g = G { r: &c!, v: o.as_str(), n: 0 }; for x: g { io.println("{x}"); }
+ }
+ o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "held_text_ug16": ("""import std.io;
+struct G { r: &str!, v: str, n: i64 }
+impl G { fn has_next(self: &G!) bool { ret self.n < 2; }
+ fn next(self: &G!) Option[i64] { self.n += 1; *self.r = self.v; ret Some(self.n); } }
+fn mk(p: &str!, t: str) G { ret G { r: p, v: t, n: 0 }; }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; for i, x: mk(&c!, o.as_str()) { io.println("{x}"); }
+ o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "held_text_ug17": ("""import std.io;
+struct G { r: &str!, v: str, n: i64 }
+impl G { fn has_next(self: &G!) bool { ret self.n < 2; }
+ fn next(self: &G!) Option[i64] { self.n += 1; *self.r = self.v; ret Some(self.n); } }
+fn f(p: &str!) void { var o: String = "owner{1} long text to be on the heap"; for x: G { r: p, v: o.as_str(), n: 0 } { io.println("{x}"); }
+ }
+fn main() void { var c = "lit"; f(&c!); io.println(c); }
+""", 'this call may store a view of or reference to `o` through a reference that a parameter holds, which would outlive it', "S10"),
+    "held_text_ug18": ("""import std.io;
+struct G { r: &str!, v: str, n: i64 }
+impl G { fn has_next(self: &G!) bool { ret self.n < 2; }
+ fn next(self: &G!) Option[i64] { self.n += 1; *self.r = self.v; ret Some(self.n); } }
+fn f(g: G) void { for x: g { io.println("{x}"); }
+ }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; f(G { r: &c!, v: o.as_str(), n: 0 }); o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "held_text_ug19": ("""import std.io;
+struct G { r: &str!, v: str, n: i64 }
+impl G { fn has_next(self: &G!) bool { ret self.n < 2; }
+ fn next(self: &G!) Option[i64] { self.n += 1; *self.r = self.v; ret Some(self.n); } }
+fn f(p: &str!, t: str) void { for x: G { r: p, v: t, n: 0 } { io.println("{x}"); }
+ }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; f(&c!, o.as_str()); o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "held_text_ug20": ("""import std.io;
+struct G { r: &str!, v: str, n: i64 }
+impl G { fn has_next(self: &G!) bool { ret self.n < 2; }
+ fn next(self: &G!) Option[i64] { self.n += 1; *self.r = self.v; ret Some(self.n); } }
+fn f(g: &G!) void { for x: g { io.println("{x}"); }
+ }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; if true { var g = G { r: &c!, v: o.as_str(), n: 0 }; f(&g!); }
+ o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "held_text_uc01": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+struct W { h: &H }
+fn g(w: W) void { *w.h.r = w.h.v; }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; if true { const h = H { r: &c!, v: o.as_str() }; g(W { h: &h }); }
+ o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "held_text_uc04": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn g(h: [&H; 1]) void { *h[0].r = h[0].v; }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; if true { const h = H { r: &c!, v: o.as_str() }; g([&h]); }
+ o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "held_text_uc06": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn ap[T](x: T, f: fn(T) void) void { f(x); }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; ap(H { r: &c!, v: o.as_str() }, st); o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "held_text_uc07": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn ap[T](x: T, f: fn(T) void) void { f(x); }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; ap(H { r: &c!, v: o.as_str() }, |h| *h.r = h.v); o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "held_text_ue01": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+trait Eat[T] { fn eat(self: &Self, x: T) void; }
+struct E { n: i64 }
+impl Eat[H] for E { fn eat(self: &E, x: H) void { *x.r = x.v; } }
+fn run[T, F: Eat[T]](x: T, f: &F) void { f.eat(x); }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; const e = E { n: 1 }; run(H { r: &c!, v: o.as_str() }, &e); o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "text_beside_its_target_a01": ("""import std.io;
+struct H { r: &str!, v: str }
+struct K { r: &str! }
+struct B { r: &str!, b: &String! }
+struct S { r: &str!, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn g(h: &B!) void { *h.r = h.b.as_str(); }
+fn main() void { var c = "l"; var o: String = "owner{1} long text to be on the heap"; var h = B { r: &c!, b: &o! }; g(&h!); h.b.push_str(" more more more more more more more more more"); io.println(c); }
+""", 'cannot store a view of or reference to `h` inside `h` itself', "S10"),
+    "text_beside_its_target_a03": ("""import std.io;
+struct H { r: &str!, v: str }
+struct K { r: &str! }
+struct B { r: &str!, b: &String! }
+struct S { r: &str!, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn g(h: &S!) void { *h.r = h.s.as_str(); }
+fn main() void { var c = "l"; if true { var h = S { r: &c!, s: "owner{1} long text to be on the heap" }; g(&h!); }
+ io.println(c); }
+""", 'cannot store a view of or reference to `h` inside `h` itself', "S10"),
+    "text_beside_its_target_a05": ("""import std.io;
+struct H { r: &str!, v: str }
+struct K { r: &str! }
+struct B { r: &str!, b: &String! }
+struct S { r: &str!, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn g(h: S) void { *h.r = h.s.as_str(); }
+fn main() void { var c = "l"; g(S { r: &c!, s: "owner{1} long text to be on the heap" }); io.println(c); }
+""", 'cannot store a view of or reference to `h` here: it would outlive `h`', "S10"),
+    "text_beside_its_target_a06": ("""import std.io;
+struct H { r: &str!, v: str }
+struct K { r: &str! }
+struct B { r: &str!, b: &String! }
+struct S { r: &str!, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn main() void { var c = "l"; var o: String = "owner{1} long text to be on the heap"; var h = H { r: &c!, v: o.as_str() }; var d = "d"; st(H { r: &d!, v: h.v }); h.v = "x"; o = "other{2} long text to be on the heap";  io.println(d); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "text_beside_its_target_a07": ("""import std.io;
+struct H { r: &str!, v: str }
+struct K { r: &str! }
+struct B { r: &str!, b: &String! }
+struct S { r: &str!, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn main() void { var c = "l"; var o: String = "owner{1} long text to be on the heap"; var h = H { r: &c!, v: "k" }; h.v = o.as_str(); st(h); o = "other{2} long text to be on the heap";  io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "text_beside_its_target_a08": ("""import std.io;
+struct H { r: &str!, v: str }
+struct K { r: &str! }
+struct B { r: &str!, b: &String! }
+struct S { r: &str!, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn main() void { var c = "l"; var d = "d"; var o: String = "owner{1} long text to be on the heap"; c = o.as_str(); st(H { r: &d!, v: c }); c = "x"; o = "other{2} long text to be on the heap";  io.println(d); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "text_beside_its_target_a09": ("""import std.io;
+struct H { r: &str!, v: str }
+struct K { r: &str! }
+struct B { r: &str!, b: &String! }
+struct S { r: &str!, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn cp(a: K, b: K) void { *a.r = *b.r; }
+fn main() void { var c = "l"; var d = "d"; var o: String = "owner{1} long text to be on the heap"; d = o.as_str(); cp(K { r: &c! }, K { r: &d! }); d = "z"; o = "other{2} long text to be on the heap";  io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "text_beside_its_target_a10": ("""import std.io;
+struct H { r: &str!, v: str }
+struct K { r: &str! }
+struct B { r: &str!, b: &String! }
+struct S { r: &str!, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn cp(a: &K!, b: &K!) void { *a.r = *b.r; }
+fn main() void { var c = "l"; var d = "d"; var o: String = "owner{1} long text to be on the heap"; d = o.as_str(); var x = K { r: &c! }; var y = K { r: &d! }; cp(&x!, &y!); d = "z"; o = "other{2} long text to be on the heap";  io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "text_beside_its_target_a12": ("""import std.io;
+struct H { r: &str!, v: str }
+struct K { r: &str! }
+struct B { r: &str!, b: &String! }
+struct S { r: &str!, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn main() void { var c = "l"; var d = "d"; var o: String = "owner{1} long text to be on the heap"; const q = &d!; st(H { r: q, v: o.as_str() }); c = d; d = "z"; o = "other{2} long text to be on the heap";  io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "text_beside_its_target_b01": ("""import std.io;
+struct H { r: &str!, v: str }
+struct K { r: &str! }
+struct B { r: &str!, b: &String! }
+struct S { r: &str!, s: String }
+fn st(h: H) void { *h.r = h.v; }
+struct W { a: str, s: String }
+fn main() void { var w = W { a: "x", s: "one{1} long text to be on the heap" }; const h = H { r: &w.a!, v: w.s.as_str() }; const g = h; st(g); w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+    "text_beside_its_target_b02": ("""import std.io;
+struct H { r: &str!, v: str }
+struct K { r: &str! }
+struct B { r: &str!, b: &String! }
+struct S { r: &str!, s: String }
+fn st(h: H) void { *h.r = h.v; }
+struct W { a: str, s: String }
+fn main() void { var w = W { a: "x", s: "one{1} long text to be on the heap" }; var h = H { r: &w.a!, v: "k" }; h.v = w.s.as_str(); st(h); w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+    "text_beside_its_target_b03": ("""import std.io;
+struct H { r: &str!, v: str }
+struct K { r: &str! }
+struct B { r: &str!, b: &String! }
+struct S { r: &str!, s: String }
+fn st(h: H) void { *h.r = h.v; }
+struct W { a: str, s: String }
+fn main() void { var w = W { a: "x", s: "one{1} long text to be on the heap" }; const t = w.s.as_str(); st(H { r: &w.a!, v: t }); w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+    "text_beside_its_target_b04": ("""import std.io;
+struct H { r: &str!, v: str }
+struct K { r: &str! }
+struct B { r: &str!, b: &String! }
+struct S { r: &str!, s: String }
+fn st(h: H) void { *h.r = h.v; }
+struct W { a: str, s: String }
+fn mk(r: &str!, v: str) H { ret H { r: r, v: v }; }
+fn main() void { var w = W { a: "x", s: "one{1} long text to be on the heap" }; const h = mk(&w.a!, w.s.as_str()); st(h); w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+    "text_beside_its_target_b06": ("""import std.io;
+struct H { r: &str!, v: str }
+struct K { r: &str! }
+struct B { r: &str!, b: &String! }
+struct S { r: &str!, s: String }
+fn st(h: H) void { *h.r = h.v; }
+struct W { a: str, s: String }
+fn main() void { var w = W { a: "x", s: "one{1} long text to be on the heap" }; const h = Some(H { r: &w.a!, v: w.s.as_str() }); match h { Some(x): st(x), None: io.println("n") }; w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+    "text_beside_its_target_b07": ("""import std.io;
+struct H { r: &str!, v: str }
+struct K { r: &str! }
+struct B { r: &str!, b: &String! }
+struct S { r: &str!, s: String }
+fn st(h: H) void { *h.r = h.v; }
+struct W { a: str, s: String }
+struct X { h: H, n: i64 }
+fn go(x: X) void { st(x.h); }
+fn main() void { var w = W { a: "x", s: "one{1} long text to be on the heap" }; const h = H { r: &w.a!, v: w.s.as_str() }; const x = X { h: h, n: 1 }; go(x); w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+    "text_beside_its_target_b08": ("""import std.io;
+struct H { r: &str!, v: str }
+struct K { r: &str! }
+struct B { r: &str!, b: &String! }
+struct S { r: &str!, s: String }
+fn st(h: H) void { *h.r = h.v; }
+struct W { a: str, s: String }
+fn main() void { var w = W { a: "x", s: "one{1} long text to be on the heap" }; if true { const h = H { r: &w.a!, v: w.s.as_str() }; *h.r = h.v; }
+ w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'cannot store a view of or reference to `w` here: it would outlive `w`', "S10"),
+    "text_beside_its_target_c01": ("""import std.io;
+struct H { r: &str!, v: str }
+struct K { r: &str! }
+struct B { r: &str!, b: &String! }
+struct S { r: &str!, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn say(h: H) void { io.println(h.v); *h.r = h.v; }
+fn main() void { var c = "l"; var o: String = "owner{1} long text to be on the heap"; say(H { r: &c!, v: o.as_str() }); o = "other{2} long text to be on the heap";  io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "text_beside_its_target_c02": ("""import std.io;
+struct H { r: &str!, v: str }
+struct K { r: &str! }
+struct B { r: &str!, b: &String! }
+struct S { r: &str!, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn say(h: H) void { const n = h.v.len(); if n > 3 { st(h); }
+ }
+fn main() void { var c = "l"; var o: String = "owner{1} long text to be on the heap"; say(H { r: &c!, v: o.as_str() }); o = "other{2} long text to be on the heap";  io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "text_beside_its_target_c04": ("""import std.io;
+struct H { r: &str!, v: str }
+struct K { r: &str! }
+struct B { r: &str!, b: &String! }
+struct S { r: &str!, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn say(r: &str!, v: str) void { const n = v.len(); *r = v; }
+fn main() void { var c = "l"; var o: String = "owner{1} long text to be on the heap"; const q = &c!; say(q, o.as_str()); o = "other{2} long text to be on the heap";  io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "text_beside_its_target_c05": ("""import std.io;
+struct H { r: &str!, v: str }
+struct K { r: &str! }
+struct B { r: &str!, b: &String! }
+struct S { r: &str!, s: String }
+fn st(h: H) void { *h.r = h.v; }
+trait P { fn len(self: &Self) usize; }
+struct Z { r: &str!, v: str }
+impl P for Z { fn len(self: &Z) usize { *self.r = self.v; ret 1; } }
+fn say(z: Z) usize { ret z.len(); }
+fn main() void { var c = "l"; var o: String = "owner{1} long text to be on the heap"; const n = say(Z { r: &c!, v: o.as_str() }); o = "other{2} long text to be on the heap";  io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "text_beside_its_target_d02": ("""import std.io;
+struct H { r: &str!, v: str }
+struct K { r: &str! }
+struct B { r: &str!, b: &String! }
+struct S { r: &str!, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn main() void { var c = "l"; const k = K { r: &c! }; const j = K { r: k.r }; *k.r = "a"; *j.r = "b"; io.println(c); }
+""", 'cannot mutate `k` while it is exclusively borrowed', "S10"),
+    "text_beside_its_target_d03": ("""import std.io;
+struct H { r: &str!, v: str }
+struct K { r: &str! }
+struct B { r: &str!, b: &String! }
+struct S { r: &str!, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn mk() K { var c = "l"; const k = K { r: &c! }; const j = K { r: k.r }; ret j; }
+fn main() void { const k = mk(); io.println(*k.r); }
+""", 'cannot return a borrowed value (string view, reference or closure capturing one): it borrows `c`, which does not outlive this function', "S10"),
+    "text_beside_its_target_d04": ("""import std.io;
+struct H { r: &str!, v: str }
+struct K { r: &str! }
+struct B { r: &str!, b: &String! }
+struct S { r: &str!, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn mk() Option[&str!] { var c = "l"; const k = K { r: &c! }; ret match k { K { r }: Some(r) }; }
+fn main() void { const k = mk(); match k { Some(r): io.println(*r), None: io.println("n") }; }
+""", 'cannot return a borrowed value (string view, reference or closure capturing one): it borrows `c`, which does not outlive this function', "S10"),
+    "text_beside_its_target_d05": ("""import std.io;
+struct H { r: &str!, v: str }
+struct K { r: &str! }
+struct B { r: &str!, b: &String! }
+struct S { r: &str!, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn main() void { var c = "l"; const k = K { r: &c! }; if true { var o: String = "owner{1} long text to be on the heap";  match k { K { r }: *r = o.as_str() }; }
+ io.println(c); }
+""", '`c` would outlive `o`, whose view is stored in it', "S10"),
+    "text_beside_its_target_h01": ("""import std.io;
+struct H { r: &str!, v: str }
+struct V { v: str }
+struct M { r: &str!, v: V }
+struct W { a: str, b: str, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn sm(m: M) void { *m.r = m.v.v; }
+fn main() void { var w = W { a: "x", b: "y", s: "one{1} long text to be on the heap" }; const t = w.s.as_str(); st(H { r: &w.a!, v: t }); w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+    "text_beside_its_target_h02": ("""import std.io;
+struct H { r: &str!, v: str }
+struct V { v: str }
+struct M { r: &str!, v: V }
+struct W { a: str, b: str, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn sm(m: M) void { *m.r = m.v.v; }
+fn main() void { var w = W { a: "x", b: "y", s: "one{1} long text to be on the heap" }; const t = V { v: w.s.as_str() }; sm(M { r: &w.a!, v: t }); w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+    "text_beside_its_target_h03": ("""import std.io;
+struct H { r: &str!, v: str }
+struct V { v: str }
+struct M { r: &str!, v: V }
+struct W { a: str, b: str, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn sm(m: M) void { *m.r = m.v.v; }
+fn main() void { var w = W { a: "x", b: "y", s: "one{1} long text to be on the heap" }; const t = w.s.as_str(); const u = t; const h = H { r: &w.a!, v: u }; st(h); w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'cannot exclusively use `h` while a string view or reference borrows `w`, which `h` may write through', "S10"),
+    "text_beside_its_target_h04": ("""import std.io;
+struct H { r: &str!, v: str }
+struct V { v: str }
+struct M { r: &str!, v: V }
+struct W { a: str, b: str, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn sm(m: M) void { *m.r = m.v.v; }
+fn main() void { var w = W { a: "x", b: "y", s: "one{1} long text to be on the heap" }; var t = "k"; t = w.s.as_str(); st(H { r: &w.a!, v: t }); w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+    "text_beside_its_target_h05": ("""import std.io;
+struct H { r: &str!, v: str }
+struct V { v: str }
+struct M { r: &str!, v: V }
+struct W { a: str, b: str, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn sm(m: M) void { *m.r = m.v.v; }
+fn main() void { var w = W { a: "x", b: "y", s: "one{1} long text to be on the heap" }; const t = w.s.as_str(); var h = H { r: &w.a!, v: "k" }; h.v = t; st(h); w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+    "text_beside_its_target_h06": ("""import std.io;
+struct H { r: &str!, v: str }
+struct V { v: str }
+struct M { r: &str!, v: V }
+struct W { a: str, b: str, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn sm(m: M) void { *m.r = m.v.v; }
+fn main() void { var w = W { a: "x", b: "y", s: "one{1} long text to be on the heap" }; const t = Some(w.s.as_str()); match t { Some(x): st(H { r: &w.a!, v: x }), None: io.println("n") }; w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+    "text_beside_its_target_h07": ("""import std.io;
+struct H { r: &str!, v: str }
+struct V { v: str }
+struct M { r: &str!, v: V }
+struct W { a: str, b: str, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn sm(m: M) void { *m.r = m.v.v; }
+fn main() void { var w = W { a: "x", b: "y", s: "one{1} long text to be on the heap" }; const t = w.s.as_str(); const q = &w.a!; st(H { r: q, v: t }); w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+    "text_beside_its_target_h08": ("""import std.io;
+struct H { r: &str!, v: str }
+struct V { v: str }
+struct M { r: &str!, v: V }
+struct W { a: str, b: str, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn sm(m: M) void { *m.r = m.v.v; }
+fn main() void { var w = W { a: "x", b: "y", s: "one{1} long text to be on the heap" }; const t = [w.s.as_str(), "k"]; st(H { r: &w.a!, v: t[0] }); w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+    "text_beside_its_target_h09": ("""import std.io;
+struct H { r: &str!, v: str }
+struct V { v: str }
+struct M { r: &str!, v: V }
+struct W { a: str, b: str, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn sm(m: M) void { *m.r = m.v.v; }
+fn main() void { var w = W { a: "x", b: "y", s: "one{1} long text to be on the heap" }; const t = V { v: w.s.as_str() }; st(H { r: &w.a!, v: t.v }); w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+    "text_beside_its_target_h10": ("""import std.io;
+struct H { r: &str!, v: str }
+struct V { v: str }
+struct M { r: &str!, v: V }
+struct W { a: str, b: str, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn sm(m: M) void { *m.r = m.v.v; }
+fn main() void { var w = W { a: "x", b: "y", s: "one{1} long text to be on the heap" }; const p = &w.s; st(H { r: &w.a!, v: p.as_str() }); w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+    "text_beside_its_target_h11": ("""import std.io;
+struct H { r: &str!, v: str }
+struct V { v: str }
+struct M { r: &str!, v: V }
+struct W { a: str, b: str, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn sm(m: M) void { *m.r = m.v.v; }
+fn main() void { var w = W { a: "x", b: "y", s: "one{1} long text to be on the heap" }; const t = w.s.as_str(); const v = if t.len() > 3 { t } else { "k" }; st(H { r: &w.a!, v: v }); w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+    "text_from_an_arm_m1": ("""import std.io;
+struct H { r: &str!, v: str }
+struct W { a: str, b: str, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn p2(r: &str!, v: str) void { *r = v; }
+fn main() void { var w = W { a: "x", b: "y", s: "one{1} long text to be on the heap" }; var c = "l"; const t = Some(w.s.as_str()); match t { Some(x): st(H { r: &c!, v: x }), None: io.println("n") }; w.s = "two{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `w` while it is shared-borrowed', "S10"),
+    "text_from_an_arm_m2": ("""import std.io;
+struct H { r: &str!, v: str }
+struct W { a: str, b: str, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn p2(r: &str!, v: str) void { *r = v; }
+fn main() void { var w = W { a: "x", b: "y", s: "one{1} long text to be on the heap" }; var c = "l"; const t = Some(w.s.as_str()); match t { Some(x): c = x, None: io.println("n") }; w.s = "two{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `w` while it is shared-borrowed', "S10"),
+    "text_from_an_arm_m3": ("""import std.io;
+struct H { r: &str!, v: str }
+struct W { a: str, b: str, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn p2(r: &str!, v: str) void { *r = v; }
+fn main() void { var w = W { a: "x", b: "y", s: "one{1} long text to be on the heap" }; const t = Some(w.s.as_str()); match t { Some(x): p2(&w.a!, x), None: io.println("n") }; w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+    "text_from_an_arm_m4": ("""import std.io;
+struct H { r: &str!, v: str }
+struct W { a: str, b: str, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn p2(r: &str!, v: str) void { *r = v; }
+fn main() void { var w = W { a: "x", b: "y", s: "one{1} long text to be on the heap" }; const t = Some(w.s.as_str()); match t { Some(x): w.a = x, None: io.println("n") }; w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+    "text_from_an_arm_m5": ("""import std.io;
+struct H { r: &str!, v: str }
+struct W { a: str, b: str, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn p2(r: &str!, v: str) void { *r = v; }
+fn main() void { var w = W { a: "x", b: "y", s: "one{1} long text to be on the heap" }; match Some(w.s.as_str()) { Some(x): st(H { r: &w.a!, v: x }), None: io.println("n") }; w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+    "text_from_an_arm_m6": ("""import std.io;
+struct H { r: &str!, v: str }
+struct W { a: str, b: str, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn p2(r: &str!, v: str) void { *r = v; }
+fn main() void { var w = W { a: "x", b: "y", s: "one{1} long text to be on the heap" }; const t = Some(w.s.as_str()); match t { Some(x): st(H { r: &w.a!, v: x }), None: st(H { r: &w.a!, v: "k" }) }; w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+    "text_from_an_arm_n1": ("""import std.io;
+struct H { r: &str!, v: str }
+struct W { a: str, b: str, o: Option[str], s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn p2(r: &str!, v: str) void { *r = v; }
+fn opt(v: str) Option[str] { ret Some(v); }
+fn main() void { var w = W { a: "x", b: "y", o: Some("z"), s: "one{1} long text to be on the heap" }; match opt(w.s.as_str()) { Some(x): st(H { r: &w.a!, v: x }), None: io.println("n") }; w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+    "text_from_an_arm_n2": ("""import std.io;
+struct H { r: &str!, v: str }
+struct W { a: str, b: str, o: Option[str], s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn p2(r: &str!, v: str) void { *r = v; }
+fn opt(v: str) Option[str] { ret Some(v); }
+fn main() void { var w = W { a: "x", b: "y", o: Some("z"), s: "one{1} long text to be on the heap" }; const t = Some(Some(w.s.as_str())); match t { Some(y): match y { Some(x): st(H { r: &w.a!, v: x }), None: io.println("n") }, None: io.println("n") }; w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+    "text_from_an_arm_n3": ("""import std.io;
+struct H { r: &str!, v: str }
+struct W { a: str, b: str, o: Option[str], s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn p2(r: &str!, v: str) void { *r = v; }
+fn opt(v: str) Option[str] { ret Some(v); }
+fn main() void { var w = W { a: "x", b: "y", o: Some("z"), s: "one{1} long text to be on the heap" }; const t = [w.s.as_str(), "k"]; for x: t { st(H { r: &w.a!, v: x }); }
+ w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+    "text_from_an_arm_n5": ("""import std.io;
+struct H { r: &str!, v: str }
+struct W { a: str, b: str, o: Option[str], s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn p2(r: &str!, v: str) void { *r = v; }
+fn opt(v: str) Option[str] { ret Some(v); }
+fn main() void { var w = W { a: "x", b: "y", o: Some("z"), s: "one{1} long text to be on the heap" }; const t = Some(w.s.as_str()); const v = match t { Some(x): x, None: "k" }; st(H { r: &w.a!, v: v }); w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+    "text_from_an_arm_n6": ("""import std.io;
+struct H { r: &str!, v: str }
+struct W { a: str, b: str, o: Option[str], s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn p2(r: &str!, v: str) void { *r = v; }
+fn opt(v: str) Option[str] { ret Some(v); }
+fn main() void { var w = W { a: "x", b: "y", o: Some("z"), s: "one{1} long text to be on the heap" }; const t = Some(w.s.as_str()); st(H { r: &w.a!, v: match t { Some(x): x, None: "k" } }); w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+    "text_from_an_arm_n7": ("""import std.io;
+struct H { r: &str!, v: str }
+struct W { a: str, b: str, o: Option[str], s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn p2(r: &str!, v: str) void { *r = v; }
+fn opt(v: str) Option[str] { ret Some(v); }
+fn main() void { var w = W { a: "x", b: "y", o: Some("z"), s: "one{1} long text to be on the heap" }; const t = Some(w.s.as_str()); st(H { r: &w.a!, v: t.unwrap() }); w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+})
+
+# The second review of batch 25: texts in rows of numbers, and the calls of
+# `to_string` and `index` that the source does not write out.
+VALID.update({
+    "second_review_a15": ("""import std.io;
+struct Z { r: &str!, v: str }
+impl Display for Z { fn to_string(self: &Z) String { *self.r = self.v; ret String.from("z"); } }
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn main() void { var c = "l"; var o: String = "owner{1} long text to be on the heap"; if true { const z = Z { r: &c!, v: "static" }; io.println("{z}"); }
+ o = "other{2} long text to be on the heap"; io.println(c); io.println(o.as_str()); }
+// expect: good
+""", 'z\nstatic\nother2 long text to be on the heap\n'),
+    "second_review_i01": ("""import std.io;
+fn mo() String { ret "owner{1} long text to be on the heap"; }
+fn m2() String { ret "other{2} long text to be on the heap"; }
+struct Cur { src: str, out: &str!, n: usize }
+impl Cur { fn has_next(self: &Cur) bool { ret self.n < 3; } fn next(self: &Cur!) Option[usize] { self.n += 1; *self.out = "tick"; ret Some(self.n); } }
+fn main() void { var c = "l"; var o = mo(); for x : Cur { src: o.as_str(), out: &c!, n: 0 } { io.println("{x}"); }
+ o = m2(); io.println("{c} {o}"); }
+// expect: good
+""", '1\n2\n3\ntick other2 long text to be on the heap\n'),
+    "second_review_i03": ("""import std.io;
+fn mo() String { ret "owner{1} long text to be on the heap"; }
+fn m2() String { ret "other{2} long text to be on the heap"; }
+struct W { name: str, best: str, s: String }
+fn pick(w: &W!) void { if w.name.len() > w.best.len() { w.best = w.name; }
+ }
+fn main() void { var w = W { name: "abc", best: "x", s: "one{1} long text to be on the heap" }; pick(&w!); w.s = "two{2} long text to be on the heap"; io.println("{w.best} {w.s}"); }
+// expect: good
+""", 'abc two2 long text to be on the heap\n'),
+    "second_review_i04": ("""import std.io;
+fn mo() String { ret "owner{1} long text to be on the heap"; }
+fn m2() String { ret "other{2} long text to be on the heap"; }
+struct W { name: str, best: str, s: String }
+fn set(r: &str!, v: str) void { io.println(v); *r = v; }
+fn main() void { var w = W { name: "abc", best: "x", s: "one{1} long text to be on the heap" }; const n = w.name; set(&w.best!, n); w.s = "two{2} long text to be on the heap"; io.println("{w.best} {w.s}"); }
+// expect: good
+""", 'abc\nabc two2 long text to be on the heap\n'),
+    "second_review_i05": ("""import std.io;
+fn mo() String { ret "owner{1} long text to be on the heap"; }
+fn m2() String { ret "other{2} long text to be on the heap"; }
+struct Opt { name: str, value: &str! }
+fn parse(opts: &Array[Opt]!, arg: str) void { for i: 0..opts.len() { if opts.get_ref(i).name == arg { *opts.get_ref(i).value = arg; }
+ }
+ }
+fn main() void { var a = "none"; var b = "none"; if true { var opts: Array[Opt] = Array.new(); opts.push(Opt { name: "a", value: &a! }); opts.push(Opt { name: "b", value: &b! }); parse(&opts!, "a"); }
+ io.println("{a} {b}"); }
+// expect: good
+""", 'a none\n'),
+    "second_review_i06": ("""import std.io;
+fn mo() String { ret "owner{1} long text to be on the heap"; }
+fn m2() String { ret "other{2} long text to be on the heap"; }
+struct P { src: str, pos: usize, err: &str! }
+fn step(p: &P!) bool { if p.pos >= p.src.len() { *p.err = "eof"; ret false; }
+ p.pos += 1; ret true; }
+fn main() void { var e = ""; var o = mo(); var n = 0; if true { var p = P { src: o.as_str(), pos: 0, err: &e! }; for step(&p!) { n += 1; }
+ }
+ o = m2(); io.println("{e} {n} {o}"); }
+// expect: good
+""", 'eof 34 other2 long text to be on the heap\n'),
+    "second_review_i07": ("""import std.io;
+fn mo() String { ret "owner{1} long text to be on the heap"; }
+fn m2() String { ret "other{2} long text to be on the heap"; }
+struct P { src: str, err: &str! }
+fn warn(p: &P, m: str) void { io.println("{p.src}: {m}"); *p.err = m; }
+fn main() void { var e = ""; var o = mo(); if true { const p = P { src: o.as_str(), err: &e! }; warn(&p, "bad"); }
+ o = m2(); io.println("{e} {o}"); }
+// expect: good
+""", 'owner1 long text to be on the heap: bad\nbad other2 long text to be on the heap\n'),
+    "second_review_i08": ("""import std.io;
+fn mo() String { ret "owner{1} long text to be on the heap"; }
+fn m2() String { ret "other{2} long text to be on the heap"; }
+fn longest(v: &Array[str], out: &str!) void { for x : v { if x.len() > (*out).len() { *out = x; }
+ }
+ }
+fn main() void { var e = ""; const o = mo(); var v: Array[str] = Array.new(); v.push("a"); v.push(o.as_str()); longest(&v, &e!); v.push("z"); v = Array.new(); io.println("{e}"); }
+// expect: good
+""", 'owner1 long text to be on the heap\n'),
+    "second_review_i11": ("""import std.io;
+fn mo() String { ret "owner{1} long text to be on the heap"; }
+fn m2() String { ret "other{2} long text to be on the heap"; }
+fn swap2(a: &str!, b: &str!) void { const t = *a; *a = *b; *b = t; }
+fn main() void { var a = "x"; var b = "y"; const o = mo(); a = o.as_str(); swap2(&a!, &b!); a = "n"; io.println("{a} {b}"); }
+// expect: good
+""", 'n owner1 long text to be on the heap\n'),
+    "second_review_i13": ("""import std.io;
+fn mo() String { ret "owner{1} long text to be on the heap"; }
+fn m2() String { ret "other{2} long text to be on the heap"; }
+struct It { r: &str!, v: str, n: i32 }
+impl It { fn has_next(self: &It) bool { ret self.n > 0; } fn next(self: &It!) Option[str] { self.n -= 1; *self.r = self.v; ret Some(self.v); } }
+fn main() void { var c = "l"; const o = mo(); for x : It { r: &c!, v: o.as_str(), n: 2 } { io.println(x); }
+ io.println(c); c = "k"; io.println(c); }
+// expect: good
+""", 'owner1 long text to be on the heap\nowner1 long text to be on the heap\nowner1 long text to be on the heap\nk\n'),
+    "second_review_i14": ("""import std.io;
+fn mo() String { ret "owner{1} long text to be on the heap"; }
+fn m2() String { ret "other{2} long text to be on the heap"; }
+struct It { r: &str!, v: str, n: i32 }
+impl It { fn has_next(self: &It) bool { ret self.n > 0; } fn next(self: &It!) Option[str] { self.n -= 1; *self.r = self.v; ret Some(self.v); } }
+fn main() void { var c = "l"; var o = mo(); for x : It { r: &c!, v: o.as_str(), n: 2 } { io.println(x); }
+ c = "k"; o = m2(); io.println("{c} {o}"); }
+// expect: good
+""", 'owner1 long text to be on the heap\nowner1 long text to be on the heap\nk other2 long text to be on the heap\n'),
+    "implicit_call_g1": ("""import std.io;
+struct Z { r: &str!, v: str }
+impl Display for Z { fn to_string(self: &Z) String { *self.r = self.v; ret String.from("z"); } }
+struct I { r: &str!, v: str }
+impl Index[i32, i32] for I { fn index(self: &I, i: i32) i32 { *self.r = self.v; ret i; } }
+fn st(h: Z) void { *h.r = h.v; }
+struct N { r: &i64!, v: str }
+impl Display for N { fn to_string(self: &N) String { ret "{self.v} {*self.r}"; } }
+fn main() void { var n: i64 = 1; var o: String = "owner{1} long text to be on the heap"; io.println("{N { r: &n!, v: o.as_str() }}"); o = "other{2} long text to be on the heap"; n = 2; io.println("{n} {o.as_str()}"); }
+""", 'owner1 long text to be on the heap 1\n2 other2 long text to be on the heap\n'),
+    "implicit_call_g3": ("""import std.io;
+struct Z { r: &str!, v: str }
+impl Display for Z { fn to_string(self: &Z) String { *self.r = self.v; ret String.from("z"); } }
+struct I { r: &str!, v: str }
+impl Index[i32, i32] for I { fn index(self: &I, i: i32) i32 { *self.r = self.v; ret i; } }
+fn st(h: Z) void { *h.r = h.v; }
+struct Lx { out: &Array[str]!, src: str, n: i64 }
+fn step(l: &Lx!) void { l.n += 1; io.println("{l.n} {l.src} {l.out.len()}"); }
+fn main() void { var c: Array[str] = Array.new(); var o: String = "owner{1} long text to be on the heap"; if true { var q = Lx { out: &c!, src: o.as_str(), n: 1 }; step(&q!); io.println("{q.n} {q.src}"); }
+ o = "other{2} long text to be on the heap"; io.println("{c.len()} {o.as_str()}"); }
+""", '2 owner1 long text to be on the heap 0\n2 owner1 long text to be on the heap\n0 other2 long text to be on the heap\n'),
+    "implicit_call_g4": ("""import std.io;
+struct Z { r: &str!, v: str }
+impl Display for Z { fn to_string(self: &Z) String { *self.r = self.v; ret String.from("z"); } }
+struct I { r: &str!, v: str }
+impl Index[i32, i32] for I { fn index(self: &I, i: i32) i32 { *self.r = self.v; ret i; } }
+fn st(h: Z) void { *h.r = h.v; }
+fn say(r: &str!, v: str) void { const z = Z { r: r, v: v }; const t: String = "{z}"; io.println(t.as_str()); }
+fn main() void { var c = "l"; var o: String = "owner{1} long text to be on the heap"; say(&c!, o.as_str()); io.println(c); o = "other{2} long text to be on the heap"; io.println(o.as_str()); }
+""", 'z\nowner1 long text to be on the heap\nother2 long text to be on the heap\n'),
+    "implicit_call_g5": ("""import std.io;
+struct Z { r: &str!, v: str }
+impl Display for Z { fn to_string(self: &Z) String { *self.r = self.v; ret String.from("z"); } }
+struct I { r: &str!, v: str }
+impl Index[i32, i32] for I { fn index(self: &I, i: i32) i32 { *self.r = self.v; ret i; } }
+fn st(h: Z) void { *h.r = h.v; }
+struct Q { r: &str!, v: str, n: i64 }
+fn say(q: Q) void { io.println("{q.v} {q.n} {*q.r}"); *q.r = "k"; }
+fn main() void { var c = "l"; var o: String = "owner{1} long text to be on the heap"; say(Q { r: &c!, v: o.as_str(), n: 1 }); o = "other{2} long text to be on the heap"; io.println("{c} {o.as_str()}"); }
+""", 'owner1 long text to be on the heap 1 l\nk other2 long text to be on the heap\n'),
+})
+REJECTED.update({
+    "text_in_bytes_d05": ("""import std.io;
+import std.core;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn set(r: &str!, v: str) void { *r = v; }
+fn main() void { var c = "l"; var b: Array[u8] = Array.new(); b.push(97); b.push(98); b.push(0); st(H { r: &c!, v: vt(&b) }); b = Array.new(); io.println(c); }
+fn vt(b: &Array[u8]) str { unsafe { ret core.str_from_ptr(b.as_ptr()); } }
+// expect: bad
+""", 'cannot mutate `b` while it is shared-borrowed', "S10"),
+    "text_in_bytes_d06": ("""import std.io;
+import std.core;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn set(r: &str!, v: str) void { *r = v; }
+fn main() void { var c = "l"; var b: Array[u8] = Array.new(); b.push(97); b.push(98); b.push(0); set(&c!, vt(&b)); b = Array.new(); io.println(c); }
+fn vt(b: &Array[u8]) str { unsafe { ret core.str_from_ptr(b.as_ptr()); } }
+// expect: bad
+""", 'cannot mutate `b` while it is shared-borrowed', "S10"),
+    "text_in_bytes_d08": ("""import std.io;
+import std.core;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn set(r: &str!, v: str) void { *r = v; }
+struct S { r: &str!, b: Array[u8] }
+fn vt(b: &Array[u8]) str { unsafe { ret core.str_from_ptr(b.as_ptr()); } }
+fn go(s: &S!) void { *s.r = vt(&s.b); }
+fn main() void { var c = "l"; if true { var b: Array[u8] = Array.new(); b.push(97); b.push(98); b.push(0); var s = S { r: &c!, b: b }; go(&s!); }
+ io.println(c); }
+// expect: bad
+""", 'cannot store a view of or reference to `s` inside `s` itself', "S10"),
+    "text_in_bytes_d09": ("""import std.io;
+import std.core;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn set(r: &str!, v: str) void { *r = v; }
+struct W { a: str, b: Array[u8] }
+fn vt(b: &Array[u8]) str { unsafe { ret core.str_from_ptr(b.as_ptr()); } }
+fn main() void { var b: Array[u8] = Array.new(); b.push(97); b.push(98); b.push(0); var w = W { a: "x", b: b }; st(H { r: &w.a!, v: vt(&w.b) }); w.b = Array.new(); io.println(w.a); }
+// expect: bad
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+    "text_in_bytes_d11": ("""import std.io;
+import std.core;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn set(r: &str!, v: str) void { *r = v; }
+struct Buf { b: Array[u8] }
+impl Buf { fn view(self: &Buf) str { unsafe { ret core.str_from_ptr(self.b.as_ptr()); } } }
+fn mkb(x: u8) Buf { var b: Array[u8] = Array.new(); for i: 0..40 { b.push(x); }
+ b.push(0); ret Buf { b: b }; }
+fn main() void { var c = "l"; var b = mkb(97); set(&c!, b.view()); b = mkb(98); io.println(c); }
+// expect: bad
+""", 'cannot mutate `b` while it is shared-borrowed', "S10"),
+    "text_in_bytes_d12": ("""import std.io;
+import std.core;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn set(r: &str!, v: str) void { *r = v; }
+struct Buf { b: Array[u8] }
+impl Buf { fn view(self: &Buf) str { unsafe { ret core.str_from_ptr(self.b.as_ptr()); } } }
+fn mkb(x: u8) Buf { var b: Array[u8] = Array.new(); for i: 0..40 { b.push(x); }
+ b.push(0); ret Buf { b: b }; }
+fn main() void { var c = "l"; if true { const b = mkb(97); set(&c!, b.view()); }
+ io.println(c); }
+// expect: bad
+""", 'this call may store a view of or reference to `b` into `c`, which would outlive it', "S10"),
+    "text_in_bytes_e01": ("""import std.io;
+import std.core;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn set(r: &str!, v: str) void { *r = v; }
+struct Buf { b: Array[u8] }
+impl Buf { fn view(self: &Buf) str { unsafe { ret core.str_from_ptr(self.b.as_ptr()); } } }
+fn mkb(x: u8) Buf { var b: Array[u8] = Array.new(); for i: 0..40 { b.push(x); }
+ b.push(0); ret Buf { b: b }; }
+struct W { a: str, b: Buf }
+fn go(w: &W!) void { w.a = w.b.view(); }
+fn main() void { var w = W { a: "x", b: mkb(97) }; go(&w!); w.b = mkb(98); io.println(w.a); }
+// expect: bad
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+    "text_in_bytes_e07": ("""import std.io;
+import std.core;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn set(r: &str!, v: str) void { *r = v; }
+struct Buf { b: Array[u8] }
+impl Buf { fn view(self: &Buf) str { unsafe { ret core.str_from_ptr(self.b.as_ptr()); } } }
+fn mkb(x: u8) Buf { var b: Array[u8] = Array.new(); for i: 0..40 { b.push(x); }
+ b.push(0); ret Buf { b: b }; }
+struct P { a: &Array[str]!, v: str }
+fn put(p: P) void { p.a.push(p.v); }
+fn main() void { var c: Array[str] = Array.new(); var b = mkb(97); put(P { a: &c!, v: b.view() }); b = mkb(98); io.println(c[0]); }
+// expect: bad
+""", 'cannot mutate `b` while it is shared-borrowed', "S10"),
+    "text_in_bytes_e10": ("""import std.io;
+import std.core;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn set(r: &str!, v: str) void { *r = v; }
+struct Buf { b: Array[u8] }
+impl Buf { fn view(self: &Buf) str { unsafe { ret core.str_from_ptr(self.b.as_ptr()); } } }
+fn mkb(x: u8) Buf { var b: Array[u8] = Array.new(); for i: 0..40 { b.push(x); }
+ b.push(0); ret Buf { b: b }; }
+fn mk() str { var c = "l"; const b = mkb(97); set(&c!, b.view()); ret c; }
+fn main() void { io.println(mk()); }
+// expect: bad
+""", 'cannot return a borrowed value (string view, reference or closure capturing one): it borrows `b`, which does not outlive this function', "S10"),
+    "implicit_call_n05": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn mo() String { ret "owner{1} long text to be on the heap"; }
+struct Z { r: &str!, v: str }
+impl Display for Z { fn to_string(self: &Z) String { *self.r = self.v; ret "z{1}"; } }
+fn say(z: Z) void { const t: String = "{z}"; io.println(t.as_str()); }
+fn main() void { var c = "l"; var o = mo(); say(Z { r: &c!, v: o.as_str() }); o = "other{2} long text to be on the heap"; io.println(c); }
+// expect: bad
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "implicit_call_n06": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn mo() String { ret "owner{1} long text to be on the heap"; }
+struct Z { r: &str!, v: str }
+impl Index[usize, usize] for Z { fn index(self: &Z, i: usize) usize { *self.r = self.v; ret i; } }
+fn say(z: Z, v: str) usize { ret z[v.len()]; }
+fn main() void { var c = "l"; var o = mo(); const n = say(Z { r: &c!, v: o.as_str() }, "m"); o = "other{2} long text to be on the heap"; io.println(c); }
+// expect: bad
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "implicit_call_l04": ("""import std.io;
+import std.core;
+struct K { r: &str! }
+struct Buf { b: Array[u8] }
+impl Buf { fn view(self: &Buf) str { unsafe { ret core.str_from_ptr(self.b.as_ptr()); } } }
+fn mkb(x: u8) Buf { var b: Array[u8] = Array.new(); for i: 0..40 { b.push(x); }
+ b.push(0); ret Buf { b: b }; }
+fn set(r: &str!, v: str) void { *r = v; }
+fn mo() String { ret "owner{1} long text to be on the heap"; }
+struct Z { r: &str!, v: str }
+impl Display for Z { fn to_string(self: &Z) String { *self.r = self.v; ret String.from("z"); } }
+fn main() void { var c = "l"; var o = mo(); if true { const z = Z { r: &c!, v: o.as_str() }; const t: String = "{z}"; }
+ o = "other{2} long text to be on the heap"; io.println(c); }
+// expect: bad
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "implicit_call_a01": ("""import std.io;
+struct Z { r: &str!, v: str }
+impl Display for Z { fn to_string(self: &Z) String { *self.r = self.v; ret String.from("z"); } }
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn say(z: Z) void { io.println("{z}"); }
+fn main() void { var c = "l"; var o: String = "owner{1} long text to be on the heap"; say(Z { r: &c!, v: o.as_str() }); o = "other{2} long text to be on the heap"; io.println(c); }
+// expect: bad
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "implicit_call_a05": ("""import std.io;
+struct Z { r: &str!, v: str }
+impl Display for Z { fn to_string(self: &Z) String { *self.r = self.v; ret String.from("z"); } }
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn say(z: &Z) void { io.println("{z}"); }
+fn main() void { var c = "l"; var o: String = "owner{1} long text to be on the heap"; if true { const z = Z { r: &c!, v: o.as_str() }; say(&z); }
+ o = "other{2} long text to be on the heap"; io.println(c); }
+// expect: bad
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "implicit_call_a06": ("""import std.io;
+struct Z { r: &str!, v: str }
+impl Display for Z { fn to_string(self: &Z) String { *self.r = self.v; ret String.from("z"); } }
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn say(z: Z) void { io.println("{} {}", 1, z); }
+fn main() void { var c = "l"; var o: String = "owner{1} long text to be on the heap"; say(Z { r: &c!, v: o.as_str() }); o = "other{2} long text to be on the heap"; io.println(c); }
+// expect: bad
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "implicit_call_a07": ("""import std.io;
+struct Z { r: &str!, v: str }
+impl Display for Z { fn to_string(self: &Z) String { *self.r = self.v; ret String.from("z"); } }
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn main() void { var c = "l"; var o: String = "owner{1} long text to be on the heap"; io.println("{Z { r: &c!, v: o.as_str() }}"); o = "other{2} long text to be on the heap"; io.println(c); }
+// expect: bad
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "implicit_call_a11": ("""import std.io;
+struct Z { r: &str!, v: str }
+impl Display for Z { fn to_string(self: &Z) String { *self.r = self.v; ret String.from("z"); } }
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+struct Q { z: Z, n: i32 }
+fn say(q: Q) void { io.println("{q.z} {q.n}"); }
+fn main() void { var c = "l"; var o: String = "owner{1} long text to be on the heap"; say(Q { z: Z { r: &c!, v: o.as_str() }, n: 1 }); o = "other{2} long text to be on the heap"; io.println(c); }
+// expect: bad
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "implicit_call_a13": ("""import std.io;
+struct Z { r: &str!, v: str }
+impl Display for Z { fn to_string(self: &Z) String { *self.r = self.v; ret String.from("z"); } }
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn say(r: &str!, v: str) void { const z = Z { r: r, v: v }; io.println("{z}"); }
+fn main() void { var c = "l"; var o: String = "owner{1} long text to be on the heap"; say(&c!, o.as_str()); o = "other{2} long text to be on the heap"; io.println(c); }
+// expect: bad
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "implicit_call_a14": ("""import std.io;
+struct Z { r: &str!, v: str }
+impl Display for Z { fn to_string(self: &Z) String { *self.r = self.v; ret String.from("z"); } }
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn say(r: &str!, v: str) void { const z = Z { r: r, v: v }; const t: String = "{z}"; io.println(t.as_str()); }
+fn main() void { var c = "l"; var o: String = "owner{1} long text to be on the heap"; say(&c!, o.as_str()); o = "other{2} long text to be on the heap"; io.println(c); }
+// expect: bad
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "implicit_call_b01": ("""import std.io;
+struct Z { r: &str!, v: str }
+impl Display for Z { fn to_string(self: &Z) String { *self.r = self.v; ret String.from("z"); } }
+struct A { r: &str!, v: str }
+impl Add[A] for A { fn add(self: A, other: A) A { *self.r = other.v; ret self; } }
+struct E { r: &str!, v: str }
+impl Eq for E { fn eq(self: &E, other: &E) bool { *self.r = other.v; ret true; } }
+fn say(z: Z, v: str) void { io.println(v); const t: String = "{z}"; }
+fn main() void { var c = "l"; var o: String = "owner{1} long text to be on the heap"; say(Z { r: &c!, v: o.as_str() }, "k"); o = "other{2} long text to be on the heap"; io.println(c); }
+// expect: bad
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "implicit_call_b08": ("""import std.io;
+struct Z { r: &str!, v: str }
+impl Display for Z { fn to_string(self: &Z) String { *self.r = self.v; ret String.from("z"); } }
+struct A { r: &str!, v: str }
+impl Add[A] for A { fn add(self: A, other: A) A { *self.r = other.v; ret self; } }
+struct E { r: &str!, v: str }
+impl Eq for E { fn eq(self: &E, other: &E) bool { *self.r = other.v; ret true; } }
+fn say(v: str, z: &Z) void { if v.len() > 0 { const t: String = "{z}"; }
+ }
+fn main() void { var c = "l"; var o: String = "owner{1} long text to be on the heap"; if true { const z = Z { r: &c!, v: o.as_str() }; say("k", &z); }
+ o = "other{2} long text to be on the heap"; io.println(c); }
+// expect: bad
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "implicit_call_c05": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+struct I { r: &str!, v: str }
+impl Index[i32, i32] for I { fn index(self: &I, i: i32) i32 { *self.r = self.v; ret i; } }
+fn say(x: I, v: str) i32 { io.println(v); ret x[3]; }
+fn main() void { var c = "l"; var o: String = "owner{1} long text to be on the heap"; const k = say(I { r: &c!, v: o.as_str() }, "m"); o = "other{2} long text to be on the heap"; io.println(c); }
+// expect: bad
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "implicit_call_c06": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+struct I { r: &str!, v: str }
+impl Index[i32, i32] for I { fn index(self: &I, i: i32) i32 { *self.r = self.v; ret i; } }
+fn main() void { var c = "l"; var o: String = "owner{1} long text to be on the heap"; if true { const x = I { r: &c!, v: o.as_str() }; const k = x[3]; }
+ o = "other{2} long text to be on the heap"; io.println(c); }
+// expect: bad
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "implicit_call_c10": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+struct Z { r: &str!, v: str }
+impl Display for Z { fn to_string(self: &Z) String { *self.r = self.v; ret String.from("z"); } }
+fn say(z: Z, v: str) usize { const f = || v.len(); const t: String = "{z}"; ret f(); }
+fn main() void { var c = "l"; var o: String = "owner{1} long text to be on the heap"; const n = say(Z { r: &c!, v: o.as_str() }, "k"); o = "other{2} long text to be on the heap"; io.println(c); }
+// expect: bad
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "implicit_call_l07": ("""import std.io;
+import std.core;
+struct K { r: &str! }
+struct Buf { b: Array[u8] }
+impl Buf { fn view(self: &Buf) str { unsafe { ret core.str_from_ptr(self.b.as_ptr()); } } }
+fn mkb(x: u8) Buf { var b: Array[u8] = Array.new(); for i: 0..40 { b.push(x); }
+ b.push(0); ret Buf { b: b }; }
+fn set(r: &str!, v: str) void { *r = v; }
+fn mo() String { ret "owner{1} long text to be on the heap"; }
+struct Z { r: &str!, v: str }
+impl Display for Z { fn to_string(self: &Z) String { *self.r = self.v; ret String.from("z"); } }
+fn show(z: &dyn Display) String { ret "<{z}>"; }
+fn main() void { var c = "l"; var o = mo(); if true { const z = Z { r: &c!, v: o.as_str() }; const s = show(&z); }
+ o = "other{2} long text to be on the heap"; io.println(c); }
+// expect: bad
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "implicit_call_l08": ("""import std.io;
+import std.core;
+struct K { r: &str! }
+struct Buf { b: Array[u8] }
+impl Buf { fn view(self: &Buf) str { unsafe { ret core.str_from_ptr(self.b.as_ptr()); } } }
+fn mkb(x: u8) Buf { var b: Array[u8] = Array.new(); for i: 0..40 { b.push(x); }
+ b.push(0); ret Buf { b: b }; }
+fn set(r: &str!, v: str) void { *r = v; }
+fn mo() String { ret "owner{1} long text to be on the heap"; }
+struct Z { r: &str!, v: str }
+impl Display for Z { fn to_string(self: &Z) String { *self.r = self.v; ret String.from("z"); } }
+struct Bx { d: dyn Display }
+fn main() void { var c = "l"; var o = mo(); if true { const b = Bx { d: Z { r: &c!, v: o.as_str() } }; io.println("{b.d}"); }
+ o = "other{2} long text to be on the heap"; io.println(c); }
+// expect: bad
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "implicit_call_l12": ("""import std.io;
+import std.core;
+struct K { r: &str! }
+struct Buf { b: Array[u8] }
+impl Buf { fn view(self: &Buf) str { unsafe { ret core.str_from_ptr(self.b.as_ptr()); } } }
+fn mkb(x: u8) Buf { var b: Array[u8] = Array.new(); for i: 0..40 { b.push(x); }
+ b.push(0); ret Buf { b: b }; }
+fn set(r: &str!, v: str) void { *r = v; }
+fn mo() String { ret "owner{1} long text to be on the heap"; }
+struct I { r: &str! }
+impl Index[str, usize] for I { fn index(self: &I, i: str) usize { *self.r = i; ret 1; } }
+fn main() void { var c = "l"; var o = mo(); if true { const x = I { r: &c! }; const n = x[o.as_str()]; }
+ o = "other{2} long text to be on the heap"; io.println(c); }
+// expect: bad
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "holder_through_a_reference_f10": ("""import std.io;
+struct H { r: &str!, v: str }
+struct W { a: str, b: str, s: String }
+struct N { h: H, n: i32 }
+fn st(h: H) void { *h.r = h.v; }
+fn sr(h: &H) void { *h.r = h.v; }
+fn mk(r: &str!, v: str) H { ret H { r: r, v: v }; }
+fn mw() W { ret W { a: "x", b: "y", s: "one{1} long text to be on the heap" }; }
+fn id(v: str) str { ret v; }
+fn sn(n: N) void { *n.h.r = n.h.v; }
+fn main() void { var w = mw(); const t = w.s.as_str(); const h = H { r: &w.a!, v: t }; const p = &h; sr(p); w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+// expect: bad
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+    "holder_through_a_reference_g08": ("""import std.io;
+struct H { r: &str!, v: str }
+struct W { a: str, b: str, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn sr(h: &H) void { *h.r = h.v; }
+fn sx(h: &H!) void { *h.r = h.v; }
+fn set(r: &str!, v: str) void { *r = v; }
+fn mw() W { ret W { a: "x", b: "y", s: "one{1} long text to be on the heap" }; }
+fn mo() String { ret "owner{1} long text to be on the heap"; }
+fn main() void { var w = mw(); const h = H { r: &w.a!, v: w.s.as_str() }; const p = &h; const q = p; sr(q); w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+// expect: bad
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+    "own_view_on_the_next_pass_f16": ("""import std.io;
+struct H { r: &str!, v: str }
+struct W { a: str, b: str, s: String }
+struct N { h: H, n: i32 }
+fn st(h: H) void { *h.r = h.v; }
+fn sr(h: &H) void { *h.r = h.v; }
+fn mk(r: &str!, v: str) H { ret H { r: r, v: v }; }
+fn mw() W { ret W { a: "x", b: "y", s: "one{1} long text to be on the heap" }; }
+fn id(v: str) str { ret v; }
+fn sn(n: N) void { *n.h.r = n.h.v; }
+fn main() void { var w = mw(); var t = "k"; for i: 0..2 { st(H { r: &w.a!, v: t }); t = w.s.as_str(); }
+ w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+// expect: bad
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+    "own_view_on_the_next_pass_g07": ("""import std.io;
+struct H { r: &str!, v: str }
+struct W { a: str, b: str, s: String }
+fn st(h: H) void { *h.r = h.v; }
+fn sr(h: &H) void { *h.r = h.v; }
+fn sx(h: &H!) void { *h.r = h.v; }
+fn set(r: &str!, v: str) void { *r = v; }
+fn mw() W { ret W { a: "x", b: "y", s: "one{1} long text to be on the heap" }; }
+fn mo() String { ret "owner{1} long text to be on the heap"; }
+fn main() void { var w = mw(); var t = "k"; for i: 0..2 { set(&w.a!, t); t = w.s.as_str(); }
+ w.s = "two{2} long text to be on the heap"; io.println(w.a); }
+// expect: bad
+""", 'cannot store a view of or reference to `w` inside `w` itself', "S10"),
+    "function_in_a_field_n01": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn mo() String { ret "owner{1} long text to be on the heap"; }
+struct Fx[T] { f: fn(T) void }
+fn ap[T](x: Fx[T], v: T) void { (x.f)(v); }
+fn main() void { var c = "l"; var o = mo(); const x: Fx[H] = Fx { f: st }; ap(x, H { r: &c!, v: o.as_str() }); o = "other{2} long text to be on the heap"; io.println(c); }
+// expect: bad
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "function_in_a_field_n03": ("""import std.io;
+struct H { r: &str!, v: str }
+fn st(h: H) void { *h.r = h.v; }
+fn mo() String { ret "owner{1} long text to be on the heap"; }
+enum Fe[T] { A(fn(T) void), B }
+fn ap[T](x: Fe[T], v: T) void { match x { A(f): f(v), B: io.println("b") }; }
+fn main() void { var c = "l"; var o = mo(); const x: Fe[H] = Fe.A(st); ap(x, H { r: &c!, v: o.as_str() }); o = "other{2} long text to be on the heap"; io.println(c); }
+// expect: bad
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "function_in_a_field_m15": ("""import std.io;
+struct H { r: &str!, v: str }
+struct G[T] { r: &T!, v: T }
+fn st(h: H) void { *h.r = h.v; }
+fn mo() String { ret "owner{1} long text to be on the heap"; }
+type Cb[T] = fn(T) void;
+struct Fx[T] { f: Cb[T] }
+fn ap[T](x: Fx[T], v: T) void { (x.f)(v); }
+fn main() void { var c = "l"; var o = mo(); const x: Fx[H] = Fx { f: st }; ap(x, H { r: &c!, v: o.as_str() }); o = "other{2} long text to be on the heap"; io.println(c); }
+// expect: bad
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "implicit_call_s1": ("""import std.io;
+struct Z { r: &str!, v: str }
+impl Display for Z { fn to_string(self: &Z) String { *self.r = self.v; ret String.from("z"); } }
+struct I { r: &str!, v: str }
+impl Index[i32, i32] for I { fn index(self: &I, i: i32) i32 { *self.r = self.v; ret i; } }
+fn st(h: Z) void { *h.r = h.v; }
+fn say(r: &str!, v: str) void { const z = Z { r: r, v: v }; st(z); }
+fn main() void { var c = "l"; var o: String = "owner{1} long text to be on the heap"; say(&c!, o.as_str()); o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "implicit_call_s2": ("""import std.io;
+struct Z { r: &str!, v: str }
+impl Display for Z { fn to_string(self: &Z) String { *self.r = self.v; ret String.from("z"); } }
+struct I { r: &str!, v: str }
+impl Index[i32, i32] for I { fn index(self: &I, i: i32) i32 { *self.r = self.v; ret i; } }
+fn st(h: Z) void { *h.r = h.v; }
+fn say(r: &str!, v: str) void { st(Z { r: r, v: v }); }
+fn main() void { var c = "l"; var o: String = "owner{1} long text to be on the heap"; say(&c!, o.as_str()); o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "implicit_call_s3": ("""import std.io;
+struct Z { r: &str!, v: str }
+impl Display for Z { fn to_string(self: &Z) String { *self.r = self.v; ret String.from("z"); } }
+struct I { r: &str!, v: str }
+impl Index[i32, i32] for I { fn index(self: &I, i: i32) i32 { *self.r = self.v; ret i; } }
+fn st(h: Z) void { *h.r = h.v; }
+fn say(r: &str!, v: str) void { const z = Z { r: r, v: v }; const t = z.to_string(); }
+fn main() void { var c = "l"; var o: String = "owner{1} long text to be on the heap"; say(&c!, o.as_str()); o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "implicit_call_s4": ("""import std.io;
+struct Z { r: &str!, v: str }
+impl Display for Z { fn to_string(self: &Z) String { *self.r = self.v; ret String.from("z"); } }
+struct I { r: &str!, v: str }
+impl Index[i32, i32] for I { fn index(self: &I, i: i32) i32 { *self.r = self.v; ret i; } }
+fn st(h: Z) void { *h.r = h.v; }
+fn say(r: &str!, v: str) void { const z = Z { r: r, v: v }; const t: String = "{z}"; }
+fn main() void { var c = "l"; var o: String = "owner{1} long text to be on the heap"; say(&c!, o.as_str()); o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "implicit_call_s5": ("""import std.io;
+struct Z { r: &str!, v: str }
+impl Display for Z { fn to_string(self: &Z) String { *self.r = self.v; ret String.from("z"); } }
+struct I { r: &str!, v: str }
+impl Index[i32, i32] for I { fn index(self: &I, i: i32) i32 { *self.r = self.v; ret i; } }
+fn st(h: Z) void { *h.r = h.v; }
+fn say(r: &str!, v: str) void { const z = I { r: r, v: v }; const t = z[3]; }
+fn main() void { var c = "l"; var o: String = "owner{1} long text to be on the heap"; say(&c!, o.as_str()); o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "implicit_call_s8": ("""import std.io;
+struct Z { r: &str!, v: str }
+impl Display for Z { fn to_string(self: &Z) String { *self.r = self.v; ret String.from("z"); } }
+struct I { r: &str!, v: str }
+impl Index[i32, i32] for I { fn index(self: &I, i: i32) i32 { *self.r = self.v; ret i; } }
+fn st(h: Z) void { *h.r = h.v; }
+fn say(r: &str!, v: str) void { io.println("{} {}", 1, Z { r: r, v: v }); }
+fn main() void { var c = "l"; var o: String = "owner{1} long text to be on the heap"; say(&c!, o.as_str()); o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "implicit_call_s9": ("""import std.io;
+struct Z { r: &str!, v: str }
+impl Display for Z { fn to_string(self: &Z) String { *self.r = self.v; ret String.from("z"); } }
+struct I { r: &str!, v: str }
+impl Index[i32, i32] for I { fn index(self: &I, i: i32) i32 { *self.r = self.v; ret i; } }
+fn st(h: Z) void { *h.r = h.v; }
+fn main() void { var c = "l"; var o: String = "owner{1} long text to be on the heap"; if true { const z = Z { r: &c!, v: o.as_str() }; const t: String = "{z}"; }
+ o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "implicit_call_t2": ("""import std.io;
+struct Z { r: &str!, v: str }
+impl Display for Z { fn to_string(self: &Z) String { *self.r = self.v; ret String.from("z"); } }
+struct I { r: &str!, v: str }
+impl Index[i32, i32] for I { fn index(self: &I, i: i32) i32 { *self.r = self.v; ret i; } }
+fn st(h: Z) void { *h.r = h.v; }
+fn main() void { var c = "l"; var o: String = "owner{1} long text to be on the heap"; const z = Some(Z { r: &c!, v: o.as_str() }); match &z { Some(ref a): io.println("{a}"), None: io.println("n") }; o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "implicit_call_t3": ("""import std.io;
+struct Z { r: &str!, v: str }
+impl Display for Z { fn to_string(self: &Z) String { *self.r = self.v; ret String.from("z"); } }
+struct I { r: &str!, v: str }
+impl Index[i32, i32] for I { fn index(self: &I, i: i32) i32 { *self.r = self.v; ret i; } }
+fn st(h: Z) void { *h.r = h.v; }
+fn sh[T: Display](x: T) void { io.println("{x}"); }
+fn main() void { var c = "l"; var o: String = "owner{1} long text to be on the heap"; sh(Z { r: &c!, v: o.as_str() }); o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "implicit_call_t4": ("""import std.io;
+struct Z { r: &str!, v: str }
+impl Display for Z { fn to_string(self: &Z) String { *self.r = self.v; ret String.from("z"); } }
+struct I { r: &str!, v: str }
+impl Index[i32, i32] for I { fn index(self: &I, i: i32) i32 { *self.r = self.v; ret i; } }
+fn st(h: Z) void { *h.r = h.v; }
+struct G[T: Display] { v: T }
+impl Display for G[T] { fn to_string(self: &G[T]) String { ret "{self.v}"; } }
+fn main() void { var c = "l"; var o: String = "owner{1} long text to be on the heap"; if true { const g = G { v: Z { r: &c!, v: o.as_str() } }; io.println("{g}"); }
+ o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "implicit_call_t5": ("""import std.io;
+struct Z { r: &str!, v: str }
+impl Display for Z { fn to_string(self: &Z) String { *self.r = self.v; ret String.from("z"); } }
+struct I { r: &str!, v: str }
+impl Index[i32, i32] for I { fn index(self: &I, i: i32) i32 { *self.r = self.v; ret i; } }
+fn st(h: Z) void { *h.r = h.v; }
+struct D { z: Z, n: i64 }
+impl Display for D { fn to_string(self: &D) String { ret "{self.z} {self.n}"; } }
+fn main() void { var c = "l"; var o: String = "owner{1} long text to be on the heap"; if true { const g = D { z: Z { r: &c!, v: o.as_str() }, n: 1 }; io.println("{g}"); }
+ o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "implicit_call_t6": ("""import std.io;
+struct Z { r: &str!, v: str }
+impl Display for Z { fn to_string(self: &Z) String { *self.r = self.v; ret String.from("z"); } }
+struct I { r: &str!, v: str }
+impl Index[i32, i32] for I { fn index(self: &I, i: i32) i32 { *self.r = self.v; ret i; } }
+fn st(h: Z) void { *h.r = h.v; }
+fn main() void { var c = "l"; var o: String = "owner{1} long text to be on the heap"; const z = Z { r: &c!, v: o.as_str() }; const f = || "{z}"; const s: String = f(); o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'a closure capturing the exclusive reference `z` cannot capture `z`, which can store borrowed values (`Z`): a later call may change what it points to; return or store owned values', "S10"),
+    "implicit_call_t7": ("""import std.io;
+struct Z { r: &str!, v: str }
+impl Display for Z { fn to_string(self: &Z) String { *self.r = self.v; ret String.from("z"); } }
+struct I { r: &str!, v: str }
+impl Index[i32, i32] for I { fn index(self: &I, i: i32) i32 { *self.r = self.v; ret i; } }
+fn st(h: Z) void { *h.r = h.v; }
+fn main() void { var c = "l"; var o: String = "owner{1} long text to be on the heap"; const z = [Z { r: &c!, v: o.as_str() }]; io.println("{z[0]}"); o = "other{2} long text to be on the heap"; io.println(c); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "implicit_call_t8": ("""import std.io;
+struct Z { r: &str!, v: str }
+impl Display for Z { fn to_string(self: &Z) String { *self.r = self.v; ret String.from("z"); } }
+struct I { r: &str!, v: str }
+impl Index[i32, i32] for I { fn index(self: &I, i: i32) i32 { *self.r = self.v; ret i; } }
+fn st(h: Z) void { *h.r = h.v; }
+fn say(r: &str!) void { var o: String = "owner{1} long text to be on the heap"; const z = Z { r: r, v: o.as_str() }; io.println("{z}"); }
+fn main() void { var c = "l"; say(&c!); io.println(c); }
+""", 'this call may store a view of or reference to `o` through a reference that a parameter holds, which would outlive it', "S10"),
+})
+
+# An `index` called through a bound stores like the written method call.
+VALID.update({
+    "bound_store_g3": ("""import std.io; import std.stream;
+struct S0 { n: i64 }
+impl stream.Reader for S0 { fn read_bytes(self: &S0!, max: usize) Result[Array[u8], stream.IoError] { ret Ok(Array.new()); } }
+fn main() void { var src = S0 { n: 1 }; var b = stream.BufReader.with_capacity(&src!, 2); const l = b.read_until(10 as u8).unwrap(); io.println("{l.len()}"); }
+""", '0\n'),
+})
+REJECTED.update({
+    "bound_store_x1": ("""import std.io;
+struct Slot { r: &str! }
+fn ky[K, C: Index[K, i64]](c: C, k: K) i64 { ret c[k]; }
+struct W { t: String }
+impl Index[Slot, i64] for W { fn index(self: &W, i: Slot) i64 { *i.r = self.t.as_str(); ret 1; } }
+fn main() void { var c = "lit"; const w = W { t: "owner{1} long text to be on the heap" }; const n = ky(w, Slot { r: &c! }); io.println("{n} {c}"); }
+""", 'cannot store a view of `c` through `k`: it would outlive this call', "S10"),
+    "bound_store_x3": ("""import std.io;
+struct Slot { r: &str! }
+fn ky[K, C: Index[K, i64]](c: &C, k: K) i64 { ret c[k]; }
+struct W { t: String }
+impl Index[Slot, i64] for W { fn index(self: &W, i: Slot) i64 { *i.r = self.t.as_str(); ret 1; } }
+fn main() void { var c = "lit"; var w = W { t: "owner{1} long text to be on the heap" }; const n = ky(&w, Slot { r: &c! }); w = W { t: "o{2}" }; io.println("{n} {c}"); }
+""", 'cannot mutate `w` while it is shared-borrowed', "S10"),
+    "bound_store_x5": ("""import std.io;
+struct Slot { r: &str! }
+struct W { t: String }
+struct G[T] { t: String, v: T }
+impl Index[Slot, i64] for G[T] { fn index(self: &G[T], i: Slot) i64 { *i.r = self.t.as_str(); ret 1; } }
+fn ky[C: Index[Slot, i64]](c: &C, k: Slot) i64 { ret c[k]; }
+fn main() void { var c = "lit"; var w = G { t: "owner{1} long text to be on the heap", v: 1 }; const n = ky(&w, Slot { r: &c! }); w = G { t: "o{2}", v: 2 }; io.println("{n} {c}"); }
+""", 'cannot mutate `w` while it is shared-borrowed', "S10"),
+    "bound_store_x10": ("""import std.io;
+struct Slot { r: &str! }
+struct W { t: String }
+struct Z { r: &str!, v: str }
+impl Display for Z { fn to_string(self: &Z) String { *self.r = self.v; ret "z{1}"; } }
+fn sh[T: Display](x: T) usize { ret "{x}".len(); }
+fn main() void { var c = "lit"; var o: String = "owner{1} long text to be on the heap"; const s = sh(Z { r: &c!, v: o.as_str() }); o = "other{2} long text to be on the heap"; io.println("{s} {c}"); }
+""", 'cannot mutate `o` while it is shared-borrowed', "S10"),
+    "bound_store_x11": ("""import std.io;
+struct Slot { r: &str! }
+struct W { t: String }
+struct G[T] { t: String, v: T }
+impl Index[Slot, i64] for G[T] { fn index(self: &G[T], i: Slot) i64 { *i.r = self.t.as_str(); ret 1; } }
+fn ky[K, C: Index[K, i64]](c: &C, k: K) i64 { ret c[k]; }
+fn main() void { var c = "lit"; var w = G { t: "owner{1} long text to be on the heap", v: 1 }; const n = ky(&w, Slot { r: &c! }); w = G { t: "o{2}", v: 2 }; io.println("{n} {c}"); }
+""", 'cannot mutate `w` while it is shared-borrowed', "S10"),
+    "bound_store_x13": ("""import std.io;
+struct Slot { r: &str! }
+struct W { t: String }
+struct G[T] { t: String, v: T }
+impl Index[Slot, i64] for G[T] { fn index(self: &G[T], i: Slot) i64 { *i.r = self.t.as_str(); ret 1; } }
+fn ky[K, C: Index[K, i64]](c: C, k: K) i64 { ret c[k]; }
+fn main() void { var c = "lit"; const n = ky(G { t: "owner{1} long text to be on the heap", v: 1 }, Slot { r: &c! }); io.println("{n} {c}"); }
+""", 'cannot store a view of `c` through `k`: it would outlive this call', "S10"),
+})
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

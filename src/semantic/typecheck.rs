@@ -3159,6 +3159,7 @@ impl Analyzer {
             }
             StmtKind::UnsafeBlock { body } => {
                 self.unsafe_depth += 1;
+                self.unsafe_bodies.extend(self.current_function.last().cloned());
                 let terminal = self.type_check_block(body, expected_return, checkpoint)?;
                 self.unsafe_depth -= 1;
                 terminal
@@ -5613,6 +5614,9 @@ impl Analyzer {
                         ExprKind::Ident(name) if path && (self.struct_defs.contains_key(name) || self.enums.contains_key(name)) => {
                             Some(format!("{name}.{method}"))
                         }
+                        // The target when the receiver is a text
+                        // (`v.len()`, plan C20ni).
+                        _ if !path => Some(format!("str.{method}")),
                         _ => None,
                     };
                     self.record_typed_inert_candidate(expr.span, (!path).then_some(object.span), spans, path_target);
