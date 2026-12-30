@@ -540,6 +540,8 @@ pub struct Analyzer {
     /// Nesting of format placeholder expressions (`"{a + b}"`), which code
     /// generation expands from the literal: operators there are not lowered.
     pub(super) format_placeholder_depth: usize,
+    /// Expressions that were checked but got no type.
+    pub(super) untyped_exprs: Vec<Span>,
 }
 
 pub(super) fn unwrap_type(ty: &Type) -> TypeKind {
@@ -3044,6 +3046,7 @@ impl Analyzer {
             unbounded_specializations: false,
             accessed_referents: HashSet::new(),
             format_placeholder_depth: 0,
+            untyped_exprs: Vec::new(),
             library_char_ranges: Vec::new(),
             source_files: Vec::new(),
             warning_ignore_regions: Vec::new(),
@@ -3828,6 +3831,22 @@ impl Analyzer {
                     .to_string(),
                 span: annotation.span,
             });
+        }
+
+        // The checks around an expression compare its type, so one without a
+        // type passes all of them (`[]` did, plan C20mf). Only a source that
+        // is analyzed without the modules it imports may have such.
+        if self.errors.is_empty() && !self.source_files.is_empty() {
+            let untyped = std::mem::take(&mut self.untyped_exprs);
+            if let Some(span) = untyped.into_iter().find(|span| {
+                self.latest_annotation(*span).is_none_or(|annotation| annotation.ty.is_none())
+            }) {
+                self.push_error(
+                    span,
+                    "S14",
+                    "cannot tell the type of this expression; add an explicit type annotation".to_string(),
+                );
+            }
         }
 
         self.flush_alias_resolution_errors();

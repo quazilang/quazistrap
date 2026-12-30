@@ -163,6 +163,13 @@ The verification notes the README carried until 2026-12-23, kept whole
   the borrow checker's questions about types share one walk that also sees the
   payloads of `Result`, in linear time. Verified: `cargo test` 1268, scripts
   89/89, std 111 and valgrind 111, borrow audit 1165 rejected / 999 exact.
+- Batch 23 (2026-12-30): the empty literal `[]` is a `[T; 0]` and no longer
+  passes for a value of any type; an expression without a type is S14; an arm
+  cannot yield a closure over its own binding; arms may return another
+  argument of a call on their binding; fields can be assigned beside moved
+  ones; built-in methods of other types are S04. Verified: `cargo test` 1268,
+  scripts 89/89, std 111 and valgrind 111, borrow audit 1236 rejected /
+  1045 exact.
 
 ## History (checkpoint notes, oldest last)
 

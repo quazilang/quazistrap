@@ -28971,6 +28971,1119 @@ fn main() void { const c = true; io.println("{ap(|w| if c { 2 } else { 300 })}")
 """, 'integer literal 300 does not fit in `u8` (range 0..=255); use a value in range or an explicit `as` cast', "S06"),
 })
 
+# Arms that return an argument of a call on their binding (C20hg, C20la),
+# references read from a literal, fields assigned beside moved ones (C20ml).
+VALID.update({
+    "arm_returns_an_argument_of_its_binding": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn main() void {
+    const z = mk(2);
+    const o = Some(mk(1));
+    const q = match o { Some(e): e.pick(&z), None: &z };
+    io.println("{q.s}");
+}
+""", 'v2-long-text-of-the-value\n'),
+    "arm_consumes_its_binding_for_an_argument": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn main() void {
+    const z = mk(2);
+    const o = Some(mk(1));
+    const q = match o { Some(e): e.by(&z), None: &z };
+    io.println("{q.s}");
+}
+""", 'v2-long-text-of-the-value\n'),
+    "arm_passes_its_binding_beside_the_result": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn main() void {
+    const z = mk(2);
+    const o = Some(mk(1));
+    const q = match o { Some(e): pk(&e, &z), None: &z };
+    io.println("{q.s}");
+}
+""", 'v2-long-text-of-the-value\n'),
+    "arm_returns_an_argument_through_a_chain": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn main() void {
+    const z = mk(2);
+    const o = Some(mk(1));
+    const q = match o { Some(e): e.get().pick(&z), None: &z };
+    io.println("{q.s}");
+}
+""", 'v2-long-text-of-the-value\n'),
+    "arm_wraps_an_argument_of_its_binding": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn main() void {
+    const z = mk(2);
+    const o = Some(mk(1));
+    const q = match o { Some(e): Some(e.pick(&z)), None: Some(&z) };
+    io.println("{q.unwrap().s}");
+}
+""", 'v2-long-text-of-the-value\n'),
+    "arm_returns_an_argument_beside_a_plain_struct": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn main() void {
+    const z = N { n: 1, k: 2 };
+    const o = Some(N { n: 3, k: 4 });
+    const q = match o { Some(e): e.other(&z), None: &z };
+    io.println("{q.n}");
+}
+""", '1\n'),
+    "arm_returns_what_its_binding_refers_to": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn main() void {
+    const z = mk(2);
+    const w = mk(3);
+    const o = Some(B { v: mk(1), r: &w });
+    const q = match o { Some(e): e.r.get(), None: &z };
+    io.println("{q.s}");
+}
+""", 'v3-long-text-of-the-value\n'),
+    "arm_of_a_call_that_returns_an_element": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn fst(a: &Array[V]) Option[&V] { if a.len() > 0 { ret Some(a.get_ref(0)); } ret None; }
+fn main() void {
+    var a: Array[V] = Array.new();
+    a.push(mk(1));
+    const z = mk(2);
+    const q = match fst(&a) { Some(v): v, None: &z };
+    io.println("{q.s}");
+    a.push(mk(3));
+    io.println("{a.len()}");
+}
+""", 'v1-long-text-of-the-value\n2\n'),
+    "reference_rebound_to_a_payload_of_a_call": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn main() void {
+    const w = mk(1);
+    var r = &w;
+    r = match some(&w) { Some(v): v, None: &w };
+    io.println("{r.s}");
+}
+""", 'v1-long-text-of-the-value\n'),
+    "reference_read_from_a_literal": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn main() void {
+    const a = mk(1);
+    const b = mk(2);
+    const c = a.s.len() > 1;
+    const q = if c { HR { r: &a }.r } else { &b };
+    const p = HR { r: &b }.r;
+    io.println("{q.s} {p.s}");
+}
+""", 'v1-long-text-of-the-value v2-long-text-of-the-value\n'),
+    "reference_read_from_a_literal_that_owns": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn main() void {
+    const w = mk(3);
+    const p = B { v: mk(1), r: &w }.r;
+    io.println("{p.s}");
+}
+""", 'v3-long-text-of-the-value\n'),
+    "field_assigned_beside_a_moved_one": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+struct W2 { a: String, t: String, n: i64 }
+fn main() void {
+    var p = W2 { a: "a{1}", t: "t{1}", n: 1 };
+    const x = p.t;
+    p.a = "b{2}";
+    p.n = 4;
+    p.n += 1;
+    io.println("{x} {p.a} {p.n}");
+    p.t = "again{1}";
+    io.println("{p.t}");
+}
+""", 't1 b2 5\nagain1\n'),
+    "nested_field_assigned_beside_a_moved_one": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+struct W2 { a: String, t: String, n: i64 }
+struct O { i: W2, s: String }
+fn main() void {
+    var p = O { i: W2 { a: "a{1}", t: "t{1}", n: 1 }, s: "s{1}" };
+    const x = p.i.a;
+    p.i.t = "b{2}";
+    p.s = "u{3}";
+    io.println("{x} {p.i.t} {p.s}");
+}
+""", 'a1 b2 u3\n'),
+    "field_assigned_beside_a_moved_one_in_a_loop": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+struct W2 { a: String, t: String, n: i64 }
+fn main() void {
+    var p = W2 { a: "a{1}", t: "t{1}", n: 1 };
+    for i : 0..3 {
+        const x = p.t;
+        p.a = "b{i}";
+        p.t = "n{i}";
+        io.println("{x} {p.a}");
+    }
+    io.println("{p.t}");
+}
+""", 't1 b0\nn0 b1\nn1 b2\nn2\n'),
+    "field_assigned_beside_one_moved_in_a_branch": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+struct W2 { a: String, t: String, n: i64 }
+fn main() void {
+    var p = W2 { a: "a{1}", t: "t{1}", n: 1 };
+    const c = p.n > 0;
+    if c { const x = p.t; io.println("{x}"); }
+    p.a = "b{2}";
+    io.println("{p.a}");
+}
+""", 't1\nb2\n'),
+    "exclusive_reference_read_from_a_literal": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn chg(v: &V!) i64 { *v = mk(9); ret 1; }
+fn show(v: &V, n: i64) void { io.println("{v.s} {n}"); }
+struct HM { r: &V! }
+struct HH { h: HR, n: i64 }
+fn id(v: &V) &V { ret v; }
+fn main() void {
+    var a = mk(1);
+    const p = HM { r: &a! }.r;
+    p.s = "y{1}";
+    io.println("{a.s}");
+}
+""", 'y1\n'),
+    "returned_reference_read_from_a_literal": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn chg(v: &V!) i64 { *v = mk(9); ret 1; }
+fn show(v: &V, n: i64) void { io.println("{v.s} {n}"); }
+struct HM { r: &V! }
+struct HH { h: HR, n: i64 }
+fn id(v: &V) &V { ret v; }
+fn g(b: &V) &V { const p = HR { r: b }.r; ret p; }
+fn main() void {
+    const b = mk(2);
+    io.println("{g(&b).s}");
+}
+""", 'v2-long-text-of-the-value\n'),
+    "reference_read_from_a_literal_ends": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn chg(v: &V!) i64 { *v = mk(9); ret 1; }
+fn show(v: &V, n: i64) void { io.println("{v.s} {n}"); }
+struct HM { r: &V! }
+struct HH { h: HR, n: i64 }
+fn id(v: &V) &V { ret v; }
+fn main() void {
+    var a = mk(1);
+    const p = HR { r: &a }.r;
+    io.println("{p.s}");
+    a = mk(2);
+    io.println("{a.s}");
+}
+""", 'v1-long-text-of-the-value\nv2-long-text-of-the-value\n'),
+    "element_of_a_cast_array_field": ("""import std.io;
+struct G { g: [i64; 2] }
+fn main() void { var g = G { g: [1, 2] }; (g.g as [i64; 2])[0] = 5; (g as G).g[1] = 7; io.println("{g.g[0]} {g.g[1]}"); }
+""", '5 7\n'),
+    "choice_of_a_reference_read_from_a_literal": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } }
+struct HR { r: &V }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn main() void { const a = mk(1); const b = mk(2); const c = a.s.len() > 1; const q = if c { HR { r: &a }.r } else { &b }; io.println("{q.s}"); }
+""", 'v1\n'),
+    "payload_of_a_call_beside_its_argument": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } }
+struct HR { r: &V }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn main() void { const w = mk(1); const q = match some(&w) { Some(v): v, None: &w }; io.println("{q.s}"); }
+""", 'v1\n'),
+    "getter_of_a_payload_of_a_call": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } }
+struct HR { r: &V }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn main() void { const w = mk(1); const q = match some(&w) { Some(t): t.get(), None: &w }; io.println("{q.s}"); }
+""", 'v1\n'),
+})
+REJECTED.update({
+    "arm_returns_its_binding": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn main() void {
+    const z = mk(2);
+    const o = Some(mk(1));
+    const q = match o { Some(e): e.get(), None: &z };
+    io.println("{q.s}");
+}
+""", 'this arm would yield a string view or reference into its own binding `e`, which is destroyed with the arm; yield an owned value, or keep the matched value in a local and match a reference to it (`&value`) with `ref e`', "S10"),
+    "arm_may_return_its_binding": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn main() void {
+    const z = mk(2);
+    const o = Some(mk(1));
+    const q = match o { Some(e): e.mix(&z, true), None: &z };
+    io.println("{q.s}");
+}
+""", 'this arm would yield a string view or reference into its own binding `e`, which is destroyed with the arm; yield an owned value, or keep the matched value in a local and match a reference to it (`&value`) with `ref e`', "S10"),
+    "arm_passes_its_binding_as_the_result": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn main() void {
+    const z = mk(2);
+    const o = Some(mk(1));
+    const q = match o { Some(e): pa(&e, &z), None: &z };
+    io.println("{q.s}");
+}
+""", 'this arm would yield a string view or reference into its own binding `e`, which is destroyed with the arm; yield an owned value, or keep the matched value in a local and match a reference to it (`&value`) with `ref e`', "S10"),
+    "arm_returns_its_binding_as_an_argument": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn main() void {
+    const z = mk(2);
+    const o = Some(mk(1));
+    const q = match o { Some(e): e.pick(e.get()), None: &z };
+    io.println("{q.s}");
+}
+""", 'this arm would yield a string view or reference into its own binding `e`, which is destroyed with the arm; yield an owned value, or keep the matched value in a local and match a reference to it (`&value`) with `ref e`', "S10"),
+    "arm_wraps_its_binding": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn main() void {
+    const z = mk(2);
+    const o = Some(mk(1));
+    const q = match o { Some(e): Some(e.get()), None: Some(&z) };
+    io.println("{q.unwrap().s}");
+}
+""", 'this arm would yield a string view or reference into its own binding `e`, which is destroyed with the arm; yield an owned value, or keep the matched value in a local and match a reference to it (`&value`) with `ref e`', "S10"),
+    "arm_returns_a_plain_struct_binding": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn main() void {
+    const z = N { n: 1, k: 2 };
+    const o = Some(N { n: 3, k: 4 });
+    const q = match o { Some(e): e.me(), None: &z };
+    io.println("{q.n}");
+}
+""", 'this arm would yield a string view or reference into its own binding `e`, which is destroyed with the arm; yield an owned value, or keep the matched value in a local and match a reference to it (`&value`) with `ref e`', "S10"),
+    "arm_returns_a_copied_binding": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn main() void {
+    const z = C { n: 1, k: 2 };
+    const o = Some(C { n: 3, k: 4 });
+    const q = match o { Some(e): e.me(), None: &z };
+    io.println("{q.n}");
+}
+""", "this `match` would yield a reference into an arm's own pattern binding, which ends with the arm; yield a reference stored in the payload, a reference to a named place, or bind the value to a local first", "S10"),
+    "arm_wraps_a_plain_struct_binding": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn main() void {
+    const z = N { n: 1, k: 2 };
+    const o = Some(N { n: 3, k: 4 });
+    const q = match o { Some(e): Some(e.me()), None: Some(&z) };
+    io.println("{q.unwrap().n}");
+}
+""", 'this arm would yield a string view or reference into its own binding `e`, which is destroyed with the arm; yield an owned value, or keep the matched value in a local and match a reference to it (`&value`) with `ref e`', "S10"),
+    "arm_returns_a_field_of_its_binding": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn main() void {
+    const z = mk(2);
+    const w = mk(3);
+    const o = Some(B { v: mk(1), r: &w });
+    const q = match o { Some(e): e.inner(), None: &z };
+    io.println("{q.s}");
+}
+""", 'this arm would yield a string view or reference into its own binding `e`, which is destroyed with the arm; yield an owned value, or keep the matched value in a local and match a reference to it (`&value`) with `ref e`', "S10"),
+    "payload_of_a_call_outlives_its_owner": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn main() void {
+    var w = mk(1);
+    const z = mk(2);
+    const q = match some(&w) { Some(v): v.get(), None: &z };
+    w = mk(5);
+    io.println("{q.s}");
+}
+""", 'cannot mutate `w` while it is shared-borrowed', "S10"),
+    "arm_returns_the_payload_of_an_owned_result": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn own(n: i64) Option[V] { ret Some(mk(n)); }
+fn main() void {
+    const z = mk(2);
+    const q = match own(1) { Some(v): v, None: mk(3) };
+    const r = match own(1) { Some(v): v.get(), None: &z };
+    io.println("{q.s} {r.s}");
+}
+""", 'this arm would yield a string view or reference into its own binding `v`, which is destroyed with the arm; yield an owned value, or keep the matched value in a local and match a reference to it (`&value`) with `ref v`', "S10"),
+    "payload_of_a_call_kept_after_its_owner": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn main() void {
+    const w = mk(1);
+    var r = &w;
+    for i : 0..2 { const t = mk(i); r = match some(&t) { Some(v): v, None: &w }; }
+    io.println("{r.s}");
+}
+""", 'reference `r` refers to an unavailable owner `t`', "S10"),
+    "reference_read_from_a_literal_outlives_its_owner": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn main() void {
+    var a = mk(1);
+    const p = HR { r: &a }.r;
+    a = mk(2);
+    io.println("{p.s}");
+}
+""", 'cannot mutate `a` while it is shared-borrowed', "S10"),
+    "returned_arm_binding": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn f(w: &V, o: Option[V]) &V { ret match o { Some(t): t.get(), None: w }; }
+fn main() void {
+    const w = mk(1);
+    io.println("{f(&w, Some(mk(4))).s}");
+}
+""", 'a returned reference must be a reference parameter, `&parameter.field` reached through one, or a reference-returning call whose reference arguments are such; its caller then keeps the borrowed argument alive', "S10"),
+    "returned_generic_arm_binding": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn g[T](o: Option[T], d: &T) &T { ret match o { Some(e): id1(&e, d), None: d }; }
+fn id1[T](a: &T, b: &T) &T { ret a; }
+fn main() void {
+    const w = mk(1);
+    const h = g(Some(mk(3)), &w);
+    io.println("{h.s}");
+}
+""", 'a returned reference must be a reference parameter, `&parameter.field` reached through one, or a reference-returning call whose reference arguments are such; its caller then keeps the borrowed argument alive', "S10"),
+    "returned_generic_copied_arm_binding": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn g[T](o: Option[T], d: &T) &T { ret match o { Some(e): id1(&e, d), None: d }; }
+fn id1[T](a: &T, b: &T) &T { ret a; }
+fn main() void {
+    const z = C { n: 1, k: 2 };
+    const h = g(Some(C { n: 3, k: 4 }), &z);
+    io.println("{h.n}");
+}
+""", 'a returned reference must be a reference parameter, `&parameter.field` reached through one, or a reference-returning call whose reference arguments are such; its caller then keeps the borrowed argument alive', "S10"),
+    "part_of_a_moved_field_assigned": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+struct W2 { a: String, t: String, n: i64 }
+struct O { i: W2, s: String }
+fn main() void {
+    var p = O { i: W2 { a: "a{1}", t: "t{1}", n: 1 }, s: "s{1}" };
+    const x = p.i;
+    p.i.a = "b{2}";
+    io.println("{x.a}");
+}
+""", 'use of moved field `p.i`', "S10"),
+    "viewed_field_assigned_beside_a_moved_one": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+struct W2 { a: String, t: String, n: i64 }
+fn main() void {
+    var p = W2 { a: "a{1}", t: "t{1}", n: 1 };
+    const v = p.a.as_str();
+    const x = p.t;
+    p.a = "b{2}";
+    io.println("{x} {v}");
+}
+""", 'cannot mutate `p` while it is shared-borrowed', "S10"),
+    "moved_field_assigned_to_one_beside_it": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+struct W2 { a: String, t: String, n: i64 }
+fn main() void {
+    var p = W2 { a: "a{1}", t: "t{1}", n: 1 };
+    const x = p.t;
+    p.a = p.t;
+    io.println("{x}");
+}
+""", 'use of moved field `p.t`', "S10"),
+    "reference_read_from_a_literal_beside_a_change": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn chg(v: &V!) i64 { *v = mk(9); ret 1; }
+fn show(v: &V, n: i64) void { io.println("{v.s} {n}"); }
+struct HM { r: &V! }
+struct HH { h: HR, n: i64 }
+fn id(v: &V) &V { ret v; }
+fn main() void {
+    var a = mk(1);
+    show(HR { r: &a }.r, chg(&a!));
+}
+""", 'cannot exclusively borrow `a` while it is already borrowed', "S10"),
+    "reference_read_from_a_literal_stored": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn chg(v: &V!) i64 { *v = mk(9); ret 1; }
+fn show(v: &V, n: i64) void { io.println("{v.s} {n}"); }
+struct HM { r: &V! }
+struct HH { h: HR, n: i64 }
+fn id(v: &V) &V { ret v; }
+fn main() void {
+    var a = mk(1);
+    var l: Array[&V] = Array.new();
+    l.push(HR { r: &a }.r);
+    a = mk(2);
+    io.println("{l[0].s}");
+}
+""", 'cannot mutate `a` while it is shared-borrowed', "S10"),
+    "exclusive_reference_read_from_a_literal_used_twice": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn chg(v: &V!) i64 { *v = mk(9); ret 1; }
+fn show(v: &V, n: i64) void { io.println("{v.s} {n}"); }
+struct HM { r: &V! }
+struct HH { h: HR, n: i64 }
+fn id(v: &V) &V { ret v; }
+fn main() void {
+    var a = mk(1);
+    const p = HM { r: &a! }.r;
+    a.s = "x{1}";
+    p.s = "y{1}";
+    io.println("{a.s}");
+}
+""", 'cannot mutate `a` while it is exclusively borrowed', "S10"),
+    "returned_reference_read_from_a_literal_to_a_local": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn chg(v: &V!) i64 { *v = mk(9); ret 1; }
+fn show(v: &V, n: i64) void { io.println("{v.s} {n}"); }
+struct HM { r: &V! }
+struct HH { h: HR, n: i64 }
+fn id(v: &V) &V { ret v; }
+fn g(b: &V) &V { const a = mk(1); const p = HR { r: &a }.r; ret p; }
+fn main() void {
+    const b = mk(2);
+    io.println("{g(&b).s}");
+}
+""", 'cannot return a reference to `a`: it does not outlive this function', "S10"),
+    "reference_read_from_a_literal_in_a_loop": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn chg(v: &V!) i64 { *v = mk(9); ret 1; }
+fn show(v: &V, n: i64) void { io.println("{v.s} {n}"); }
+struct HM { r: &V! }
+struct HH { h: HR, n: i64 }
+fn id(v: &V) &V { ret v; }
+fn main() void {
+    var a = mk(1);
+    var p = &a;
+    for i : 0..2 { p = HR { r: &a }.r; }
+    a = mk(2);
+    io.println("{p.s}");
+}
+""", 'cannot mutate `a` while it is shared-borrowed', "S10"),
+    "reference_read_from_a_literal_in_a_branch": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+impl V { fn get(self: &V) &V { ret self; } fn pick(self: &V, o: &V) &V { ret o; } fn view(self: &V) str { ret self.s.as_str(); } fn by(self: V, o: &V) &V { ret o; } fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; } }
+struct HR { r: &V }
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn chg(v: &V!) i64 { *v = mk(9); ret 1; }
+fn show(v: &V, n: i64) void { io.println("{v.s} {n}"); }
+struct HM { r: &V! }
+struct HH { h: HR, n: i64 }
+fn id(v: &V) &V { ret v; }
+fn main() void {
+    const b = mk(2);
+    var r = &b;
+    if b.s.len() > 1 {
+        const a = mk(1);
+        r = HR { r: &a }.r;
+    }
+    io.println("{r.s}");
+}
+""", 'reference `r` refers to an unavailable owner `a`', "S10"),
+    "placeholder_reaches_through_a_dereference": ("""import std.io;
+struct V { n: i64, s: String }
+impl V { fn get(self: &V) i64 { ret self.n; } }
+struct HR { r: &V }
+fn hold(v: &V) HR { ret HR { r: v }; }
+struct G { g: [[i64; 2]; 2] }
+fn f(r: &V) void { io.println("{(*r).get()}"); }
+fn main() void { var v = V { n: 4, s: "s{1}" }; f(&v);
+
+}
+""", 'a placeholder cannot reach through `(*r)`; write `r.name` or `r.method()`, which reads the same value', "S10"),
+})
+
 # Review of batch 22: views stored beside their owner through a reference, and
 # what a `Result` holds.
 VALID.update({
@@ -29404,6 +30517,1077 @@ fn main() void {
     if l.out.len() > 0 { io.println(l.out[0]); }
 }
 """, 'cannot mutate through `c` while a string view or reference borrows owner `self`', "S10"),
+})
+
+# An empty literal has the type that its place gives (C20mf).
+VALID.update({
+    "empty_literal_declared": ("""import std.io;
+struct K { a: i64 }
+struct Z { a: [i64; 0], n: i64 }
+fn tk(a: [i64; 0]) i64 { ret 7; }
+fn ts(s: str) usize { ret s.len(); }
+fn ti(s: i64) i64 { ret s; }
+fn sl(s: [i64]) usize { ret s.len(); }
+fn va(...xs: i64) usize { ret xs.len(); }
+fn dv(...xs: Display) usize { ret xs.len(); }
+fn id[T](t: T) T { ret t; }
+fn idc[T: Copy](t: T) T { ret t; }
+enum E { A([i64; 0]), B }
+enum F { A(i64), B }
+struct G[T] { v: T, n: i64 }
+trait Val { fn v(self: &Self) i64; }
+impl Val for K { fn v(self: &K) i64 { ret self.a; } }
+fn main() void { const a: [i64; 0] = []; io.println("{a.len()}"); }
+""", '0\n'),
+    "empty_literal_argument": ("""import std.io;
+struct K { a: i64 }
+struct Z { a: [i64; 0], n: i64 }
+fn tk(a: [i64; 0]) i64 { ret 7; }
+fn ts(s: str) usize { ret s.len(); }
+fn ti(s: i64) i64 { ret s; }
+fn sl(s: [i64]) usize { ret s.len(); }
+fn va(...xs: i64) usize { ret xs.len(); }
+fn dv(...xs: Display) usize { ret xs.len(); }
+fn id[T](t: T) T { ret t; }
+fn idc[T: Copy](t: T) T { ret t; }
+enum E { A([i64; 0]), B }
+enum F { A(i64), B }
+struct G[T] { v: T, n: i64 }
+trait Val { fn v(self: &Self) i64; }
+impl Val for K { fn v(self: &K) i64 { ret self.a; } }
+fn main() void { io.println("{tk([])}"); }
+""", '7\n'),
+    "empty_literal_field": ("""import std.io;
+struct K { a: i64 }
+struct Z { a: [i64; 0], n: i64 }
+fn tk(a: [i64; 0]) i64 { ret 7; }
+fn ts(s: str) usize { ret s.len(); }
+fn ti(s: i64) i64 { ret s; }
+fn sl(s: [i64]) usize { ret s.len(); }
+fn va(...xs: i64) usize { ret xs.len(); }
+fn dv(...xs: Display) usize { ret xs.len(); }
+fn id[T](t: T) T { ret t; }
+fn idc[T: Copy](t: T) T { ret t; }
+enum E { A([i64; 0]), B }
+enum F { A(i64), B }
+struct G[T] { v: T, n: i64 }
+trait Val { fn v(self: &Self) i64; }
+impl Val for K { fn v(self: &K) i64 { ret self.a; } }
+fn main() void { const z = Z { a: [], n: 1 }; io.println("{z.n}"); }
+""", '1\n'),
+    "empty_literal_payload": ("""import std.io;
+struct K { a: i64 }
+struct Z { a: [i64; 0], n: i64 }
+fn tk(a: [i64; 0]) i64 { ret 7; }
+fn ts(s: str) usize { ret s.len(); }
+fn ti(s: i64) i64 { ret s; }
+fn sl(s: [i64]) usize { ret s.len(); }
+fn va(...xs: i64) usize { ret xs.len(); }
+fn dv(...xs: Display) usize { ret xs.len(); }
+fn id[T](t: T) T { ret t; }
+fn idc[T: Copy](t: T) T { ret t; }
+enum E { A([i64; 0]), B }
+enum F { A(i64), B }
+struct G[T] { v: T, n: i64 }
+trait Val { fn v(self: &Self) i64; }
+impl Val for K { fn v(self: &K) i64 { ret self.a; } }
+fn main() void { const e = E.A([]); match e { E.A(a): io.println("{a.len()}"), E.B: io.println("b") }; }
+""", '0\n'),
+    "empty_literal_elements": ("""import std.io;
+struct K { a: i64 }
+struct Z { a: [i64; 0], n: i64 }
+fn tk(a: [i64; 0]) i64 { ret 7; }
+fn ts(s: str) usize { ret s.len(); }
+fn ti(s: i64) i64 { ret s; }
+fn sl(s: [i64]) usize { ret s.len(); }
+fn va(...xs: i64) usize { ret xs.len(); }
+fn dv(...xs: Display) usize { ret xs.len(); }
+fn id[T](t: T) T { ret t; }
+fn idc[T: Copy](t: T) T { ret t; }
+enum E { A([i64; 0]), B }
+enum F { A(i64), B }
+struct G[T] { v: T, n: i64 }
+trait Val { fn v(self: &Self) i64; }
+impl Val for K { fn v(self: &K) i64 { ret self.a; } }
+fn main() void { const a: [[i64; 0]; 2] = [[], []]; io.println("{a.len()} {a[1].len()}"); }
+""", '2 0\n'),
+    "empty_literal_in_some": ("""import std.io;
+struct K { a: i64 }
+struct Z { a: [i64; 0], n: i64 }
+fn tk(a: [i64; 0]) i64 { ret 7; }
+fn ts(s: str) usize { ret s.len(); }
+fn ti(s: i64) i64 { ret s; }
+fn sl(s: [i64]) usize { ret s.len(); }
+fn va(...xs: i64) usize { ret xs.len(); }
+fn dv(...xs: Display) usize { ret xs.len(); }
+fn id[T](t: T) T { ret t; }
+fn idc[T: Copy](t: T) T { ret t; }
+enum E { A([i64; 0]), B }
+enum F { A(i64), B }
+struct G[T] { v: T, n: i64 }
+trait Val { fn v(self: &Self) i64; }
+impl Val for K { fn v(self: &K) i64 { ret self.a; } }
+fn main() void { const o: Option[[i64; 0]] = Some([]); io.println("{o.is_some()}"); }
+""", 'true\n'),
+    "empty_literal_assigned": ("""import std.io;
+struct K { a: i64 }
+struct Z { a: [i64; 0], n: i64 }
+fn tk(a: [i64; 0]) i64 { ret 7; }
+fn ts(s: str) usize { ret s.len(); }
+fn ti(s: i64) i64 { ret s; }
+fn sl(s: [i64]) usize { ret s.len(); }
+fn va(...xs: i64) usize { ret xs.len(); }
+fn dv(...xs: Display) usize { ret xs.len(); }
+fn id[T](t: T) T { ret t; }
+fn idc[T: Copy](t: T) T { ret t; }
+enum E { A([i64; 0]), B }
+enum F { A(i64), B }
+struct G[T] { v: T, n: i64 }
+trait Val { fn v(self: &Self) i64; }
+impl Val for K { fn v(self: &K) i64 { ret self.a; } }
+fn main() void { var a: [i64; 0] = []; a = []; io.println("{a.len()}"); }
+""", '0\n'),
+    "empty_literal_arm": ("""import std.io;
+struct K { a: i64 }
+struct Z { a: [i64; 0], n: i64 }
+fn tk(a: [i64; 0]) i64 { ret 7; }
+fn ts(s: str) usize { ret s.len(); }
+fn ti(s: i64) i64 { ret s; }
+fn sl(s: [i64]) usize { ret s.len(); }
+fn va(...xs: i64) usize { ret xs.len(); }
+fn dv(...xs: Display) usize { ret xs.len(); }
+fn id[T](t: T) T { ret t; }
+fn idc[T: Copy](t: T) T { ret t; }
+enum E { A([i64; 0]), B }
+enum F { A(i64), B }
+struct G[T] { v: T, n: i64 }
+trait Val { fn v(self: &Self) i64; }
+impl Val for K { fn v(self: &K) i64 { ret self.a; } }
+fn main() void { const c = true; const a: [i64; 0] = if c { [] } else { [] }; io.println("{a.len()}"); }
+""", '0\n'),
+    "empty_literal_generic_field": ("""import std.io;
+struct K { a: i64 }
+struct Z { a: [i64; 0], n: i64 }
+fn tk(a: [i64; 0]) i64 { ret 7; }
+fn ts(s: str) usize { ret s.len(); }
+fn ti(s: i64) i64 { ret s; }
+fn sl(s: [i64]) usize { ret s.len(); }
+fn va(...xs: i64) usize { ret xs.len(); }
+fn dv(...xs: Display) usize { ret xs.len(); }
+fn id[T](t: T) T { ret t; }
+fn idc[T: Copy](t: T) T { ret t; }
+enum E { A([i64; 0]), B }
+enum F { A(i64), B }
+struct G[T] { v: T, n: i64 }
+trait Val { fn v(self: &Self) i64; }
+impl Val for K { fn v(self: &K) i64 { ret self.a; } }
+fn main() void { const z: G[[i64; 0]] = G { v: [], n: 2 }; io.println("{z.n}"); }
+""", '2\n'),
+    "empty_literal_generic_argument": ("""import std.io;
+struct K { a: i64 }
+struct Z { a: [i64; 0], n: i64 }
+fn tk(a: [i64; 0]) i64 { ret 7; }
+fn ts(s: str) usize { ret s.len(); }
+fn ti(s: i64) i64 { ret s; }
+fn sl(s: [i64]) usize { ret s.len(); }
+fn va(...xs: i64) usize { ret xs.len(); }
+fn dv(...xs: Display) usize { ret xs.len(); }
+fn id[T](t: T) T { ret t; }
+fn idc[T: Copy](t: T) T { ret t; }
+enum E { A([i64; 0]), B }
+enum F { A(i64), B }
+struct G[T] { v: T, n: i64 }
+trait Val { fn v(self: &Self) i64; }
+impl Val for K { fn v(self: &K) i64 { ret self.a; } }
+fn main() void { const z = id[[i64; 0]]([]); io.println("{z.len()}"); }
+""", '0\n'),
+    "empty_literal_closure_result": ("""import std.io;
+struct K { a: i64 }
+struct Z { a: [i64; 0], n: i64 }
+fn tk(a: [i64; 0]) i64 { ret 7; }
+fn ts(s: str) usize { ret s.len(); }
+fn ti(s: i64) i64 { ret s; }
+fn sl(s: [i64]) usize { ret s.len(); }
+fn va(...xs: i64) usize { ret xs.len(); }
+fn dv(...xs: Display) usize { ret xs.len(); }
+fn id[T](t: T) T { ret t; }
+fn idc[T: Copy](t: T) T { ret t; }
+enum E { A([i64; 0]), B }
+enum F { A(i64), B }
+struct G[T] { v: T, n: i64 }
+trait Val { fn v(self: &Self) i64; }
+impl Val for K { fn v(self: &K) i64 { ret self.a; } }
+fn main() void { const f: fn() [i64; 0] = || []; io.println("{f().len()}"); }
+""", '0\n'),
+    "empty_literal_walked": ("""import std.io;
+struct K { a: i64 }
+struct Z { a: [i64; 0], n: i64 }
+fn tk(a: [i64; 0]) i64 { ret 7; }
+fn ts(s: str) usize { ret s.len(); }
+fn ti(s: i64) i64 { ret s; }
+fn sl(s: [i64]) usize { ret s.len(); }
+fn va(...xs: i64) usize { ret xs.len(); }
+fn dv(...xs: Display) usize { ret xs.len(); }
+fn id[T](t: T) T { ret t; }
+fn idc[T: Copy](t: T) T { ret t; }
+enum E { A([i64; 0]), B }
+enum F { A(i64), B }
+struct G[T] { v: T, n: i64 }
+trait Val { fn v(self: &Self) i64; }
+impl Val for K { fn v(self: &K) i64 { ret self.a; } }
+fn main() void { const a: [i64; 0] = []; for x : a { io.println("{x}"); }
+ io.println("e"); }
+""", 'e\n'),
+    "type_argument_from_a_closure_field": ("""import std.io;
+struct F[T] { f: fn() T, v: T }
+struct G[T] { f: fn(T) T, v: T }
+fn main() void {
+    const n: i64 = 3;
+    const a = F { f: || n, v: 1 };
+    io.println("{(a.f)()} {a.v}");
+}
+""", '3 1\n'),
+})
+REJECTED.update({
+    "empty_literal_for_an_array_declared": ("""import std.io;
+struct Z { a: Array[i64], n: i64 }
+fn tk(a: Array[i64]) usize { ret a.len(); }
+fn tr(a: &Array[i64]) usize { ret a.len(); }
+fn id[T](t: T) T { ret t; }
+enum E { A(Array[i64]), B }
+fn main() void { const a: Array[i64] = []; io.println("{a.len()}"); }
+""", 'type mismatch: expected Array[i64], got `[]`, a fixed array without elements; write `Array.new()`', "S01"),
+    "empty_literal_for_an_array_argument": ("""import std.io;
+struct Z { a: Array[i64], n: i64 }
+fn tk(a: Array[i64]) usize { ret a.len(); }
+fn tr(a: &Array[i64]) usize { ret a.len(); }
+fn id[T](t: T) T { ret t; }
+enum E { A(Array[i64]), B }
+fn main() void { io.println("{tk([])}"); }
+""", 'type mismatch: expected Array[i64], got `[]`, a fixed array without elements; write `Array.new()`', "S01"),
+    "empty_literal_for_an_array_field": ("""import std.io;
+struct Z { a: Array[i64], n: i64 }
+fn tk(a: Array[i64]) usize { ret a.len(); }
+fn tr(a: &Array[i64]) usize { ret a.len(); }
+fn id[T](t: T) T { ret t; }
+enum E { A(Array[i64]), B }
+fn main() void { const z = Z { a: [], n: 1 }; io.println("{z.a.len()}"); }
+""", 'type mismatch: expected Array[i64], got `[]`, a fixed array without elements; write `Array.new()`', "S01"),
+    "empty_literal_for_an_array_assigned": ("""import std.io;
+struct Z { a: Array[i64], n: i64 }
+fn tk(a: Array[i64]) usize { ret a.len(); }
+fn tr(a: &Array[i64]) usize { ret a.len(); }
+fn id[T](t: T) T { ret t; }
+enum E { A(Array[i64]), B }
+fn main() void { var a: Array[i64] = Array.new(); a = []; io.println("{a.len()}"); }
+""", 'type mismatch: expected Array[i64], got `[]`, a fixed array without elements; write `Array.new()`', "S01"),
+    "empty_literal_for_an_array_assigned_field": ("""import std.io;
+struct Z { a: Array[i64], n: i64 }
+fn tk(a: Array[i64]) usize { ret a.len(); }
+fn tr(a: &Array[i64]) usize { ret a.len(); }
+fn id[T](t: T) T { ret t; }
+enum E { A(Array[i64]), B }
+fn main() void { var z = Z { a: Array.new(), n: 1 }; z.a = []; io.println("{z.a.len()}"); }
+""", 'type mismatch: expected Array[i64], got `[]`, a fixed array without elements; write `Array.new()`', "S01"),
+    "empty_literal_for_an_array_in_some": ("""import std.io;
+struct Z { a: Array[i64], n: i64 }
+fn tk(a: Array[i64]) usize { ret a.len(); }
+fn tr(a: &Array[i64]) usize { ret a.len(); }
+fn id[T](t: T) T { ret t; }
+enum E { A(Array[i64]), B }
+fn main() void { const o: Option[Array[i64]] = Some([]); if o.is_some() { io.println("{o.unwrap_or(Array.new()).len()}"); } }
+""", 'type mismatch: expected Array[i64], got `[]`, a fixed array without elements; write `Array.new()`', "S01"),
+    "empty_literal_for_an_array_payload": ("""import std.io;
+struct Z { a: Array[i64], n: i64 }
+fn tk(a: Array[i64]) usize { ret a.len(); }
+fn tr(a: &Array[i64]) usize { ret a.len(); }
+fn id[T](t: T) T { ret t; }
+enum E { A(Array[i64]), B }
+fn main() void { const e = E.A([]); match e { E.A(a): io.println("{a.len()}"), E.B: io.println("b") }; }
+""", 'type mismatch: expected Array[i64], got `[]`, a fixed array without elements; write `Array.new()`', "S01"),
+    "empty_literal_for_an_array_arm": ("""import std.io;
+struct Z { a: Array[i64], n: i64 }
+fn tk(a: Array[i64]) usize { ret a.len(); }
+fn tr(a: &Array[i64]) usize { ret a.len(); }
+fn id[T](t: T) T { ret t; }
+enum E { A(Array[i64]), B }
+fn main() void { const c = true; const a: Array[i64] = if c { [] } else { Array.new() }; io.println("{a.len()}"); }
+""", 'type mismatch: expected Array[i64], got `[]`, a fixed array without elements; write `Array.new()`', "S01"),
+    "empty_literal_for_an_array_element": ("""import std.io;
+struct Z { a: Array[i64], n: i64 }
+fn tk(a: Array[i64]) usize { ret a.len(); }
+fn tr(a: &Array[i64]) usize { ret a.len(); }
+fn id[T](t: T) T { ret t; }
+enum E { A(Array[i64]), B }
+fn main() void { const a: Array[Array[i64]] = [[]]; io.println("{a.len()}"); }
+""", 'type mismatch: expected Array[Array[i64]], got `[]`, a fixed array without elements; write `Array.new()`', "S01"),
+    "empty_literal_for_an_array_closure_result": ("""import std.io;
+struct Z { a: Array[i64], n: i64 }
+fn tk(a: Array[i64]) usize { ret a.len(); }
+fn tr(a: &Array[i64]) usize { ret a.len(); }
+fn id[T](t: T) T { ret t; }
+enum E { A(Array[i64]), B }
+fn main() void { const f: fn() Array[i64] = || []; io.println("{f().len()}"); }
+""", 'type mismatch: expected Array[i64], got `[]`, a fixed array without elements; write `Array.new()`', "S01"),
+    "empty_literal_for_an_array_fixed_element": ("""import std.io;
+struct Z { a: Array[i64], n: i64 }
+fn tk(a: Array[i64]) usize { ret a.len(); }
+fn tr(a: &Array[i64]) usize { ret a.len(); }
+fn id[T](t: T) T { ret t; }
+enum E { A(Array[i64]), B }
+fn main() void { const a: [Array[i64]; 1] = [[]]; io.println("{a[0].len()}"); }
+""", 'type mismatch: expected Array[i64], got `[]`, a fixed array without elements; write `Array.new()`', "S01"),
+    "empty_literal_for_an_array_returned": ("""import std.io;
+struct Z { a: Array[i64], n: i64 }
+fn tk(a: Array[i64]) usize { ret a.len(); }
+fn tr(a: &Array[i64]) usize { ret a.len(); }
+fn id[T](t: T) T { ret t; }
+enum E { A(Array[i64]), B }
+fn mk() Array[i64] { ret []; }
+fn main() void { io.println("{mk().len()}"); }
+""", 'type mismatch: expected Array[i64], got `[]`, a fixed array without elements; write `Array.new()`', "S01"),
+    "empty_literal_for_a_number": ("""import std.io;
+struct K { a: i64 }
+struct Z { a: [i64; 0], n: i64 }
+fn tk(a: [i64; 0]) i64 { ret 7; }
+fn ts(s: str) usize { ret s.len(); }
+fn ti(s: i64) i64 { ret s; }
+fn sl(s: [i64]) usize { ret s.len(); }
+fn va(...xs: i64) usize { ret xs.len(); }
+fn dv(...xs: Display) usize { ret xs.len(); }
+fn id[T](t: T) T { ret t; }
+fn idc[T: Copy](t: T) T { ret t; }
+enum E { A([i64; 0]), B }
+enum F { A(i64), B }
+struct G[T] { v: T, n: i64 }
+trait Val { fn v(self: &Self) i64; }
+impl Val for K { fn v(self: &K) i64 { ret self.a; } }
+fn main() void { const n: i64 = []; io.println("{n}"); }
+""", 'type mismatch: expected i64, got `[]`, a fixed array without elements', "S01"),
+    "empty_literal_for_a_text_view": ("""import std.io;
+struct K { a: i64 }
+struct Z { a: [i64; 0], n: i64 }
+fn tk(a: [i64; 0]) i64 { ret 7; }
+fn ts(s: str) usize { ret s.len(); }
+fn ti(s: i64) i64 { ret s; }
+fn sl(s: [i64]) usize { ret s.len(); }
+fn va(...xs: i64) usize { ret xs.len(); }
+fn dv(...xs: Display) usize { ret xs.len(); }
+fn id[T](t: T) T { ret t; }
+fn idc[T: Copy](t: T) T { ret t; }
+enum E { A([i64; 0]), B }
+enum F { A(i64), B }
+struct G[T] { v: T, n: i64 }
+trait Val { fn v(self: &Self) i64; }
+impl Val for K { fn v(self: &K) i64 { ret self.a; } }
+fn main() void { const n: str = []; io.println("{n}"); }
+""", 'type mismatch: expected str, got `[]`, a fixed array without elements', "S01"),
+    "empty_literal_for_a_string": ("""import std.io;
+struct K { a: i64 }
+struct Z { a: [i64; 0], n: i64 }
+fn tk(a: [i64; 0]) i64 { ret 7; }
+fn ts(s: str) usize { ret s.len(); }
+fn ti(s: i64) i64 { ret s; }
+fn sl(s: [i64]) usize { ret s.len(); }
+fn va(...xs: i64) usize { ret xs.len(); }
+fn dv(...xs: Display) usize { ret xs.len(); }
+fn id[T](t: T) T { ret t; }
+fn idc[T: Copy](t: T) T { ret t; }
+enum E { A([i64; 0]), B }
+enum F { A(i64), B }
+struct G[T] { v: T, n: i64 }
+trait Val { fn v(self: &Self) i64; }
+impl Val for K { fn v(self: &K) i64 { ret self.a; } }
+fn main() void { const n: String = []; io.println("{n}"); }
+""", 'type mismatch: expected String, got `[]`, a fixed array without elements', "S01"),
+    "empty_literal_for_a_struct": ("""import std.io;
+struct K { a: i64 }
+struct Z { a: [i64; 0], n: i64 }
+fn tk(a: [i64; 0]) i64 { ret 7; }
+fn ts(s: str) usize { ret s.len(); }
+fn ti(s: i64) i64 { ret s; }
+fn sl(s: [i64]) usize { ret s.len(); }
+fn va(...xs: i64) usize { ret xs.len(); }
+fn dv(...xs: Display) usize { ret xs.len(); }
+fn id[T](t: T) T { ret t; }
+fn idc[T: Copy](t: T) T { ret t; }
+enum E { A([i64; 0]), B }
+enum F { A(i64), B }
+struct G[T] { v: T, n: i64 }
+trait Val { fn v(self: &Self) i64; }
+impl Val for K { fn v(self: &K) i64 { ret self.a; } }
+fn main() void { const k: K = []; io.println("{k.a}"); }
+""", 'type mismatch: expected K, got `[]`, a fixed array without elements', "S01"),
+    "empty_literal_for_a_longer_array": ("""import std.io;
+struct K { a: i64 }
+struct Z { a: [i64; 0], n: i64 }
+fn tk(a: [i64; 0]) i64 { ret 7; }
+fn ts(s: str) usize { ret s.len(); }
+fn ti(s: i64) i64 { ret s; }
+fn sl(s: [i64]) usize { ret s.len(); }
+fn va(...xs: i64) usize { ret xs.len(); }
+fn dv(...xs: Display) usize { ret xs.len(); }
+fn id[T](t: T) T { ret t; }
+fn idc[T: Copy](t: T) T { ret t; }
+enum E { A([i64; 0]), B }
+enum F { A(i64), B }
+struct G[T] { v: T, n: i64 }
+trait Val { fn v(self: &Self) i64; }
+impl Val for K { fn v(self: &K) i64 { ret self.a; } }
+fn main() void { const a: [i64; 2] = []; io.println("{a[1]}"); }
+""", 'type mismatch: declared [i64; 2], got [i64; 0]', "S01"),
+    "empty_literal_for_a_number_argument": ("""import std.io;
+struct K { a: i64 }
+struct Z { a: [i64; 0], n: i64 }
+fn tk(a: [i64; 0]) i64 { ret 7; }
+fn ts(s: str) usize { ret s.len(); }
+fn ti(s: i64) i64 { ret s; }
+fn sl(s: [i64]) usize { ret s.len(); }
+fn va(...xs: i64) usize { ret xs.len(); }
+fn dv(...xs: Display) usize { ret xs.len(); }
+fn id[T](t: T) T { ret t; }
+fn idc[T: Copy](t: T) T { ret t; }
+enum E { A([i64; 0]), B }
+enum F { A(i64), B }
+struct G[T] { v: T, n: i64 }
+trait Val { fn v(self: &Self) i64; }
+impl Val for K { fn v(self: &K) i64 { ret self.a; } }
+fn main() void { io.println("{ti([])}"); }
+""", 'type mismatch: expected i64, got `[]`, a fixed array without elements', "S01"),
+    "empty_literal_for_a_text_argument": ("""import std.io;
+struct K { a: i64 }
+struct Z { a: [i64; 0], n: i64 }
+fn tk(a: [i64; 0]) i64 { ret 7; }
+fn ts(s: str) usize { ret s.len(); }
+fn ti(s: i64) i64 { ret s; }
+fn sl(s: [i64]) usize { ret s.len(); }
+fn va(...xs: i64) usize { ret xs.len(); }
+fn dv(...xs: Display) usize { ret xs.len(); }
+fn id[T](t: T) T { ret t; }
+fn idc[T: Copy](t: T) T { ret t; }
+enum E { A([i64; 0]), B }
+enum F { A(i64), B }
+struct G[T] { v: T, n: i64 }
+trait Val { fn v(self: &Self) i64; }
+impl Val for K { fn v(self: &K) i64 { ret self.a; } }
+fn main() void { io.println("{ts([])}"); }
+""", 'type mismatch: expected str, got `[]`, a fixed array without elements', "S01"),
+    "empty_literal_for_a_slice_argument": ("""import std.io;
+struct K { a: i64 }
+struct Z { a: [i64; 0], n: i64 }
+fn tk(a: [i64; 0]) i64 { ret 7; }
+fn ts(s: str) usize { ret s.len(); }
+fn ti(s: i64) i64 { ret s; }
+fn sl(s: [i64]) usize { ret s.len(); }
+fn va(...xs: i64) usize { ret xs.len(); }
+fn dv(...xs: Display) usize { ret xs.len(); }
+fn id[T](t: T) T { ret t; }
+fn idc[T: Copy](t: T) T { ret t; }
+enum E { A([i64; 0]), B }
+enum F { A(i64), B }
+struct G[T] { v: T, n: i64 }
+trait Val { fn v(self: &Self) i64; }
+impl Val for K { fn v(self: &K) i64 { ret self.a; } }
+fn main() void { io.println("{sl([])}"); }
+""", 'type mismatch: expected [i64], got `[]`, a fixed array without elements', "S01"),
+    "empty_literal_for_a_slice": ("""import std.io;
+struct K { a: i64 }
+struct Z { a: [i64; 0], n: i64 }
+fn tk(a: [i64; 0]) i64 { ret 7; }
+fn ts(s: str) usize { ret s.len(); }
+fn ti(s: i64) i64 { ret s; }
+fn sl(s: [i64]) usize { ret s.len(); }
+fn va(...xs: i64) usize { ret xs.len(); }
+fn dv(...xs: Display) usize { ret xs.len(); }
+fn id[T](t: T) T { ret t; }
+fn idc[T: Copy](t: T) T { ret t; }
+enum E { A([i64; 0]), B }
+enum F { A(i64), B }
+struct G[T] { v: T, n: i64 }
+trait Val { fn v(self: &Self) i64; }
+impl Val for K { fn v(self: &K) i64 { ret self.a; } }
+fn main() void { const s: [i64] = []; io.println("{s.len()}"); }
+""", 'type mismatch: expected [i64], got `[]`, a fixed array without elements', "S01"),
+    "empty_literal_for_a_number_payload": ("""import std.io;
+struct K { a: i64 }
+struct Z { a: [i64; 0], n: i64 }
+fn tk(a: [i64; 0]) i64 { ret 7; }
+fn ts(s: str) usize { ret s.len(); }
+fn ti(s: i64) i64 { ret s; }
+fn sl(s: [i64]) usize { ret s.len(); }
+fn va(...xs: i64) usize { ret xs.len(); }
+fn dv(...xs: Display) usize { ret xs.len(); }
+fn id[T](t: T) T { ret t; }
+fn idc[T: Copy](t: T) T { ret t; }
+enum E { A([i64; 0]), B }
+enum F { A(i64), B }
+struct G[T] { v: T, n: i64 }
+trait Val { fn v(self: &Self) i64; }
+impl Val for K { fn v(self: &K) i64 { ret self.a; } }
+fn main() void { const e = F.A([]); match e { F.A(a): io.println("{a}"), F.B: io.println("b") }; }
+""", 'type mismatch: expected i64, got `[]`, a fixed array without elements', "S01"),
+    "empty_literal_for_an_optional_number": ("""import std.io;
+struct K { a: i64 }
+struct Z { a: [i64; 0], n: i64 }
+fn tk(a: [i64; 0]) i64 { ret 7; }
+fn ts(s: str) usize { ret s.len(); }
+fn ti(s: i64) i64 { ret s; }
+fn sl(s: [i64]) usize { ret s.len(); }
+fn va(...xs: i64) usize { ret xs.len(); }
+fn dv(...xs: Display) usize { ret xs.len(); }
+fn id[T](t: T) T { ret t; }
+fn idc[T: Copy](t: T) T { ret t; }
+enum E { A([i64; 0]), B }
+enum F { A(i64), B }
+struct G[T] { v: T, n: i64 }
+trait Val { fn v(self: &Self) i64; }
+impl Val for K { fn v(self: &K) i64 { ret self.a; } }
+fn main() void { const o: Option[i64] = Some([]); io.println("{o.unwrap_or(1)}"); }
+""", 'type mismatch: expected i64, got `[]`, a fixed array without elements', "S01"),
+    "empty_literal_for_a_reference": ("""import std.io;
+struct K { a: i64 }
+struct Z { a: [i64; 0], n: i64 }
+fn tk(a: [i64; 0]) i64 { ret 7; }
+fn ts(s: str) usize { ret s.len(); }
+fn ti(s: i64) i64 { ret s; }
+fn sl(s: [i64]) usize { ret s.len(); }
+fn va(...xs: i64) usize { ret xs.len(); }
+fn dv(...xs: Display) usize { ret xs.len(); }
+fn id[T](t: T) T { ret t; }
+fn idc[T: Copy](t: T) T { ret t; }
+enum E { A([i64; 0]), B }
+enum F { A(i64), B }
+struct G[T] { v: T, n: i64 }
+trait Val { fn v(self: &Self) i64; }
+impl Val for K { fn v(self: &K) i64 { ret self.a; } }
+fn main() void { const o: &i64 = []; io.println("{o}"); }
+""", 'type mismatch: expected &i64, got `[]`, a fixed array without elements', "S01"),
+    "empty_literal_for_a_function": ("""import std.io;
+struct K { a: i64 }
+struct Z { a: [i64; 0], n: i64 }
+fn tk(a: [i64; 0]) i64 { ret 7; }
+fn ts(s: str) usize { ret s.len(); }
+fn ti(s: i64) i64 { ret s; }
+fn sl(s: [i64]) usize { ret s.len(); }
+fn va(...xs: i64) usize { ret xs.len(); }
+fn dv(...xs: Display) usize { ret xs.len(); }
+fn id[T](t: T) T { ret t; }
+fn idc[T: Copy](t: T) T { ret t; }
+enum E { A([i64; 0]), B }
+enum F { A(i64), B }
+struct G[T] { v: T, n: i64 }
+trait Val { fn v(self: &Self) i64; }
+impl Val for K { fn v(self: &K) i64 { ret self.a; } }
+fn main() void { const f: fn() i64 = []; io.println("{f()}"); }
+""", 'type mismatch: expected fn() i64, got `[]`, a fixed array without elements', "S01"),
+    "empty_literal_for_a_trait_object": ("""import std.io;
+struct K { a: i64 }
+struct Z { a: [i64; 0], n: i64 }
+fn tk(a: [i64; 0]) i64 { ret 7; }
+fn ts(s: str) usize { ret s.len(); }
+fn ti(s: i64) i64 { ret s; }
+fn sl(s: [i64]) usize { ret s.len(); }
+fn va(...xs: i64) usize { ret xs.len(); }
+fn dv(...xs: Display) usize { ret xs.len(); }
+fn id[T](t: T) T { ret t; }
+fn idc[T: Copy](t: T) T { ret t; }
+enum E { A([i64; 0]), B }
+enum F { A(i64), B }
+struct G[T] { v: T, n: i64 }
+trait Val { fn v(self: &Self) i64; }
+impl Val for K { fn v(self: &K) i64 { ret self.a; } }
+fn main() void { const f: dyn Val = []; io.println("{f.v()}"); }
+""", 'type mismatch: expected dyn Val, got `[]`, a fixed array without elements', "S01"),
+    "empty_literal_for_a_returned_number": ("""import std.io;
+struct K { a: i64 }
+struct Z { a: [i64; 0], n: i64 }
+fn tk(a: [i64; 0]) i64 { ret 7; }
+fn ts(s: str) usize { ret s.len(); }
+fn ti(s: i64) i64 { ret s; }
+fn sl(s: [i64]) usize { ret s.len(); }
+fn va(...xs: i64) usize { ret xs.len(); }
+fn dv(...xs: Display) usize { ret xs.len(); }
+fn id[T](t: T) T { ret t; }
+fn idc[T: Copy](t: T) T { ret t; }
+enum E { A([i64; 0]), B }
+enum F { A(i64), B }
+struct G[T] { v: T, n: i64 }
+trait Val { fn v(self: &Self) i64; }
+fn mk() i64 { ret []; }
+fn main() void { io.println("{mk()}"); }
+""", 'type mismatch: expected i64, got `[]`, a fixed array without elements', "S01"),
+    "empty_literal_for_an_assigned_number": ("""import std.io;
+struct K { a: i64 }
+struct Z { a: [i64; 0], n: i64 }
+fn tk(a: [i64; 0]) i64 { ret 7; }
+fn ts(s: str) usize { ret s.len(); }
+fn ti(s: i64) i64 { ret s; }
+fn sl(s: [i64]) usize { ret s.len(); }
+fn va(...xs: i64) usize { ret xs.len(); }
+fn dv(...xs: Display) usize { ret xs.len(); }
+fn id[T](t: T) T { ret t; }
+fn idc[T: Copy](t: T) T { ret t; }
+enum E { A([i64; 0]), B }
+enum F { A(i64), B }
+struct G[T] { v: T, n: i64 }
+trait Val { fn v(self: &Self) i64; }
+impl Val for K { fn v(self: &K) i64 { ret self.a; } }
+fn main() void { var n: i64 = 1; n = []; io.println("{n}"); }
+""", 'type mismatch: expected i64, got `[]`, a fixed array without elements', "S01"),
+    "empty_literal_for_a_number_arm": ("""import std.io;
+struct K { a: i64 }
+struct Z { a: [i64; 0], n: i64 }
+fn tk(a: [i64; 0]) i64 { ret 7; }
+fn ts(s: str) usize { ret s.len(); }
+fn ti(s: i64) i64 { ret s; }
+fn sl(s: [i64]) usize { ret s.len(); }
+fn va(...xs: i64) usize { ret xs.len(); }
+fn dv(...xs: Display) usize { ret xs.len(); }
+fn id[T](t: T) T { ret t; }
+fn idc[T: Copy](t: T) T { ret t; }
+enum E { A([i64; 0]), B }
+enum F { A(i64), B }
+struct G[T] { v: T, n: i64 }
+trait Val { fn v(self: &Self) i64; }
+impl Val for K { fn v(self: &K) i64 { ret self.a; } }
+fn main() void { const c = false; const n: i64 = if c { 1 } else { [] }; io.println("{n}"); }
+""", 'type mismatch: expected i64, got `[]`, a fixed array without elements', "S01"),
+    "empty_literal_for_a_string_field": ("""import std.io;
+struct W { k: String }
+fn mk() W { ret W { k: [] }; }
+fn main() void { io.println("{mk().k}"); }
+""", 'type mismatch: expected String, got `[]`, a fixed array without elements', "S01"),
+    "empty_literal_for_a_type_parameter": ("""import std.io;
+fn mk[T]() T { ret []; }
+fn main() void { io.println("{mk[i64]()}"); }
+""", 'type mismatch: expected T, got `[]`, a fixed array without elements', "S01"),
+    "empty_literal_undeclared": ("""import std.io;
+struct K { a: i64 }
+struct Z { a: [i64; 0], n: i64 }
+fn tk(a: [i64; 0]) i64 { ret 7; }
+fn ts(s: str) usize { ret s.len(); }
+fn ti(s: i64) i64 { ret s; }
+fn sl(s: [i64]) usize { ret s.len(); }
+fn va(...xs: i64) usize { ret xs.len(); }
+fn dv(...xs: Display) usize { ret xs.len(); }
+fn id[T](t: T) T { ret t; }
+fn idc[T: Copy](t: T) T { ret t; }
+enum E { A([i64; 0]), B }
+enum F { A(i64), B }
+struct G[T] { v: T, n: i64 }
+trait Val { fn v(self: &Self) i64; }
+impl Val for K { fn v(self: &K) i64 { ret self.a; } }
+fn main() void { const a = []; io.println("{a.len()}"); }
+""", 'cannot tell the element type of `[]`; declare it (`const a: [i64; 0] = []`), or write `Array.new()` for a list that grows', "S14"),
+    "empty_literal_in_a_placeholder": ("""import std.io;
+struct K { a: i64 }
+struct Z { a: [i64; 0], n: i64 }
+fn tk(a: [i64; 0]) i64 { ret 7; }
+fn ts(s: str) usize { ret s.len(); }
+fn ti(s: i64) i64 { ret s; }
+fn sl(s: [i64]) usize { ret s.len(); }
+fn va(...xs: i64) usize { ret xs.len(); }
+fn dv(...xs: Display) usize { ret xs.len(); }
+fn id[T](t: T) T { ret t; }
+fn idc[T: Copy](t: T) T { ret t; }
+enum E { A([i64; 0]), B }
+enum F { A(i64), B }
+struct G[T] { v: T, n: i64 }
+trait Val { fn v(self: &Self) i64; }
+impl Val for K { fn v(self: &K) i64 { ret self.a; } }
+fn main() void { io.println("{[]}"); }
+""", 'cannot tell the element type of `[]`; declare it (`const a: [i64; 0] = []`), or write `Array.new()` for a list that grows', "S14"),
+    "empty_literal_as_a_condition": ("""import std.io;
+struct K { a: i64 }
+struct Z { a: [i64; 0], n: i64 }
+fn tk(a: [i64; 0]) i64 { ret 7; }
+fn ts(s: str) usize { ret s.len(); }
+fn ti(s: i64) i64 { ret s; }
+fn sl(s: [i64]) usize { ret s.len(); }
+fn va(...xs: i64) usize { ret xs.len(); }
+fn dv(...xs: Display) usize { ret xs.len(); }
+fn id[T](t: T) T { ret t; }
+fn idc[T: Copy](t: T) T { ret t; }
+enum E { A([i64; 0]), B }
+enum F { A(i64), B }
+struct G[T] { v: T, n: i64 }
+trait Val { fn v(self: &Self) i64; }
+impl Val for K { fn v(self: &K) i64 { ret self.a; } }
+fn main() void { if [] { io.println("t"); } }
+""", 'cannot tell the element type of `[]`; declare it (`const a: [i64; 0] = []`), or write `Array.new()` for a list that grows', "S14"),
+    "empty_literal_compared": ("""import std.io;
+struct K { a: i64 }
+struct Z { a: [i64; 0], n: i64 }
+fn tk(a: [i64; 0]) i64 { ret 7; }
+fn ts(s: str) usize { ret s.len(); }
+fn ti(s: i64) i64 { ret s; }
+fn sl(s: [i64]) usize { ret s.len(); }
+fn va(...xs: i64) usize { ret xs.len(); }
+fn dv(...xs: Display) usize { ret xs.len(); }
+fn id[T](t: T) T { ret t; }
+fn idc[T: Copy](t: T) T { ret t; }
+enum E { A([i64; 0]), B }
+enum F { A(i64), B }
+struct G[T] { v: T, n: i64 }
+trait Val { fn v(self: &Self) i64; }
+impl Val for K { fn v(self: &K) i64 { ret self.a; } }
+fn main() void { io.println("{[] == []}"); }
+""", 'cannot tell the element type of `[]`; declare it (`const a: [i64; 0] = []`), or write `Array.new()` for a list that grows', "S14"),
+    "empty_literal_indexed": ("""import std.io;
+struct K { a: i64 }
+struct Z { a: [i64; 0], n: i64 }
+fn tk(a: [i64; 0]) i64 { ret 7; }
+fn ts(s: str) usize { ret s.len(); }
+fn ti(s: i64) i64 { ret s; }
+fn sl(s: [i64]) usize { ret s.len(); }
+fn va(...xs: i64) usize { ret xs.len(); }
+fn dv(...xs: Display) usize { ret xs.len(); }
+fn id[T](t: T) T { ret t; }
+fn idc[T: Copy](t: T) T { ret t; }
+enum E { A([i64; 0]), B }
+enum F { A(i64), B }
+struct G[T] { v: T, n: i64 }
+trait Val { fn v(self: &Self) i64; }
+impl Val for K { fn v(self: &K) i64 { ret self.a; } }
+fn main() void { const n: i64 = [][0]; io.println("{n}"); }
+""", 'cannot tell the element type of `[]`; declare it (`const a: [i64; 0] = []`), or write `Array.new()` for a list that grows', "S14"),
+    "empty_literal_in_an_open_some": ("""import std.io;
+struct K { a: i64 }
+struct Z { a: [i64; 0], n: i64 }
+fn tk(a: [i64; 0]) i64 { ret 7; }
+fn ts(s: str) usize { ret s.len(); }
+fn ti(s: i64) i64 { ret s; }
+fn sl(s: [i64]) usize { ret s.len(); }
+fn va(...xs: i64) usize { ret xs.len(); }
+fn dv(...xs: Display) usize { ret xs.len(); }
+fn id[T](t: T) T { ret t; }
+fn idc[T: Copy](t: T) T { ret t; }
+enum E { A([i64; 0]), B }
+enum F { A(i64), B }
+struct G[T] { v: T, n: i64 }
+trait Val { fn v(self: &Self) i64; }
+impl Val for K { fn v(self: &K) i64 { ret self.a; } }
+fn main() void { const o = Some([]); io.println("{o.is_some()}"); }
+""", 'cannot tell the element type of `[]`; declare it (`const a: [i64; 0] = []`), or write `Array.new()` for a list that grows', "S14"),
+    "empty_literal_in_a_generic_struct": ("""import std.io;
+struct Z[T] { a: Array[T], n: i64 }
+fn main() void { const z = Z { a: [], n: 1 }; io.println("{z.n}"); }
+""", 'cannot tell the element type of `[]`; declare it (`const a: [i64; 0] = []`), or write `Array.new()` for a list that grows', "S14"),
+})
+
+# Review of batch 23: closures over arm bindings, empty literals of owners,
+# built-in methods of other types.
+VALID.update({
+    "arm_returns_an_argument_through_a_local": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+struct HR { r: &V }
+struct HS { t: str }
+struct HH { h: HR, n: i64 }
+impl V {
+    fn get(self: &V) &V { ret self; }
+    fn pick(self: &V, o: &V) &V { ret o; }
+    fn view(self: &V) str { ret self.s.as_str(); }
+    fn by(self: V, o: &V) &V { ret o; }
+    fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; }
+    fn hold(self: &V) HR { ret HR { r: self }; }
+    fn opt(self: &V) Option[&V] { ret Some(self); }
+}
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+struct D { id: i64 }
+impl D { fn free(self: D) void { io.println("free {self.id}"); } }
+struct DS { d: D, e: D, s: String, n: i64 }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn id(v: &V) &V { ret v; }
+fn gid[T](v: &T) &T { ret v; }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn eats(v: String) i64 { ret v.len() as i64; }
+fn eatd(v: D) void { io.println("eat {v.id}"); }
+fn chg(v: &V!) i64 { *v = mk(9); ret 1; }
+fn show(v: &V, n: i64) void { io.println("{v.s} {n}"); }
+fn f(w: Option[V], a: &V) &V { const r = match w { Some(t): t.pick(a), None: a }; ret r; }
+fn main() void { var a = mk(1); const r = f(Some(mk(2)), &a); io.println("{r.s}"); a = mk(4); io.println("{a.s}"); }
+""", 'v1-long-text-of-the-value\nv4-long-text-of-the-value\n'),
+    "empty_literal_beside_an_owned_temporary": ("""import std.io;
+struct D { n: i64, s: String }
+impl D { fn free(self: D) void { io.println("drop {self.n}"); } fn view(self: &D) str { ret self.s.as_str(); } fn num(self: &D) &i64 { ret &self.n; } }
+fn mk(n: i64) String { ret "text-{n}"; }
+fn md(n: i64) D { ret D { n: n, s: "d{n}" }; }
+fn len(s: str, a: [[String; 0]; 2]) i64 { ret s.len() as i64; }
+fn len1(s: str, a: [String; 0]) i64 { ret s.len() as i64; }
+fn leni(s: str, a: [i64; 0]) i64 { ret s.len() as i64; }
+fn lenp(s: str, a: i64) i64 { ret s.len() as i64; }
+fn main() void {
+    const y = len1(mk(2).as_str(), []);
+    io.println("{y}");
+}
+""", '6\n'),
+    "empty_literals_beside_owned_temporaries": ("""import std.io;
+struct D { n: i64, s: String }
+impl D { fn free(self: D) void { io.println("drop {self.n}"); } }
+fn mk(n: i64) String { ret "text-{n}"; }
+fn md(n: i64) D { ret D { n: n, s: "d{n}" }; }
+fn sh(d: &D, a: [String; 0]) i64 { ret d.n; }
+fn sh2(d: &D, a: [[String; 0]; 2]) i64 { ret d.n; }
+fn sho(d: D, a: [[String; 0]; 2]) i64 { ret d.n; }
+fn sho1(d: D, a: [String; 0]) i64 { ret d.n; }
+fn len(s: str, a: [[String; 0]; 2]) i64 { ret s.len() as i64; }
+fn len1(s: str, a: [String; 0]) i64 { ret s.len() as i64; }
+fn opt(n: i64) Option[i64] { if n > 0 { ret Some(n); }
+    ret None; }
+struct W { a: [String; 0], n: i64 }
+struct W2 { a: [[String; 0]; 2], n: i64 }
+fn wd(d: &D, w: W) i64 { ret d.n + w.n; }
+fn wd2(d: &D, w: W2) i64 { ret d.n + w.n; }
+fn main() void {
+    const x = len(mk(2).as_str(), [[], []]);
+    io.println("{x}");
+    const y = len1(mk(2).as_str(), []);
+    io.println("{y}");
+}
+""", '6\n6\n'),
+    "nested_empty_literals_of_owners": ("""import std.io;
+struct D { n: i64 }
+impl D { fn free(self: D) void { io.println("drop {self.n}"); } }
+struct Pt { x: i64, y: i64 }
+fn main() void {
+    const a: [[String; 0]; 3] = [[], [], []];
+    io.println("{a.len()} {a[1].len()}");
+}
+""", '3 0\n'),
+    "nested_empty_literals_of_hooked_values": ("""import std.io;
+struct D { n: i64 }
+impl D { fn free(self: D) void { io.println("drop {self.n}"); } }
+fn main() void {
+    const a: [[D; 0]; 2] = [[], []];
+    io.println("{a.len()}");
+}
+""", '2\n'),
+    "nested_empty_literals_in_some": ("""import std.io;
+struct D { n: i64 }
+impl D { fn free(self: D) void { io.println("drop {self.n}"); } }
+fn main() void {
+    const t: Option[[[String; 0]; 2]] = Some([[], []]);
+    match t { Some(x): io.println("some {x.len()}"), None: io.println("none") };
+}
+""", 'some 2\n'),
+    "nested_empty_literals_in_a_generic_field": ("""import std.io;
+struct D { n: i64 }
+impl D { fn free(self: D) void { io.println("drop {self.n}"); } }
+struct V { s: String }
+fn mk(n: i64) String { ret "text-{n}"; }
+struct W[T] { a: [T; 0], v: T }
+fn main() void {
+    const w = W { a: [], v: mk(3) };
+    io.println("{w.v}");
+    const x = W { v: 4 as i64, a: [] };
+    io.println("{x.v}");
+}
+""", 'text-3\n4\n'),
+    "closure_arms_reading_an_outer_value": ("""import std.io;
+struct W { s: String, n: i64 }
+struct N { n: i64, k: i64 }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+struct HF { f: fn() i64 }
+fn mk(n: i64) W { ret W { s: "w{n} long text to be on the heap", n: n }; }
+fn call(f: fn() i64) i64 { ret f(); }
+fn call1(f: fn(i64) i64) i64 { ret f(1); }
+fn len(w: &W) i64 { ret w.s.len() as i64; }
+fn one(c: bool) void {
+    const z = mk(3);
+    const o: Option[i64] = if c { Some(4) } else { None };
+    const f: fn() i64 = match o { Some(n): || z.n, None: || 0 }; io.println("{f()}");
+}
+fn main() void { one(true); one(false); }
+""", '3\n0\n'),
+    "closure_arms_beside_an_owned_binding": ("""import std.io;
+struct W { s: String, n: i64 }
+struct N { n: i64, k: i64 }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+struct HF { f: fn() i64 }
+fn mk(n: i64) W { ret W { s: "w{n} long text to be on the heap", n: n }; }
+fn call(f: fn() i64) i64 { ret f(); }
+fn call1(f: fn(i64) i64) i64 { ret f(1); }
+fn len(w: &W) i64 { ret w.s.len() as i64; }
+fn one(c: bool) void {
+    const z = mk(3);
+    const o: Option[i64] = if c { Some(4) } else { None };
+    const w: Option[W] = Some(mk(5)); const f: fn() i64 = match w { Some(t): || 5, None: || 0 }; io.println("{f()}");
+}
+fn main() void { one(true); one(false); }
+""", '5\n5\n'),
+    "closure_arms_copying_a_part_of_the_binding": ("""import std.io;
+struct W { s: String, n: i64 }
+struct N { n: i64, k: i64 }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+struct HF { f: fn() i64 }
+fn mk(n: i64) W { ret W { s: "w{n} long text to be on the heap", n: n }; }
+fn call(f: fn() i64) i64 { ret f(); }
+fn call1(f: fn(i64) i64) i64 { ret f(1); }
+fn len(w: &W) i64 { ret w.s.len() as i64; }
+fn one(c: bool) void {
+    const z = mk(3);
+    const o: Option[i64] = if c { Some(4) } else { None };
+    const w: Option[C] = Some(C { n: 1, k: 2 }); const h = match w { Some(t): HF { f: || t.k }, None: HF { f: || 0 } }; io.println("{(h.f)()}");
+}
+fn main() void { one(true); one(false); }
+""", '2\n2\n'),
+    "closure_arms_reading_a_stored_reference": ("""import std.io;
+struct W { s: String, n: i64 }
+struct N { n: i64, k: i64 }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+struct HF { f: fn() i64 }
+fn mk(n: i64) W { ret W { s: "w{n} long text to be on the heap", n: n }; }
+fn call(f: fn() i64) i64 { ret f(); }
+fn call1(f: fn(i64) i64) i64 { ret f(1); }
+fn len(w: &W) i64 { ret w.s.len() as i64; }
+fn one(c: bool) void {
+    const z = mk(3);
+    const o: Option[i64] = if c { Some(4) } else { None };
+    const g: Option[&W] = Some(&z); const f: fn() i64 = match g { Some(t): || t.n, None: || 0 }; io.println("{f()}");
+}
+fn main() void { one(true); one(false); }
+""", '3\n3\n'),
+})
+REJECTED.update({
+    "closure_over_an_arm_binding_as_argument": ("""import std.io;
+struct N { n: i64, k: i64 }
+fn reader(n: &N) fn() i64 { ret || n.n; }
+fn call(f: fn() i64) i64 { const g = N { n: 77, k: 88 }; ret f() + g.n - g.n; }
+fn main() void {
+    const w = Some(N { n: 2, k: 3 });
+    const z = N { n: 5, k: 5 };
+    io.println("{call(match w { Some(t): reader(&t), None: reader(&z) })}");
+}
+""", 'this arm would yield a string view or reference into its own binding `t`, which is destroyed with the arm; yield an owned value, or keep the matched value in a local and match a reference to it (`&value`) with `ref t`', "S10"),
+    "closure_over_an_arm_binding_called": ("""import std.io;
+struct N { n: i64, k: i64 }
+fn reader(n: &N) fn() i64 { ret || n.n; }
+fn main() void {
+    const w = Some(N { n: 2, k: 3 });
+    const z = N { n: 5, k: 5 };
+    const v = (match w { Some(t): reader(&t), None: reader(&z) })();
+    io.println("{v}");
+}
+""", 'this arm would yield a string view or reference into its own binding `t`, which is destroyed with the arm; yield an owned value, or keep the matched value in a local and match a reference to it (`&value`) with `ref t`', "S10"),
+    "closure_over_a_copied_arm_binding": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+struct HR { r: &V }
+struct HS { t: str }
+struct HH { h: HR, n: i64 }
+impl V {
+    fn get(self: &V) &V { ret self; }
+    fn pick(self: &V, o: &V) &V { ret o; }
+    fn view(self: &V) str { ret self.s.as_str(); }
+    fn by(self: V, o: &V) &V { ret o; }
+    fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; }
+    fn hold(self: &V) HR { ret HR { r: self }; }
+    fn opt(self: &V) Option[&V] { ret Some(self); }
+}
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+struct D { id: i64 }
+impl D { fn free(self: D) void { io.println("free {self.id}"); } }
+struct DS { d: D, e: D, s: String, n: i64 }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn id(v: &V) &V { ret v; }
+fn gid[T](v: &T) &T { ret v; }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn eats(v: String) i64 { ret v.len() as i64; }
+fn eatd(v: D) void { io.println("eat {v.id}"); }
+fn chg(v: &V!) i64 { *v = mk(9); ret 1; }
+fn show(v: &V, n: i64) void { io.println("{v.s} {n}"); }
+fn callf(f: fn() i64) i64 { ret f(); }
+fn mkf(n: &C) fn() i64 { ret || n.n; }
+fn main() void { const w = Some(C { n: 2, k: 3 }); io.println("{callf(match w { Some(t): mkf(&t), None: || 5 })}"); }
+""", 'this arm would yield a string view or reference into its own binding `t`, which is destroyed with the arm; yield an owned value, or keep the matched value in a local and match a reference to it (`&value`) with `ref t`', "S10"),
+    "closure_over_an_arm_binding_in_a_struct": ("""import std.io;
+struct V { s: String }
+fn mk(n: i64) V { ret V { s: "v{n}-long-text-of-the-value" }; }
+struct HR { r: &V }
+struct HS { t: str }
+struct HH { h: HR, n: i64 }
+impl V {
+    fn get(self: &V) &V { ret self; }
+    fn pick(self: &V, o: &V) &V { ret o; }
+    fn view(self: &V) str { ret self.s.as_str(); }
+    fn by(self: V, o: &V) &V { ret o; }
+    fn mix(self: &V, o: &V, c: bool) &V { if c { ret self; } ret o; }
+    fn hold(self: &V) HR { ret HR { r: self }; }
+    fn opt(self: &V) Option[&V] { ret Some(self); }
+}
+struct N { n: i64, k: i64 }
+impl N { fn me(self: &N) &N { ret self; } fn other(self: &N, o: &N) &N { ret o; } }
+@derive(Copy)
+struct C { n: i64, k: i64 }
+impl C { fn me(self: &C) &C { ret self; } fn other(self: &C, o: &C) &C { ret o; } }
+struct B { v: V, r: &V }
+impl B { fn inner(self: &B) &V { ret &self.v; } fn outer(self: &B) &V { ret self.r; } }
+struct D { id: i64 }
+impl D { fn free(self: D) void { io.println("free {self.id}"); } }
+struct DS { d: D, e: D, s: String, n: i64 }
+fn some(v: &V) Option[&V] { ret Some(v); }
+fn id(v: &V) &V { ret v; }
+fn gid[T](v: &T) &T { ret v; }
+fn pk(a: &V, b: &V) &V { ret b; }
+fn pa(a: &V, b: &V) &V { ret a; }
+fn eat(v: V) i64 { ret v.s.len() as i64; }
+fn eats(v: String) i64 { ret v.len() as i64; }
+fn eatd(v: D) void { io.println("eat {v.id}"); }
+fn chg(v: &V!) i64 { *v = mk(9); ret 1; }
+fn show(v: &V, n: i64) void { io.println("{v.s} {n}"); }
+struct FH { f: fn() i64 }
+fn mkh(n: &N) FH { ret FH { f: || n.n }; }
+fn call(h: FH) i64 { const g = N { n: 77, k: 88 }; ret (h.f)() + g.n - g.n; }
+fn main() void { const a = N { n: 1, k: 1 }; const w = Some(N { n: 2, k: 2 }); io.println("{call(match w { Some(t): mkh(&t), None: mkh(&a) })}"); }
+""", 'this arm would yield a string view or reference into its own binding `t`, which is destroyed with the arm; yield an owned value, or keep the matched value in a local and match a reference to it (`&value`) with `ref t`', "S10"),
+    "length_of_a_bool": ("""import std.io;
+struct P { x: i64 }
+fn nop() void {}
+fn main() void {
+    const v = true;
+    const q = v.len();
+    io.println("{q}");
+}
+""", 'no method `len` on type `bool`', "S04"),
+    "square_root_method_of_a_float": ("""import std.io;
+struct P { x: i64 }
+fn nop() void {}
+fn main() void {
+    const v: f64 = 7.5;
+    const q = v.sqrt();
+    io.println("{q}");
+}
+""", 'no method `sqrt` on type `f64`', "S04"),
+    "length_of_a_function_value": ("""import std.io;
+struct P { x: i64 }
+fn nop() void {}
+fn main() void {
+    const v: fn() i64 = || 5;
+    const q = v.len();
+    io.println("{q}");
+}
+""", 'no method `len` on type `fn() i64`', "S04"),
 })
 
 

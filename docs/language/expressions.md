@@ -683,8 +683,9 @@ scalar, view or reference scrutinee is snapshotted by value and may be
 assigned. An arm cannot yield a reference out of its own by-value binding
 through a call either (`e: e.me()` of `fn me(self: &V) &V` is S10, as `e:
 &e` is), nor store one that outlives the arm (`e: keep = e.me()`): match
-`&value` with a `ref e` binding to refer to the value itself. A binding that
-is itself a reference lends its referent. A `?` that
+`&value` with a `ref e` binding to refer to the value itself. A call that
+returns another argument is accepted (`e: e.pick(&z)` of a body `ret o;`). A
+binding that is itself a reference lends its referent. A `?` that
 leaves the function from a guard destroys the consumed value. Using the
 matched value afterwards is S10 (use of a moved value). A struct or enum
 with its own `free` hook is destroyed whole by the hook when the arm ends:

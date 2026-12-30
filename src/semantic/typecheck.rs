@@ -3050,6 +3050,7 @@ impl Analyzer {
                                     Some(_) if iterator_item.is_some() => {
                                         iterator_item.expect("iterator item")
                                     }
+                                    Some(TypeKind::Error) => TypeKind::Error,
                                     Some(t) => {
                                         // An iterator protocol declared for
                                         // other type arguments (plan C20ge).
@@ -3969,8 +3970,40 @@ impl Analyzer {
         }
     }
 
+    /// The type of `[]`, a fixed array without elements: only the place that
+    /// it is written for tells what they would be. Without a type it passed
+    /// for a value of any type.
+    fn empty_array_type(&mut self, span: Span) -> TypeKind {
+        // `void` stands for a place that tells nothing.
+        let expected = self
+            .contextual_expected_types
+            .last()
+            .map(|expected| self.resolve_type_aliases(expected))
+            .filter(|expected| !matches!(expected, TypeKind::Void));
+        match expected {
+            Some(TypeKind::Array { elem_ty, .. }) => return TypeKind::Array { elem_ty, len: 0 },
+            Some(TypeKind::Error) => {}
+            Some(expected) => {
+                let hint = match &expected {
+                    TypeKind::Named { name, .. } if name == "Array" => "; write `Array.new()`",
+                    _ => "",
+                };
+                self.push_error(span, "S01", format!("type mismatch: expected {expected}, got `[]`, a fixed array without elements{hint}"));
+            }
+            None => self.push_error(
+                span,
+                "S14",
+                "cannot tell the element type of `[]`; declare it (`const a: [i64; 0] = []`), or write `Array.new()` for a list that grows".to_string(),
+            ),
+        }
+        TypeKind::Error
+    }
+
     pub(super) fn type_check_expr(&mut self, expr: &Expr, reachable: bool) -> ExprEval {
         let result = self.type_check_expr_inner(expr, reachable);
+        if result.ty.is_none() {
+            self.untyped_exprs.push(expr.span);
+        }
         self.record_function_value_facts(expr, &result);
         // `p.field` / `p[i]` on a raw pointer were never lowered through the
         // pointer (a read returned garbage, a write crashed): require `*`.
@@ -4412,6 +4445,20 @@ impl Analyzer {
                                 // copied out; anything owning would be a
                                 // second owner of the referent.
                                 let copy_value = self.is_copy_type(&pointee) || self.is_plain_copy_array(&pointee);
+                                if !copy_value
+                                    && self.format_placeholder_depth > 0
+                                    && self.accessed_referents.contains(&(expr.span.start, expr.span.end))
+                                    && !Self::is_autoderef_value(&pointee)
+                                    && matches!(strip_expr_groups(inner).node, ExprKind::Ident(_) | ExprKind::Field { .. })
+                                {
+                                    self.push_error(
+                                        expr.span,
+                                        "S10",
+                                        "a placeholder cannot reach through `(*r)`; write `r.name` or `r.method()`, which reads the same value"
+                                            .to_string(),
+                                    );
+                                    return ExprEval::default();
+                                }
                                 if !Self::is_autoderef_value(&pointee)
                                     && !copy_value
                                     && !called_closure
@@ -4584,7 +4631,8 @@ impl Analyzer {
                         self.identity_casts.push(expr.span);
                     }
                 }
-                if !allowed {
+                // An operand of an unknown type was reported with it.
+                if !allowed && !matches!(source_ty, Some(TypeKind::Error)) {
                     let src_name = inner_eval
                         .ty
                         .as_ref()
@@ -7099,7 +7147,7 @@ impl Analyzer {
                             // bytes; a struct without its own `len` falls
                             // through to "no method" (`Box[String].len()`
                             // reached code generation, plan C20bo).
-                            "len" if !self.receiver_is_concrete_struct(object_eval.ty.as_ref()) => Some(TypeKind::Usize),
+                            "len" if self.may_have_builtin_len(object_eval.ty.as_ref()) => Some(TypeKind::Usize),
                             // D-046: `a.view(i, j)` of a local fixed array or
                             // a `[T]` slice is a `[T]` of the same elements.
                             "view" if self.window_element(object_eval.ty.as_ref()).is_some() => {
@@ -7129,7 +7177,6 @@ impl Analyzer {
                                     inner: Box::new(Spanned::new(TypeKind::Uint8, expr.span)),
                                     exclusive: false,
                                 }),
-                                Some(TypeKind::Named { .. }) => None,
                                 Some(other) => {
                                     self.push_error(
                                         expr.span,
@@ -7146,27 +7193,25 @@ impl Analyzer {
                                 type_args,
                                 args.len(),
                             ),
-                            // The prelude declares these for some number types
-                            // only: `u8.max` is reported below, not left to
-                            // code generation (plan C20kj).
+                            // Built in for floats only. The prelude declares
+                            // them for some integer types: `u8.max` is
+                            // reported below (plan C20kj).
                             "abs" | "min" | "max"
-                                if !object_eval
+                                if object_eval
                                     .ty
                                     .as_ref()
-                                    .is_some_and(|ty| Self::is_integer(&self.resolve_type_aliases(ty))) =>
+                                    .is_some_and(|ty| Self::is_float(&self.resolve_type_aliases(ty))) =>
                             {
-                                object_eval.ty.clone().filter(Self::is_float)
+                                object_eval.ty.clone()
                             }
-                            "sqrt" | "floor" | "ceil" | "round" => match &object_eval.ty {
-                                Some(t) if Self::is_float(t) => object_eval.ty.clone(),
-                                _ => None,
-                            },
-                            "concat" => match &object_eval.ty {
-                                Some(t) if matches!(t, TypeKind::Str | TypeKind::Ref { .. }) => {
-                                    Some(ref_str.clone())
-                                }
-                                _ => None,
-                            },
+                            "concat"
+                                if object_eval
+                                    .ty
+                                    .as_ref()
+                                    .is_some_and(|ty| is_string_view_type(&self.resolve_type_aliases(ty))) =>
+                            {
+                                Some(ref_str.clone())
+                            }
                             _ if let Some(bounded) = self.bounded_generic_method(
                                 object_eval.ty.as_ref(),
                                 method,
@@ -7225,6 +7270,8 @@ impl Analyzer {
                                                     | TypeKind::Str
                                                     | TypeKind::Slice { .. }
                                                     | TypeKind::Array { .. }
+                                                    | TypeKind::Bytes
+                                                    | TypeKind::Fn { .. }
                                             )
                                     }
                                     None => false,
@@ -7345,6 +7392,18 @@ impl Analyzer {
                                 self.annotate_expr(expr, &eval, reachable, Some(resolved));
                                 self.reject_nested_owned_function_expression(expr, &eval);
                                 return eval;
+                            }
+                            // Code generation knows an imported global by its
+                            // own name only.
+                            if matches!(sym.kind, SymbolKind::Variable { .. }) {
+                                self.push_error(
+                                    expr.span,
+                                    "S04",
+                                    format!(
+                                        "the global `{name}` cannot be used through its module; import it by name (`import {resolved};`)"
+                                    ),
+                                );
+                                return ExprEval::default();
                             }
                         } else if !self.source_files.is_empty() {
                             let message = self.missing_module_member_message(object, name);
@@ -8449,6 +8508,9 @@ impl Analyzer {
                     ty: inner_eval.ty,
                     const_value: None,
                 }
+            }
+            ExprKind::ArrayLit(elems) if elems.is_empty() => {
+                ExprEval { ty: Some(self.empty_array_type(expr.span)), const_value: None }
             }
             ExprKind::ArrayLit(elems) => {
                 let expected_elem_ty = self
@@ -13105,21 +13167,23 @@ impl Analyzer {
         Some(result)
     }
 
-    /// Whether a method receiver (through references) is a declared struct
-    /// or enum type, not a generic parameter: its methods come only from
-    /// its `impl` blocks.
-    fn receiver_is_concrete_struct(&self, ty: Option<&TypeKind>) -> bool {
-        let Some(ty) = ty else { return false };
+    /// Whether a method receiver (through references) may be text, a list or
+    /// bytes, whose `len` is built in. The methods of a declared struct or
+    /// enum come only from its `impl` blocks; a generic parameter may be
+    /// anything.
+    fn may_have_builtin_len(&self, ty: Option<&TypeKind>) -> bool {
+        let Some(ty) = ty else { return true };
         let receiver = match self.resolve_type_aliases(ty) {
             TypeKind::Ref { inner } | TypeKind::MutRef { inner } => self.resolve_type_aliases(&inner.node),
             other => other,
         };
         match &receiver {
             TypeKind::Named { name, .. } => {
-                (self.struct_defs.contains_key(name) || self.enums.contains_key(name))
-                    && !self.current_generic_params.iter().any(|scope| scope.contains(name))
+                !(self.struct_defs.contains_key(name) || self.enums.contains_key(name))
+                    || self.current_generic_params.iter().any(|scope| scope.contains(name))
             }
-            _ => false,
+            TypeKind::Bool | TypeKind::Void | TypeKind::Fn { .. } => false,
+            other => !Self::is_integer(other) && !Self::is_float(other),
         }
     }
 
@@ -18149,7 +18213,7 @@ impl Analyzer {
             _ => scrutinee,
         };
         unbound
-            || addressable_place_root(place).is_some()
+            || (addressable_place_root(place).is_some() || is_lexical_call(place))
                 && arms.iter().all(|arm| {
                     (arm_yields_place_reference(arm) && !self.arm_lends_its_binding(arm)) || self.expr_diverges(&arm.expr)
                 })
@@ -18228,7 +18292,16 @@ impl Analyzer {
             return self.expr_lends_binding(expr, bindings);
         }
         match &expr.node {
-            ExprKind::Ident(name) => bindings.iter().any(|binding| binding == name),
+            // What a call does with a binding that owns its value is known to
+            // the ownership pass (`bc_reject_view_of_arm_binding`), which
+            // tracks no loans of `Copy` values.
+            ExprKind::Ident(name) => {
+                bindings.iter().any(|binding| binding == name)
+                    && !self
+                        .latest_annotation(expr.span)
+                        .and_then(|annotation| annotation.ty.as_ref())
+                        .is_some_and(|ty| self.bc_is_move_type(ty))
+            }
             ExprKind::Field { object, .. } | ExprKind::Index { object, .. } => self.place_in_binding(object, bindings),
             ExprKind::Unary { op: UnaryOpKind::Deref, expr: reference } => self.expr_lends_binding(reference, bindings),
             _ => false,
@@ -18947,6 +19020,12 @@ pub(super) fn strip_expr_groups(expr: &Expr) -> &Expr {
     }
 }
 
+/// A call whose result refers to named places only: so does a reference bound
+/// from a part of the result (`match some(&w) { Some(v): v, None: &w }`).
+fn is_lexical_call(expr: &Expr) -> bool {
+    matches!(strip_expr_groups(expr).node, ExprKind::Call { .. } | ExprKind::MethodCall { .. }) && is_lexical_reference_expr(expr)
+}
+
 fn is_lexical_reference_expr(expr: &Expr) -> bool {
     match &expr.node {
         ExprKind::Ident(_) => true,
@@ -18955,10 +19034,15 @@ fn is_lexical_reference_expr(expr: &Expr) -> bool {
         // `refs[0]`, D-038): it borrows what the holder borrows.
         // Also one read out of what a lexical call returned (`d.get_ref(0).r`,
         // `hold(&x).r`, plan C20kl).
-        ExprKind::Field { object, .. } => {
+        ExprKind::Field { object, name } => {
             addressable_place_root(expr).is_some()
-                || matches!(strip_expr_groups(object).node, ExprKind::Call { .. } | ExprKind::MethodCall { .. })
-                    && is_lexical_reference_expr(object)
+                || match &strip_expr_groups(object).node {
+                    // `H { r: &a }.r` is `&a`.
+                    ExprKind::StructInit { fields, .. } => {
+                        fields.iter().any(|(field, value)| field == name && is_lexical_reference_expr(value))
+                    }
+                    _ => is_lexical_call(object),
+                }
         }
         ExprKind::Index { object, .. } => addressable_place_root(object).is_some(),
         // The reference stored behind a reference (`*rr` of `&&T`).
@@ -18977,7 +19061,8 @@ fn is_lexical_reference_expr(expr: &Expr) -> bool {
                     &strip_expr_groups(scrutinee).node,
                     ExprKind::Unary { op: UnaryOpKind::Ref | UnaryOpKind::RefMut, expr: place }
                         if addressable_place_root(place).is_some()
-                ))
+                )
+                || is_lexical_call(scrutinee))
                 && arms.iter().all(|arm| arm_yields_place_reference(arm))
         }
         // `&place`, also `&a[i]` of a fixed array place (plan item 53).

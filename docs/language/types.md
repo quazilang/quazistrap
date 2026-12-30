@@ -120,6 +120,11 @@ fn main() i32 {
 }
 ```
 
+`[]` is a fixed array without elements. The place that it is written for
+gives the element type (`const a: [i64; 0] = []`); where that place wants
+another type it is S01, and where it wants none S14. A list that grows starts
+as `Array.new()`.
+
 ### Slices
 
 `[T]` — an unsized borrowed view of a contiguous sequence. Used as function

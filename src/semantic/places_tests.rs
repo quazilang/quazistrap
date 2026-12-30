@@ -325,9 +325,9 @@ fn main() void { unsafe { observe(external); } const keep: fn(i32) void = |x| ob
 }
 
 #[test]
-fn argument_places_keep_namespace_globals_conservative_and_aliases_canonical() {
+fn argument_places_name_the_imported_global() {
     let module = "@api(\"counter\") pub var external: i32;";
-    let main = "import globals; import globals.external as renamed; fn observe(value: i32) void {} fn main() void { unsafe { observe(globals.external); observe(renamed); } }";
+    let main = "import globals.external as renamed; fn observe(value: i32) void {} fn main() void { unsafe { observe(renamed); } }";
     let unique = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -356,10 +356,6 @@ fn argument_places_keep_namespace_globals_conservative_and_aliases_canonical() {
     );
     let report = analyzer.analyze_program(&loaded.program);
     assert!(report.errors.is_empty(), "{:?}", report.errors);
-    // Qualified C-global reads currently have no resolved-global annotation.
-    // The module namespace must never be reported as their storage owner.
-    let qualified = &arguments(&report, &source, "main", "observe(globals.external)").actuals[0];
-    assert!(matches!(qualified.value, OwnershipArgumentValue::Unknown));
     let aliased = place(&arguments(&report, &source, "main", "observe(renamed)").actuals[0]);
     assert_eq!(aliased.root.binding.name, "globals.external");
     assert_eq!(aliased.root.storage, OwnershipPlaceStorage::Global);

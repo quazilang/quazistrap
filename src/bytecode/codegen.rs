@@ -5956,7 +5956,7 @@ impl<'a> FnCompiler<'a> {
         let ExprKind::Index { object, .. } = &expr.node else {
             return None;
         };
-        let ExprKind::Index { .. } = &object.node else {
+        let ExprKind::Index { .. } = &strip_array_casts(object).node else {
             return None;
         };
         self.fixed_array_place(expr)
@@ -5984,7 +5984,7 @@ impl<'a> FnCompiler<'a> {
         let element_slots = crate::runtime_layout::runtime_value_layout(&element)
             .slot_count()?
             .max(1);
-        let (base, parent, total) = match self.fixed_array_place(object) {
+        let (base, parent, total) = match self.fixed_array_place(strip_array_casts(object)) {
             Some(place) => place,
             None => {
                 // Only a fixed array held in a local's registers is
@@ -6035,10 +6035,7 @@ impl<'a> FnCompiler<'a> {
     /// struct: the element's memory address (bounds-checked), so writes reach
     /// the struct rather than a register copy.
     fn inline_array_field_element(&mut self, object: &Expr, index: &Expr) -> Option<LvalueAddr> {
-        let mut field = object;
-        while let ExprKind::Group(inner) = &field.node {
-            field = inner;
-        }
+        let field = strip_array_casts(object);
         let ExprKind::Field { object: owner, name } = &field.node else {
             return None;
         };
@@ -16535,14 +16532,18 @@ impl<'a> FnCompiler<'a> {
                 dst
             }
 
+            ExprKind::ArrayLit(elems) if elems.is_empty() => {
+                // No slot holds a value: a register that nothing writes
+                // could still hold an owner, and moving it moved that one.
+                let dst = self.alloc_reg();
+                self.chunk.emit(ri16(Opcode::MovI, dst, 0));
+                dst
+            }
             ExprKind::ArrayLit(elems) => {
                 // Elements are laid out flat: a multi-slot element (a nested
                 // fixed array) occupies consecutive registers.
-                let element_slots = if elems.is_empty() {
-                    1
-                } else {
-                    (self.known_value_slot_count(expr).unwrap_or(elems.len()) / elems.len()).max(1)
-                };
+                let element_slots =
+                    (self.known_value_slot_count(expr).unwrap_or(elems.len()) / elems.len()).max(1);
                 let base = self.reserve_reg_block(elems.len() * element_slots);
                 // An owned element (a call result, a moved local) moves into
                 // the array once the literal is complete: until then its

@@ -2852,6 +2852,9 @@ impl Analyzer {
     }
 
     fn bc_view_origins(&self, expr: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
+        if let Some(value) = self.bc_reference_read_from_literal(expr) {
+            return self.bc_view_origins(value, env);
+        }
         let _query = OriginQuery::begin(&self.scrutinee_origins);
         let mut origins = self.bc_view_origins_inner(expr, env);
         // A value keeps a reference variable's own slot only if its type
@@ -3804,8 +3807,10 @@ impl Analyzer {
 
     /// An arm destroys what its pattern moved out of the scrutinee, so its
     /// value cannot view that: `match o { Some(x): x.as_str(), .. }` read the
-    /// freed text of `x` (batch 19 review). References are rejected with the
-    /// match's type (`arm_lends_its_binding`).
+    /// freed text of `x` (batch 19 review). For a binding that owns its value
+    /// this is also the check of references and of closures that captured one;
+    /// references to other bindings are rejected with the type of the `match`
+    /// (`arm_lends_its_binding`).
     fn bc_reject_view_of_arm_binding(&mut self, arm: &MatchArm, arm_env: &MoveEnv) {
         if self.bc_annotated_type(&arm.expr).is_some_and(|ty| !self.bc_may_hold_borrowed_views(&ty)) {
             return;
@@ -3822,15 +3827,20 @@ impl Analyzer {
         {
             return;
         }
+        // A reference, also one that a closure captured, may point to any
+        // binding; a text view only to one that owns text.
+        let refers = self.bc_annotated_type(&arm.expr).is_none_or(|ty| !self.bc_holds_only_text_views(&ty));
         let depth = arm_env.scopes.len() - 1;
         let mut origins = self.bc_view_origins(&arm.expr, arm_env);
         origins.extend(self.bc_borrowed_argument_origins(&arm.expr, arm_env));
         let viewed = origins.iter().filter_map(ViewOrigin::storage_root).find(|root| {
             root.scope_depth == depth
                 && arm_env.root(root).is_some_and(|binding| {
-                    binding.ty.as_ref().is_some_and(|ty| {
-                        self.bc_is_move_type(ty) && self.bc_contains_owned_storage(ty, &mut HashSet::new(), &mut 4096)
-                    })
+                    refers
+                        || binding.ty.as_ref().is_some_and(|ty| {
+                            self.bc_is_move_type(ty)
+                                && self.bc_contains_owned_storage(ty, &mut HashSet::new(), &mut 4096)
+                        })
                 })
         });
         if let Some(root) = viewed {
@@ -4027,7 +4037,23 @@ impl Analyzer {
         })
     }
 
+    /// `HR { r: &a }.r` is the reference `&a` that the literal gives.
+    fn bc_reference_read_from_literal<'e>(&self, expr: &'e Expr) -> Option<&'e Expr> {
+        let ExprKind::Field { object, name } = &strip_groups(expr).node else {
+            return None;
+        };
+        let ExprKind::StructInit { fields, .. } = &strip_groups(object).node else {
+            return None;
+        };
+        let (_, value) = fields.iter().find(|(field, _)| field == name)?;
+        let ty = self.bc_annotated_type(expr)?;
+        matches!(self.resolve_type_aliases(&ty), TypeKind::Ref { .. } | TypeKind::MutRef { .. }).then_some(value)
+    }
+
     fn bc_borrowed_argument_origins(&self, expr: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
+        if let Some(value) = self.bc_reference_read_from_literal(expr) {
+            return self.bc_borrowed_argument_origins(value, env);
+        }
         let origins = self.bc_borrowed_argument_origins_inner(expr, env);
         // As in `bc_view_origins`: only a type that can hold a reference to
         // a reference keeps a reference variable's own slot (plan C20a).
@@ -4683,6 +4709,8 @@ impl Analyzer {
         // result keeps that such an argument supplies.
         let arm_roots: BTreeSet<ViewOrigin> = match &strip_groups(value).node {
             ExprKind::Match { .. } => roots.clone(),
+            // The literal ended with its part of the expression.
+            ExprKind::Field { .. } if self.bc_reference_read_from_literal(value).is_some() => roots.clone(),
             ExprKind::Call { args, named_args, .. } | ExprKind::MethodCall { args, named_args, .. } => args
                 .iter()
                 .chain(named_args.iter().map(|(_, argument)| argument))
@@ -7512,7 +7540,7 @@ impl Analyzer {
                 });
                 if projected {
                     env.enter_observation_scope();
-                    if restored_field.is_none() {
+                    if restored_field.is_none() && !is_field_beside_moved(target, env) {
                         self.bc_place_observation(target, value, env);
                     }
                 }
@@ -7834,7 +7862,9 @@ impl Analyzer {
                 let projected = assignment_target_ident(target).is_none();
                 if projected {
                     env.enter_observation_scope();
-                    self.bc_place_observation(target, value, env);
+                    if !is_field_beside_moved(target, env) {
+                        self.bc_place_observation(target, value, env);
+                    }
                 } else {
                     self.bc_expr(target, env, false);
                 }
@@ -7857,7 +7887,9 @@ impl Analyzer {
                     // An index of the place may neither replace nor move
                     // what holds it (`a.v[rebuild(&a!)]++`).
                     env.enter_observation_scope();
-                    self.bc_place_observation(inner, inner, env);
+                    if !is_field_beside_moved(inner, env) {
+                        self.bc_place_observation(inner, inner, env);
+                    }
                     self.bc_reject_write_into_moved(inner, true, env);
                     env.exit_scope();
                 }
@@ -10813,6 +10845,9 @@ impl Analyzer {
     /// Views a callee can derive from an argument: those of the value, and
     /// for `&place` / `&place!` the owner `place` itself.
     fn bc_referent_view_origins(&self, argument: &Expr, env: &MoveEnv) -> BTreeSet<ViewOrigin> {
+        if let Some(value) = self.bc_reference_read_from_literal(argument) {
+            return self.bc_referent_view_origins(value, env);
+        }
         let mut origins = self.bc_view_origins(argument, env);
         // Parentheses and casts pass the reference on (`a.push((&w.n))`,
         // plan C20jl).
@@ -13674,6 +13709,19 @@ fn main() void { var copied = copy("literal"); copied.free(); }
         );
         assert!(report.errors.is_empty(), "{:?}", report.errors);
     }
+}
+
+/// Whether `place` is a field of a variable that other fields moved out of: it
+/// is still in place (`eat(p.a); p.b = 1;`).
+fn is_field_beside_moved(place: &Expr, env: &MoveEnv) -> bool {
+    field_place(place).is_some_and(|(root, path)| {
+        env.lookup(&root).is_some_and(|var| {
+            let within = |inner: &str, outer: &str| inner == outer || inner.starts_with(&format!("{outer}."));
+            var.moved_at.is_none()
+                && !var.moved_fields.is_empty()
+                && !var.moved_fields.iter().any(|(moved, _)| within(&path, moved) || within(moved, &path))
+        })
+    })
 }
 
 /// `root.a.b` as (`root`, `a.b`) when `expr` is a field chain on a local.

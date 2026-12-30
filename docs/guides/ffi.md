@@ -165,6 +165,9 @@ Import mutable C global variables:
 var some_global: c_int;
 ```
 
+Another module uses such a global by its own name after
+`import globals.some_global;`; `globals.some_global` is S04.
+
 Reading and writing require `unsafe`. Macro/TLS pseudo-globals like `errno`
 should use accessor functions instead.
 
