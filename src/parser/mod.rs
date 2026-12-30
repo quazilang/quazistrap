@@ -1061,22 +1061,36 @@ impl Parser {
             };
             let end = self.parse_logical_or()?;
             let span = Span::merge(range.span, end.span);
-            let cast = |expr: Expr| {
+            let start_cast_span = Span::new(
+                range.span.line,
+                range.span.col,
+                range.span.start,
+                operator_span.start + 1,
+            );
+            let end_cast_span = Span::new(
+                end.span.line,
+                end.span.col,
+                operator_span.end - 1,
+                end.span.end,
+            );
+            // Distinct spans prevent the synthetic `as i64` casts from
+            // overwriting the inner bound annotations (`resolved_fn`, types).
+            let cast = |expr: Expr, cast_span: Span| {
                 let expr_span = expr.span;
                 Spanned::new(
                     ExprKind::Cast {
                         expr: Box::new(expr),
                         ty: Spanned::new(TypeKind::Int64, expr_span),
                     },
-                    expr_span,
+                    cast_span,
                 )
             };
             range = Spanned::new(
                 ExprKind::StructInit {
                     name: "Range".to_string(),
                     fields: vec![
-                        ("start".to_string(), cast(range)),
-                        ("end".to_string(), cast(end)),
+                        ("start".to_string(), cast(range, start_cast_span)),
+                        ("end".to_string(), cast(end, end_cast_span)),
                         (
                             "inclusive".to_string(),
                             Spanned::new(
@@ -1696,23 +1710,24 @@ impl Parser {
                     Some(self.parse_expr()?)
                 };
                 if self.at(TokenKind::Colon) {
-                    self.advance();
+                    let first_colon = to_ast_span(self.advance().span);
                     let end = if self.at(TokenKind::Colon) || self.at(TokenKind::RBracket) {
                         None
                     } else {
                         Some(self.parse_expr()?)
                     };
-                    let step = if self.at(TokenKind::Colon) {
-                        self.advance();
-                        if self.at(TokenKind::RBracket) {
+                    let (second_colon, step) = if self.at(TokenKind::Colon) {
+                        let colon = to_ast_span(self.advance().span);
+                        let step = if self.at(TokenKind::RBracket) {
                             None
                         } else {
                             Some(self.parse_expr()?)
-                        }
+                        };
+                        (Some(colon), step)
                     } else {
-                        None
+                        (None, None)
                     };
-                    let rbracket = self.expect(TokenKind::RBracket)?.span;
+                    let rbracket = to_ast_span(self.expect(TokenKind::RBracket)?.span);
                     let arg_span = to_ast_span(lbracket);
                     let default_bound =
                         || Spanned::new(ExprKind::Literal(Literal::Int(0)), arg_span);
@@ -1721,20 +1736,24 @@ impl Parser {
                     let start_omitted = first.is_none();
                     let end_omitted = end.is_none();
                     // Slice bounds may be any integer (`text[i:len]` with usize).
-                    let as_isize = |bound: Expr| {
+                    // Include the following `:` or `]` so the synthetic cast's
+                    // `(start, end)` annotation key never collides with `bound`.
+                    let as_isize = |bound: Expr, after: Span| {
                         let span = bound.span;
+                        let cast_span = Span::new(span.line, span.col, span.start, after.end);
                         Spanned::new(
                             ExprKind::Cast {
                                 expr: Box::new(bound),
                                 ty: Spanned::new(TypeKind::Isize, span),
                             },
-                            span,
+                            cast_span,
                         )
                     };
-                    let first = first.map(as_isize);
-                    let end = end.map(as_isize);
-                    let step = step.map(as_isize);
-                    let span = Span::merge(expr.span, to_ast_span(rbracket));
+                    let after_end = second_colon.unwrap_or(rbracket);
+                    let first = first.map(|bound| as_isize(bound, first_colon));
+                    let end = end.map(|bound| as_isize(bound, after_end));
+                    let step = step.map(|bound| as_isize(bound, rbracket));
+                    let span = Span::merge(expr.span, rbracket);
                     // D-034: without a step the slice is a zero-copy `str`
                     // view of the same bytes; with one it builds a `String`.
                     if step.is_none() {
@@ -3946,5 +3965,133 @@ fn main() void {
         assert!(err.contains("expected identifier, found ';'"));
         assert!(err.contains("var ;"));
         assert!(err.contains("^"));
+    }
+
+    #[test]
+    fn synthetic_slice_and_range_casts_have_distinct_spans_from_inner_exprs() {
+        let program =
+            parse_program("fn main() void { text[f(a):g(b):h(c)]; const r = f(a)..g(b); }");
+        let ItemKind::Fn { body, .. } = &program.items[0].node else {
+            panic!("expected function item");
+        };
+        let stmts = &body.as_ref().unwrap().stmts;
+
+        let StmtKind::ExprStmt(slice_expr) = &stmts[0].node else {
+            panic!("expected slice statement");
+        };
+        let ExprKind::MethodCall { method, args, .. } = &slice_expr.node else {
+            panic!("expected lowered slice method call");
+        };
+        assert_eq!(method, "__slice");
+        let slice_key = (slice_expr.span.start, slice_expr.span.end);
+        let mut slice_cast_keys = Vec::new();
+        for arg in &args[..3] {
+            let ExprKind::Cast { expr: inner, .. } = &arg.node else {
+                panic!("expected synthetic cast around slice bound");
+            };
+            let cast_key = (arg.span.start, arg.span.end);
+            let inner_key = (inner.span.start, inner.span.end);
+            assert_ne!(cast_key, inner_key, "slice cast span must not collide with bound");
+            assert_ne!(cast_key, slice_key, "slice cast span must not collide with slice call");
+            slice_cast_keys.push(cast_key);
+        }
+        assert_ne!(slice_cast_keys[0], slice_cast_keys[1]);
+        assert_ne!(slice_cast_keys[1], slice_cast_keys[2]);
+        assert_ne!(slice_cast_keys[0], slice_cast_keys[2]);
+
+        let StmtKind::Const { value: range_expr, .. } = &stmts[1].node else {
+            panic!("expected range const statement");
+        };
+        let ExprKind::StructInit { name, fields } = &range_expr.node else {
+            panic!("expected lowered Range struct init");
+        };
+        assert_eq!(name, "Range");
+        let range_key = (range_expr.span.start, range_expr.span.end);
+        let mut range_cast_keys = Vec::new();
+        for (_, field_expr) in &fields[..2] {
+            let ExprKind::Cast { expr: inner, .. } = &field_expr.node else {
+                panic!("expected synthetic cast around range bound");
+            };
+            let cast_key = (field_expr.span.start, field_expr.span.end);
+            let inner_key = (inner.span.start, inner.span.end);
+            assert_ne!(cast_key, inner_key, "range cast span must not collide with bound");
+            assert_ne!(cast_key, range_key, "range cast span must not collide with Range init");
+            range_cast_keys.push(cast_key);
+        }
+        assert_ne!(range_cast_keys[0], range_cast_keys[1]);
+    }
+
+    #[test]
+    fn namespaced_calls_inside_slice_and_range_bounds_resolve_in_codegen() {
+        let module_src = r#"
+struct Range { start: i64, end: i64, inclusive: bool }
+struct Text { data: str }
+impl Text {
+    fn __view(self: &Text, start: isize, end: isize, so: bool, eo: bool) isize {
+        ret start + end;
+    }
+    fn __slice(self: &Text, start: isize, end: isize, step: isize, so: bool, eo: bool) isize {
+        ret start + end + step;
+    }
+}
+fn rune_offset(n: usize) isize { ret n as isize; }
+fn id[T](x: T) T { ret x; }
+pub fn byte_slice(data: str, from: usize, until: usize) isize {
+    const t = Text { data: data };
+    const a: isize = t[rune_offset(from):rune_offset(until)];
+    const b: isize = t[id(rune_offset(from)):id(rune_offset(until)):id(1 as isize)];
+    const r: Range = rune_offset(from)..rune_offset(until);
+    ret a + b + (r.start as isize) + (r.end as isize);
+}
+"#;
+        let main_src = r#"
+import text;
+fn main() i32 {
+    ret text.byte_slice("hello", 1, 4) as i32;
+}
+"#;
+        let merged = format!("{module_src}\n{main_src}");
+        let module_len = module_src.chars().count();
+        let source_files = vec![
+            crate::semantic::SourceFile {
+                path: "text.qz".to_string(),
+                module_name: Some("text".to_string()),
+                implicit_prelude: false,
+                runtime_string: None,
+                runtime_panic: None,
+                type_imports: Vec::new(),
+                start: 0,
+                end: module_len,
+                line_start: 1,
+            },
+            crate::semantic::SourceFile {
+                path: "main.qz".to_string(),
+                module_name: None,
+                implicit_prelude: false,
+                runtime_string: None,
+                runtime_panic: None,
+                type_imports: Vec::new(),
+                start: module_len + 1,
+                end: merged.chars().count(),
+                line_start: module_src.lines().count() + 1,
+            },
+        ];
+        let tokens = Lexer::new(&merged).tokenize();
+        let program = Parser::new_with_source_files(tokens, &merged, source_files.clone())
+            .parse()
+            .expect("parse failed");
+        let mut analyzer = crate::semantic::Analyzer::new();
+        analyzer.set_source_files(source_files.clone());
+        analyzer.set_namespaced_paths(std::collections::HashSet::from(["text.qz".to_string()]));
+        let report = analyzer.analyze_program(&program);
+        assert!(report.errors.is_empty(), "semantic errors: {:?}", report.errors);
+
+        let mut codegen = crate::bytecode::Codegen::new(&report);
+        let chunks = codegen
+            .compile_program(&program, &source_files)
+            .expect("codegen should resolve namespaced calls inside slice and range bounds");
+        let names: Vec<&str> = chunks.iter().map(|chunk| chunk.name.as_str()).collect();
+        assert!(names.contains(&"text.rune_offset"), "chunks: {names:?}");
+        assert!(names.contains(&"text.id<isize>"), "chunks: {names:?}");
     }
 }

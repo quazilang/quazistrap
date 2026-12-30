@@ -55,6 +55,43 @@ fn main() i32 {
     ret 0;
 }
 """, "3 löcal 16 0 b\n"),
+    "namespaced_calls_in_slice_and_range_bounds": ({
+        "text.qz": """fn rune_offset(input: str, byte_offset: usize) isize {
+    var count: isize = 0;
+    var i: usize = 0;
+    const n: usize = input.bytes_len();
+    var until: usize = byte_offset;
+    if (until > n) { until = n; }
+    for (i < until) {
+        count++;
+        i++;
+    }
+    ret count;
+}
+fn step_of[T](v: T) T { ret v; }
+pub fn byte_slice(input: str, from: usize, until: usize) String {
+    ret input[rune_offset(input, from):rune_offset(input, until)];
+}
+pub fn stepped_slice(input: str, from: usize, until: usize) String {
+    ret input[rune_offset(input, from):rune_offset(input, until):step_of(2 as isize)];
+}
+pub fn range_sum(input: str, from: usize, until: usize) i64 {
+    const r = rune_offset(input, from)..rune_offset(input, until);
+    ret r.start + r.end;
+}
+""",
+        "main.qz": """import std.io;
+import text;
+fn main() i32 {
+    const s = "abcdef";
+    const a = text.byte_slice(s, 1, 5);
+    const b = text.stepped_slice(s, 0, 6);
+    const c = text.range_sum(s, 1, 5);
+    io.println("{a} {b} {c}");
+    ret 0;
+}
+""",
+    }, "bcde ace 6\n"),
 }
 
 REJECTED = {
@@ -88,7 +125,13 @@ def build(qz, root, name, source):
     (project / "quazi.toml").write_text(
         '[package]\nname = "p"\n[build]\nentry = "src/main.qz"\n[target.x86_64-linux.link]\nlibc = true\n'
     )
-    (project / "src" / "main.qz").write_text(source)
+    if isinstance(source, dict):
+        for rel_path, content in source.items():
+            target = project / "src" / rel_path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content)
+    else:
+        (project / "src" / "main.qz").write_text(source)
     binary = root / f"{name}.bin"
     result = subprocess.run(
         [qz, "build", "--silent", "--no-incremental", "--no-color", "-o", str(binary)],
